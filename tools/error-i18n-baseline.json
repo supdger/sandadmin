@@ -403,7 +403,6 @@
         "'安装包不是可读取的 zip 文件'": 1,
         "'无法测定安装包实际字节数'": 1,
         "'zip 根缺少 manifest.json 或清单超过大小上限'": 2,
-        "'manifest.json 声明了 migrations 字段，迁移执行器未实现，暂不支持'": 1,
         "'安装包同时携带 plugin/'": 1,
         "'/ 与 server/ 两种载荷布局，无法判定'": 1,
         "'安装包缺少插件载荷：既无 plugin/'": 1,
@@ -425,7 +424,6 @@
         "'（archive amplification：声明解压字节 / zip 文件真实字节）'": 1,
         "'zip 条目路径非法：'": 1,
         "'zip 条目含禁带目录 '": 1,
-        "'zip 条目含 migrations 迁移目录，迁移执行器未实现，暂不支持：'": 1,
         "'zip 条目含禁带迁移脚本：'": 1,
         "'zip 条目含环境配置：'": 1,
         "'zip 条目含编译产物：'": 1,
@@ -531,13 +529,10 @@
         "'manifest.app 缺失或不是连字符小写标识'": 1,
         "'manifest.version 缺失或不是语义化版本'": 1,
         "'manifest.kernel_api_min 缺失或不是语义化版本'": 1,
-        "'manifest.kernel_api_max 缺失或不是语义化版本'": 1,
         "'manifest.kernel_api 区间非法：须 min ≤ max 且不跨主版本'": 1,
         "'manifest.databases 缺失或不是非空列表'": 1,
         "'manifest.databases 只允许 pgsql/mysql 子集'": 1,
-        "'manifest.requires 必须是 {插件标识: \"min,max\"} 对象'": 1,
-        "'manifest.requires 的插件标识非法'": 1,
-        "'] 区间非法：写法是 \"min,max\"，min ≤ max 且不跨主版本'": 1
+        "'manifest.requires 的插件标识非法'": 1
     },
     "server/plugin/sandadmin/src/Module/Package/UpdateChallenge.php": {
         "'无法创建探测目录 '": 1,

@@ -681,6 +681,182 @@ final class PackageArchiveTest extends TestCase
         self::assertNull($seen['error_code']);
     }
 
+    public function testStandardReleaseDualDbWithControlledMigrationsPassesAndUnpacks(): void
+    {
+        $file = $this->zip('sand-probe-release');
+        $manifestJson = json_encode([
+            'app' => 'sand-probe',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'databases' => ['pgsql', 'mysql'],
+            'database_requirements' => [
+                'pgsql' => ['min_version' => '15', 'extensions' => ['required' => [], 'optional' => []]],
+                'mysql' => ['min_version' => '8.4', 'extensions' => ['required' => [], 'optional' => []]],
+            ],
+            'namespace' => 'plugin\\sandprobe\\src\\',
+            'source_dir' => 'src',
+            'table_prefix' => 'sand_probe_',
+            'migrations' => [
+                'namespace' => 'sand-probe',
+                'directories' => [
+                    'pgsql' => 'database/migrations',
+                    'mysql' => 'database/migrations/mysql',
+                ],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        PackageKit::makeZip($file, [
+            'manifest.json' => $manifestJson,
+            'composer.lock' => self::validComposerLock(),
+            'sbom.cdx.json' => self::validSbom('sand-probe'),
+            'LICENSE' => "MIT License\n",
+            'plugin/sand-probe/src/ProbeController.php' => "<?php\nnamespace plugin\\sandprobe\\src;\nfinal class ProbeController {}\n",
+            'plugin/sand-probe/contract/openapi.yaml' => "openapi: 3.1.0\n",
+            'plugin/sand-probe/database/migrations/schema-contract.json' => '{"tables":["sand_probe_item"]}',
+            'plugin/sand-probe/database/migrations/0001_init.sql' => 'CREATE TABLE sand_probe_item (id INT PRIMARY KEY);',
+            'plugin/sand-probe/database/migrations/mysql/schema-contract.json' => '{"tables":["sand_probe_item"]}',
+            'plugin/sand-probe/database/migrations/mysql/0001_init.sql' => 'CREATE TABLE sand_probe_item (id INT PRIMARY KEY);',
+        ]);
+
+        $seen = PackageArchive::inspectStandardRelease($file, hash_file('sha256', $file) ?: null);
+
+        self::assertSame([], $seen['problems'], implode("\n", $seen['problems']));
+        self::assertNull($seen['error_code']);
+        self::assertSame('plugin/sand-probe/', $seen['payload']);
+        self::assertNotNull($seen['manifest']);
+
+        $target = $this->dir . '/staged-probe';
+        PackageArchive::unpack($file, $seen['payload'], $target, $seen['manifest']);
+        self::assertFileExists($target . '/database/migrations/0001_init.sql');
+        self::assertFileExists($target . '/database/migrations/mysql/0001_init.sql');
+        self::assertFileExists($target . '/src/ProbeController.php');
+    }
+
+    public function testStandardReleasePgOnlyPluginPasses(): void
+    {
+        $file = $this->zip('sand-ai-release');
+        $manifestJson = json_encode([
+            'app' => 'sand-ai',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'databases' => ['pgsql'],
+            'database_requirements' => [
+                'pgsql' => ['min_version' => '15', 'extensions' => ['required' => [], 'optional' => ['pgvector']]],
+            ],
+            'namespace' => 'plugin\\sandai\\src\\',
+            'source_dir' => 'src',
+            'table_prefix' => 'sand_ai_',
+            'migrations' => [
+                'namespace' => 'sand-ai',
+                'directories' => ['pgsql' => 'database/migrations'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        PackageKit::makeZip($file, [
+            'manifest.json' => $manifestJson,
+            'composer.lock' => self::validComposerLock(),
+            'sbom.cdx.json' => self::validSbom('sand-ai'),
+            'LICENSE' => "MIT License\n",
+            'plugin/sand-ai/src/AiService.php' => "<?php\nnamespace plugin\\sandai\\src;\nfinal class AiService {}\n",
+            'plugin/sand-ai/contract/openapi.yaml' => "openapi: 3.1.0\n",
+            'plugin/sand-ai/database/migrations/schema-contract.json' => '{"tables":["sand_ai_provider"]}',
+            'plugin/sand-ai/database/migrations/0001_init.sql' => 'CREATE TABLE sand_ai_provider (id BIGINT PRIMARY KEY);',
+        ]);
+
+        $seen = PackageArchive::inspectStandardRelease($file, null);
+
+        self::assertSame([], $seen['problems'], implode("\n", $seen['problems']));
+        self::assertSame('sand-ai', $seen['manifest']?->app);
+    }
+
+    public function testControlledMigrationRejectsHostTableAccessAndDangerousSql(): void
+    {
+        $file = $this->zip('evil-migration');
+        $manifestJson = json_encode([
+            'app' => 'sand-probe',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'databases' => ['pgsql'],
+            'migrations' => [
+                'namespace' => 'sand-probe',
+                'directories' => ['pgsql' => 'database/migrations'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        PackageKit::makeZip($file, [
+            'manifest.json' => $manifestJson,
+            'plugin/sand-probe/src/Probe.php' => "<?php\nnamespace plugin\\sandprobe\\src;\nfinal class Probe {}\n",
+            'plugin/sand-probe/database/migrations/schema-contract.json' => '{}',
+            'plugin/sand-probe/database/migrations/0001_evil.sql' => 'ALTER TABLE sand_system_user ADD COLUMN hacked INT;',
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, $seen['error_code']);
+    }
+
+    public function testUnregisteredPayloadAndReservedNamespaceRejected(): void
+    {
+        $unregisteredZip = $this->zip('unregistered');
+        PackageKit::fixtureZip($unregisteredZip, 'sand-hello', null, [
+            'scripts/backdoor.php' => '<?php echo 1;',
+        ]);
+        $seenUnregistered = PackageArchive::inspect($unregisteredZip, null);
+        self::assertNull($seenUnregistered['manifest']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $seenUnregistered['error_code']);
+
+        $reservedNsZip = $this->zip('reserved-ns');
+        PackageKit::fixtureZip($reservedNsZip, 'sand-hello', null, [
+            'plugin/sand-hello/src/Evil.php' => "<?php\nnamespace Sandadmin\\Module\\Hijack;\nfinal class Evil {}\n",
+        ]);
+        $seenReserved = PackageArchive::inspect($reservedNsZip, null);
+        self::assertNull($seenReserved['manifest']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_NAMESPACE_RESERVED, $seenReserved['error_code']);
+    }
+
+    public function testEmptyPlaceholderSbomOrLockfileRejected(): void
+    {
+        $file = $this->zip('empty-supply');
+        PackageKit::fixtureZip($file, 'sand-hello', null, [
+            'composer.lock' => '',
+            'sbom.cdx.json' => '{}',
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $seen['error_code']);
+        $text = implode("\n", $seen['problems']);
+        self::assertStringContainsString('composer.lock', $text);
+        self::assertStringContainsString('sbom.cdx.json', $text);
+    }
+
+    private static function validComposerLock(): string
+    {
+        return json_encode([
+            'content-hash' => str_repeat('a', 32),
+            'packages' => [],
+            'packages-dev' => [],
+        ], JSON_THROW_ON_ERROR);
+    }
+
+    private static function validSbom(string $name): string
+    {
+        return json_encode([
+            'bomFormat' => 'CycloneDX',
+            'specVersion' => '1.5',
+            'version' => 1,
+            'metadata' => [
+                'component' => [
+                    'type' => 'application',
+                    'name' => $name,
+                ],
+            ],
+            'components' => [],
+        ], JSON_THROW_ON_ERROR);
+    }
+
     private function helloManifest(): PluginPackageManifest
     {
         $parsed = PluginPackageManifest::parse(PackageKit::fixtureManifest('sand-hello'));

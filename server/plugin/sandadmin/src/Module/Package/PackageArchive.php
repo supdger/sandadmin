@@ -12,9 +12,9 @@ use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Infra\File\SafeFsException;
 
 /**
- * 发行 zip 的只读检查与解包。完整性只靠 sha256，不做验签。
- * 检查全在内存里读目录项，不 extractTo：条目逐个过白名单后
- * 才写到目标目录，zip slip 与禁带内容到不了文件系统。
+ * 发行 zip 的只读检查与解包（D02 / P0-08 / P0-14 / N06）。
+ * 检查全在内存里读目录项与有界元数据，不 extractTo：条目逐个过白名单后
+ * 才写到目标目录，zip slip、禁带内容、未登记载荷、保留命名空间与越权迁移均到不了文件系统。
  * M-03 口径：名单比较大小写归一；条目数/解压总大小/压缩比三条上限，
  * 任一命中即拒；条目逐条流式写出不整读入内存；落盘一律经 SafeFs
  * （根内限定 + lstat 拒软链 + 同目录临时文件 rename 原子写）；
@@ -26,23 +26,46 @@ final class PackageArchive
     private const BANNED_SEGMENTS = ['vendor', 'node_modules'];
     private const BANNED_FILES = ['install.sql', 'update.sql', 'uninstall.sql'];
 
+    /** D02 标准发行包允许出现在 zip 根目录的白名单文件。 */
+    private const ALLOWED_ROOT_FILES = [
+        'manifest.json',
+        'composer.lock',
+        'sbom.cdx.json',
+        'license',
+        'readme.md',
+    ];
+
+    /** D02 标准发行包必带的根目录文件（inspectStandardRelease 强校验）。 */
+    private const REQUIRED_RELEASE_ROOT_FILES = [
+        'manifest.json',
+        'composer.lock',
+        'sbom.cdx.json',
+        'LICENSE',
+    ];
+
     /** zip bomb 三条上限默认值；解压总大小按未压缩字节计。 */
     public const MAX_ENTRIES = 4096;
     public const MAX_TOTAL_BYTES = 536870912;
     public const MAX_RATIO = 100.0;
 
-    /** manifest.json 是有界小文件，超过即按异常包拒绝。 */
+    /** manifest.json / composer.lock / sbom.cdx.json / 单份迁移 SQL 等有界元文件上限。 */
     private const MANIFEST_MAX_BYTES = 1048576;
+    private const SUPPLY_CHAIN_MAX_BYTES = 4194304;
+    private const INSPECTION_FILE_MAX_BYTES = 2097152;
 
     /**
-     * migrations 判定口径（迁移执行器未实现前的过渡闸）：zip 任一条目路径含
-     * migrations 目录段即拒（不限 payload 子树，口径零歧义），manifest.json
-     * 显式声明非空 migrations 字段同样拒（空数组视为未声明）。都在内存目录项
-     * 扫描阶段命中，早于 extract 零副作用；命中时 error_code 固定为
-     * PLUGIN_MIGRATIONS_FORBIDDEN，其余问题为 null。
+     * 只读检查发行包：
+     * - 校验 sha256（若提供）、zip 结构、zip bomb 三上限、路径穿越与禁带项；
+     * - 解析并校验 manifest.json（含保留词、数据库要求、命名空间、表前缀与受控迁移声明）；
+     * - 校验载荷布局（plugin/<app>/ 或兼容 server/），拦截未登记顶层载荷；
+     * - 受控迁移白名单：未声明 migrations 却含 migrations 目录段，或迁移落于声明目录之外，
+     *   仍返回 PLUGIN_MIGRATIONS_FORBIDDEN；声明合规时核验 schema-contract.json、命名与 SQL 所有权；
+     * - 包内携带 composer.lock / sbom.cdx.json 时强制校验合法性（禁止空占位）；
+     * - 扫描载荷内 PHP 文件命名空间，拦保留命名空间与越权命名空间。
+     * 所有拒绝路径零副作用。
      *
-     * @param array{max_entries?: int, max_total_bytes?: int, max_ratio?: float} $limits
-     *        测试用小上限；生产缺省走类常量
+     * @param array{max_entries?: int, max_total_bytes?: int, max_ratio?: float, require_standard_release?: bool} $limits
+     *        测试用小上限；require_standard_release=true 启用 D02 标准发行包强门禁
      *
      * @return array{manifest: ?PluginPackageManifest, payload: ?string, problems: list<string>, error_code: ?string}
      *         payload 是 zip 内插件目录前缀（plugin/<app>/ 或 server/）
@@ -77,14 +100,10 @@ final class PackageArchive
             $names[] = $name;
         }
 
-        $errorCode = null;
         foreach ($names as $name) {
-            $issue = self::entryProblem($name);
+            $issue = self::baseEntryProblem($name);
             if ($issue !== null) {
                 $problems[] = $issue;
-                if (self::isMigrationsEntry($name)) {
-                    $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
-                }
             }
         }
         $limitArgs = [
@@ -104,7 +123,7 @@ final class PackageArchive
         if ($problems !== []) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => $problems, 'error_code' => $errorCode];
+            return ['manifest' => null, 'payload' => null, 'problems' => $problems, 'error_code' => null];
         }
 
         $rawManifest = self::readEntryBounded($zip, 'manifest.json', self::MANIFEST_MAX_BYTES);
@@ -117,16 +136,15 @@ final class PackageArchive
         if ($parsed['manifest'] === null) {
             $zip->close();
 
-            return ['manifest' => null, 'payload' => null, 'problems' => $parsed['problems'], 'error_code' => null];
+            return [
+                'manifest' => null,
+                'payload' => null,
+                'problems' => $parsed['problems'],
+                'error_code' => $parsed['error_code'],
+            ];
         }
         $manifest = $parsed['manifest'];
-
-        // manifest 显式声明 migrations 也是迁移内容：parse 不消费未知字段，这里单独看一眼
-        $decodedManifest = json_decode($rawManifest, true);
-        if (is_array($decodedManifest) && !empty($decodedManifest['migrations'])) {
-            $problems[] = 'manifest.json 声明了 migrations 字段，迁移执行器未实现，暂不支持';
-            $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
-        }
+        $strictRelease = (bool) ($limits['require_standard_release'] ?? false);
 
         $hasPluginTree = false;
         $hasServerTree = false;
@@ -139,14 +157,59 @@ final class PackageArchive
             }
         }
         $payload = null;
+        $errorCode = null;
         if ($hasPluginTree && $hasServerTree) {
             $problems[] = '安装包同时携带 plugin/' . $manifest->app . '/ 与 server/ 两种载荷布局，无法判定';
         } elseif ($hasPluginTree) {
             $payload = 'plugin/' . $manifest->app . '/';
         } elseif ($hasServerTree) {
-            $payload = 'server/';
+            if ($strictRelease) {
+                $problems[] = PackageText::message('archive_standard_layout_required', ['app' => $manifest->app]);
+                $errorCode = ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+            } else {
+                $payload = 'server/';
+            }
         } else {
             $problems[] = '安装包缺少插件载荷：既无 plugin/' . $manifest->app . '/ 也无 server/ 子树';
+        }
+
+        if ($payload !== null) {
+            // 1. 禁止未登记载荷（顶层文件/目录严格白名单）
+            $unregistered = self::unregisteredEntryProblems($names, $payload, $strictRelease);
+            if ($unregistered !== []) {
+                $problems = array_merge($problems, $unregistered);
+                $errorCode = ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+            }
+
+            // 2. D02 标准发行包强门禁：必带根文件 + src/ 与 contract/ 目录
+            if ($strictRelease) {
+                $releaseProblems = self::standardReleaseStructureProblems($zip, $names, $payload);
+                if ($releaseProblems !== []) {
+                    $problems = array_merge($problems, $releaseProblems);
+                    $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+                }
+            }
+
+            // 3. 受控迁移白名单与内容校验
+            $migrationCheck = self::validateMigrations($zip, $names, $payload, $manifest);
+            if ($migrationCheck['problems'] !== []) {
+                $problems = array_merge($problems, $migrationCheck['problems']);
+                $errorCode = $migrationCheck['error_code'] ?? $errorCode;
+            }
+
+            // 4. 供应链文件校验（标准模式必检；存在即检，禁止空占位）
+            $supplyProblems = self::validateSupplyChainFiles($zip, $names, $strictRelease);
+            if ($supplyProblems !== []) {
+                $problems = array_merge($problems, $supplyProblems);
+                $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+            }
+
+            // 5. 载荷内 PHP 命名空间禁止清单与归属校验
+            $nsCheck = self::validatePhpNamespaces($zip, $names, $payload, $manifest);
+            if ($nsCheck['problems'] !== []) {
+                $problems = array_merge($problems, $nsCheck['problems']);
+                $errorCode ??= $nsCheck['error_code'];
+            }
         }
         $zip->close();
 
@@ -155,6 +218,21 @@ final class PackageArchive
         }
 
         return ['manifest' => $manifest, 'payload' => $payload, 'problems' => [], 'error_code' => null];
+    }
+
+    /**
+     * D02 标准发行包强门禁入口：
+     * 强制要求 plugin/<app>/ 布局、src/ 与 contract/、根文件（manifest.json、composer.lock、
+     * sbom.cdx.json、LICENSE）全部合法且非空占位，严禁未登记载荷。
+     *
+     * @param array{max_entries?: int, max_total_bytes?: int, max_ratio?: float} $limits
+     * @return array{manifest: ?PluginPackageManifest, payload: ?string, problems: list<string>, error_code: ?string}
+     */
+    public static function inspectStandardRelease(string $zipFile, ?string $expectedSha256, array $limits = []): array
+    {
+        $limits['require_standard_release'] = true;
+
+        return self::inspect($zipFile, $expectedSha256, $limits);
     }
 
     /**
@@ -201,12 +279,16 @@ final class PackageArchive
                 if (!str_starts_with($name, $payloadPrefix)) {
                     continue;
                 }
-                if (self::entryProblem($name) !== null) {
+                if (self::baseEntryProblem($name) !== null) {
                     throw new \RuntimeException('安装包含非法条目：' . $name);
                 }
                 $relative = substr($name, strlen($payloadPrefix));
                 if ($relative === '') {
                     continue;
+                }
+                if (self::isMigrationsEntry($name)
+                    && ($manifest->migrations === null || !$manifest->migrations->coversRelativePath($relative))) {
+                    throw new \RuntimeException(PackageText::message('archive_unpack_undeclared_migration', ['name' => $name]));
                 }
                 if (str_ends_with($name, '/')) {
                     $safe->makeDir($relative, 0755);
@@ -290,8 +372,8 @@ final class PackageArchive
         return $problems;
     }
 
-    /** 条目路径是否踩红线；返回问题描述或 null。名单比较大小写归一。 */
-    private static function entryProblem(string $name): ?string
+    /** 通用路径安全与禁带项检查（不含受控 migrations 白名单判定）。名单比较大小写归一。 */
+    private static function baseEntryProblem(string $name): ?string
     {
         try {
             $segments = SafeFs::normalizeSegments($name);
@@ -303,11 +385,6 @@ final class PackageArchive
         foreach ($segments as $segment) {
             if (in_array(strtolower($segment), self::BANNED_SEGMENTS, true)) {
                 return 'zip 条目含禁带目录 ' . $segment . '/：' . $name;
-            }
-            // migrations 段单独成条：拒因不是「禁带文件」而是「执行器未实现」，
-            // inspect 据此回填 error_code，文案要让安装方看懂；名单比较大小写归一
-            if (strtolower($segment) === 'migrations') {
-                return 'zip 条目含 migrations 迁移目录，迁移执行器未实现，暂不支持：' . $name;
             }
         }
         if (in_array($baseLower, self::BANNED_FILES, true)) {
@@ -321,6 +398,324 @@ final class PackageArchive
         }
 
         return null;
+    }
+
+    /**
+     * 禁止未登记载荷：只允许受控根文件与已判定载荷前缀下的条目。
+     *
+     * @param list<string> $names
+     * @return list<string>
+     */
+    private static function unregisteredEntryProblems(array $names, string $payloadPrefix, bool $strictRelease): array
+    {
+        $problems = [];
+        foreach ($names as $name) {
+            if (str_ends_with($name, '/') && ($name === 'plugin/' || $name === $payloadPrefix)) {
+                continue;
+            }
+            if (str_starts_with($name, $payloadPrefix)) {
+                continue;
+            }
+            // 非标准兼容模式下允许旧版 admin-web/ 顶层目录；D02 标准模式要求前端位于 plugin/<app>/plugin-web/<app>/
+            if (!$strictRelease && str_starts_with($name, 'admin-web/')) {
+                continue;
+            }
+            if (!str_contains($name, '/') && in_array(strtolower($name), self::ALLOWED_ROOT_FILES, true)) {
+                continue;
+            }
+            // 未声明位置的 migrations 交由 validateMigrations 给出精确错误码 PLUGIN_MIGRATIONS_FORBIDDEN
+            if (self::isMigrationsEntry($name)) {
+                continue;
+            }
+            $problems[] = PackageText::message('archive_unregistered_entry', ['name' => $name]);
+        }
+
+        return $problems;
+    }
+
+    /**
+     * D02 标准发行包结构门禁：检查必带根文件与 src/、contract/ 目录。
+     *
+     * @param list<string> $names
+     * @return list<string>
+     */
+    private static function standardReleaseStructureProblems(\ZipArchive $zip, array $names, string $payloadPrefix): array
+    {
+        $problems = [];
+        $nameSet = array_fill_keys($names, true);
+        foreach (self::REQUIRED_RELEASE_ROOT_FILES as $requiredFile) {
+            if (!isset($nameSet[$requiredFile])) {
+                $problems[] = PackageText::message('archive_release_missing_root_file', ['file' => $requiredFile]);
+            }
+        }
+        if (isset($nameSet['LICENSE'])) {
+            $license = self::readEntryBounded($zip, 'LICENSE', self::MANIFEST_MAX_BYTES);
+            if ($license === null || trim($license) === '') {
+                $problems[] = PackageText::message('archive_release_empty_license');
+            }
+        }
+
+        $hasSrc = false;
+        $hasContract = false;
+        foreach ($names as $name) {
+            if (str_starts_with($name, $payloadPrefix . 'src/') && !str_ends_with($name, '/')) {
+                $hasSrc = true;
+            }
+            if (str_starts_with($name, $payloadPrefix . 'contract/') && !str_ends_with($name, '/')) {
+                $hasContract = true;
+            }
+        }
+        if (!$hasSrc) {
+            $problems[] = PackageText::message('archive_release_missing_src', ['payload' => $payloadPrefix]);
+        }
+        if (!$hasContract) {
+            $problems[] = PackageText::message('archive_release_missing_contract', ['payload' => $payloadPrefix]);
+        }
+
+        return $problems;
+    }
+
+    /**
+     * 受控迁移白名单与内容校验：
+     * - 任意未在 manifest.migrations.directories 登记的 migrations 目录段 -> PLUGIN_MIGRATIONS_FORBIDDEN；
+     * - 已登记迁移目录必须含合法 schema-contract.json、至少一份正向 SQL，且不得夹带非迁移文件或越权 SQL。
+     *
+     * @param list<string> $names
+     * @return array{problems: list<string>, error_code: ?string}
+     */
+    private static function validateMigrations(
+        \ZipArchive $zip,
+        array $names,
+        string $payloadPrefix,
+        PluginPackageManifest $manifest,
+    ): array {
+        $problems = [];
+        $errorCode = null;
+        $decl = $manifest->migrations;
+
+        foreach ($names as $name) {
+            if (!self::isMigrationsEntry($name)) {
+                continue;
+            }
+            if ($decl === null) {
+                $problems[] = PackageText::message('archive_migration_undeclared', ['name' => $name]);
+                $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
+                continue;
+            }
+            if (!str_starts_with($name, $payloadPrefix)) {
+                $problems[] = PackageText::message('archive_migration_outside_payload', ['name' => $name]);
+                $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
+                continue;
+            }
+            $relative = substr($name, strlen($payloadPrefix));
+            if (!$decl->coversRelativePath($relative)) {
+                $problems[] = PackageText::message('archive_migration_unlisted_path', ['name' => $name]);
+                $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
+            }
+        }
+
+        if ($decl === null) {
+            return ['problems' => $problems, 'error_code' => $errorCode];
+        }
+
+        $declaredDirs = $decl->uniqueDirectories();
+        foreach ($declaredDirs as $dir) {
+            $dirPrefix = $payloadPrefix . $dir . '/';
+            $hasSchemaContract = false;
+            $upSqlCount = 0;
+
+            foreach ($names as $name) {
+                if (!str_starts_with($name, $dirPrefix) || str_ends_with($name, '/')) {
+                    continue;
+                }
+                $sub = substr($name, strlen($dirPrefix));
+                // 允许该目录直接存放或子目录存放另一个方言（若另一个方言也已在 directories 中声明）
+                if (str_contains($sub, '/')) {
+                    $nestedCovered = false;
+                    foreach ($declaredDirs as $otherDir) {
+                        if ($otherDir !== $dir && str_starts_with($otherDir, $dir . '/')
+                            && str_starts_with($name, $payloadPrefix . $otherDir . '/')) {
+                            $nestedCovered = true;
+                            break;
+                        }
+                    }
+                    if (!$nestedCovered) {
+                        $problems[] = PackageText::message('archive_migration_unlisted_subpath', ['name' => $name]);
+                        $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+                    }
+                    continue;
+                }
+
+                if ($sub === 'schema-contract.json') {
+                    $hasSchemaContract = true;
+                    $rawContract = self::readEntryBounded($zip, $name, self::INSPECTION_FILE_MAX_BYTES);
+                    $decodedContract = $rawContract !== null ? json_decode($rawContract, false) : null;
+                    if (!$decodedContract instanceof \stdClass) {
+                        $problems[] = PackageText::message('archive_migration_schema_invalid', ['name' => $name]);
+                        $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+                    }
+                    continue;
+                }
+
+                if (preg_match('/^\d{4}_[a-z0-9_]+(\.down)?\.sql$/', $sub) !== 1) {
+                    $problems[] = PackageText::message('archive_migration_nonstandard_file', ['name' => $name]);
+                    $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+                    continue;
+                }
+
+                if (!str_ends_with($sub, '.down.sql')) {
+                    $upSqlCount++;
+                }
+
+                $sql = self::readEntryBounded($zip, $name, self::INSPECTION_FILE_MAX_BYTES);
+                if ($sql === null) {
+                    $problems[] = PackageText::message('archive_migration_file_unreadable', ['name' => $name]);
+                    $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+                    continue;
+                }
+                $sqlIssue = self::migrationSqlOwnershipProblem($sql, $name);
+                if ($sqlIssue !== null) {
+                    $problems[] = $sqlIssue;
+                    $errorCode ??= ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION;
+                }
+            }
+
+            if (!$hasSchemaContract) {
+                $problems[] = PackageText::message('archive_migration_schema_missing', ['dir' => $dirPrefix]);
+                $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+            }
+            if ($upSqlCount === 0) {
+                $problems[] = PackageText::message('archive_migration_sql_missing', ['dir' => $dirPrefix]);
+                $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+            }
+        }
+
+        return ['problems' => $problems, 'error_code' => $errorCode];
+    }
+
+    /**
+     * 校验迁移 SQL 是否越权触碰宿主保留表前缀或危险数据库管理语句。
+     */
+    private static function migrationSqlOwnershipProblem(string $sql, string $entryName): ?string
+    {
+        foreach (PluginNamingGuard::RESERVED_TABLE_PREFIXES as $reservedPrefix) {
+            if (preg_match('/\b' . preg_quote($reservedPrefix, '/') . '[a-z0-9_]+\b/i', $sql) === 1) {
+                return PackageText::message('archive_migration_reserved_table', [
+                    'prefix' => $reservedPrefix,
+                    'name' => $entryName,
+                ]);
+            }
+        }
+        $forbiddenPatterns = [
+            '/\b(?:CREATE|ALTER|DROP)\s+(?:DATABASE|SCHEMA|ROLE|USER)\b/i' => 'archive_migration_ddl_forbidden',
+            '/\b(?:GRANT|REVOKE)\b/i' => 'archive_migration_grant_forbidden',
+            '/\bSET\s+(?:LOCAL\s+|SESSION\s+)?SEARCH_PATH\b/i' => 'archive_migration_search_path_forbidden',
+            '/^\s*USE\s+[`"\w-]+/im' => 'archive_migration_use_db_forbidden',
+        ];
+        foreach ($forbiddenPatterns as $pattern => $messageKey) {
+            if (preg_match($pattern, $sql) === 1) {
+                return PackageText::message($messageKey, ['name' => $entryName]);
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * 校验包内 composer.lock 与 sbom.cdx.json（存在即验；标准发行模式强制必带）。
+     *
+     * @param list<string> $names
+     * @return list<string>
+     */
+    private static function validateSupplyChainFiles(\ZipArchive $zip, array $names, bool $strictRelease): array
+    {
+        $problems = [];
+        $nameSet = array_fill_keys($names, true);
+
+        if (isset($nameSet['composer.lock'])) {
+            $rawLock = self::readEntryBounded($zip, 'composer.lock', self::SUPPLY_CHAIN_MAX_BYTES);
+            if ($rawLock === null) {
+                $problems[] = PackageText::message('archive_lock_unreadable');
+            } else {
+                $lock = PackageSupplyChain::validateComposerLock($rawLock);
+                if (!$lock['ok']) {
+                    $problems = array_merge($problems, $lock['problems']);
+                }
+            }
+        } elseif ($strictRelease) {
+            $problems[] = PackageText::message('archive_lock_missing');
+        }
+
+        if (isset($nameSet['sbom.cdx.json'])) {
+            $rawSbom = self::readEntryBounded($zip, 'sbom.cdx.json', self::SUPPLY_CHAIN_MAX_BYTES);
+            if ($rawSbom === null) {
+                $problems[] = PackageText::message('archive_sbom_unreadable');
+            } else {
+                $sbom = PackageSupplyChain::validateSbom($rawSbom);
+                if (!$sbom['ok']) {
+                    $problems = array_merge($problems, $sbom['problems']);
+                }
+            }
+        } elseif ($strictRelease) {
+            $problems[] = PackageText::message('archive_sbom_missing');
+        }
+
+        return $problems;
+    }
+
+    /**
+     * 扫描载荷内 PHP 文件的 namespace 声明：
+     * - 任何位置禁止命中保留命名空间（Sandadmin\、Webman\、Workerman\、support\、app\ 等）；
+     * - 若 manifest 声明了 namespace，src/ 目录下的 PHP 文件必须落在该命名空间前缀下。
+     *
+     * @param list<string> $names
+     * @return array{problems: list<string>, error_code: ?string}
+     */
+    private static function validatePhpNamespaces(
+        \ZipArchive $zip,
+        array $names,
+        string $payloadPrefix,
+        PluginPackageManifest $manifest,
+    ): array {
+        $problems = [];
+        $errorCode = null;
+        $expectedPrefix = $manifest->phpNamespace !== null ? rtrim($manifest->phpNamespace, '\\') : null;
+        $srcPrefix = $payloadPrefix . ($manifest->sourceDir ?? 'src') . '/';
+
+        foreach ($names as $name) {
+            if (!str_starts_with($name, $payloadPrefix) || !str_ends_with(strtolower($name), '.php')) {
+                continue;
+            }
+            $source = self::readEntryBounded($zip, $name, self::INSPECTION_FILE_MAX_BYTES);
+            if ($source === null) {
+                continue;
+            }
+            if (preg_match('/^\s*namespace\s+([A-Za-z_][A-Za-z0-9_\\\\]*)\s*[;{]/m', $source, $matches) !== 1) {
+                continue;
+            }
+            $declaredNs = trim($matches[1], '\\');
+            $nsCheck = PluginNamingGuard::validatePhpNamespace($declaredNs, $manifest->app);
+            if (!$nsCheck['ok'] && $nsCheck['problem'] !== null) {
+                $problems[] = PackageText::message('archive_ns_with_file', [
+                    'problem' => $nsCheck['problem'],
+                    'name' => $name,
+                ]);
+                $errorCode ??= $nsCheck['error_code'];
+                continue;
+            }
+            if ($expectedPrefix !== null && str_starts_with($name, $srcPrefix)) {
+                if ($declaredNs !== $expectedPrefix && !str_starts_with($declaredNs, $expectedPrefix . '\\')) {
+                    $problems[] = PackageText::message('archive_ns_out_of_scope', [
+                        'expected' => $expectedPrefix,
+                        'actual' => $declaredNs,
+                        'name' => $name,
+                    ]);
+                    $errorCode ??= ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION;
+                }
+            }
+        }
+
+        return ['problems' => $problems, 'error_code' => $errorCode];
     }
 
     /** 条目路径是否含 migrations 目录段（目录项自身也算；大小写归一）。 */
@@ -413,7 +808,7 @@ final class PackageArchive
 
     /**
      * 读取单个 zip 条目为字符串，按上限流式截停：超限或不存在返回 null。
-     * 只用于有界小文件（manifest.json），载荷条目一律走 writeEntryStreamed。
+     * 只用于有界小文件（manifest.json、供应链文件、迁移脚本等），载荷解包一律走 writeEntryStreamed。
      */
     private static function readEntryBounded(\ZipArchive $zip, string $name, int $maxBytes): ?string
     {

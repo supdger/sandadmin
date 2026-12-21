@@ -35,12 +35,37 @@ final class PackageTrustStore
 
     public function load(): PackageTrustSet
     {
+        return $this->loadForBuildKind(BuildKind::isDevelopmentForFile($this->buildManifest));
+    }
+
+    /**
+     * 按构建形态装配信任集：仅 development 允许并入测试钥；
+     * compiled/未知形态绝不加载测试钥，任一信任源损坏立即 fail-closed。
+     */
+    public function loadForBuildKind(bool $isDevelopment): PackageTrustSet
+    {
         $trusted = PackageTrustFile::load($this->rootFile, PackageTrustKey::SOURCE_OFFICIAL, false);
-        if ($this->testFile !== null && BuildKind::isDevelopmentForFile($this->buildManifest)) {
+        if ($isDevelopment && $this->testFile !== null) {
             $trusted = $trusted->merge(PackageTrustFile::load($this->testFile, PackageTrustKey::SOURCE_TEST, false));
         }
 
         return $trusted->merge(PackageTrustFile::load($this->whitelistFile, PackageTrustKey::SOURCE_WHITELIST, true));
+    }
+
+    /** 当前信任集是否无损坏且至少含有一把未吊销可用公钥。 */
+    public function hasUsableKeys(): bool
+    {
+        $set = $this->load();
+        if ($set->problems() !== []) {
+            return false;
+        }
+        foreach ($set->keys() as $kid => $_key) {
+            if (!$set->isRevoked($kid)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public function whitelistPath(): string
