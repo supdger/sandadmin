@@ -233,6 +233,40 @@ final class RbacSecurityTest extends SecurityCase
         self::assertSame('安测资料目标改名', $userPayload['nickname']);
     }
 
+    public function testDepartmentMoveRechecksUnchangedRoles(): void
+    {
+        $startDeptId = $this->addDept('安测移动起点');
+        $targetDeptId = $this->addDept('安测移动目标');
+        $this->addDept('安测移动目标下级', $targetDeptId);
+        $leadRoleId = $this->addRole('安测移动管理员', 'custom');
+        $this->grant($leadRoleId, PermissionRegistry::USER_UPDATE);
+        foreach ([$startDeptId, $targetDeptId] as $deptId) {
+            $this->conn->insert('sand_system_role_dept', ['role_id' => $leadRoleId, 'dept_id' => $deptId]);
+        }
+        $treeRoleId = $this->addRole('安测部门树角色', 'dept_and_child');
+        $leadId = $this->addUser($startDeptId, '13800121701', '安测移动管理员');
+        $targetId = $this->addUser($startDeptId, '13800121702', '安测移动目标用户');
+        $this->attachRole($leadId, $leadRoleId);
+        $this->attachRole($targetId, $treeRoleId);
+        $lead = $this->actorFor($leadId);
+
+        try {
+            $this->kernel->users->update($targetId, [
+                'nickname' => '安测移动目标用户',
+                'phone' => '13800121702',
+                'dept_id' => $targetDeptId,
+                'role_ids' => [$treeRoleId],
+            ], $lead, 'req-sec-move-recheck', '127.0.0.1', 'phpunit');
+            self::fail('部门移动不能让部门树角色扩到操作者不可见下级');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+        }
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user WHERE id = ? AND dept_id = ?',
+            [$targetId, $startDeptId],
+        )));
+    }
+
     public function testRoleScopeExpansionDenied(): void
     {
         $rootId = $this->addDept('安测范围总部');

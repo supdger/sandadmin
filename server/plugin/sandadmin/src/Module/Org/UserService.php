@@ -187,7 +187,8 @@ final class UserService
         sort($beforeRoleIds);
         sort($nextRoleIds);
         $rolesChanged = $beforeRoleIds !== $nextRoleIds;
-        if ($rolesChanged) {
+        $deptChanged = $draft['dept_id'] !== OrgSql::int($before['dept_id'] ?? null);
+        if ($rolesChanged || $deptChanged) {
             $this->assertRolesAssignable($draft['role_ids'], $actor, $draft['dept_id']);
         }
         $flags = $this->flagsForRoles($draft['role_ids']);
