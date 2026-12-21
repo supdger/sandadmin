@@ -28,14 +28,9 @@ import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
 import { useCan } from '@/hooks/useCan';
-import { isAdminApiError } from '@/lib/adminClient';
 import { adminErrorMessage } from '@/lib/adminError';
 
 const LIMIT_OPTIONS = [5, 10, 20];
-
-function isPermissionDenied(error: unknown): boolean {
-  return isAdminApiError(error) && error.code === 'PERMISSION_DENIED';
-}
 
 function parseFilters(text: string): KnowledgeFilters | null {
   const trimmed = text.trim();
@@ -86,7 +81,6 @@ export function KnowledgePage() {
     retry: false,
   });
   const collectionsError = collectionsQuery.error ?? allCollectionsQuery.error;
-  const collectionsDenied = isPermissionDenied(collectionsError);
 
   const collections = useMemo(() => collectionsQuery.data?.items ?? [], [collectionsQuery.data]);
   const scopeSource = allCollectionsQuery.data?.items ?? collections;
@@ -263,7 +257,7 @@ export function KnowledgePage() {
 
           {collectionsQuery.isPending ? (
             <Table columns={collectionColumns} dataSource={[]} loading pagination={false} />
-          ) : collectionsError !== null && !collectionsDenied ? (
+          ) : collectionsError !== null ? (
             <ErrorState
               kind="error"
               error={collectionsError}

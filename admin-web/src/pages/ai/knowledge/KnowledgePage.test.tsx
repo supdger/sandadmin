@@ -80,14 +80,11 @@ describe('KnowledgePage', () => {
     expect(agentCalls).toBe(0);
   });
 
-  it('没有获准知识库作用域时显示空态而不是错误页', async () => {
+  it('没有知识库集合时显示空态而不是错误页', async () => {
     setToken('mock-admin-token');
     server.use(
       http.get('/api/admin/v1/ai/knowledge/collections', () =>
-        HttpResponse.json(
-          { code: 'PERMISSION_DENIED', message: '你没有权限做这个操作', request_id: 'test' },
-          { status: 403 },
-        ),
+        HttpResponse.json({ code: 'OK', data: { items: [] }, request_id: 'test' }),
       ),
     );
 
