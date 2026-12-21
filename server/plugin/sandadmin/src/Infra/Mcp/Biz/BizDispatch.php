@@ -212,7 +212,7 @@ final class BizDispatch
             throw OrgException::invalid(['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]]);
         }
         if ($actor->userId <= 0) {
-            return self::executeMapped($kernel, $actor, $operation, $body, $idempotencyKey, $context);
+            throw OrgException::unauthenticated();
         }
         $store = new ConnectionIdempotencyStore($kernel->connection);
         $hash = self::requestHash($operation, $body);
