@@ -56,7 +56,7 @@ function spcCompareVersion(string $left, string $right): int
     return spcVersionParts($left) <=> spcVersionParts($right);
 }
 
-function spcMinVersionOk(string $actual, string $minimum): bool
+function spcMinVersionOk(string $candidate, string $minimum): bool
 {
     $normalize = static function (string $version): string {
         $parts = explode('.', $version);
@@ -67,7 +67,7 @@ function spcMinVersionOk(string $actual, string $minimum): bool
         return implode('.', array_slice($parts, 0, 3));
     };
 
-    return spcCompareVersion($normalize($actual), $normalize($minimum)) >= 0;
+    return spcCompareVersion($normalize($candidate), $normalize($minimum)) >= 0;
 }
 
 function spcDependencyRangeValid(string $range): bool
@@ -295,8 +295,8 @@ function spcCheckManifest(string $pluginDir, array $manifest, array &$errors): v
         spcError($errors, 'E_NAMESPACE_MISMATCH', 'table_prefix 必须是宿主统一计算的 ' . $expectedTablePrefix, 'manifest.json');
     }
     $expectedNamespace = 'plugin\\' . str_replace('-', '', (string) $app) . '\\src';
-    $actualNamespace = trim((string) ($manifest['namespace'] ?? ''), '\\');
-    if ($actualNamespace !== $expectedNamespace) {
+    $declaredNamespace = trim((string) ($manifest['namespace'] ?? ''), '\\');
+    if ($declaredNamespace !== $expectedNamespace) {
         spcError($errors, 'E_NAMESPACE_MISMATCH', 'namespace 必须是 ' . $expectedNamespace, 'manifest.json');
     }
     if (($manifest['source_dir'] ?? null) !== 'src') {
@@ -527,7 +527,7 @@ function spcCheckStructure(string $pluginDir, array $manifest, array &$errors): 
 }
 
 /** @param list<array{code:string,message:string,path:string|null}> $errors */
-function spcCheckFilesAndPhp(string $pluginDir, array $manifest, array &$errors): void
+function spcCheckFiles(string $pluginDir, array $manifest, array &$errors): void
 {
     $expectedNamespace = trim((string) ($manifest['namespace'] ?? ''), '\\');
     foreach (spcScanFiles($pluginDir) as $file) {
@@ -575,9 +575,9 @@ function spcCheckFilesAndPhp(string $pluginDir, array $manifest, array &$errors)
                 spcError($errors, 'E_PHP_SYNTAX', 'PHP 语法错误：' . implode(' ', $lines), $relative);
             }
             if (str_starts_with($relative, 'src/') && $expectedNamespace !== '' && preg_match('/^namespace\s+([^;]+);/m', $content, $match) === 1) {
-                $actual = trim($match[1]);
-                if ($actual !== $expectedNamespace && !str_starts_with($actual, $expectedNamespace . '\\')) {
-                    spcError($errors, 'E_NAMESPACE_MISMATCH', 'PHP 命名空间与 manifest.namespace 不一致：' . $actual, $relative);
+                $namespaceName = trim($match[1]);
+                if ($namespaceName !== $expectedNamespace && !str_starts_with($namespaceName, $expectedNamespace . '\\')) {
+                    spcError($errors, 'E_NAMESPACE_MISMATCH', 'PHP 命名空间与 manifest.namespace 不一致：' . $namespaceName, $relative);
                 }
             }
         }
@@ -661,20 +661,20 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
         return null;
     }
 
-    $temp = sys_get_temp_dir() . '/sand-plugin-check-' . getmypid() . '-' . bin2hex(random_bytes(4));
-    if (!mkdir($temp, 0755, true) && !is_dir($temp)) {
+    $extractDir = sys_get_temp_dir() . '/sand-plugin-check-' . getmypid() . '-' . bin2hex(random_bytes(4));
+    if (!mkdir($extractDir, 0755, true) && !is_dir($extractDir)) {
         spcError($errors, 'E_INPUT', '无法创建 ZIP 解包临时目录');
         $zip->close();
         return null;
     }
-    if (!$zip->extractTo($temp)) {
-        spcRemoveTree($temp);
+    if (!$zip->extractTo($extractDir)) {
+        spcRemoveTree($extractDir);
         spcError($errors, 'E_INPUT', 'ZIP 解包失败');
         $zip->close();
         return null;
     }
-    $rootManifest = spcReadJsonFile($temp . '/manifest.json');
-    $payloadManifest = spcReadJsonFile($temp . '/' . rtrim($payloadPrefix, '/') . '/manifest.json');
+    $rootManifest = spcReadJsonFile($extractDir . '/manifest.json');
+    $payloadManifest = spcReadJsonFile($extractDir . '/' . rtrim($payloadPrefix, '/') . '/manifest.json');
     if (!is_array($rootManifest) || !is_array($payloadManifest) || $rootManifest != $payloadManifest) {
         spcError($errors, 'E_ZIP_LAYOUT', 'ZIP 根 manifest.json 与载荷 manifest.json 不一致');
     }
@@ -692,13 +692,13 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
                 continue;
             }
             $covered[$name] = true;
-            $full = $temp . '/' . $name;
+            $full = $extractDir . '/' . $name;
             if (!is_file($full)) {
                 spcError($errors, 'E_CHECKSUM', '校验清单指向不存在文件：' . $name);
                 continue;
             }
-            $actual = hash_file('sha256', $full);
-            if ($actual !== $expected) {
+            $digest = hash_file('sha256', $full);
+            if ($digest !== $expected) {
                 spcError($errors, 'E_CHECKSUM', 'ZIP 文件摘要不一致：' . $name);
             }
         }
@@ -712,7 +712,7 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
         }
     }
 
-    return ['root' => $temp . '/' . rtrim($payloadPrefix, '/'), 'cleanup' => $temp];
+    return ['root' => $extractDir . '/' . rtrim($payloadPrefix, '/'), 'cleanup' => $extractDir];
 }
 
 $args = $_SERVER['argv'];
@@ -766,7 +766,7 @@ if ($pluginRoot !== null && is_dir($pluginRoot)) {
     } else {
         spcCheckManifest($pluginRoot, $manifest, $errors);
         spcCheckStructure($pluginRoot, $manifest, $errors);
-        spcCheckFilesAndPhp($pluginRoot, $manifest, $errors);
+        spcCheckFiles($pluginRoot, $manifest, $errors);
     }
     $files = spcScanFiles($pluginRoot);
     $summary['files'] = count($files);

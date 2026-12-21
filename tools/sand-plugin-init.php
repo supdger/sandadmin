@@ -350,7 +350,7 @@ foreach ($databases as $driver) {
     ];
     $migrationDirectories[$driver] = 'database/migrations/' . $driver;
 }
-$encodeObject = static function (array $value, int $indent): string {
+$renderIndented = static function (array $value, int $indent): string {
     $json = json_encode($value, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
     if (!is_string($json)) {
         spiFail('JSON 编码失败');
@@ -422,8 +422,8 @@ $replaces = [
     '{{CONTENT_HASH}}' => $contentHash,
     '{{SBOM_UUID}}' => $sbomUuid,
     '{{DATABASES_JSON}}' => $dbJson,
-    '{{DATABASE_REQUIREMENTS_JSON}}' => $encodeObject($databaseRequirements, 2),
-    '{{MIGRATION_DIRECTORIES_JSON}}' => $encodeObject($migrationDirectories, 4),
+    '{{DATABASE_REQUIREMENTS_JSON}}' => $renderIndented($databaseRequirements, 2),
+    '{{MIGRATION_DIRECTORIES_JSON}}' => $renderIndented($migrationDirectories, 4),
     '{{FRONTEND_SECTION}}' => $frontendSection,
     '{{MENU_SECTION}}' => $menuSection,
     '{{AI_SECTION}}' => $aiSection,

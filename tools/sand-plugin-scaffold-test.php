@@ -114,22 +114,22 @@ $repoRoot = dirname(__DIR__);
 $init = $repoRoot . '/tools/sand-plugin-init.php';
 $check = $repoRoot . '/tools/sand-plugin-check.php';
 $probeRoot = $repoRoot . '/tests/fixtures/probe-plugins';
-$tmp = sys_get_temp_dir() . '/sand-plugin-scaffold-' . getmypid() . '-' . bin2hex(random_bytes(4));
+$workDir = sys_get_temp_dir() . '/sand-plugin-scaffold-' . getmypid() . '-' . bin2hex(random_bytes(4));
 $pass = 0;
 $fail = 0;
 $php = escapeshellarg(PHP_BINARY);
 
 try {
-    if (!mkdir($tmp, 0755, true) && !is_dir($tmp)) {
+    if (!mkdir($workDir, 0755, true) && !is_dir($workDir)) {
         throw new RuntimeException('无法创建临时目录');
     }
 
-    $demoDir = $tmp . '/generated/sand-demo';
-    $demoZip = $tmp . '/sand-demo-0.1.0.zip';
+    $demoDir = $workDir . '/generated/sand-demo';
+    $demoZip = $workDir . '/sand-demo-0.1.0.zip';
     sstMustRun(
         $php . ' ' . escapeshellarg($init)
         . ' --app=sand-demo --name=' . escapeshellarg('演示插件')
-        . ' --db=dual --with-frontend --with-ai --out=' . escapeshellarg($tmp . '/generated')
+        . ' --db=dual --with-frontend --with-ai --out=' . escapeshellarg($workDir . '/generated')
         . ' --zip=' . escapeshellarg($demoZip),
         '生成双库 + 前端 + 可选 AI 插件骨架',
         $pass,
@@ -171,9 +171,9 @@ try {
     $checkJson = sstJsonOutput($lines);
     sstAssert($status === 0 && is_array($checkJson) && ($checkJson['ok'] ?? false) === true, '校验器 JSON 对生成源码 PASS', implode("\n", $lines), $pass, $fail);
 
-    $pgDir = $tmp . '/pgonly/sand-pg-demo';
+    $pgDir = $workDir . '/pgonly/sand-pg-demo';
     sstMustRun(
-        $php . ' ' . escapeshellarg($init) . ' --app=sand-pg-demo --db=pgsql --out=' . escapeshellarg($tmp . '/pgonly'),
+        $php . ' ' . escapeshellarg($init) . ' --app=sand-pg-demo --db=pgsql --out=' . escapeshellarg($workDir . '/pgonly'),
         '生成仅 PostgreSQL 插件骨架',
         $pass,
         $fail,
@@ -181,9 +181,9 @@ try {
     sstAssert(is_dir($pgDir . '/database/migrations/pgsql') && !file_exists($pgDir . '/database/migrations/mysql/0001_create_record.sql'), '仅 PG 骨架不含 MySQL 迁移', 'MySQL 迁移未被裁剪', $pass, $fail);
     sstMustRun($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pgDir), '仅 PG 骨架校验 PASS', $pass, $fail);
 
-    $mysqlDir = $tmp . '/mysqlonly/sand-mysql-demo';
+    $mysqlDir = $workDir . '/mysqlonly/sand-mysql-demo';
     sstMustRun(
-        $php . ' ' . escapeshellarg($init) . ' --app=sand-mysql-demo --db=mysql --out=' . escapeshellarg($tmp . '/mysqlonly'),
+        $php . ' ' . escapeshellarg($init) . ' --app=sand-mysql-demo --db=mysql --out=' . escapeshellarg($workDir . '/mysqlonly'),
         '生成仅 MySQL 插件骨架',
         $pass,
         $fail,
@@ -248,7 +248,7 @@ try {
         $fail,
     );
 
-    $badDependency = $tmp . '/bad-dependency';
+    $badDependency = $workDir . '/bad-dependency';
     sstRemoveTree($badDependency);
     mkdir($badDependency, 0755, true);
     $copyCommand = 'cp -a ' . escapeshellarg($demoDir) . '/. ' . escapeshellarg($badDependency) . '/';
@@ -263,10 +263,10 @@ try {
     sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_DEPENDENCY_SYNTAX'), '非法依赖区间被拦截', implode("\n", $lines), $pass, $fail);
 
     $lines = [];
-    $status = sstRun($php . ' ' . escapeshellarg($init) . ' --app=sand-system --out=' . escapeshellarg($tmp . '/reserved'), $lines);
+    $status = sstRun($php . ' ' . escapeshellarg($init) . ' --app=sand-system --out=' . escapeshellarg($workDir . '/reserved'), $lines);
     sstAssert($status !== 0, '宿主保留词 slug 被脚手架拒绝', implode("\n", $lines), $pass, $fail);
 
-    $badZip = $tmp . '/bad-traversal.zip';
+    $badZip = $workDir . '/bad-traversal.zip';
     copy($demoZip, $badZip);
     $zip = new ZipArchive();
     if ($zip->open($badZip) === true) {
@@ -277,7 +277,7 @@ try {
     $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($badZip), $lines);
     sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_ZIP_UNSAFE'), 'ZIP 路径穿越被拦截', implode("\n", $lines), $pass, $fail);
 
-    $symlinkZip = $tmp . '/bad-symlink.zip';
+    $symlinkZip = $workDir . '/bad-symlink.zip';
     copy($demoZip, $symlinkZip);
     $zip = new ZipArchive();
     if ($zip->open($symlinkZip) === true) {
@@ -293,14 +293,14 @@ try {
     sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_ZIP_UNSAFE'), 'ZIP 软链接被拦截', implode("\n", $lines), $pass, $fail);
 
     $lines = [];
-    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($tmp . '/not-exists'), $lines);
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($workDir . '/not-exists'), $lines);
     sstAssert($status !== 0, '非法输入返回非零退出码', '不存在的输入意外通过', $pass, $fail);
 
     sstAssert($fail === 0, '自测汇总 0 FAIL', '仍有 ' . $fail . ' 项失败', $pass, $fail);
 } catch (Throwable $error) {
     sstFail('自测执行', $error->getMessage(), $fail);
 } finally {
-    sstRemoveTree($tmp);
+    sstRemoveTree($workDir);
 }
 
 if ($fail > 0) {
