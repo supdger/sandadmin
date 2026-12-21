@@ -80,7 +80,7 @@ final class McpKernel
             ]);
         }
         if ($spec->tier !== ToolTier::Read && $idempotencyKey === null) {
-            return ToolOutcome::fail(ErrorCodeRegistry::MCP_IDEMPOTENCY_REQUIRED, ['message' => '写工具必须带幂等键 idempotency_key']);
+            return ToolOutcome::fail(ErrorCodeRegistry::MCP_IDEMPOTENCY_REQUIRED, ['message' => '普通写工具必须带幂等键 idempotency_key']);
         }
         if ($spec->tier === ToolTier::HighRisk) {
             // 高危写永不直接执行（M-02）：只给「待确认请求」形状，本期未开放。

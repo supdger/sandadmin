@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Mcp\Biz;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Mcp\BizReply;
 use Sandadmin\Domain\Mcp\CallContext;
 use Sandadmin\Http\BizKernel;
@@ -236,10 +237,10 @@ final class BizDispatch
             return $raw;
         }
         if (!is_string($raw) || preg_match('/^[1-9][0-9]{0,18}$/', $raw) !== 1) {
-            throw OrgException::invalid(['version' => ['版本格式不正确']]);
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_format_invalid')]]);
         }
         if (strlen($raw) === 19 && strcmp($raw, '9223372036854775807') > 0) {
-            throw OrgException::invalid(['version' => ['版本超出允许范围']]);
+            throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_range_invalid')]]);
         }
 
         return (int) $raw;

@@ -39,7 +39,7 @@ final readonly class ToolSpec
         }
         foreach ($this->permissionOptions as $option) {
             if ($option === '') {
-                throw new \InvalidArgumentException('备选权限码不能为空');
+                throw new \InvalidArgumentException('permission option must not be empty');
             }
         }
     }
