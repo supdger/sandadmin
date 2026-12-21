@@ -8,7 +8,7 @@ import { env } from '@/config/env';
 import { adminGet, resetAuthzVersion } from '@/lib/adminClient';
 import { server } from '@/mocks/server';
 import {
-  resetPluginRuntimeAssemblyBaseline,
+  resetRuntimeAssemblyBaseline,
   usePluginRuntimeManifest,
 } from './usePluginRuntimeManifest';
 
@@ -51,7 +51,7 @@ function wrapper({ children }: { children: ReactNode }) {
 
 describe('usePluginRuntimeManifest', () => {
   afterEach(() => {
-    resetPluginRuntimeAssemblyBaseline();
+    resetRuntimeAssemblyBaseline();
     resetAuthzVersion();
   });
 

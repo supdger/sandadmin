@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n/i18n';
 import { env } from '@/config/env';
-import { resetPluginRuntimeAssemblyBaseline } from '@/hooks/usePluginRuntimeManifest';
+import { resetRuntimeAssemblyBaseline } from '@/hooks/usePluginRuntimeManifest';
 import { clearToken, setToken } from '@/lib/authToken';
 import { server } from '@/mocks/server';
 import type {
@@ -130,7 +130,7 @@ describe('PluginSlotView', () => {
 describe('PluginSlot', () => {
   afterEach(() => {
     clearToken();
-    resetPluginRuntimeAssemblyBaseline();
+    resetRuntimeAssemblyBaseline();
   });
 
   it('renders an enabled plugin contribution from the runtime manifest', async () => {

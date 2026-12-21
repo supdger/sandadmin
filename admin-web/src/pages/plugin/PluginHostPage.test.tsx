@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
 import { env } from '@/config/env';
-import { resetPluginRuntimeAssemblyBaseline } from '@/hooks/usePluginRuntimeManifest';
+import { resetRuntimeAssemblyBaseline } from '@/hooks/usePluginRuntimeManifest';
 import { clearToken, setToken } from '@/lib/authToken';
 import { server } from '@/mocks/server';
 import { PluginHostPage } from './PluginHostPage';
@@ -75,7 +75,7 @@ function renderHost(entry: string) {
 describe('PluginHostPage', () => {
   afterEach(() => {
     clearToken();
-    resetPluginRuntimeAssemblyBaseline();
+    resetRuntimeAssemblyBaseline();
   });
 
   it('renders the plugin index page when enabled and permitted', async () => {

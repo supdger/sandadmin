@@ -32,7 +32,7 @@ export function PluginErrorFallback({ onRetry }: PluginErrorFallbackProps) {
   );
 }
 
-interface PluginErrorBoundaryState {
+interface BoundaryState {
   error: Error | null;
 }
 
@@ -43,11 +43,11 @@ function sameKeys(a: readonly unknown[] = [], b: readonly unknown[] = []): boole
 /** 单个插件的隔离错误边界：插件异常只替换自己的区域，不拖垮宿主后台。 */
 export class PluginErrorBoundary extends Component<
   PluginErrorBoundaryProps,
-  PluginErrorBoundaryState
+  BoundaryState
 > {
-  override state: PluginErrorBoundaryState = { error: null };
+  override state: BoundaryState = { error: null };
 
-  static getDerivedStateFromError(error: Error): PluginErrorBoundaryState {
+  static getDerivedStateFromError(error: Error): BoundaryState {
     return { error };
   }
 

@@ -26,13 +26,13 @@ export function PluginHostPage() {
     () => runtime.enabledPlugins.find((item) => item.app === pluginCode),
     [pluginCode, runtime.enabledPlugins],
   );
-  const hasRuntimeFrontendEntry = Boolean(
+  const hasFrontendEntry = Boolean(
     runtimePlugin &&
       runtimePlugin.frontend_entry !== null &&
       runtimePlugin.frontend_entry !== undefined,
   );
   const canLoadModule = Boolean(
-    runtime.data && !runtime.isError && !runtime.versionMismatch && hasRuntimeFrontendEntry,
+    runtime.data && !runtime.isError && !runtime.versionMismatch && hasFrontendEntry,
   );
   const pluginQuery = useQuery({
     queryKey: ['plugin', 'module', pluginCode],
@@ -63,7 +63,7 @@ export function PluginHostPage() {
     return <ErrorState kind="error" error={runtime.error} onRetry={runtime.refresh} />;
   }
 
-  if (!hasRuntimeFrontendEntry) {
+  if (!hasFrontendEntry) {
     return (
       <ErrorState
         kind="404"

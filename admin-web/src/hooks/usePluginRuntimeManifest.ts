@@ -5,7 +5,7 @@ import { z } from 'zod';
 
 import { adminGet, isAdminApiError, subscribeAuthzVersion } from '@/lib/adminClient';
 
-const pluginRuntimeItemSchema = z.strictObject({
+const runtimeItemSchema = z.strictObject({
   app: z.string().regex(/^[a-z0-9]+(-[a-z0-9]+)*$/),
   version: z.string(),
   state: z.enum(['installing', 'disabled', 'enabled', 'upgrading', 'uninstalling', 'uninstalled', 'broken']),
@@ -19,24 +19,24 @@ const pluginRuntimeItemSchema = z.strictObject({
   active_release_id: z.string().nullable().optional(),
 });
 
-const pluginRuntimeManifestSchema = z.strictObject({
+const runtimeManifestSchema = z.strictObject({
   assembly_release_id: z.string(),
   assembly_sha256: z.string().regex(/^[a-f0-9]{64}$/),
   state_version: z.number().int().nonnegative(),
   authz_version: z.number().int().nonnegative(),
   generated_time: z.string(),
-  plugins: z.array(pluginRuntimeItemSchema),
+  plugins: z.array(runtimeItemSchema),
 });
 
-export type PluginRuntimeItem = z.infer<typeof pluginRuntimeItemSchema>;
-export type PluginRuntimeManifest = z.infer<typeof pluginRuntimeManifestSchema>;
+export type PluginRuntimeItem = z.infer<typeof runtimeItemSchema>;
+export type PluginRuntimeManifest = z.infer<typeof runtimeManifestSchema>;
 
 export const PLUGIN_RUNTIME_QUERY_KEY = ['plugins', 'runtime'] as const;
-export const PLUGIN_RUNTIME_REFETCH_INTERVAL_MS = 5_000;
+export const RUNTIME_REFETCH_INTERVAL_MS = 5_000;
 
 export function getPluginRuntimeManifest(): Promise<PluginRuntimeManifest> {
   return adminGet<PluginRuntimeManifest>('/plugins/runtime', {
-    schema: pluginRuntimeManifestSchema,
+    schema: runtimeManifestSchema,
   });
 }
 
@@ -53,16 +53,16 @@ async function fetchObservedRuntimeManifest(): Promise<PluginRuntimeManifest> {
 }
 
 /** 测试钩子：不同装配代次用例之间重置基线。 */
-export function resetPluginRuntimeAssemblyBaseline(): void {
+export function resetRuntimeAssemblyBaseline(): void {
   baselineAssemblyFingerprint = null;
 }
 
-export interface UsePluginRuntimeManifestOptions {
+export interface RuntimeManifestOptions {
   /** 默认 5 秒兜底刷新；测试可传 false 关闭轮询。 */
   refetchInterval?: number | false;
 }
 
-export type PluginRuntimeManifestResult = UseQueryResult<PluginRuntimeManifest> & {
+export type RuntimeManifestResult = UseQueryResult<PluginRuntimeManifest> & {
   /** 当前打开的前端包落后于后端装配代次，或后端明确报出版本不匹配。 */
   versionMismatch: boolean;
   enabledPlugins: PluginRuntimeItem[];
@@ -74,14 +74,14 @@ export type PluginRuntimeManifestResult = UseQueryResult<PluginRuntimeManifest> 
  * 页面和扩展点只消费这里的启用态，不拿静态构建产物当运行事实。
  */
 export function usePluginRuntimeManifest(
-  options: UsePluginRuntimeManifestOptions = {},
-): PluginRuntimeManifestResult {
+  options: RuntimeManifestOptions = {},
+): RuntimeManifestResult {
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: PLUGIN_RUNTIME_QUERY_KEY,
     queryFn: fetchObservedRuntimeManifest,
     staleTime: 0,
-    refetchInterval: options.refetchInterval ?? PLUGIN_RUNTIME_REFETCH_INTERVAL_MS,
+    refetchInterval: options.refetchInterval ?? RUNTIME_REFETCH_INTERVAL_MS,
     refetchOnWindowFocus: true,
   });
 
