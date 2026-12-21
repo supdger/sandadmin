@@ -131,6 +131,36 @@ final class SetupEnvironmentTest extends TestCase
         }
     }
 
+    public function testEmptyDotenvReferenceSecretsAbortReconfigure(): void
+    {
+        foreach (['SAND_CRYPTO_KEY', 'DB_CURSOR_HMAC_KEY'] as $secretKey) {
+            $file = tempnam(sys_get_temp_dir(), 'sand-env-');
+            if (!is_string($file)) {
+                self::fail('无法创建临时 .env 测试文件');
+            }
+            try {
+                file_put_contents($file, implode("\n", [
+                    'LOCAL_KEY=""',
+                    $secretKey . '=${LOCAL_KEY}',
+                ]) . "\n");
+                $state = SetupEnvironment::parseDotenvState($file);
+
+                self::assertSame('${LOCAL_KEY}', $state['raw'][$secretKey] ?? null);
+                self::assertSame('', $state['values'][$secretKey] ?? null);
+                try {
+                    SetupEnvironment::defaultEnv([], $state['values'], null, true, $state['raw']);
+                    self::fail($secretKey . ' 引用展开为空必须中止重配置，严禁静默换钥');
+                } catch (\RuntimeException $error) {
+                    self::assertStringContainsString($secretKey, $error->getMessage());
+                }
+            } finally {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
+        }
+    }
+
     public function testSiteOriginReferenceIsResolvedWhenFormOriginOmitted(): void
     {
         $values = SetupEnvironment::defaultEnv(

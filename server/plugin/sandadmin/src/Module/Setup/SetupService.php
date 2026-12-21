@@ -328,9 +328,10 @@ final class SetupService
             $envPath = $this->envPath();
             $previousEnv = is_file($envPath) ? file_get_contents($envPath) : null;
             $previousEnv = is_string($previousEnv) ? $previousEnv : null;
-            $existingEnv = $this->existingEnv();
+            $existingState = $this->readExistingEnv();
+            $existingEnv = $existingState['values'];
             try {
-                $env = SetupEnvironment::defaultEnv($database, $existingEnv, $siteOrigin, $existingEnv !== []);
+                $env = SetupEnvironment::defaultEnv($database, $existingEnv, $siteOrigin, true, $existingState['raw']);
             } catch (\RuntimeException $error) {
                 throw new SetupException($error->getMessage(), ErrorCodeRegistry::VALIDATION_FAILED, 422);
             }
@@ -498,12 +499,18 @@ final class SetupService
     /** @return array<string, string> */
     private function existingEnv(): array
     {
+        return $this->readExistingEnv()['values'];
+    }
+
+    /** @return array{values: array<string, string>, raw: array<string, string>} */
+    private function readExistingEnv(): array
+    {
         $envPath = $this->envPath();
         if (!is_file($envPath)) {
-            return [];
+            return ['values' => [], 'raw' => []];
         }
         try {
-            return SetupEnvironment::parseDotenvFile($envPath);
+            return SetupEnvironment::parseDotenvState($envPath);
         } catch (\Throwable $error) {
             throw new SetupException($error->getMessage(), ErrorCodeRegistry::VALIDATION_FAILED, 422);
         }

@@ -323,6 +323,44 @@ final class SetupServiceTest extends TestCase
         self::assertStringContainsString('SAND_SITE_ORIGIN="https://console.example.com"', $envContents);
     }
 
+    public function testInstallAbortsWhenDotenvSecretReferenceExpandsEmpty(): void
+    {
+        $pdo = new MysqlVersionPdo('8.4.3');
+        $pdo->exec('CREATE TABLE sand_system_user (is_super INTEGER NOT NULL, delete_time TEXT NULL)');
+        $pdo->exec('CREATE TABLE sand_system_installation (id INTEGER NOT NULL, setup_state TEXT NOT NULL)');
+        $service = new SetupService(
+            $this->root,
+            static fn (array $values): PDO => $pdo,
+            static fn (array $env, string $root): int => 0,
+            static fn (string $root): bool => true,
+            static fn (array $env, string $username, string $password, string $phone, string $nickname): array => [
+                'created' => true,
+                'username' => $username,
+                'user_id' => 7,
+                'existing_username' => null,
+            ],
+        );
+        $body = $this->validBody();
+        $body['db_type'] = 'mysql';
+        $body['db_port'] = '3306';
+
+        foreach (['SAND_CRYPTO_KEY', 'DB_CURSOR_HMAC_KEY'] as $secretKey) {
+            file_put_contents($this->root . '/.env', implode("\n", [
+                'LOCAL_KEY=""',
+                $secretKey . '=${LOCAL_KEY}',
+            ]) . "\n");
+
+            try {
+                $service->install($body);
+                self::fail($secretKey . ' 引用展开为空必须中止重配置，严禁静默换钥');
+            } catch (SetupException $error) {
+                self::assertSame(422, $error->status);
+                self::assertSame('VALIDATION_FAILED', $error->errorCode);
+                self::assertStringContainsString($secretKey, $error->getMessage());
+            }
+        }
+    }
+
     public function testInstallRejectsShortMultibytePasswordByCharCount(): void
     {
         $body = $this->validBody();

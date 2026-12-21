@@ -102,8 +102,19 @@ final class SetupEnvironment
      */
     public static function parseDotenvFile(string $file): array
     {
+        return self::parseDotenvState($file)['values'];
+    }
+
+    /**
+     * 同时保留 Dotenv 展开后的值与展开前文本：重配置必须识别「引用展开为空」，
+     * 不能把原本存在的密钥引用当成首次缺失而静默换钥。
+     *
+     * @return array{values: array<string, string>, raw: array<string, string>}
+     */
+    public static function parseDotenvState(string $file): array
+    {
         if (!is_file($file)) {
-            return [];
+            return ['values' => [], 'raw' => []];
         }
         $content = file_get_contents($file);
         if (!is_string($content)) {
@@ -116,6 +127,13 @@ final class SetupEnvironment
             ->addAdapter(ArrayAdapter::class)
             ->make();
         $entries = (new Parser())->parse($content);
+        $raw = [];
+        foreach ($entries as $entry) {
+            $parsed = $entry->getValue();
+            if ($parsed->isDefined()) {
+                $raw[$entry->getName()] = $parsed->get()->getChars();
+            }
+        }
         $loaded = (new Loader())->load($repository, $entries);
         $values = [];
         foreach ($loaded as $key => $value) {
@@ -124,7 +142,7 @@ final class SetupEnvironment
             }
         }
 
-        return $values;
+        return ['values' => $values, 'raw' => $raw];
     }
 
     /**
@@ -132,6 +150,7 @@ final class SetupEnvironment
      *
      * @param array<string, string> $database
      * @param array<string, string> $existing 已有的部署设置；数据库键仍以本次输入为准
+     * @param array<string, string> $rawExisting Dotenv 展开前文本；仅在 $resolvedEnv 为 true 时用于识别空引用
      * @return array<string, string>
      */
     public static function defaultEnv(
@@ -139,6 +158,7 @@ final class SetupEnvironment
         #[\SensitiveParameter] array $existing = [],
         ?string $siteOrigin = null,
         bool $resolvedEnv = false,
+        #[\SensitiveParameter] array $rawExisting = [],
     ): array {
         $port = trim($existing['SANDADMIN_SERVER_PORT'] ?? '') !== '' ? trim($existing['SANDADMIN_SERVER_PORT']) : (string) self::DEFAULT_PORT;
         $type = self::normalizeDbType($database['DB_TYPE'] ?? 'pgsql');
@@ -199,11 +219,13 @@ final class SetupEnvironment
             'SAND_CRYPTO_KEY',
             $existing,
             !$resolvedEnv,
+            $rawExisting,
         );
         $values['DB_CURSOR_HMAC_KEY'] = self::resolveExistingSecret(
             'DB_CURSOR_HMAC_KEY',
             $existing,
             !$resolvedEnv,
+            $rawExisting,
         );
 
         $parsedInputOrigin = $siteOrigin !== null ? CsrfConfig::parseStrictOrigin($siteOrigin) : null;
@@ -248,13 +270,15 @@ final class SetupEnvironment
      * 引用未定义/解析失败/格式非法一律抛异常中止重配置，绝不静默换钥。
      *
      * @param array<string, string> $existing
+     * @param array<string, string> $rawExisting
      */
     private static function resolveExistingSecret(
         string $key,
         #[\SensitiveParameter] array $existing,
         bool $expandReferences = true,
+        #[\SensitiveParameter] array $rawExisting = [],
     ): string {
-        $raw = trim($existing[$key] ?? '');
+        $raw = trim($rawExisting[$key] ?? $existing[$key] ?? '');
         if ($raw === '') {
             return match ($key) {
                 'SAND_CRYPTO_KEY' => 'v1=' . base64_encode(random_bytes(32)),
@@ -262,7 +286,7 @@ final class SetupEnvironment
                 default => throw new \LogicException('Unsupported setup secret key'),
             };
         }
-        $resolved = $expandReferences ? trim(self::expandDotenvReferences($raw, $existing)) : $raw;
+        $resolved = $expandReferences ? trim(self::expandDotenvReferences($raw, $existing)) : trim($existing[$key] ?? '');
         $valid = match ($key) {
             'SAND_CRYPTO_KEY' => self::isValidCryptoKey($resolved),
             'DB_CURSOR_HMAC_KEY' => self::isValidHmacKey($resolved),

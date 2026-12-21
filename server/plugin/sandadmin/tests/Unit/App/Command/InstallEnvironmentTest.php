@@ -365,6 +365,24 @@ final class InstallEnvironmentTest extends TestCase
         self::assertSame('10.0.0.9', $env['DB_HOST'] ?? null);
     }
 
+    public function testReconfigureEnvAbortsWhenDotenvSecretReferenceExpandsEmpty(): void
+    {
+        foreach (['SAND_CRYPTO_KEY', 'DB_CURSOR_HMAC_KEY'] as $secretKey) {
+            file_put_contents($this->file, implode("\n", [
+                'LOCAL_KEY=""',
+                $secretKey . '=${LOCAL_KEY}',
+                'DB_HOST=127.0.0.1',
+            ]) . "\n");
+
+            try {
+                InstallEnvironment::reconfigureEnv($this->file, ['DB_HOST' => '10.0.0.9']);
+                self::fail($secretKey . ' 引用展开为空必须中止重配置，不得静默换钥');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString($secretKey, $error->getMessage());
+            }
+        }
+    }
+
     public function testReconfigureEnvAbortsOnUndefinedOrSingleQuotedSecretReference(): void
     {
         $crypto = 'v1=' . base64_encode(str_repeat('e', 32));

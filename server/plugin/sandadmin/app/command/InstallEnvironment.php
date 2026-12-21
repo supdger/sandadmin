@@ -59,9 +59,9 @@ final class InstallEnvironment
      */
     public static function reconfigureEnv(string $file, #[\SensitiveParameter] array $database): array
     {
-        $existing = is_file($file) ? SetupEnvironment::parseDotenvFile($file) : [];
+        $state = is_file($file) ? SetupEnvironment::parseDotenvState($file) : ['values' => [], 'raw' => []];
 
-        return SetupEnvironment::defaultEnv($database, $existing, null, true);
+        return SetupEnvironment::defaultEnv($database, $state['values'], null, true, $state['raw']);
     }
 
     /**
