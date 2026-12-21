@@ -4,8 +4,6 @@ import {
   Banner,
   Button,
   Card,
-  Checkbox,
-  Dropdown,
   Input,
   Modal,
   SideSheet,
@@ -16,73 +14,66 @@ import {
   Tooltip,
   Typography,
 } from '@douyinfe/semi-ui';
-import { IconMore, IconSearch, IconUpload } from '@douyinfe/semi-icons';
+import { IconSearch, IconUpload } from '@douyinfe/semi-icons';
 import { IllustrationNoAccess } from '@douyinfe/semi-illustrations';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
-import { API_ERROR_CODES } from '@/api/errorCodes';
-import type { LifecycleRequest } from '@/api/v1/lifecycle';
 import {
+  disablePlugin,
+  enablePlugin,
   getPlugin,
+  getPluginRuntimeManifest,
   getPluginsOverview,
   installPlugin,
   listInstalledPlugins,
   listMarketPlugins,
+  sha256HexBytes,
   uninstallPlugin,
-  upgradeAllPlugins,
   upgradePlugin,
   uploadPluginPackage,
+  type Plugin,
+  type PluginDatabaseDriver,
+  PLUGIN_ERROR_CODES,
   type PluginMarketItem,
+  type SudoOperation,
 } from '@/api/v1/plugins';
 import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
-import { isLifecycleRunning, useLifecycleRequest } from '@/hooks/useLifecycleRequest';
 import { useMe } from '@/hooks/useMe';
 import { isAdminApiError } from '@/lib/adminClient';
 import { adminErrorMessage } from '@/lib/adminError';
+import { isBusyError, isPermissionRevoked, showPermissionRevoked } from '../lifecycleShared';
+import { SudoConfirmModal, type SudoChallengeTarget } from './SudoConfirmModal';
 import {
-  actionOfKind,
-  batchDoneCount,
-  batchFailedNames,
-  isBusyError,
-  isPermissionRevoked,
-  showPermissionRevoked,
-  targetNameOf,
-} from '../lifecycleShared';
+  compatibilityOf,
+  isPluginEnabled,
+  isRequestRunning,
+  optionalDependencies,
+  pluginHasDiagnostic,
+  pluginNeedsRecovery,
+  requiredDependencies,
+} from './pluginView';
+import { usePluginOperation } from './usePluginOperation';
 
 const PLUGINS_QUERY_KEY = ['plugins'] as const;
 
 type PluginTab = 'all' | 'installed' | 'upgradeable';
+type ActionKind = 'install' | 'upgrade' | 'enable' | 'disable' | 'uninstall' | 'upload';
 
-/** 卡片右上角的态标：进行中生命周期态 > 回滚 > 有新版本 > 安装态。 */
-function pluginTag(
-  item: PluginMarketItem,
-  t: (key: string) => string,
-  tl: (key: string) => string,
-) {
-  if (item.task_state === 'queued' || item.task_state === 'running') {
-    return (
-      <Tag color={item.task_state === 'running' ? 'blue' : 'grey'} size="small">
-        {tl(`states.${item.task_state}`)}
-      </Tag>
-    );
-  }
-  if (item.rolled_back) {
-    return <Tag color="orange" size="small">{t('states.rolledBack')}</Tag>;
-  }
-  if (item.installed && item.upgrade_available) {
-    return <Tag color="blue" size="small">{t('states.upgradeable')}</Tag>;
-  }
-  return item.installed ? (
-    <Tag color="green" size="small">{t('states.installed')}</Tag>
-  ) : (
-    <Tag color="grey" size="small">{t('states.uninstalled')}</Tag>
-  );
+interface PluginAction {
+  kind: ActionKind;
+  code: string;
+  name: string;
+  targetVersion?: string | null;
+  file?: File;
 }
 
-/** provides.menus 第一条的 url；结构随插件而定，逐一守卫。 */
+interface UninstallTarget {
+  item: PluginMarketItem;
+}
+
 function firstMenuUrl(provides: Record<string, unknown> | null): string | null {
   if (!provides) return null;
   const menus = provides.menus;
@@ -100,7 +91,6 @@ function firstMenuUrl(provides: Record<string, unknown> | null): string | null {
   return null;
 }
 
-/** provides.menus 的条数与前几项标题（详情抽屉「会多出这些菜单」）。 */
 function menuNames(provides: Record<string, unknown> | null): string[] {
   if (!provides) return [];
   const menus = provides.menus;
@@ -114,20 +104,52 @@ function menuNames(provides: Record<string, unknown> | null): string[] {
   return names;
 }
 
-interface Busy {
-  /** 当前正在做的申请（自己的或别人的）。 */
-  request: LifecycleRequest | null;
-  /** 别人在做时只知道插件编码/名字。 */
-  doing: string;
-  active: boolean;
+function sudoOperationOf(kind: ActionKind): SudoOperation | null {
+  switch (kind) {
+    case 'install':
+      return 'plugin_install';
+    case 'upgrade':
+      return 'plugin_upgrade';
+    case 'enable':
+      return 'plugin_enable';
+    case 'disable':
+      return 'plugin_disable';
+    case 'uninstall':
+      return 'plugin_uninstall';
+    default:
+      return 'plugin_install';
+  }
 }
 
-interface UninstallTarget {
-  code: string;
-  name: string;
+function requestBodyOf(kind: ActionKind): unknown {
+  if (kind === 'uninstall') return { purge_data: false };
+  return {};
 }
 
-/** 插件管理页：市场卡片 + 已安装 + 有新版本；操作时全页互斥。 */
+function databaseLabel(driver: PluginDatabaseDriver, t: (key: string) => string): string {
+  return driver === 'pgsql' ? t('database.pgsql') : t('database.mysql');
+}
+
+function stateColor(state: Plugin['state']): 'green' | 'grey' | 'blue' | 'orange' | 'red' {
+  switch (state) {
+    case 'enabled':
+    case 'installed':
+      return 'green';
+    case 'disabled':
+    case 'uninstalled':
+      return 'grey';
+    case 'installing':
+    case 'upgrading':
+    case 'uninstalling':
+      return 'blue';
+    case 'broken':
+      return 'red';
+    default:
+      return 'orange';
+  }
+}
+
+/** 插件管理页：市场清单、7 态生命周期、兼容诊断、启停卸载与二次确认。 */
 export function PluginsPage() {
   const { t } = useTranslation('plugins');
   const { t: tl } = useTranslation('lifecycle');
@@ -138,19 +160,15 @@ export function PluginsPage() {
   const [tab, setTab] = useState<PluginTab>('all');
   const [keyword, setKeyword] = useState('');
   const [detailCode, setDetailCode] = useState<string | null>(null);
-  // 详情抽屉里的「更多」下拉受控：点卸载先收起再进确认流程。
-  const [detailMoreOpen, setDetailMoreOpen] = useState(false);
   const [uninstallTarget, setUninstallTarget] = useState<UninstallTarget | null>(null);
-  const [purge, setPurge] = useState(false);
   const [requestId, setRequestId] = useState<string | null>(null);
-  const [blockedTarget, setBlockedTarget] = useState<string | null>(null);
-  // 提交时记住动作与对象，终态提示和卸载口径要用；state 而不是 ref，渲染期可读。
-  const [pendingAction, setPendingAction] = useState<{
-    kind: LifecycleRequest['kind'];
-    code: string;
-    purge: boolean;
-  } | null>(null);
+  const [pendingAction, setPendingAction] = useState<PluginAction | null>(null);
+  const [submittingAction, setSubmittingAction] = useState<PluginAction | null>(null);
+  const [blockedName, setBlockedName] = useState<string | null>(null);
+  const [sudoTarget, setSudoTarget] = useState<SudoChallengeTarget | null>(null);
+  const [sudoAction, setSudoAction] = useState<PluginAction | null>(null);
   const handledRequest = useRef<string | null>(null);
+  const uploadInput = useRef<HTMLInputElement | null>(null);
 
   const overview = useQuery({
     queryKey: [...PLUGINS_QUERY_KEY, 'overview'],
@@ -160,101 +178,114 @@ export function PluginsPage() {
   const market = useQuery({
     queryKey: [...PLUGINS_QUERY_KEY, 'market'],
     queryFn: listMarketPlugins,
-    refetchInterval: (query) =>
-      (query.state.data?.items ?? []).some((p) => p.task_state === 'queued' || p.task_state === 'running')
-        ? 3_000
-        : false,
   });
   const installed = useQuery({
     queryKey: [...PLUGINS_QUERY_KEY, 'installed'],
     queryFn: listInstalledPlugins,
-    refetchInterval: (query) =>
-      (query.state.data?.items ?? []).some((p) => p.task_state === 'queued' || p.task_state === 'running')
-        ? 3_000
-        : false,
   });
-
-  const poll = useLifecycleRequest(requestId);
-  const ownRequest = poll.request;
+  const runtime = useQuery({
+    queryKey: [...PLUGINS_QUERY_KEY, 'runtime'],
+    queryFn: getPluginRuntimeManifest,
+    retry: false,
+  });
+  const operationPoll = usePluginOperation(requestId);
+  const operation = operationPoll.operation;
 
   const refreshPlugins = () => {
     void queryClient.invalidateQueries({ queryKey: PLUGINS_QUERY_KEY });
   };
 
-  const nameOfCode = (code: string): string | null =>
-    (market.data?.items ?? []).find((p) => p.code === code)?.name ??
-    (installed.data?.items ?? []).find((p) => p.code === code)?.name ??
-    null;
-
-  // 忙碌判定：自己的申请在跑，或任一插件带着进行中的 task_state。
-  const externalBusyItem = (market.data?.items ?? []).find(
-    (p) => (p.task_state === 'queued' || p.task_state === 'running') && ownRequest?.target_code !== p.code,
-  );
-  const busy: Busy = useMemo(() => {
-    if (ownRequest && isLifecycleRunning(ownRequest)) {
+  const items = useMemo<PluginMarketItem[]>(() => {
+    const base =
+      market.data?.items ??
+      (market.isError
+        ? (installed.data?.items ?? []).map((item) => ({
+            ...item,
+            latest_version: item.version,
+            installed: item.state !== 'uninstalled',
+            upgrade_available: false,
+          }))
+        : []);
+    return base.map((item) => {
+      const runtimeItem = runtime.data?.plugins.find((entry) => entry.app === item.code);
+      if (!runtimeItem) return item;
       return {
-        request: ownRequest,
-        doing: `「${targetNameOf(ownRequest, nameOfCode, tl)}」正在${actionOfKind(ownRequest.kind, tl)}`,
-        active: true,
+        ...item,
+        version: runtimeItem.version,
+        state: runtimeItem.state,
+        derived_state: runtimeItem.derived_state,
+        state_version: runtimeItem.state_version,
+        installed: runtimeItem.state !== 'uninstalled',
       };
-    }
-    if (externalBusyItem) {
-      return { request: null, doing: `「${externalBusyItem.name}」`, active: true };
-    }
-    return { request: null, doing: '', active: false };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ownRequest, externalBusyItem, market.data, installed.data]);
+    });
+  }, [market.data, market.isError, installed.data, runtime.data]);
 
-  // 自己的申请到终态：提示一次 + 刷新列表；失败页签展示回滚说明。
+  const nameOfCode = (code: string): string | null =>
+    items.find((item) => item.code === code)?.name ?? null;
+
+  const externalBusyItem = items.find(
+    (item) => isRequestRunning(item.task_state) && item.code !== operation?.plugin_code,
+  );
+  const busyText = operation && isRequestRunning(operation.status) && pendingAction
+    ? t('progress.doing', { action: t(`actions.${pendingAction.kind}`), name: pendingAction.name })
+    : externalBusyItem
+      ? t('progress.busyOther', { name: externalBusyItem.name })
+      : null;
+  const busy = busyText !== null || submittingAction !== null || sudoTarget !== null;
+
   useEffect(() => {
-    if (!ownRequest || isLifecycleRunning(ownRequest)) return;
-    if (handledRequest.current === ownRequest.id) return;
-    handledRequest.current = ownRequest.id;
+    if (!operation || isRequestRunning(operation.status)) return;
+    if (handledRequest.current === operation.id) return;
+    handledRequest.current = operation.id;
     refreshPlugins();
     const action = pendingAction;
-    const name = targetNameOf(ownRequest, nameOfCode, tl);
-    if (ownRequest.state === 'succeeded') {
-      if (ownRequest.kind === 'plugin_upgrade_batch') {
-        const done = ownRequest.items?.filter((i) => i.state === 'succeeded').length ?? 0;
-        const failed = batchFailedNames(ownRequest).map((c) => nameOfCode(c) ?? c);
-        if (failed.length > 0) {
-          Toast.warning(
-            t('success.batchPartial', {
-              done,
-              failed: failed.length,
-              names: failed.join('、'),
-            }),
-          );
-        } else {
-          Toast.success(t('success.batchDone', { count: done }));
-        }
-      } else if (ownRequest.kind === 'plugin_install') {
-        Toast.success(t('success.installed', { name }));
-      } else if (ownRequest.kind === 'plugin_uninstall') {
-        Toast.success(
-          action?.purge || ownRequest.purge_data
-            ? t('success.uninstalledPurged', { name })
-            : t('success.uninstalled', { name }),
-        );
-      } else {
-        Toast.success(t('success.upgraded', { name, version: ownRequest.to_version ?? '' }));
-      }
-    } else if (ownRequest.state === 'cancelled') {
-      Toast.info(tl('cancelled'));
+    const name = action?.name ?? (operation.plugin_code ? nameOfCode(operation.plugin_code) : null) ?? '';
+    if (operation.status === 'succeeded') {
+      if (action?.kind === 'install') Toast.success(t('success.installed', { name }));
+      else if (action?.kind === 'enable') Toast.success(t('success.enabled', { name }));
+      else if (action?.kind === 'disable') Toast.success(t('success.disabled', { name }));
+      else if (action?.kind === 'uninstall') Toast.success(t('success.uninstalled', { name }));
+      else Toast.success(t('success.upgraded', { name, version: operation.target_version ?? '' }));
+    } else if (operation.status === 'cancelled') {
+      Toast.info(t('progress.cancelled'));
     }
-    // requestId 不清：终态横幅（回滚/未恢复/已取消）要继续显示到下一次操作。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [ownRequest?.state, ownRequest?.id]);
+  }, [operation?.status, operation?.id]);
 
-  const opsEnabled = overview.data?.package_ops_enabled === true;
   const compiled = overview.data?.compiled === true;
-  const canOperate = isSuper && opsEnabled && !compiled;
-  const canInstall = canOperate;
-  const canUpgrade = canOperate;
-  const canUninstall = canOperate;
-  const canUpload = canOperate;
+  const opsEnabled = overview.data?.package_ops_enabled === true;
+  const canPackageOps = isSuper && opsEnabled && !compiled;
+  const canToggle = isSuper && runtime.isSuccess;
 
-  const handleSubmitError = (error: unknown) => {
+  const openSudo = async (action: PluginAction) => {
+    const operationName = sudoOperationOf(action.kind);
+    if (!operationName) {
+      Toast.error(t('operationUnavailable'));
+      return;
+    }
+    let packageSha256: string | null = null;
+    let requestBody = requestBodyOf(action.kind);
+    if (action.kind === 'upload' && action.file) {
+      packageSha256 = await sha256HexBytes(await action.file.arrayBuffer());
+      requestBody = { mode: 'install', package_sha256: packageSha256 };
+    }
+    setSudoAction(action);
+    setSudoTarget({
+      operation: operationName,
+      pluginCode: action.code,
+      pluginName: action.name,
+      actionLabel: t(`actions.${action.kind}`),
+      targetVersion: action.targetVersion ?? null,
+      packageSha256,
+      requestBody,
+    });
+  };
+
+  const handleSubmitError = (error: unknown, action: PluginAction) => {
+    if (isAdminApiError(error) && error.code === PLUGIN_ERROR_CODES.SUDO_REQUIRED) {
+      void openSudo(action);
+      return;
+    }
     if (isBusyError(error)) {
       Toast.error(tl('busy'));
       refreshPlugins();
@@ -266,8 +297,8 @@ export function PluginsPage() {
     }
     if (
       isAdminApiError(error) &&
-      (error.code === API_ERROR_CODES.PLUGIN_PACKAGE_INVALID ||
-        error.code === API_ERROR_CODES.PLUGIN_SIGNATURE_INVALID)
+      (error.code === PLUGIN_ERROR_CODES.PLUGIN_PACKAGE_INVALID ||
+        error.code === PLUGIN_ERROR_CODES.PLUGIN_SIGNATURE_INVALID)
     ) {
       Toast.error(t('uploadInvalid'));
       return;
@@ -275,43 +306,42 @@ export function PluginsPage() {
     Toast.error(adminErrorMessage(error, t('loadFailed')));
   };
 
-  const doInstall = useMutation({
-    mutationFn: (code: string) => installPlugin(code),
-    onSuccess: (accepted) => setRequestId(accepted.request_id),
-    onError: handleSubmitError,
-  });
-  const doUpgrade = useMutation({
-    mutationFn: (code: string) => upgradePlugin(code),
-    onSuccess: (accepted) => setRequestId(accepted.request_id),
-    onError: handleSubmitError,
-  });
-  const doUpgradeAll = useMutation({
-    mutationFn: upgradeAllPlugins,
-    onSuccess: (accepted) => setRequestId(accepted.request_id),
-    onError: handleSubmitError,
-  });
-  const doUninstall = useMutation({
-    mutationFn: ({ code, purge }: { code: string; purge: boolean }) =>
-      uninstallPlugin(code, purge),
-    onSuccess: (accepted) => setRequestId(accepted.request_id),
-    onError: handleSubmitError,
-  });
-  const doUpload = useMutation({
-    mutationFn: (file: File) => uploadPluginPackage(file, 'install'),
-    onSuccess: (accepted) => setRequestId(accepted.request_id),
-    onError: handleSubmitError,
-  });
-  const uploadInput = useRef<HTMLInputElement | null>(null);
+  const executeAction = async (action: PluginAction, sudoToken?: string) => {
+    setPendingAction(action);
+    setSubmittingAction(action);
+    try {
+      const options = sudoToken ? { sudoToken } : undefined;
+      let acceptedId: string;
+      if (action.kind === 'install') {
+        acceptedId = (await installPlugin(action.code, options)).request_id;
+      } else if (action.kind === 'upgrade') {
+        acceptedId = (await upgradePlugin(action.code, options)).request_id;
+      } else if (action.kind === 'enable') {
+        acceptedId = (await enablePlugin(action.code, {}, options)).request_id;
+      } else if (action.kind === 'disable') {
+        acceptedId = (await disablePlugin(action.code, {}, options)).request_id;
+      } else if (action.kind === 'uninstall') {
+        acceptedId = (await uninstallPlugin(action.code, options)).request_id;
+      } else if (action.file) {
+        acceptedId = (await uploadPluginPackage(action.file, 'install', options)).request_id;
+      } else {
+        return;
+      }
+      handledRequest.current = null;
+      setRequestId(acceptedId);
+    } catch (error) {
+      handleSubmitError(error, action);
+    } finally {
+      setSubmittingAction(null);
+    }
+  };
 
-  const startAction = (kind: LifecycleRequest['kind'], code: string, purge = false) => {
-    if (busy.active) {
-      setBlockedTarget(nameOfCode(code) ?? code);
+  const startAction = (action: PluginAction) => {
+    if (busy) {
+      setBlockedName(action.name);
       return;
     }
-    setPendingAction({ kind, code, purge: purge });
-    if (kind === 'plugin_install') doInstall.mutate(code);
-    else if (kind === 'plugin_uninstall') doUninstall.mutate({ code, purge });
-    else doUpgrade.mutate(code);
+    void executeAction(action);
   };
 
   const detail = useQuery({
@@ -319,35 +349,28 @@ export function PluginsPage() {
     queryFn: () => getPlugin(detailCode ?? ''),
     enabled: detailCode !== null,
   });
-  const detailItem = detail.data ?? null;
-  const detailMarket = (market.data?.items ?? []).find((p) => p.code === detailCode) ?? null;
+  const detailBase = detail.data ?? null;
+  const detailMarket = items.find((item) => item.code === detailCode) ?? null;
+  const detailItem: PluginMarketItem | null = detailMarket ?? (detailBase
+    ? {
+        ...detailBase,
+        latest_version: detailBase.version,
+        installed: detailBase.state !== 'uninstalled',
+        upgrade_available: false,
+      }
+    : null);
 
-  // 市场接口挂掉时，已安装列表还能用：拿 /plugins/installed 合成只读卡片。
-  const items = useMemo<PluginMarketItem[]>(
-    () =>
-      market.data?.items ??
-      (market.isError
-        ? (installed.data?.items ?? []).map((p) => ({
-            ...p,
-            latest_version: p.version,
-            installed: true,
-            upgrade_available: false,
-          }))
-        : []),
-    [market.data, market.isError, installed.data],
-  );
-  const marketDown = market.isError && items.length > 0;
-  const upgradeableCount = items.filter((p) => p.installed && p.upgrade_available).length;
+  const upgradeableCount = items.filter((item) => item.installed && item.upgrade_available).length;
   const filtered = useMemo(() => {
     let list = items;
-    if (tab === 'installed') list = list.filter((p) => p.installed);
-    if (tab === 'upgradeable') list = list.filter((p) => p.installed && p.upgrade_available);
-    const kw = keyword.trim().toLowerCase();
-    if (kw) {
+    if (tab === 'installed') list = list.filter((item) => item.installed);
+    if (tab === 'upgradeable') list = list.filter((item) => item.installed && item.upgrade_available);
+    const search = keyword.trim().toLowerCase();
+    if (search) {
       list = list.filter(
-        (p) =>
-          p.name.toLowerCase().includes(kw) ||
-          (p.description ?? '').toLowerCase().includes(kw),
+        (item) =>
+          item.name.toLowerCase().includes(search) ||
+          (item.description ?? '').toLowerCase().includes(search),
       );
     }
     return list;
@@ -358,71 +381,165 @@ export function PluginsPage() {
   const isListError = (market.isError && installed.isError) || overview.isError;
   const listError = market.error ?? installed.error ?? overview.error;
 
-  /** 主按钮：未安装→安装，可升级→升级，已装→打开。忙碌时禁按。 */
-  const cardAction = (item: PluginMarketItem) => {
-    if (!item.installed && canInstall) {
-      return { label: t('actions.install'), run: () => startAction('plugin_install', item.code), primary: true };
+  const databaseTags = (item: PluginMarketItem) => {
+    const compatibility = compatibilityOf(item, overview.data);
+    if (!item.databases || item.databases.length === 0) {
+      return <Typography.Text type="tertiary" size="small">{t('database.unknown')}</Typography.Text>;
     }
-    if (item.installed && item.upgrade_available && canUpgrade) {
-      return { label: t('actions.upgrade'), run: () => startAction('plugin_upgrade', item.code), primary: true };
+    return (
+      <div className="flex flex-wrap items-center gap-1">
+        {item.databases.map((driver) => (
+          <Tag
+            key={driver}
+            size="small"
+            color={compatibility.hostDriver === driver ? 'green' : 'grey'}
+          >
+            {databaseLabel(driver, t)}
+          </Tag>
+        ))}
+        {compatibility.status === 'incompatible' ? (
+          <Tag size="small" color="red">{t('database.incompatible')}</Tag>
+        ) : null}
+      </div>
+    );
+  };
+
+  const stateTags = (item: PluginMarketItem) => (
+    <div className="flex flex-wrap justify-end gap-1">
+      {isRequestRunning(item.task_state) ? (
+        <Tag color="blue" size="small">{t(`requestStates.${item.task_state}`)}</Tag>
+      ) : (
+        <Tag color={stateColor(item.state)} size="small">{t(`states.${item.state}`)}</Tag>
+      )}
+      {item.derived_state && item.derived_state !== 'ready' ? (
+        <Tag color={item.derived_state === 'draining' ? 'orange' : 'red'} size="small">
+          {t(`derivedStates.${item.derived_state}`)}
+        </Tag>
+      ) : null}
+      {item.rolled_back ? <Tag color="orange" size="small">{t('states.rolledBack')}</Tag> : null}
+      {item.installed && item.upgrade_available ? (
+        <Tag color="blue" size="small">{t('states.upgradeable')}</Tag>
+      ) : null}
+    </div>
+  );
+
+  const diagnostic = (item: PluginMarketItem): { title: string; description: string } | null => {
+    if (item.derived_state === 'files_missing') {
+      return { title: t('diagnostics.filesMissingTitle'), description: t('diagnostics.filesMissingDesc') };
     }
-    if (item.installed) {
-      const url = firstMenuUrl(item.provides);
-      if (url) {
-        return { label: t('actions.open'), run: () => { window.location.href = url; }, primary: false };
-      }
+    if (item.derived_state === 'assembly_mismatch') {
+      return { title: t('diagnostics.assemblyMismatchTitle'), description: t('diagnostics.assemblyMismatchDesc') };
+    }
+    if (item.derived_state === 'recovery_required') {
+      return { title: t('diagnostics.recoveryRequiredTitle'), description: t('diagnostics.recoveryRequiredDesc') };
+    }
+    if (item.state === 'broken') {
+      return { title: t('diagnostics.brokenTitle'), description: t('diagnostics.brokenDesc') };
     }
     return null;
   };
 
-  const card = (item: PluginMarketItem) => {
-    const action = cardAction(item);
-    const itemBusy = item.task_state === 'queued' || item.task_state === 'running';
-    const disabled = busy.active && !itemBusy;
-    const button = action ? (
+  const actionButton = (
+    item: PluginMarketItem,
+    kind: ActionKind,
+    primary: boolean,
+    disabled: boolean,
+    disabledReason?: string,
+  ) => {
+    const loading =
+      submittingAction?.code === item.code && submittingAction.kind === kind ||
+      (operation?.plugin_code === item.code && isRequestRunning(operation.status));
+    const button = (
       <Button
-        theme={action.primary ? 'solid' : 'light'}
+        theme={primary ? 'solid' : 'light'}
         size="small"
-        loading={itemBusy || (pendingAction?.code === item.code && (doInstall.isPending || doUpgrade.isPending || doUninstall.isPending))}
-        disabled={disabled}
-        onClick={(e) => {
-          e.stopPropagation();
-          action.run();
+        loading={loading}
+        disabled={disabled || (busy && !loading)}
+        onClick={(event) => {
+          event.stopPropagation();
+          startAction({ kind, code: item.code, name: item.name, targetVersion: item.latest_version });
         }}
       >
-        {action.label}
+        {t(`actions.${kind}`)}
       </Button>
-    ) : null;
+    );
+    return disabledReason ? <Tooltip content={disabledReason}>{button}</Tooltip> : button;
+  };
+
+  const cardActions = (item: PluginMarketItem) => {
+    const compatibility = compatibilityOf(item, overview.data);
+    const incompatible = compatibility.status === 'incompatible';
+    const incompatibleReason = compatibility.reason ?? t('incompatibleAction');
+    const buttons: React.ReactNode[] = [];
+    if (item.task_state && isRequestRunning(item.task_state)) {
+      buttons.push(
+        <Button key="running" size="small" loading disabled>
+          {t(`requestStates.${item.task_state}`)}
+        </Button>,
+      );
+      return buttons;
+    }
+    if (!item.installed || item.state === 'uninstalled') {
+      if (canPackageOps) {
+        buttons.push(actionButton(item, 'install', true, incompatible, incompatible ? incompatibleReason : undefined));
+      }
+      return buttons;
+    }
+    if (pluginNeedsRecovery(item)) {
+      return buttons;
+    }
+    if (item.upgrade_available && canPackageOps) {
+      buttons.push(actionButton(item, 'upgrade', true, incompatible, incompatible ? incompatibleReason : undefined));
+    }
+    if (isPluginEnabled(item)) {
+      const url = firstMenuUrl(item.provides);
+      if (url && buttons.length === 0) {
+        buttons.push(
+          <Button key="open" theme="solid" size="small" onClick={(event) => {
+            event.stopPropagation();
+            window.location.href = url;
+          }}>
+            {t('actions.open')}
+          </Button>,
+        );
+      }
+      buttons.push(actionButton(item, 'disable', false, !canToggle, canToggle ? undefined : t('runtimeDown')));
+    } else if (item.state === 'disabled') {
+      buttons.push(actionButton(item, 'enable', buttons.length === 0, !canToggle || incompatible, incompatible ? incompatibleReason : canToggle ? undefined : t('runtimeDown')));
+    }
+    return buttons;
+  };
+
+  const card = (item: PluginMarketItem) => {
+    const notice = diagnostic(item);
     return (
-      <Card key={item.code} style={{ width: 280 }} data-testid={`plugin-card-${item.code}`}>
+      <Card key={item.code} style={{ width: 'min(100%, 300px)' }} data-testid={`plugin-card-${item.code}`}>
         <div
-          className="flex flex-col gap-2"
+          className="flex flex-col gap-3"
           style={{ cursor: 'pointer' }}
           onClick={() => setDetailCode(item.code)}
         >
           <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2 min-w-0">
-              <Typography.Title heading={6} style={{ margin: 0 }} ellipsis={{ showTooltip: true }}>
-                {item.name}
-              </Typography.Title>
-            </div>
-            {pluginTag(item, t, tl)}
+            <Typography.Title heading={6} style={{ margin: 0 }} ellipsis={{ showTooltip: true }}>
+              {item.name}
+            </Typography.Title>
+            {stateTags(item)}
           </div>
           <Typography.Text type="tertiary" size="small" ellipsis={{ rows: 2, showTooltip: true }}>
             {item.description ?? ''}
           </Typography.Text>
-          <div className="flex items-center justify-between">
+          <div>{databaseTags(item)}</div>
+          {notice ? (
+            <Typography.Text type="danger" size="small">{notice.title}</Typography.Text>
+          ) : null}
+          <div className="flex items-center justify-between gap-2">
             <Typography.Text type="secondary" size="small">
               {item.installed && item.upgrade_available
                 ? t('versionArrow', { from: item.version, to: item.latest_version })
                 : item.version}
             </Typography.Text>
-            <div onClick={(e) => e.stopPropagation()}>
-              {disabled ? (
-                <Tooltip content={tl('busyTooltip', { doing: busy.doing })}>{button}</Tooltip>
-              ) : (
-                button
-              )}
+            <div className="flex gap-2" onClick={(event) => event.stopPropagation()}>
+              {cardActions(item)}
             </div>
           </div>
         </div>
@@ -430,109 +547,188 @@ export function PluginsPage() {
     );
   };
 
-
-  const ownRequestBanner = ownRequest && isLifecycleRunning(ownRequest) ? (
+  const progressBanner = operation && isRequestRunning(operation.status) && pendingAction ? (
     <Banner
       type="info"
       fullMode={false}
       closeIcon={null}
-      description={
-        ownRequest.kind === 'plugin_upgrade_batch'
-          ? `${busy.doing}，${t('progress.batchSummary', {
-              done: batchDoneCount(ownRequest),
-              total: ownRequest.items?.length ?? 0,
-            })}`
-          : `${busy.doing}，大约 ${ownRequest.progress}%`
-      }
+      description={[
+        t('progress.doing', { action: t(`actions.${pendingAction.kind}`), name: pendingAction.name }),
+        operation.progress === null ? null : t('progress.percent', { percent: operation.progress }),
+        operation.stage_text,
+      ].filter((part) => part !== null).join(t('progress.separator'))}
     />
   ) : externalBusyItem ? (
     <Banner
       type="info"
       fullMode={false}
       closeIcon={null}
-      description={`${busy.doing}还没做完，做完后再试`}
+      description={t('progress.busyOther', { name: externalBusyItem.name })}
     />
   ) : null;
 
-  const finishedFailure = ownRequest && !isLifecycleRunning(ownRequest) && ownRequest.state === 'failed' ? ownRequest : null;
+  const failureBanner = operation && operation.status === 'failed' ? (
+    <Banner
+      type={operation.rolled_back ? 'warning' : 'danger'}
+      fullMode={false}
+      closeIcon={null}
+      title={operation.rolled_back ? t('failed.rolledBackTitle') : t('failed.notRecoveredTitle')}
+      description={
+        <span className="inline-flex flex-wrap items-center gap-2">
+          <span>
+            {`${operation.rolled_back ? t('failed.rolledBackDesc') : t('progress.failedTitle')}` +
+              `${operation.error_message ? ` ${operation.error_message}` : ''}` +
+              `${operation.recovery_required ? ` ${t('diagnostics.recoveryRequiredDesc')}` : ''}`}
+          </span>
+          {pendingAction ? (
+            <Button size="small" onClick={() => startAction(pendingAction)}>
+              {t('actions.retry')}
+            </Button>
+          ) : null}
+        </span>
+      }
+    />
+  ) : null;
+
+  const renderDatabaseDetail = (item: PluginMarketItem) => {
+    const compatibility = compatibilityOf(item, overview.data);
+    return (
+      <div className="flex flex-col gap-2">
+        <Typography.Text strong>{t('database.title')}</Typography.Text>
+        <div>{databaseTags(item)}</div>
+        {compatibility.hostDriver ? (
+          <Typography.Text type="secondary" size="small">
+            {t('database.host', {
+              name: databaseLabel(compatibility.hostDriver, t),
+              version: compatibility.hostVersion ? ` ${compatibility.hostVersion}` : '',
+            })}
+          </Typography.Text>
+        ) : null}
+        {Object.entries(item.database_requirements ?? {}).map(([driver, requirement]) => (
+          <Typography.Text key={driver} type="secondary" size="small">
+            {t('database.requirement', {
+              name: databaseLabel(driver as PluginDatabaseDriver, t),
+              version: requirement.min_version,
+            })}
+          </Typography.Text>
+        ))}
+        {compatibility.missingExtensions.length > 0 ? (
+          <Typography.Text type="danger" size="small">
+            {t('database.missingExtensions', { names: compatibility.missingExtensions.join(t('progress.separator')) })}
+          </Typography.Text>
+        ) : compatibility.status === 'incompatible' && compatibility.reason ? (
+          <Typography.Text type="danger" size="small">{compatibility.reason}</Typography.Text>
+        ) : null}
+      </div>
+    );
+  };
+
+  const renderDetailActions = (item: PluginMarketItem) => {
+    const compatibility = compatibilityOf(item, overview.data);
+    const incompatible = compatibility.status === 'incompatible';
+    const incompatibleReason = compatibility.reason ?? t('incompatibleAction');
+    const canUninstall = canPackageOps && item.state === 'disabled' && !pluginHasDiagnostic(item);
+    return (
+      <div className="flex flex-col gap-3">
+        <div className="flex flex-wrap gap-2">
+          {item.upgrade_available && canPackageOps ? (
+            <span onClick={(event) => event.stopPropagation()}>
+              {actionButton(item, 'upgrade', true, incompatible, incompatible ? incompatibleReason : undefined)}
+            </span>
+          ) : null}
+          {isPluginEnabled(item) ? (
+            <span onClick={(event) => event.stopPropagation()}>
+              {actionButton(item, 'disable', false, !canToggle, canToggle ? undefined : t('runtimeDown'))}
+            </span>
+          ) : null}
+          {item.state === 'disabled' ? (
+            <span onClick={(event) => event.stopPropagation()}>
+              {actionButton(item, 'enable', true, !canToggle || incompatible, incompatible ? incompatibleReason : canToggle ? undefined : t('runtimeDown'))}
+            </span>
+          ) : null}
+          {item.state !== 'uninstalled' && canPackageOps ? (
+            <Tooltip content={canUninstall ? undefined : t('uninstall.mustDisableFirst', { name: item.name })}>
+              <Button
+                type="danger"
+                theme="light"
+                disabled={!canUninstall || busy}
+                onClick={() => setUninstallTarget({ item })}
+              >
+                {t('detail.uninstall')}
+              </Button>
+            </Tooltip>
+          ) : null}
+        </div>
+        {isPluginEnabled(item) && canPackageOps ? (
+          <Typography.Text type="tertiary" size="small">
+            {t('uninstall.mustDisableFirst', { name: item.name })}
+          </Typography.Text>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
     <div className="flex flex-col gap-4">
       <PageHeader
         title={t('title')}
-        subtitle={opsEnabled && !compiled ? t('subtitle') : t('subtitleReadonly')}
+        subtitle={canPackageOps ? t('subtitle') : t('subtitleReadonly')}
         extra={
-          <div className="flex items-center gap-2">
-            {canUpgrade && upgradeableCount > 0 ? (
-              <Button
-                theme="light"
-                onClick={() => {
-                  setPendingAction({ kind: 'plugin_upgrade_batch', code: '*', purge: false });
-                  doUpgradeAll.mutate();
-                }}
-                loading={doUpgradeAll.isPending}
-                disabled={busy.active}
-              >
-                {t('actions.upgradeAll', { count: upgradeableCount })}
+          canPackageOps ? (
+            <>
+              <Button icon={<IconUpload />} onClick={() => uploadInput.current?.click()} disabled={busy}>
+                {t('actions.upload')}
               </Button>
-            ) : null}
-            {canUpload ? (
-              <>
-                <Button icon={<IconUpload />} onClick={() => uploadInput.current?.click()} disabled={busy.active}>
-                  {t('actions.upload')}
-                </Button>
-                <input
-                  ref={uploadInput}
-                  type="file"
-                  accept=".zip"
-                  hidden
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    e.target.value = '';
-                    if (file) {
-                      setPendingAction({ kind: 'plugin_install', code: file.name, purge: false });
-                      doUpload.mutate(file);
-                    }
-                  }}
-                />
-              </>
-            ) : null}
-          </div>
+              <input
+                ref={uploadInput}
+                type="file"
+                accept=".zip"
+                hidden
+                onChange={(event) => {
+                  const file = event.target.files?.[0];
+                  event.target.value = '';
+                  if (file) {
+                    const code = file.name.replace(/\.zip$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+                    startAction({ kind: 'upload', code: code || file.name, name: file.name, file });
+                  }
+                }}
+              />
+            </>
+          ) : undefined
         }
       />
 
-      {compiled ? (
-        <Banner type="info" fullMode={false} description={t('compiledNotice')} closeIcon={null} />
-      ) : null}
-      {!compiled && !opsEnabled ? (
-        <Banner type="info" fullMode={false} description={t('opsDisabledNotice')} closeIcon={null} />
-      ) : null}
-      {poll.unreachable ? (
-        <Banner type="info" fullMode={false} description={tl('unreachable')} closeIcon={null} />
-      ) : null}
-      {marketDown ? (
-        <Banner type="info" fullMode={false} description={t('marketDown')} closeIcon={null} />
-      ) : null}
-      {poll.error ? (
-        <ErrorState kind="error" error={poll.error} onRetry={poll.retry} showHome={false} />
-      ) : null}
-      {finishedFailure ? (
+      {compiled ? <Banner type="info" fullMode={false} description={t('compiledNotice')} closeIcon={null} /> : null}
+      {!compiled && !opsEnabled ? <Banner type="info" fullMode={false} description={t('opsDisabledNotice')} closeIcon={null} /> : null}
+      {runtime.isError ? (
         <Banner
-          type={finishedFailure.rolled_back ? 'warning' : 'danger'}
+          type="warning"
           fullMode={false}
-          title={finishedFailure.rolled_back ? t('failed.rolledBackTitle') : t('failed.notRecoveredTitle')}
           description={
-            finishedFailure.rolled_back
-              ? `${t('failed.rolledBackDesc')}${finishedFailure.error_message ? ` ${finishedFailure.error_message}` : ''}`
-              : finishedFailure.error_message ?? undefined
+            <span className="inline-flex flex-wrap items-center gap-2">
+              <span>{`${t('runtimeDown')}${runtime.error instanceof Error ? ` ${runtime.error.message}` : ''}`}</span>
+              <Button size="small" onClick={() => void runtime.refetch()}>{t('actions.retry')}</Button>
+            </span>
           }
           closeIcon={null}
         />
       ) : null}
-      {ownRequest && ownRequest.state === 'cancelled' ? (
-        <Banner type="info" fullMode={false} description={tl('cancelled')} closeIcon={null} />
+      {runtime.data ? (
+        <Typography.Text type="tertiary" size="small">
+          {t('stateVersion', { version: runtime.data.state_version })}
+        </Typography.Text>
       ) : null}
-      {ownRequestBanner}
+      {market.isError && items.length > 0 ? (
+        <Banner type="info" fullMode={false} description={t('marketDown')} closeIcon={null} />
+      ) : null}
+      {operationPoll.error ? (
+        <ErrorState kind="error" error={operationPoll.error} onRetry={operationPoll.retry} showHome={false} />
+      ) : null}
+      {failureBanner}
+      {operation?.status === 'cancelled' ? (
+        <Banner type="info" fullMode={false} description={t('progress.cancelled')} closeIcon={null} />
+      ) : null}
+      {progressBanner}
 
       <Tabs
         type="line"
@@ -545,15 +741,12 @@ export function PluginsPage() {
             value={keyword}
             onChange={setKeyword}
             showClear
-            className="w-64"
+            className="w-64 max-w-full"
           />
         }
       >
         <Tabs.TabPane tab={t('tabs.all')} itemKey="all" />
-        <Tabs.TabPane
-          tab={t('tabs.installed', { count: items.filter((p) => p.installed).length })}
-          itemKey="installed"
-        />
+        <Tabs.TabPane tab={t('tabs.installed', { count: items.filter((item) => item.installed).length })} itemKey="installed" />
         <Tabs.TabPane tab={t('tabs.upgradeable', { count: upgradeableCount })} itemKey="upgradeable" />
       </Tabs>
 
@@ -564,35 +757,27 @@ export function PluginsPage() {
             title={t('loadFailed')}
             error={listError}
             paused={isListPaused}
-            onRetry={() => refreshPlugins()}
+            onRetry={refreshPlugins}
             showHome={false}
           />
         </Card>
       ) : isListPending ? (
         <div className="flex flex-wrap gap-4">
-          {[0, 1, 2].map((i) => (
-            <Card key={i} style={{ width: 280 }}>
+          {[0, 1, 2].map((index) => (
+            <Card key={index} style={{ width: 'min(100%, 300px)' }}>
               <Skeleton placeholder={<Skeleton.Paragraph rows={3} />} loading />
             </Card>
           ))}
         </div>
       ) : filtered.length === 0 ? (
         <Card>
-          {keyword || tab !== 'installed' ? (
-            keyword ? (
-              <Empty title={t('empty.noResult')}>
-                <Button size="small" onClick={() => setKeyword('')}>
-                  {t('clearSearch')}
-                </Button>
-              </Empty>
-            ) : (
-              <Empty title={t('empty.noResult')} />
-            )
-          ) : canInstall ? (
+          {keyword ? (
+            <Empty title={t('empty.noResult')}>
+              <Button size="small" onClick={() => setKeyword('')}>{t('clearSearch')}</Button>
+            </Empty>
+          ) : canPackageOps ? (
             <Empty title={t('empty.installed')} description={t('empty.installedDesc')}>
-              <Button size="small" theme="solid" onClick={() => setTab('all')}>
-                {t('empty.goMarket')}
-              </Button>
+              <Button size="small" theme="solid" onClick={() => setTab('all')}>{t('empty.goMarket')}</Button>
             </Empty>
           ) : (
             <Empty
@@ -609,119 +794,134 @@ export function PluginsPage() {
       <SideSheet
         visible={detailCode !== null}
         title={t('detail.title')}
-        width={420}
+        width={440}
         onCancel={() => setDetailCode(null)}
       >
-        {detail.isPending ? (
+        {detail.isPending && !detailItem ? (
           <Skeleton placeholder={<Skeleton.Paragraph rows={4} />} loading />
-        ) : detail.isError ? (
+        ) : detail.isError && !detailItem ? (
           <ErrorState kind="error" error={detail.error} onRetry={() => void detail.refetch()} showHome={false} />
         ) : detailItem ? (
           <div className="flex flex-col gap-4">
-            <div>
-              <Typography.Title heading={5} style={{ margin: 0 }}>
-                {detailItem.name}
-              </Typography.Title>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <Typography.Title heading={5} style={{ margin: 0 }}>{detailItem.name}</Typography.Title>
+                <Typography.Text type="secondary" size="small">
+                  {t('detail.version')} {detailItem.version}
+                  {detailItem.upgrade_available ? `（${t('detail.latestVersion', { version: detailItem.latest_version })}）` : ''}
+                </Typography.Text>
+              </div>
+              {stateTags(detailItem)}
+            </div>
+            {detailItem.description ? <Typography.Paragraph>{detailItem.description}</Typography.Paragraph> : null}
+            {renderDatabaseDetail(detailItem)}
+            <div className="flex flex-col gap-1">
+              <Typography.Text strong>{t('dependencies.title')}</Typography.Text>
               <Typography.Text type="secondary" size="small">
-                {t('detail.version')} {detailItem.version}
-                {detailMarket?.upgrade_available
-                  ? `（${t('detail.latestVersion', { version: detailMarket.latest_version })}）`
-                  : ''}
+                {requiredDependencies(detailItem).join('、') || t('dependencies.none')}
+              </Typography.Text>
+              {optionalDependencies(detailItem).length > 0 ? (
+                <Typography.Text type="secondary" size="small">
+                  {t('dependencies.optional')}：{optionalDependencies(detailItem).join('、')}
+                </Typography.Text>
+              ) : null}
+            </div>
+            {diagnostic(detailItem) ? (
+              <Banner
+                type="warning"
+                fullMode={false}
+                closeIcon={null}
+                title={diagnostic(detailItem)?.title}
+                description={diagnostic(detailItem)?.description}
+              />
+            ) : null}
+            {compiled ? (
+              <Banner
+                type="info"
+                fullMode={false}
+                closeIcon={null}
+                title={t('diagnostics.readonlyTitle')}
+                description={t('diagnostics.readonlyDesc')}
+              />
+            ) : null}
+            <div className="flex flex-col gap-1">
+              <Typography.Text strong>{t('detail.runtimeTitle')}</Typography.Text>
+              <Typography.Text type="secondary" size="small">
+                {detailItem.install_time ? t('detail.installTime', { time: detailItem.install_time }) : t(`states.${detailItem.state}`)}
+              </Typography.Text>
+              <Typography.Text type={detailItem.signature_verified ? 'secondary' : 'danger'} size="small">
+                {detailItem.signature_verified ? t('detail.signatureOk') : t('detail.signatureMissing')}
               </Typography.Text>
             </div>
-            {detailItem.description ? (
-              <Typography.Paragraph>{detailItem.description}</Typography.Paragraph>
-            ) : null}
             {menuNames(detailItem.provides).length > 0 ? (
               <div>
                 <Typography.Text strong>{t('detail.provides')}</Typography.Text>
-                <Typography.Text type="secondary">
-                  {menuNames(detailItem.provides).join('、')}
-                </Typography.Text>
+                <Typography.Text type="secondary">{menuNames(detailItem.provides).join('、')}</Typography.Text>
               </div>
             ) : null}
-            <div className="flex gap-2">
-              {detailMarket?.upgrade_available && canUpgrade ? (
-                <Button
-                  theme="solid"
-                  onClick={() => {
-                    setDetailCode(null);
-                    startAction('plugin_upgrade', detailItem.code);
-                  }}
-                  disabled={busy.active}
-                >
-                  {t('actions.upgrade')}
-                </Button>
-              ) : null}
-              {canUninstall && (detailMarket?.installed ?? detailItem.state === 'installed') ? (
-                <Dropdown
-                  trigger="click"
-                  visible={detailMoreOpen}
-                  onVisibleChange={setDetailMoreOpen}
-                  render={
-                    <Dropdown.Menu>
-                      <Dropdown.Item
-                        type="danger"
-                        onClick={() => {
-                          setDetailMoreOpen(false);
-                          setDetailCode(null);
-                          setPurge(false);
-                          setUninstallTarget({ code: detailItem.code, name: detailItem.name });
-                        }}
-                      >
-                        {t('detail.uninstall')}
-                      </Dropdown.Item>
-                    </Dropdown.Menu>
-                  }
-                >
-                  <Button icon={<IconMore />} aria-label={t('detail.more')} />
-                </Dropdown>
-              ) : null}
-            </div>
+            {renderDetailActions(detailItem)}
           </div>
         ) : null}
       </SideSheet>
 
       <Modal
         visible={uninstallTarget !== null}
-        title={t('uninstall.title', { name: uninstallTarget?.name ?? '' })}
-        okText={purge ? t('uninstall.confirmPurge') : t('uninstall.confirm')}
+        title={t('uninstall.title', { name: uninstallTarget?.item.name ?? '' })}
+        okText={t('uninstall.confirm')}
         cancelText={t('uninstall.cancel')}
         okType="danger"
-        confirmLoading={doUninstall.isPending}
+        confirmLoading={submittingAction?.kind === 'uninstall'}
         onOk={() => {
           if (uninstallTarget) {
-            setPendingAction({ kind: 'plugin_uninstall', code: uninstallTarget.code, purge });
-            doUninstall.mutate(
-              { code: uninstallTarget.code, purge: purge },
-              { onSuccess: (accepted) => { setRequestId(accepted.request_id); setUninstallTarget(null); } },
-            );
+            const item = uninstallTarget.item;
+            setUninstallTarget(null);
+            startAction({ kind: 'uninstall', code: item.code, name: item.name });
           }
         }}
         onCancel={() => setUninstallTarget(null)}
       >
         <div className="flex flex-col gap-3">
           <Typography.Paragraph style={{ margin: 0 }}>
-            {t('uninstall.content', { name: uninstallTarget?.name ?? '' })}
+            {t('uninstall.content', { name: uninstallTarget?.item.name ?? '' })}
           </Typography.Paragraph>
-          <Checkbox checked={purge} onChange={(e) => setPurge(e.checked === true)}>
-            {t('uninstall.purge')}
-          </Checkbox>
+          <Banner
+            type="info"
+            fullMode={false}
+            closeIcon={null}
+            title={t('uninstall.retentionTitle')}
+            description={t('uninstall.retentionDesc')}
+          />
         </div>
       </Modal>
 
       <Modal
-        visible={blockedTarget !== null}
-        title={t('uninstall.blockedTitle', { name: blockedTarget ?? '' })}
+        visible={blockedName !== null}
+        title={t('uninstall.blockedTitle', { name: blockedName ?? '' })}
         okText={t('uninstall.blockedOk')}
         hasCancel={false}
-        onOk={() => setBlockedTarget(null)}
-        onCancel={() => setBlockedTarget(null)}
+        onOk={() => setBlockedName(null)}
+        onCancel={() => setBlockedName(null)}
       >
         <Typography.Paragraph style={{ margin: 0 }}>
-          {tl('busyTooltip', { doing: busy.doing })}
+          {busyText ?? tl('busy')}
         </Typography.Paragraph>
       </Modal>
+
+      <SudoConfirmModal
+        key={sudoTarget ? `${sudoTarget.operation}:${sudoTarget.pluginCode}` : 'sudo-closed'}
+        visible={sudoTarget !== null}
+        target={sudoTarget}
+        onCancel={() => {
+          setSudoTarget(null);
+          setSudoAction(null);
+        }}
+        onVerified={(sudoToken) => {
+          const action = sudoAction;
+          setSudoTarget(null);
+          setSudoAction(null);
+          if (action) void executeAction(action, sudoToken);
+        }}
+      />
     </div>
   );
 }
