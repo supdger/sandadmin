@@ -132,12 +132,11 @@ final class BizDispatch
     {
         $body = self::body($arguments);
         $idempotencyKey = self::idempotencyKey($arguments);
-        $mapped = static fn (): mixed => self::executeMapped($kernel, $actor, $operation, $body, $idempotencyKey, $context);
         if (self::outerIdempotent($operation)) {
-            return self::writeOnce($kernel, $actor, $idempotencyKey, $operation, $body, $mapped);
+            return self::writeOnce($kernel, $actor, $idempotencyKey, $operation, $body, $context);
         }
 
-        return $mapped();
+        return self::executeMapped($kernel, $actor, $operation, $body, $idempotencyKey, $context);
     }
 
     /** @param array<string, mixed> $body */
@@ -205,16 +204,15 @@ final class BizDispatch
      * 业务写入与首次结果快照一起提交，同键同体重放，同键不同体 409。
      *
      * @param array<string, mixed> $body
-     * @param \Closure(): mixed     $write
      */
-    private static function writeOnce(BizKernel $kernel, OrgActor $actor, ?string $idempotencyKey, string $operation, array $body, \Closure $write): mixed
+    private static function writeOnce(BizKernel $kernel, OrgActor $actor, ?string $idempotencyKey, string $operation, array $body, CallContext $context): mixed
     {
         $key = $idempotencyKey === null ? '' : trim($idempotencyKey);
         if (preg_match('/^[A-Za-z0-9._~-]{1,128}$/', $key) !== 1) {
             throw OrgException::invalid(['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]]);
         }
         if ($actor->userId <= 0) {
-            return $write();
+            return self::executeMapped($kernel, $actor, $operation, $body, $idempotencyKey, $context);
         }
         $store = new ConnectionIdempotencyStore($kernel->connection);
         $hash = self::requestHash($operation, $body);
@@ -227,8 +225,8 @@ final class BizDispatch
             return self::normalizeReplay($found['response']);
         }
         try {
-            return $kernel->connection->transactional(static function () use ($write, $store, $actor, $key, $hash): mixed {
-                $result = $write();
+            return $kernel->connection->transactional(static function () use ($kernel, $actor, $operation, $body, $idempotencyKey, $context, $store, $key, $hash): mixed {
+                $result = self::executeMapped($kernel, $actor, $operation, $body, $idempotencyKey, $context);
                 $store->record($actor->userId, $key, $hash, $result);
 
                 return $result;

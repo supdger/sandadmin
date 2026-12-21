@@ -120,12 +120,13 @@ final class BizDispatchTest extends TestCase
         $connection->expects(self::once())
             ->method('transactional')
             ->willReturnCallback(static function (\Closure $write) use ($connection): mixed {
-                return $write($connection);
+                return $write->__invoke($connection);
             });
 
-        $result = $this->writeOnce($connection, 'same_key', ['user_id' => '2', 'status' => '2'], static fn (): array => ['item' => ['id' => '9']]);
+        $result = $this->writeOnce($connection, 'same_key', [], 'permission_tree');
 
-        self::assertSame(['item' => ['id' => '9']], $result);
+        self::assertIsArray($result);
+        self::assertArrayHasKey('items', $result);
         self::assertCount(2, $statements);
         self::assertStringContainsString('INSERT INTO sand_system_idempotency_key', $statements[1]);
     }
@@ -139,9 +140,7 @@ final class BizDispatchTest extends TestCase
         $connection->method('fetchAssociative')->willReturn(['request_hash' => $hash, 'response' => '{"item":{"id":"9"}}']);
         $connection->expects(self::never())->method('transactional');
 
-        $result = $this->writeOnce($connection, 'same_key', $body, static function (): never {
-            throw new \LogicException('重放时不得再次执行写入');
-        });
+        $result = $this->writeOnce($connection, 'same_key', $body);
 
         self::assertSame(['item' => ['id' => '9']], $result);
     }
@@ -156,7 +155,7 @@ final class BizDispatchTest extends TestCase
         $connection->expects(self::never())->method('transactional');
 
         try {
-            $this->writeOnce($connection, 'same_key', ['user_id' => '2', 'status' => '1'], static fn (): array => []);
+            $this->writeOnce($connection, 'same_key', ['user_id' => '2', 'status' => '1']);
             self::fail('同键不同体必须拒绝');
         } catch (OrgException $error) {
             self::assertSame(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, $error->errorCode);
@@ -164,11 +163,11 @@ final class BizDispatchTest extends TestCase
     }
 
     /** @param array<string, mixed> $body */
-    private function writeOnce(Connection $connection, string $key, array $body, \Closure $write): mixed
+    private function writeOnce(Connection $connection, string $key, array $body, string $operation = 'users_status'): mixed
     {
         $method = new \ReflectionMethod(BizDispatch::class, 'writeOnce');
 
-        return $method->invoke(null, BizKernel::fromConnection($connection), $this->actor(), $key, 'users_status', $body, $write);
+        return $method->invoke(null, BizKernel::fromConnection($connection), $this->actor(), $key, $operation, $body, $this->context());
     }
 
     private function idempotentConnection(): Connection&MockObject
@@ -177,7 +176,7 @@ final class BizDispatchTest extends TestCase
         $connection->method('executeStatement')->willReturn(1);
         $connection->method('fetchAssociative')->willReturn(false);
         $connection->method('transactional')->willReturnCallback(static function (\Closure $write) use ($connection): mixed {
-            return $write($connection);
+            return $write->__invoke($connection);
         });
 
         return $connection;
