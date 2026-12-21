@@ -56,8 +56,8 @@ final class PlannerFixture
         }
         self::write($root . '/server/plugin/sandadmin/database/id-strategy.json', $idRaw . "
 ");
-        self::write($root . '/server/plugin/sandadmin/database/migrations/schema-contract.json', self::schema('pgsql'));
-        self::write($root . '/server/plugin/sandadmin/database/migrations/mysql/schema-contract.json', self::schema('mysql'));
+        self::write($root . '/server/plugin/sandadmin/database/migrations/schema-contract.json', self::schema('pgsql', $migrations));
+        self::write($root . '/server/plugin/sandadmin/database/migrations/mysql/schema-contract.json', self::schema('mysql', $migrations));
         self::write($root . '/admin-web/src/routes/index.tsx', "export default [];\n");
         self::write($root . '/admin-web/src/i18n/i18n.ts', "export default {};\n");
         self::write($root . '/server/plugin/sandadmin/src/Module/Org/PostService.php', "<?php\n// user_count 与 POST 只是反误伤样例\n");
@@ -105,15 +105,106 @@ final class PlannerFixture
         return $raw;
     }
 
-    private static function schema(string $dialect): string
+    /**
+     * @param list<string> $migrations
+     */
+    private static function schema(string $dialect, array $migrations = []): string
     {
         $name = $dialect === 'mysql' ? 'mysql-schema-contract.json' : 'schema-contract.json';
         $raw = file_get_contents(dirname(__DIR__) . '/fixtures/planner/' . $name);
         if (!is_string($raw)) {
             throw new \RuntimeException('规划夹具结构清单不可读');
         }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            throw new \RuntimeException('规划夹具结构清单不是对象');
+        }
+        $objects = [];
+        foreach ($migrations as $migration) {
+            if (!str_contains($migration, 'create_post')) {
+                continue;
+            }
+            $table = str_contains($migration, 'create_post_category') ? 'sand_system_post_category' : 'sand_system_post';
+            $key = ($dialect === 'mysql' ? 'table:mysql.' : 'table:public.') . $table;
+            $objects[$key] = self::legacyTable($dialect);
+        }
+        if ($objects !== []) {
+            $namespaces = $decoded['namespaces'] ?? [];
+            if (!is_array($namespaces)) {
+                throw new \RuntimeException('规划夹具 namespaces 不是对象');
+            }
+            $host = $namespaces['host'] ?? [];
+            if (!is_array($host)) {
+                throw new \RuntimeException('规划夹具 host 不是对象');
+            }
+            $versions = $host['versions'] ?? [];
+            if (!is_array($versions)) {
+                throw new \RuntimeException('规划夹具 versions 不是对象');
+            }
+            $versions['0001'] = [
+                'complete' => true,
+                'evidence' => 'fixture',
+                'objects' => $objects,
+            ];
+            $host['versions'] = $versions;
+            $host['managed_objects'] = array_keys($objects);
+            $namespaces['host'] = $host;
+            $decoded['namespaces'] = $namespaces;
+        }
+        $raw = json_encode($decoded, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        if (!is_string($raw)) {
+            throw new \RuntimeException('规划夹具结构清单不可序列化');
+        }
 
-        return $raw;
+        return $raw . "\n";
+    }
+
+    /**
+     * @return array<string, mixed>
+     */
+    private static function legacyTable(string $dialect): array
+    {
+        $mysql = $dialect === 'mysql';
+        $column = static function (string $type, bool $nullable = false) use ($mysql): array {
+            if ($mysql) {
+                return [
+                    'collation' => null,
+                    'comment' => null,
+                    'default' => null,
+                    'extra' => '',
+                    'generation' => null,
+                    'nullable' => $nullable,
+                    'type' => $type,
+                ];
+            }
+
+            return [
+                'collation' => null,
+                'comment' => null,
+                'default' => null,
+                'generated' => '',
+                'identity' => '',
+                'nullable' => $nullable,
+                'type' => $type,
+            ];
+        };
+        $id = $column($mysql ? 'int unsigned' : 'integer');
+        if ($mysql) {
+            $id['extra'] = 'auto_increment';
+        } else {
+            $id['identity'] = 'd';
+        }
+
+        return [
+            'columns' => [
+                'id' => $id,
+                'name' => $column($mysql ? 'varchar(255)' : 'character varying(255)'),
+            ],
+            'constraints' => [],
+            'indexes' => [],
+            'triggers' => [],
+            'type' => 'table',
+        ];
     }
 
     private static function write(string $path, string $content): void

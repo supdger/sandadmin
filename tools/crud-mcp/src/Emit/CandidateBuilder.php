@@ -188,6 +188,7 @@ final readonly class CandidateBuilder implements CandidateBuilderInterface
             }
 
             $rows['missing_fields'] = $names;
+            $rows['resolved_mode'] = $mode;
 
             return [$rows, $mode, $sequence, $names];
         }

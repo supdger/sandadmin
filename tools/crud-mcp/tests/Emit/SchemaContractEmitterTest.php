@@ -101,6 +101,91 @@ final class SchemaContractEmitterTest extends TestCase
         self::assertSame('true', $enabled['default'] ?? null);
     }
 
+
+    public function testExtendOnlyAddsMissingColumnsAndPreservesExistingShape(): void
+    {
+        $spec = new SpecNormalizer()->normalize([
+            'module' => 'system',
+            'resource' => 'mcp_server',
+            'title' => 'MCP 服务',
+            'fields' => [
+                ['name' => 'name', 'type' => 'string'],
+                ['name' => 'summary', 'type' => 'string', 'nullable' => true],
+            ],
+        ])->toArray();
+        $spec['resolved_mode'] = 'extend';
+        $spec['missing_fields'] = ['summary'];
+        $source = json_decode($this->source('postgres'), true);
+        self::assertIsArray($source);
+        $key = 'table:public.sand_system_mcp_server';
+        $namespaces = $this->arrayAt($source, 'namespaces');
+        $host = $this->arrayAt($namespaces, 'host');
+        $versions = $this->arrayAt($host, 'versions');
+        $versions['0001'] = [
+            'complete' => true,
+            'evidence' => 'fixture',
+            'objects' => [
+                $key => [
+                    'columns' => [
+                        'id' => [
+                            'collation' => null,
+                            'comment' => null,
+                            'default' => '7',
+                            'generated' => '',
+                            'identity' => '',
+                            'nullable' => false,
+                            'type' => 'integer',
+                        ],
+                        'name' => [
+                            'collation' => 'default',
+                            'comment' => '人工备注',
+                            'default' => null,
+                            'generated' => '',
+                            'identity' => '',
+                            'nullable' => true,
+                            'type' => 'text',
+                        ],
+                    ],
+                    'constraints' => ['manual_keep' => ['type' => 'check']],
+                    'indexes' => [],
+                    'triggers' => [],
+                    'type' => 'table',
+                ],
+            ],
+        ];
+        $host['versions'] = $versions;
+        $host['managed_objects'] = [$key];
+        $namespaces['host'] = $host;
+        $source['namespaces'] = $namespaces;
+        $json = json_encode($source, JSON_UNESCAPED_SLASHES);
+        self::assertIsString($json);
+        $migration = new MigrationEmitter()->extend($spec, 2, ['summary']);
+        $output = new SchemaContractEmitter()->apply(
+            $json,
+            '0002_extend_mcp_server.sql',
+            $migration['pg_up'],
+            '0002_extend_mcp_server.down.sql',
+            $migration['pg_down'],
+            $spec,
+            'postgres',
+        );
+        $decoded = json_decode($output, true);
+        self::assertIsArray($decoded);
+        $versions = $this->arrayAt($this->arrayAt($this->arrayAt($decoded, 'namespaces'), 'host'), 'versions');
+        $objects = $this->arrayAt($this->arrayAt($versions, '0002'), 'objects');
+        $table = $this->arrayAt($objects, $key);
+        $columns = $this->arrayAt($table, 'columns');
+        self::assertArrayHasKey('summary', $columns);
+        self::assertArrayNotHasKey('version', $columns);
+        self::assertArrayNotHasKey('create_time', $columns);
+        self::assertSame('7', $this->arrayAt($columns, 'id')['default'] ?? null);
+        self::assertSame('人工备注', $this->arrayAt($columns, 'name')['comment'] ?? null);
+        self::assertSame('text', $this->arrayAt($columns, 'name')['type'] ?? null);
+        $constraints = $this->arrayAt($table, 'constraints');
+        self::assertArrayHasKey('manual_keep', $constraints);
+        self::assertArrayNotHasKey('ck_sand_system_mcp_server_version', $constraints);
+    }
+
     public function testMysqlEntryUsesMysqlObjectKeyAndColumnTypes(): void
     {
         $spec = $this->spec();

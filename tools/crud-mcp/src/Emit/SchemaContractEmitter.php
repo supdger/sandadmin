@@ -68,7 +68,19 @@ final readonly class SchemaContractEmitter
         $tableKey = ($dialect === 'mysql' ? 'table:mysql.' : 'table:public.') . $table;
         $generatedTable = $this->tableObject($spec, $dialect);
         $existingTable = $objects[$tableKey] ?? null;
-        if (is_array($existingTable)) {
+        $extend = ($spec['resolved_mode'] ?? null) === 'extend' || (!isset($spec['resolved_mode']) && $this->missingFields($spec) !== []);
+        if ($extend) {
+            if (!is_array($existingTable)) {
+                throw new CrudMcpException(ErrorCode::INVALID_ARGUMENT, '迁移结构清单缺少既有表对象，无法安全扩展', ['table' => $table]);
+            }
+            $existingRows = [];
+            foreach ($existingTable as $key => $value) {
+                if (is_string($key)) {
+                    $existingRows[$key] = $value;
+                }
+            }
+            $generatedTable = $this->mergeExtendedTable($existingRows, $spec, $dialect);
+        } elseif (is_array($existingTable)) {
             foreach (['columns', 'constraints', 'indexes', 'triggers'] as $part) {
                 $existingPart = $existingTable[$part] ?? [];
                 $generatedPart = $generatedTable[$part] ?? [];
@@ -87,7 +99,7 @@ final readonly class SchemaContractEmitter
         }
         $objects[$tableKey] = $generatedTable;
         $sequenceKey = '';
-        if ($dialect !== 'mysql' && ($spec['id_strategy'] ?? 'auto_increment') === 'auto_increment') {
+        if (!$extend && $dialect !== 'mysql' && ($spec['id_strategy'] ?? 'auto_increment') === 'auto_increment') {
             $sequenceKey = 'sequence:public.' . $table . '_id_seq';
             $objects[$sequenceKey] = [
                 'cache' => '1',
@@ -288,45 +300,10 @@ final readonly class SchemaContractEmitter
         );
         $constraints = [];
         $indexes = [];
-        $fields = $spec['fields'] ?? [];
-        if (is_array($fields)) {
-            foreach ($fields as $rawField) {
-                if (!is_array($rawField)) {
-                    continue;
-                }
-                $field = [];
-                foreach ($rawField as $key => $value) {
-                    if (is_string($key)) {
-                        $field[$key] = $value;
-                    }
-                }
-                $name = $field['name'] ?? '';
-                if (!is_string($name) || $name === '') {
-                    continue;
-                }
-                $type = $this->columnType(is_string($field['type'] ?? null) ? $field['type'] : 'string', $dialect);
-                $comment = is_string($field['comment'] ?? null) ? $field['comment'] : null;
-                $columns[$name] = $this->columnObject(
-                    $type,
-                    ($field['nullable'] ?? false) === true,
-                    $dialect,
-                    $comment,
-                    '',
-                    '',
-                    $this->defaultValue($field, is_string($field['type'] ?? null) ? $field['type'] : 'string', $dialect),
-                );
-                if (($field['unique'] ?? false) === true) {
-                    $unique = 'uk_' . $table . '_' . $name;
-                    if ($mysql) {
-                        $constraints[$unique] = $this->mysqlConstraint('unique', [$name]);
-                        $indexes[$unique] = $this->mysqlIndex([$name], true);
-                    } else {
-                        $constraints[$unique] = $this->pgConstraint('unique', 'UNIQUE (' . $name . ')');
-                        $indexes[$unique] = $this->pgIndex($table, $unique, $name, true, false);
-                    }
-                }
-            }
-        }
+        $parts = $this->fieldParts($spec, $dialect);
+        $columns = array_merge($columns, $parts['columns']);
+        $constraints = array_merge($constraints, $parts['constraints']);
+        $indexes = array_merge($indexes, $parts['indexes']);
         foreach (['version' => 'integer', 'create_time' => 'timestamp(0) with time zone', 'update_time' => 'timestamp(0) with time zone'] as $name => $type) {
             if ($mysql && str_contains($type, 'time zone')) {
                 $type = 'datetime';
@@ -370,6 +347,111 @@ final readonly class SchemaContractEmitter
         }
 
         return $object;
+    }
+
+
+    /**
+     * 扩展只合入迁移实际新增的业务列、唯一约束与索引，绝不重建既有列或系统列。
+     *
+     * @param array<string, mixed> $existing
+     * @param array<string, mixed> $spec
+     *
+     * @return array<string, mixed>
+     */
+    private function mergeExtendedTable(array $existing, array $spec, string $dialect): array
+    {
+        $parts = $this->fieldParts($spec, $dialect, $this->missingFields($spec));
+        foreach (['columns', 'constraints', 'indexes'] as $part) {
+            $current = $existing[$part] ?? [];
+            if (!is_array($current)) {
+                $current = [];
+            }
+            $current = array_merge($current, $parts[$part]);
+            if (!array_is_list($current)) {
+                ksort($current, SORT_STRING);
+            }
+            $existing[$part] = $current;
+        }
+
+        return $existing;
+    }
+
+    /**
+     * @param array<string, mixed> $spec
+     *
+     * @return list<string>
+     */
+    private function missingFields(array $spec): array
+    {
+        $raw = $spec['missing_fields'] ?? [];
+        if (!is_array($raw)) {
+            return [];
+        }
+        $names = [];
+        foreach ($raw as $name) {
+            if (is_string($name) && $name !== '') {
+                $names[] = $name;
+            }
+        }
+
+        return array_values(array_unique($names));
+    }
+
+    /**
+     * @param array<string, mixed> $spec
+     * @param list<string>|null $only
+     *
+     * @return array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>}
+     */
+    private function fieldParts(array $spec, string $dialect, ?array $only = null): array
+    {
+        $table = $this->table($spec);
+        $mysql = $dialect === 'mysql';
+        $columns = [];
+        $constraints = [];
+        $indexes = [];
+        $fields = $spec['fields'] ?? [];
+        if (!is_array($fields)) {
+            return ['columns' => $columns, 'constraints' => $constraints, 'indexes' => $indexes];
+        }
+        foreach ($fields as $rawField) {
+            if (!is_array($rawField)) {
+                continue;
+            }
+            $field = [];
+            foreach ($rawField as $key => $value) {
+                if (is_string($key)) {
+                    $field[$key] = $value;
+                }
+            }
+            $name = $field['name'] ?? '';
+            if (!is_string($name) || $name === '' || ($only !== null && !in_array($name, $only, true))) {
+                continue;
+            }
+            $type = $this->columnType(is_string($field['type'] ?? null) ? $field['type'] : 'string', $dialect);
+            $comment = is_string($field['comment'] ?? null) ? $field['comment'] : null;
+            $columns[$name] = $this->columnObject(
+                $type,
+                ($field['nullable'] ?? false) === true,
+                $dialect,
+                $comment,
+                '',
+                '',
+                $this->defaultValue($field, is_string($field['type'] ?? null) ? $field['type'] : 'string', $dialect),
+            );
+            if (($field['unique'] ?? false) === true) {
+                $unique = 'uk_' . $table . '_' . $name;
+                if ($mysql) {
+                    $constraints[$unique] = $this->mysqlConstraint('unique', [$name]);
+                    $indexes[$unique] = $this->mysqlIndex([$name], true);
+                } else {
+                    $constraints[$unique] = $this->pgConstraint('unique', 'UNIQUE (' . $name . ')');
+                    $indexes[$unique] = $this->pgIndex($table, $unique, $name, true, false);
+                }
+            }
+        }
+
+        return ['columns' => $columns, 'constraints' => $constraints, 'indexes' => $indexes];
     }
 
     /**
