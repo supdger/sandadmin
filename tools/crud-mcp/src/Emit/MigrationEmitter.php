@@ -245,10 +245,6 @@ final readonly class MigrationEmitter
             }
             throw new CrudMcpException(ErrorCode::INVALID_ARGUMENT, '数值字段默认值非法', ['type' => $type]);
         }
-        if ($type === 'timestamp' && is_string($default) && strtoupper($default) === 'CURRENT_TIMESTAMP') {
-            return 'CURRENT_TIMESTAMP';
-        }
-
         if (!is_string($default) && !is_int($default) && !is_float($default) && !is_bool($default)) {
             throw new CrudMcpException(ErrorCode::INVALID_ARGUMENT, '字段默认值无法序列化为 SQL 字面量', ['type' => $type]);
         }

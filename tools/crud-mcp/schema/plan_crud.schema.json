@@ -30,7 +30,11 @@
               },
               "nullable": { "type": "boolean", "default": false },
               "unique": { "type": "boolean", "default": false },
-              "comment": { "type": "string" }
+              "comment": { "type": "string" },
+              "default": {
+                "type": ["string", "number", "integer", "boolean", "null"],
+                "description": "受控标量字面量默认值；按字段类型校验并始终序列化为 SQL 字面量，禁止任意 SQL 表达式。"
+              }
             }
           }
         },

@@ -70,6 +70,8 @@ final class SpecNormalizerTest extends TestCase
             'newline_comment' => [array_merge($base, ['fields' => [['name' => 'name', 'type' => 'string', 'comment' => "名称\nCOMMENT"]]]), '换行'],
             'unique_text' => [array_merge($base, ['fields' => [['name' => 'body', 'type' => 'text', 'unique' => true]]]), '唯一索引'],
             'unique_json' => [array_merge($base, ['fields' => [['name' => 'config', 'type' => 'json', 'unique' => true]]]), '唯一索引'],
+            'sql_expression_default' => [array_merge($base, ['fields' => [['name' => 'seen_time', 'type' => 'timestamp', 'default' => 'CURRENT_TIMESTAMP']]]), '默认值'],
+            'non_finite_decimal' => [array_merge($base, ['fields' => [['name' => 'price', 'type' => 'decimal', 'default' => INF]]]), '默认值'],
             'sql_reserved_order' => [array_merge($base, ['fields' => [['name' => 'order', 'type' => 'integer']]]), 'SQL 保留字'],
         ];
     }
@@ -97,7 +99,6 @@ final class SpecNormalizerTest extends TestCase
             'boolean' => ['boolean', false],
             'decimal' => ['decimal', '12.30'],
             'date' => ['date', '2026-01-31'],
-            'timestamp' => ['timestamp', 'CURRENT_TIMESTAMP'],
         ];
     }
 

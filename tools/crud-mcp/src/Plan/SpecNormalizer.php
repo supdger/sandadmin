@@ -264,12 +264,11 @@ final readonly class SpecNormalizer
             'string' => is_string($default),
             'integer', 'bigint' => is_int($default) || (is_string($default) && preg_match('/^-?\d+$/', $default) === 1),
             'boolean' => is_bool($default) || $default === 0 || $default === 1 || $default === '0' || $default === '1',
-            'decimal' => is_int($default) || is_float($default) || (is_string($default) && is_numeric($default)),
+            'decimal' => is_int($default)
+                || (is_float($default) && is_finite($default))
+                || (is_string($default) && preg_match('/^-?\d+(?:\.\d+)?$/', $default) === 1),
             'date' => is_string($default) && $this->validDate($default),
-            'timestamp' => is_string($default) && (
-                strtoupper($default) === 'CURRENT_TIMESTAMP'
-                || $this->validTimestamp($default)
-            ),
+            'timestamp' => is_string($default) && $this->validTimestamp($default),
             default => false,
         };
         if (in_array($type, ['text', 'json'], true) || !$valid) {

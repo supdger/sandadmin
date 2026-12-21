@@ -548,9 +548,6 @@ final readonly class SchemaContractEmitter
         if (in_array($type, ['integer', 'bigint', 'decimal'], true)) {
             return is_scalar($value) ? (string) $value : null;
         }
-        if ($type === 'timestamp' && is_string($value) && strtoupper($value) === 'CURRENT_TIMESTAMP') {
-            return 'CURRENT_TIMESTAMP';
-        }
         if (!is_scalar($value)) {
             return null;
         }
