@@ -11,6 +11,7 @@ namespace Sandadmin\Domain\Ai;
 /**
  * 待入库文档。sourceKey 是业务侧稳定来源键（如法规条目号、案卷号），同一集合内唯一，
  * 重复写入按内容摘要判断是否需要重切片；metadata 只收标量值，供检索过滤与引用展示。
+ * shouldReplace 为 false 时，内容变化不能直接覆盖旧切片，必须先让调用方确认。
  */
 final readonly class AiKnowledgeDocument
 {
@@ -26,6 +27,7 @@ final readonly class AiKnowledgeDocument
         public string $content,
         public string $sourceUri = '',
         array $metadata = [],
+        public bool $shouldReplace = true,
     ) {
         if ($sourceKey === '' || strlen($sourceKey) > 191 || preg_match('/[\x00-\x1F\x7F]/', $sourceKey) === 1) {
             throw new \InvalidArgumentException('知识库来源键不能为空、不能超过 191 字节且不能含控制字符');

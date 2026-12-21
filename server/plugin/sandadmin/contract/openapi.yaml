@@ -395,7 +395,7 @@ paths:
     post:
       operationId: aiKnowledgeDocumentsStore
       summary: 粘贴或上传文本入库并切片
-      description: 请求体为 JSON；前端读取 .md/.txt 后以 content 提交，重复 source_key 按内容变化更新切片。
+      description: 请求体为 JSON；前端读取 .md/.txt 后以 content 提交，重复 source_key 内容变化时必须由调用方传 replace=true 确认替换。
       tags: [ai]
       x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeDocumentsStore'
       x-permission: ai:knowledge-document:create

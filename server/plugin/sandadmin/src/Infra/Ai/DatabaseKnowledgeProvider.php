@@ -17,6 +17,7 @@ use Sandadmin\Domain\Ai\AiKnowledgeHit;
 use Sandadmin\Domain\Ai\AiKnowledgeProvider;
 use Sandadmin\Domain\Ai\AiKnowledgeQuery;
 use Sandadmin\Domain\Ai\AiKnowledgeReceipt;
+use Sandadmin\Domain\Ai\AiKnowledgeReplaceException;
 use Sandadmin\Domain\Ai\AiKnowledgeText;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Task\Clock;
@@ -144,6 +145,9 @@ final class DatabaseKnowledgeProvider implements AiKnowledgeProvider
                 return new AiKnowledgeReceipt(self::int($existing['id'] ?? null), self::int($existing['chunk_count'] ?? null), false);
             }
             if (is_array($existing)) {
+                if (!$document->shouldReplace) {
+                    throw new AiKnowledgeReplaceException('knowledge document replace requires confirmation');
+                }
                 $documentId = self::int($existing['id'] ?? null);
                 $connection->executeStatement(
                     'UPDATE sand_ai_knowledge_document SET title = :title, source_uri = :source_uri,'

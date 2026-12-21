@@ -13,6 +13,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Domain\Ai\AiKnowledgeDocument;
 use Sandadmin\Domain\Ai\AiKnowledgeQuery;
 use Sandadmin\Domain\Ai\AiKnowledgeRegistry;
+use Sandadmin\Domain\Ai\AiKnowledgeReplaceException;
 use Sandadmin\Infra\Ai\DatabaseKnowledgeCatalog;
 use Sandadmin\Infra\Ai\DatabaseKnowledgeProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
@@ -111,6 +112,20 @@ final class DatabaseKnowledgeProviderTest extends TestCase
         self::assertSame('civil_code', $chunk['collection_name']);
         self::assertSame('lvxu:statute', $chunk['scope']);
         self::assertNull($this->service->readChunk(2, $chunkId), '另一组织不能读取切片原文');
+
+        $guardedSame = new AiKnowledgeDocument('civil-188', '《民法典》第一百八十八条', $article->content, '/lvxu/statute/civil-188', ['book' => 'general', 'article' => 188], false);
+        self::assertFalse($this->service->upsertDocument(1, $statute->id, $guardedSame)->changed, '内容完全一样时不需要替换确认');
+        $guardedChanged = new AiKnowledgeDocument('civil-188', '《民法典》第一百八十八条', '诉讼时效的新修订说明。', '/lvxu/statute/civil-188', ['book' => 'general', 'article' => 188], false);
+        try {
+            $this->service->upsertDocument(1, $statute->id, $guardedChanged);
+            self::fail('未确认替换时不能覆盖旧切片');
+        } catch (AiKnowledgeReplaceException) {
+            $this->addToAssertionCount(1);
+        }
+        $confirmedChanged = new AiKnowledgeDocument('civil-188', '《民法典》第一百八十八条', '诉讼时效的新修订说明。', '/lvxu/statute/civil-188', ['book' => 'general', 'article' => 188], true);
+        $replaced = $this->service->upsertDocument(1, $statute->id, $confirmedChanged);
+        self::assertTrue($replaced->changed);
+        self::assertSame($first->documentId, $replaced->documentId);
 
         self::assertTrue($this->service->removeDocument(1, $statute->id, 'civil-188'));
         self::assertSame([], $this->service->search(new AiKnowledgeQuery(1, ['lvxu:statute'], '诉讼时效', 5, ['book' => 'general'])));

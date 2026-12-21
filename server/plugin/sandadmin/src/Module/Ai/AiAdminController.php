@@ -15,6 +15,7 @@ use Sandadmin\Domain\Ai\AiDigest;
 use Sandadmin\Domain\Ai\AiKnowledgeCollection;
 use Sandadmin\Domain\Ai\AiKnowledgeDocument;
 use Sandadmin\Domain\Ai\AiKnowledgeQuery;
+use Sandadmin\Domain\Ai\AiKnowledgeReplaceException;
 use Sandadmin\Domain\Ai\AiToolEvent;
 use Sandadmin\Domain\Ai\AiToolOutcome;
 use Sandadmin\Domain\Ai\AiToolTier;
@@ -506,6 +507,10 @@ final class AiAdminController
         if ($sourceUri !== '' && preg_match('#^(https?://|/)[^\s<>"\x00-\x1F]*$#i', $sourceUri) !== 1) {
             throw AiModuleException::invalid(['source_uri' => [ErrorText::detail('field_format_invalid')]]);
         }
+        $replace = $body['replace'] ?? false;
+        if (!is_bool($replace)) {
+            throw AiModuleException::invalid(['replace' => [ErrorText::detail('field_format_invalid')]]);
+        }
         $metadata = [];
         $rawMetadata = $body['metadata'] ?? [];
         if (!is_array($rawMetadata)) {
@@ -520,11 +525,15 @@ final class AiAdminController
         }
 
         try {
-            $document = new AiKnowledgeDocument($sourceKey, $title, $content, $sourceUri, $metadata);
+            $document = new AiKnowledgeDocument($sourceKey, $title, $content, $sourceUri, $metadata, $replace);
         } catch (\InvalidArgumentException) {
             throw AiModuleException::invalid(['content' => [ErrorText::detail('ai_knowledge_document_invalid')]]);
         }
-        $receipt = $factory->knowledge->upsertDocument(self::ORG_ID, $collection->id, $document);
+        try {
+            $receipt = $factory->knowledge->upsertDocument(self::ORG_ID, $collection->id, $document);
+        } catch (AiKnowledgeReplaceException) {
+            throw AiModuleException::invalid(['replace' => [ErrorText::detail('ai_knowledge_document_replace_required')]]);
+        }
         $payload = [
             'document_id' => (string) $receipt->documentId,
             'chunk_count' => $receipt->chunkCount,
