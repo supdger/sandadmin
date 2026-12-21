@@ -8,7 +8,10 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Mcp\Biz;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Driver\AbstractPostgreSQLDriver;
+use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Mcp\CallContext;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Infra\Mcp\Biz\BizDispatch;
@@ -68,10 +71,10 @@ final class BizDispatchTest extends TestCase
     {
         $this->expectException(OrgException::class);
         BizDispatch::call(
-            BizKernel::fromConnection($this->createMock(Connection::class)),
+            BizKernel::fromConnection($this->idempotentConnection()),
             $this->actor(),
             'users_status',
-            ['user_id' => '2'],
+            ['user_id' => '2', 'idempotency_key' => 'status_missing'],
             $this->context(),
         );
     }
@@ -86,6 +89,91 @@ final class BizDispatchTest extends TestCase
             ['status' => 'bogus'],
             $this->context(),
         );
+    }
+
+    public function testOuterWriteRecordsFirstResult(): void
+    {
+        $connection = $this->postgresConnection();
+        $statements = [];
+        $connection->method('executeStatement')->willReturnCallback(static function (string $sql) use (&$statements): int {
+            $statements[] = $sql;
+
+            return 1;
+        });
+        $connection->method('fetchAssociative')->willReturn(false);
+        $connection->expects(self::once())
+            ->method('transactional')
+            ->willReturnCallback(static function (\Closure $write) use ($connection): mixed {
+                return $write($connection);
+            });
+
+        $result = $this->writeOnce($connection, 'same_key', ['user_id' => '2', 'status' => '2'], static fn (): array => ['item' => ['id' => '9']]);
+
+        self::assertSame(['item' => ['id' => '9']], $result);
+        self::assertCount(2, $statements);
+        self::assertStringContainsString('INSERT INTO sand_system_idempotency_key', $statements[1]);
+    }
+
+    public function testOuterWriteReplaysFirstResult(): void
+    {
+        $connection = $this->postgresConnection();
+        $body = ['user_id' => '2', 'status' => '2'];
+        $hash = hash('sha256', 'users_status|' . json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        $connection->method('executeStatement')->willReturn(1);
+        $connection->method('fetchAssociative')->willReturn(['request_hash' => $hash, 'response' => '{"item":{"id":"9"}}']);
+        $connection->expects(self::never())->method('transactional');
+
+        $result = $this->writeOnce($connection, 'same_key', $body, static function (): never {
+            throw new \LogicException('重放时不得再次执行写入');
+        });
+
+        self::assertSame(['item' => ['id' => '9']], $result);
+    }
+
+    public function testOuterWriteRejectsSameKeyDifferentBody(): void
+    {
+        $connection = $this->postgresConnection();
+        $first = ['user_id' => '2', 'status' => '2'];
+        $hash = hash('sha256', 'users_status|' . json_encode($first, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        $connection->method('executeStatement')->willReturn(1);
+        $connection->method('fetchAssociative')->willReturn(['request_hash' => $hash, 'response' => '{}']);
+        $connection->expects(self::never())->method('transactional');
+
+        try {
+            $this->writeOnce($connection, 'same_key', ['user_id' => '2', 'status' => '1'], static fn (): array => []);
+            self::fail('同键不同体必须拒绝');
+        } catch (OrgException $error) {
+            self::assertSame(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, $error->errorCode);
+        }
+    }
+
+    /** @param array<string, mixed> $body */
+    private function writeOnce(Connection $connection, string $key, array $body, \Closure $write): mixed
+    {
+        $method = new \ReflectionMethod(BizDispatch::class, 'writeOnce');
+
+        return $method->invoke(null, BizKernel::fromConnection($connection), $this->actor(), $key, 'users_status', $body, $write);
+    }
+
+    private function idempotentConnection(): Connection&MockObject
+    {
+        $connection = $this->postgresConnection();
+        $connection->method('executeStatement')->willReturn(1);
+        $connection->method('fetchAssociative')->willReturn(false);
+        $connection->method('transactional')->willReturnCallback(static function (\Closure $write) use ($connection): mixed {
+            return $write($connection);
+        });
+
+        return $connection;
+    }
+
+    private function postgresConnection(): Connection&MockObject
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->method('getDriver')->willReturn($this->createMock(AbstractPostgreSQLDriver::class));
+        $connection->method('getParams')->willReturn(['serverVersion' => '15.0']);
+
+        return $connection;
     }
 
     private function actor(): OrgActor

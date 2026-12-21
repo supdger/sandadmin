@@ -8,9 +8,11 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Mcp\Biz;
 
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Domain\Idempotency\IdempotencyConflict;
 use Sandadmin\Domain\Mcp\BizReply;
 use Sandadmin\Domain\Mcp\CallContext;
 use Sandadmin\Http\BizKernel;
+use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgInput;
@@ -25,6 +27,31 @@ final class BizDispatch
 {
     /** 服务审计的 device 字段：MCP 通道统一记 'mcp'。 */
     private const DEVICE = 'mcp';
+
+    /** 业务服务本身尚未接幂等存储、由派发层统一补上的写操作。 */
+    private const OUTER_IDEMPOTENT = [
+        'users_update',
+        'users_delete',
+        'users_status',
+        'depts_update',
+        'depts_delete',
+        'roles_update',
+        'roles_delete',
+        'roles_status',
+        'posts_update',
+        'posts_delete',
+        'dicts_update',
+        'dicts_delete',
+        'dicts_item_update',
+        'dicts_item_delete',
+        'dicts_item_status',
+        'dicts_items_sort',
+        'menus_update',
+        'menus_delete',
+        'menus_move',
+        'menus_visible',
+        'menus_reset',
+    ];
 
     /** @param array<string, mixed> $arguments */
     public static function call(BizKernel $kernel, OrgActor $actor, string $operation, array $arguments, CallContext $context): BizReply
@@ -103,11 +130,22 @@ final class BizDispatch
     /** @param array<string, mixed> $arguments */
     private static function execute(BizKernel $kernel, OrgActor $actor, string $operation, array $arguments, CallContext $context): mixed
     {
+        $body = self::body($arguments);
+        $idempotencyKey = self::idempotencyKey($arguments);
+        $mapped = static fn (): mixed => self::executeMapped($kernel, $actor, $operation, $body, $idempotencyKey, $context);
+        if (self::outerIdempotent($operation)) {
+            return self::writeOnce($kernel, $actor, $idempotencyKey, $operation, $body, $mapped);
+        }
+
+        return $mapped();
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function executeMapped(BizKernel $kernel, OrgActor $actor, string $operation, array $body, ?string $idempotencyKey, CallContext $context): mixed
+    {
         $requestId = $context->requestId;
         $ip = $context->ip;
         $device = self::DEVICE;
-        $body = self::body($arguments);
-        $idempotencyKey = self::idempotencyKey($arguments);
 
         return match ($operation) {
             'menus_tree' => $kernel->menus->loadTree(self::text($body, 'keyword'), self::text($body, 'source')),
@@ -155,6 +193,90 @@ final class BizDispatch
             'menus_reset' => $kernel->menus->resetTree($actor, $requestId, $ip, $device),
             default => throw OrgException::invalid(['operation' => ['未登记的业务操作']]),
         };
+    }
+
+    private static function outerIdempotent(string $operation): bool
+    {
+        return in_array($operation, self::OUTER_IDEMPOTENT, true);
+    }
+
+    /**
+     * 创建类服务已经各自接通幂等；其余写操作在这里统一包同事务：
+     * 业务写入与首次结果快照一起提交，同键同体重放，同键不同体 409。
+     *
+     * @param array<string, mixed> $body
+     * @param \Closure(): mixed     $write
+     */
+    private static function writeOnce(BizKernel $kernel, OrgActor $actor, ?string $idempotencyKey, string $operation, array $body, \Closure $write): mixed
+    {
+        $key = $idempotencyKey === null ? '' : trim($idempotencyKey);
+        if (preg_match('/^[A-Za-z0-9._~-]{1,128}$/', $key) !== 1) {
+            throw OrgException::invalid(['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]]);
+        }
+        if ($actor->userId <= 0) {
+            return $write();
+        }
+        $store = new ConnectionIdempotencyStore($kernel->connection);
+        $hash = self::requestHash($operation, $body);
+        $found = $store->findActive($actor->userId, $key);
+        if ($found !== null) {
+            if ($found['request_hash'] !== $hash) {
+                throw OrgException::idempotency();
+            }
+
+            return self::normalizeReplay($found['response']);
+        }
+        try {
+            return $kernel->connection->transactional(static function () use ($write, $store, $actor, $key, $hash): mixed {
+                $result = $write();
+                $store->record($actor->userId, $key, $hash, $result);
+
+                return $result;
+            });
+        } catch (IdempotencyConflict) {
+            $found = $store->findActive($actor->userId, $key);
+            if ($found !== null && $found['request_hash'] === $hash) {
+                return self::normalizeReplay($found['response']);
+            }
+            throw OrgException::idempotency();
+        }
+    }
+
+    /** @param array<string, mixed> $body */
+    private static function requestHash(string $operation, array $body): string
+    {
+        try {
+            $encoded = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        } catch (\Throwable $error) {
+            throw new \RuntimeException('idempotent request cannot be encoded', 0, $error);
+        }
+
+        return hash('sha256', $operation . '|' . $encoded);
+    }
+
+    private static function normalizeReplay(mixed $value): mixed
+    {
+        if ($value instanceof \stdClass) {
+            $fields = get_object_vars($value);
+            if ($fields === []) {
+                return $value;
+            }
+            $out = [];
+            foreach ($fields as $key => $item) {
+                $out[$key] = self::normalizeReplay($item);
+            }
+
+            return $out;
+        }
+        if (!is_array($value)) {
+            return $value;
+        }
+        $out = [];
+        foreach ($value as $key => $item) {
+            $out[$key] = self::normalizeReplay($item);
+        }
+
+        return $out;
     }
 
     /**
