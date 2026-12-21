@@ -338,4 +338,60 @@ final class InstallEnvironmentTest extends TestCase
         self::assertSame('10.0.0.5', $env['DB_HOST'] ?? null);
         self::assertSame('new_db', $env['DB_NAME'] ?? null);
     }
+
+    public function testReconfigureEnvExpandsDotenvSecretReferencesWithoutRotating(): void
+    {
+        $crypto = 'v1=' . base64_encode(str_repeat('d', 32));
+        $hmac = base64_encode(str_repeat('m', 32));
+        file_put_contents($this->file, implode("\n", [
+            'LOCAL_CRYPTO_KEY="' . $crypto . '"',
+            'LOCAL_HMAC_KEY="' . $hmac . '"',
+            'SAND_CRYPTO_KEY=${LOCAL_CRYPTO_KEY}',
+            'DB_CURSOR_HMAC_KEY="${LOCAL_HMAC_KEY}"',
+            'DB_HOST=127.0.0.1',
+        ]) . "\n");
+
+        $env = InstallEnvironment::reconfigureEnv($this->file, [
+            'DB_TYPE' => 'pgsql',
+            'DB_HOST' => '10.0.0.9',
+            'DB_PORT' => '5432',
+            'DB_NAME' => 'sandadmin',
+            'DB_USER' => 'sandadmin',
+            'DB_PASSWORD' => 'secret',
+        ]);
+
+        self::assertSame($crypto, $env['SAND_CRYPTO_KEY'] ?? null);
+        self::assertSame($hmac, $env['DB_CURSOR_HMAC_KEY'] ?? null);
+        self::assertSame('10.0.0.9', $env['DB_HOST'] ?? null);
+    }
+
+    public function testReconfigureEnvAbortsOnUndefinedOrSingleQuotedSecretReference(): void
+    {
+        $crypto = 'v1=' . base64_encode(str_repeat('e', 32));
+        file_put_contents($this->file, implode("\n", [
+            'SAND_CRYPTO_KEY=${MISSING_LOCAL_KEY}',
+            'DB_HOST=127.0.0.1',
+        ]) . "\n");
+
+        try {
+            InstallEnvironment::reconfigureEnv($this->file, ['DB_HOST' => '10.0.0.9']);
+            self::fail('未定义变量引用必须中止重配置，不得静默换钥');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('SAND_CRYPTO_KEY', $error->getMessage());
+        }
+
+        // 单引号在 Dotenv 语义下不展开变量，属于无效密钥，同样必须中止而不能静默换钥。
+        file_put_contents($this->file, implode("\n", [
+            'LOCAL_CRYPTO_KEY="' . $crypto . '"',
+            "SAND_CRYPTO_KEY='\${LOCAL_CRYPTO_KEY}'",
+            'DB_HOST=127.0.0.1',
+        ]) . "\n");
+
+        try {
+            InstallEnvironment::reconfigureEnv($this->file, ['DB_HOST' => '10.0.0.9']);
+            self::fail('单引号字面量引用在 Dotenv 下不会展开，必须中止重配置');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('SAND_CRYPTO_KEY', $error->getMessage());
+        }
+    }
 }

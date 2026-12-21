@@ -33,21 +33,33 @@ final class SpaFallback
             throw new PageNotFoundException();
         }
 
-        return self::serveIndex($request, $indexFile, SetupService::runtime()->isInstalled());
+        $setup = SetupService::runtime();
+
+        return self::serveIndex(
+            $request,
+            $indexFile,
+            $setup->isInstalled(),
+            $setup->needsDbProbe(),
+        );
     }
 
     /**
      * @internal 与 respond() 分离便于单测注入入口文件路径；请求侧只用 respond()。
      * @param bool|null $installed 生产由 respond 注入；测试传 null 时只验证旧 SPA 回退。
+     * @param bool $allowInstallRecovery 已存在配置但尚未写入 install.lock 时放行 /install 供持令牌恢复安装。
      */
-    public static function serveIndex(Request $request, string $indexFile, ?bool $installed = null): Response
-    {
+    public static function serveIndex(
+        Request $request,
+        string $indexFile,
+        ?bool $installed = null,
+        bool $allowInstallRecovery = false,
+    ): Response {
         if (!self::isSpaPath($request->method(), $request->path()) || !is_file($indexFile)) {
             throw new PageNotFoundException();
         }
         if ($installed !== null) {
             $path = rtrim($request->path(), '/') ?: '/';
-            if ($installed && $path === '/install') {
+            if ($installed && $path === '/install' && !$allowInstallRecovery) {
                 return new Response(302, ['Location' => '/login']);
             }
             if (!$installed && $path !== '/install') {

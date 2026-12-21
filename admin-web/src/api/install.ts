@@ -177,12 +177,12 @@ async function request<T>(
   }
 }
 
-export function getInstallStatus(): Promise<InstallStatus> {
-  return request('GET', '/status', undefined, statusSchema);
+export function getInstallStatus(setupToken?: string): Promise<InstallStatus> {
+  return request('GET', '/status', undefined, statusSchema, setupToken);
 }
 
-export function getEnvironmentCheck(): Promise<EnvCheckResult> {
-  return request('GET', '/env-check', undefined, envCheckSchema);
+export function getEnvironmentCheck(setupToken?: string): Promise<EnvCheckResult> {
+  return request('GET', '/env-check', undefined, envCheckSchema, setupToken);
 }
 
 export function testDatabase(input: DatabaseInput, setupToken: string): Promise<TestDbResult> {

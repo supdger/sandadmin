@@ -121,6 +121,22 @@ final class SpaFallbackTest extends TestCase
         self::assertSame(200, $response->getStatusCode());
     }
 
+    public function testConfiguredWithoutLockAllowsInstallRecoveryAndNormalPages(): void
+    {
+        $index = $this->dir . '/index.html';
+        file_put_contents($index, '<html>spa</html>');
+
+        $installRequest = $this->request('GET', '/install');
+        Context::reset(new \ArrayObject([\Webman\Http\Request::class => $installRequest]));
+        $installResponse = SpaFallback::serveIndex($installRequest, $index, true, true);
+        self::assertSame(200, $installResponse->getStatusCode());
+
+        $loginRequest = $this->request('GET', '/login');
+        Context::reset(new \ArrayObject([\Webman\Http\Request::class => $loginRequest]));
+        $loginResponse = SpaFallback::serveIndex($loginRequest, $index, true, true);
+        self::assertSame(200, $loginResponse->getStatusCode());
+    }
+
     public function testIsSpaPathClassification(): void
     {
         self::assertTrue(SpaFallback::isSpaPath('GET', '/'));

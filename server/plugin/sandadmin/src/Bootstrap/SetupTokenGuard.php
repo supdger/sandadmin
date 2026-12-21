@@ -17,17 +17,29 @@ use Webman\Bootstrap;
  */
 final class SetupTokenGuard implements Bootstrap
 {
-    public static function start(mixed $worker, ?string $serverRoot = null): void
+    public static function start(mixed $worker, ?string $serverRoot = null, ?SetupService $setupService = null): void
     {
         if ($worker === null) {
             return;
         }
         $root = $serverRoot ?? dirname(__DIR__, 4);
-        $setup = new SetupService($root);
-        if ($setup->isInstalled()) {
+        $setup = $setupService ?? new SetupService($root);
+        if ($setup->hasInstallLock()) {
             SetupToken::destroy($root);
 
             return;
+        }
+        if ($setup->hasExistingConfig()) {
+            $status = $setup->status();
+            if ($status['admin_exists'] === true) {
+                SetupToken::destroy($root);
+
+                return;
+            }
+            if ($status['admin_exists'] === null) {
+                // 已有配置但数据库暂不可达：fail-closed，保留既有恢复令牌但不新签令牌。
+                return;
+            }
         }
         try {
             $token = SetupToken::ensure($root);

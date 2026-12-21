@@ -9,6 +9,13 @@ namespace Sandadmin\Module\Setup;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Dotenv\Loader\Loader;
+use Dotenv\Parser\Parser;
+use Dotenv\Repository\Adapter\ArrayAdapter;
+use Dotenv\Repository\Adapter\EnvConstAdapter;
+use Dotenv\Repository\Adapter\PutenvAdapter;
+use Dotenv\Repository\Adapter\ServerConstAdapter;
+use Dotenv\Repository\RepositoryBuilder;
 use PDO;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Security\CsrfConfig;
@@ -89,6 +96,38 @@ final class SetupEnvironment
     }
 
     /**
+     * 按项目运行期一致的 Dotenv 语义读取 .env 文件（展开 ${VAR} 引用，不污染当前进程环境）。
+     *
+     * @return array<string, string>
+     */
+    public static function parseDotenvFile(string $file): array
+    {
+        if (!is_file($file)) {
+            return [];
+        }
+        $content = file_get_contents($file);
+        if (!is_string($content)) {
+            throw new \RuntimeException(ErrorText::detail('setup_env_read_failed'));
+        }
+        $repository = RepositoryBuilder::createWithNoAdapters()
+            ->addReader(ServerConstAdapter::class)
+            ->addReader(EnvConstAdapter::class)
+            ->addReader(PutenvAdapter::class)
+            ->addAdapter(ArrayAdapter::class)
+            ->make();
+        $entries = (new Parser())->parse($content);
+        $loaded = (new Loader())->load($repository, $entries);
+        $values = [];
+        foreach ($loaded as $key => $value) {
+            if (is_string($value)) {
+                $values[$key] = $value;
+            }
+        }
+
+        return $values;
+    }
+
+    /**
      * 新安装只写部署差异项；重配置时保留既有部署键与合法密钥，数据库键以本次输入为准。
      *
      * @param array<string, string> $database
@@ -99,6 +138,7 @@ final class SetupEnvironment
         #[\SensitiveParameter] array $database,
         #[\SensitiveParameter] array $existing = [],
         ?string $siteOrigin = null,
+        bool $existingResolvedByDotenv = false,
     ): array {
         $port = trim($existing['SANDADMIN_SERVER_PORT'] ?? '') !== '' ? trim($existing['SANDADMIN_SERVER_PORT']) : (string) self::DEFAULT_PORT;
         $type = self::normalizeDbType($database['DB_TYPE'] ?? 'pgsql');
@@ -153,15 +193,22 @@ final class SetupEnvironment
             $values[$key] = $value;
         }
 
-        // 保留既有合法密钥，严禁静默轮换覆盖导致原库密文或游标失效；非法或缺失时重新生成。
-        $existingCrypto = trim($existing['SAND_CRYPTO_KEY'] ?? '');
-        $values['SAND_CRYPTO_KEY'] = self::isValidCryptoKey($existingCrypto)
-            ? $existingCrypto
-            : 'v1=' . base64_encode(random_bytes(32));
-        $existingHmac = trim($existing['DB_CURSOR_HMAC_KEY'] ?? '');
-        $values['DB_CURSOR_HMAC_KEY'] = self::isValidHmacKey($existingHmac)
-            ? $existingHmac
-            : base64_encode(random_bytes(32));
+        // 保留既有合法密钥（按 Dotenv 语义展开引用后校验）；既有值非空但无法确认为合法密钥时
+        // 必须中止重配置并报错，严禁静默生成新密钥覆盖导致原库密文或游标失效。
+        $values['SAND_CRYPTO_KEY'] = self::resolveExistingSecret(
+            'SAND_CRYPTO_KEY',
+            $existing,
+            self::isValidCryptoKey(...),
+            static fn (): string => 'v1=' . base64_encode(random_bytes(32)),
+            !$existingResolvedByDotenv,
+        );
+        $values['DB_CURSOR_HMAC_KEY'] = self::resolveExistingSecret(
+            'DB_CURSOR_HMAC_KEY',
+            $existing,
+            self::isValidHmacKey(...),
+            static fn (): string => base64_encode(random_bytes(32)),
+            !$existingResolvedByDotenv,
+        );
 
         $parsedInputOrigin = $siteOrigin !== null ? CsrfConfig::parseStrictOrigin($siteOrigin) : null;
         if ($parsedInputOrigin !== null) {
@@ -198,6 +245,75 @@ final class SetupEnvironment
         $decoded = base64_decode($value, true);
 
         return is_string($decoded) && strlen($decoded) === 32;
+    }
+
+    /**
+     * 校验既有密钥：缺失或空值允许首次生成；已有非空值按 Dotenv `${VAR}` 语义展开后校验，
+     * 引用未定义/解析失败/格式非法一律抛异常中止重配置，绝不静默换钥。
+     *
+     * @param array<string, string> $existing
+     * @param callable(string): bool $validator
+     * @param callable(): string $generator
+     */
+    private static function resolveExistingSecret(
+        string $key,
+        #[\SensitiveParameter] array $existing,
+        callable $validator,
+        callable $generator,
+        bool $expandReferences = true,
+    ): string {
+        $raw = trim($existing[$key] ?? '');
+        if ($raw === '') {
+            return $generator();
+        }
+        $resolved = $expandReferences ? trim(self::expandDotenvReferences($raw, $existing)) : $raw;
+        if (!$validator($resolved)) {
+            throw new \RuntimeException(ErrorText::detail('setup_env_existing_secret_invalid', ['key' => $key]));
+        }
+
+        return $resolved;
+    }
+
+    /**
+     * 按 Dotenv v5 `${VAR}` 语义展开变量引用（支持链式引用，限定最大深度防循环引用）。
+     *
+     * @param array<string, string> $values
+     */
+    private static function expandDotenvReferences(string $value, #[\SensitiveParameter] array $values): string
+    {
+        $current = $value;
+        for ($depth = 0; $depth < 8; $depth++) {
+            $changed = false;
+            $expanded = preg_replace_callback(
+                '/\$\{([A-Za-z0-9_.]+)\}/',
+                static function (array $match) use ($values, &$changed): string {
+                    $name = $match[1];
+                    if (array_key_exists($name, $values)) {
+                        $changed = true;
+
+                        return $values[$name];
+                    }
+                    $environment = $_ENV[$name] ?? $_SERVER[$name] ?? getenv($name);
+                    if (is_string($environment)) {
+                        $changed = true;
+
+                        return $environment;
+                    }
+
+                    return $match[0];
+                },
+                $current,
+            );
+            if (!is_string($expanded)) {
+                return $current;
+            }
+            $current = $expanded;
+            if (!$changed) {
+                break;
+            }
+        }
+
+        return $current;
     }
 
     /**

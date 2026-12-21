@@ -137,10 +137,16 @@ final class SetupService
         }
     }
 
-    /** 未落安装锁且存在既有配置时，状态检查才需要探测数据库。 */
+    /** 是否已写入安装完成锁（runtime/install.lock）。 */
+    public function hasInstallLock(): bool
+    {
+        return SetupLock::completionExists($this->serverRoot);
+    }
+
+    /** 未落安装锁且存在既有配置时，状态检查才需要探测数据库，也代表可能处于安装中断待恢复状态。 */
     public function needsDbProbe(): bool
     {
-        return !SetupLock::completionExists($this->serverRoot) && $this->hasExistingConfig();
+        return !$this->hasInstallLock() && $this->hasExistingConfig();
     }
 
     /**
@@ -323,7 +329,11 @@ final class SetupService
             $previousEnv = is_file($envPath) ? file_get_contents($envPath) : null;
             $previousEnv = is_string($previousEnv) ? $previousEnv : null;
             $existingEnv = $this->existingEnv();
-            $env = SetupEnvironment::defaultEnv($database, $existingEnv, $siteOrigin);
+            try {
+                $env = SetupEnvironment::defaultEnv($database, $existingEnv, $siteOrigin, $existingEnv !== []);
+            } catch (\RuntimeException $error) {
+                throw new SetupException($error->getMessage(), ErrorCodeRegistry::VALIDATION_FAILED, 422);
+            }
 
             // 使用合并后的最终配置（含最终 APP_ENV）连接校验，避免预检通、重载后拒启。
             $pdo = $this->connectChecked($env);
@@ -429,7 +439,7 @@ final class SetupService
         }
     }
 
-    private function hasExistingConfig(): bool
+    public function hasExistingConfig(): bool
     {
         if (is_file($this->envPath())) {
             return true;
@@ -489,12 +499,14 @@ final class SetupService
     private function existingEnv(): array
     {
         $envPath = $this->envPath();
-        $contents = is_file($envPath) ? file_get_contents($envPath) : null;
-        if (!is_string($contents)) {
+        if (!is_file($envPath)) {
             return [];
         }
-
-        return SetupEnvironment::parseEnvFile($envPath);
+        try {
+            return SetupEnvironment::parseDotenvFile($envPath);
+        } catch (\Throwable $error) {
+            throw new SetupException($error->getMessage(), ErrorCodeRegistry::VALIDATION_FAILED, 422);
+        }
     }
 
     /**
@@ -517,17 +529,16 @@ final class SetupService
     private function adminExists(): ?bool
     {
         $envPath = $this->envPath();
-        if (is_file($envPath)) {
-            $env = SetupEnvironment::parseEnvFile($envPath);
-        } elseif ($this->hasExistingConfig()) {
-            $env = $this->processDatabaseEnv();
-        } else {
+        if (!is_file($envPath) && !$this->hasExistingConfig()) {
             return false;
         }
-        if ($env === []) {
-            return null;
-        }
         try {
+            $env = is_file($envPath)
+                ? SetupEnvironment::parseDotenvFile($envPath)
+                : $this->processDatabaseEnv();
+            if ($env === []) {
+                return null;
+            }
             $env['DB_CONNECT_TIMEOUT'] = '1';
             $pdo = ($this->connectDatabase)($env);
             try {

@@ -147,6 +147,7 @@ return [
     'setup_env_server_port_invalid' => 'SANDADMIN_SERVER_PORT 不是合法端口',
     'setup_env_db_type_invalid' => 'DB_TYPE 只支持 pgsql 或 mysql',
     'setup_env_secret_invalid' => '{{key}} 必须是 base64 编码的 32 字节随机值',
+    'setup_env_existing_secret_invalid' => '既有 {{key}} 无法通过 Dotenv 展开校验或格式不合法，为避免静默换钥导致原库密文或游标失效，已中止重配置',
     'setup_env_crypto_prefix_invalid' => 'SAND_CRYPTO_KEY 必须使用 v1= 前缀',
     'setup_pdo_mysql_missing' => '当前 PHP 缺少 pdo_mysql 扩展',
     'setup_pdo_pgsql_missing' => '当前 PHP 缺少 pdo_pgsql 扩展',

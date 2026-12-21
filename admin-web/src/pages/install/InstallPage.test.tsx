@@ -251,4 +251,70 @@ describe('InstallPage', () => {
     expect(await screen.findByText('已有安装正在进行，请稍等片刻后再试')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '重新安装' })).toBeInTheDocument();
   });
+
+  it('安装中断后凭有效令牌可恢复查询状态、环境检查并完成安装', async () => {
+    mockedStatus.mockImplementation(async (token?: string) => {
+      if (token !== TEST_TOKEN) {
+        throw new AdminApiError({
+          code: 'SETUP_TOKEN_INVALID',
+          message: '一次性安装令牌无效或缺失',
+          httpStatus: 403,
+          method: 'GET',
+          url: '/api/setup/status',
+          system: false,
+        });
+      }
+      return { installed: false, lock_exists: false, admin_exists: false };
+    });
+    mockedEnvCheck.mockImplementation(async (token?: string) => {
+      if (token !== TEST_TOKEN) {
+        throw new AdminApiError({
+          code: 'SETUP_TOKEN_INVALID',
+          message: '一次性安装令牌无效或缺失',
+          httpStatus: 403,
+          method: 'GET',
+          url: '/api/setup/env-check',
+          system: false,
+        });
+      }
+      return {
+        passed: true,
+        items: [{ key: 'php_version', name: 'PHP 版本', ok: true, detail: '当前 8.4，符合要求' }],
+      };
+    });
+
+    const router = renderInstall();
+    const user = userEvent.setup();
+
+    expect(await screen.findByText('继续未完成的安装')).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText('从启动终端或 server/runtime/setup.token 复制'), TEST_TOKEN);
+    await user.click(screen.getByRole('button', { name: '验证令牌并继续' }));
+
+    await screen.findByText('PHP 版本');
+    expect(mockedStatus).toHaveBeenCalledWith(TEST_TOKEN);
+    expect(mockedEnvCheck).toHaveBeenCalledWith(TEST_TOKEN);
+
+    await user.click(screen.getByRole('button', { name: '下一步' }));
+    await screen.findByText('数据库');
+    // 令牌已在恢复阶段填好，无需重复输入；补齐管理员信息即可继续完成安装
+    await user.type(screen.getByPlaceholderText('11 位手机号'), '13900001111');
+    await user.type(screen.getByPlaceholderText('比如 系统管理员'), '系统管理员');
+    await user.type(screen.getByPlaceholderText('至少 12 位，含字母和数字'), 'StrongAdmin9876');
+    await user.type(screen.getByPlaceholderText('请再输入一次密码'), 'StrongAdmin9876');
+
+    await user.click(screen.getByRole('button', { name: '测试连接' }));
+    await screen.findByText('连接成功：pgsql 15.8');
+    await user.click(screen.getByRole('button', { name: '下一步' }));
+    await user.click(await screen.findByRole('button', { name: '开始安装' }));
+
+    expect(await screen.findByText('安装完成')).toBeInTheDocument();
+    expect(mockedInstall).toHaveBeenCalledWith(
+      expect.objectContaining({
+        admin_username: 'admin',
+        admin_phone: '13900001111',
+      }),
+      TEST_TOKEN,
+    );
+    await waitFor(() => expect(router.state.location.pathname).toBe('/login'), { timeout: 3000 });
+  });
 });

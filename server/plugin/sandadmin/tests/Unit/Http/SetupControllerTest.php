@@ -235,6 +235,112 @@ final class SetupControllerTest extends TestCase
         self::assertSame(1, $probes);
     }
 
+    public function testInterruptedInstallRecoveryFlowAndPostLockRejection(): void
+    {
+        $token = SetupToken::ensure($this->root);
+        $pdo = new RecoveryMockPdo('8.4.3');
+        $pdo->exec('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY, is_super INTEGER NOT NULL, delete_time TEXT NULL)');
+        $pdo->exec('CREATE TABLE sand_system_installation (id INTEGER PRIMARY KEY, setup_state TEXT NOT NULL)');
+
+        $adminAttempts = 0;
+        $service = new SetupService(
+            $this->root,
+            connectDatabase: static fn (): \PDO => $pdo,
+            runMigration: static fn (array $env, string $root): int => 0,
+            signalReload: static fn (string $root): bool => true,
+            createAdmin: static function (
+                array $env,
+                string $username,
+                string $password,
+                string $phone,
+                string $nickname,
+            ) use (&$adminAttempts, $pdo): array {
+                $adminAttempts++;
+                if ($adminAttempts === 1) {
+                    throw new \RuntimeException('simulated admin creation failure');
+                }
+                $pdo->exec('INSERT INTO sand_system_user (id, is_super, delete_time) VALUES (7, 1, NULL)');
+                $pdo->exec("INSERT INTO sand_system_installation (id, setup_state) VALUES (1, 'completed')");
+
+                return [
+                    'created' => true,
+                    'username' => $username,
+                    'user_id' => 7,
+                    'existing_username' => null,
+                ];
+            },
+        );
+        $controller = new SetupController(
+            new RequestContextStore(scope: $this->scope),
+            $service,
+            null,
+            SetupRateLimiter::forServerRoot($this->root, 20, 60),
+            static fn (): string => '198.51.100.88',
+        );
+
+        $installPayload = [
+            'site_origin' => 'https://admin.example.com',
+            'db_type' => 'mysql',
+            'db_host' => '127.0.0.1',
+            'db_port' => '3306',
+            'db_name' => 'sandadmin',
+            'db_user' => 'sandadmin',
+            'db_password' => 'secret123',
+            'admin_username' => 'admin',
+            'admin_phone' => '13900001111',
+            'admin_nickname' => '系统管理员',
+            'admin_password' => 'StrongAdmin9876',
+        ];
+
+        // 1. 首次安装：迁移成功（.env 已落盘）但管理员创建失败 -> 不落锁、保留安装令牌
+        $first = $controller->install($this->request('POST', '/api/setup/install', true, $token, $installPayload));
+        self::assertSame(500, $first->getStatusCode());
+        self::assertFileExists($this->root . '/.env');
+        self::assertFileDoesNotExist($this->root . '/runtime/install.lock');
+        self::assertTrue(SetupToken::verify($this->root, $token));
+
+        // 2. 匿名查询状态/环境检查仍必须 403 拒绝（fail-closed）
+        self::assertSame(403, $controller->status($this->request('GET', '/api/setup/status'))->getStatusCode());
+        self::assertSame(403, $controller->envCheck($this->request('GET', '/api/setup/env-check'))->getStatusCode());
+
+        // 3. 携带有效令牌查状态与环境检查：确认未完成安装并允许继续恢复
+        $statusRes = $controller->status($this->request('GET', '/api/setup/status', true, $token));
+        self::assertSame(200, $statusRes->getStatusCode());
+        $statusData = $this->body($statusRes)['data'] ?? null;
+        self::assertIsArray($statusData);
+        self::assertFalse($statusData['installed'] ?? true);
+        self::assertFalse($statusData['lock_exists'] ?? true);
+        self::assertFalse($statusData['admin_exists'] ?? true);
+
+        $envRes = $controller->envCheck($this->request('GET', '/api/setup/env-check', true, $token));
+        self::assertSame(200, $envRes->getStatusCode());
+        $envData = $this->body($envRes)['data'] ?? null;
+        self::assertIsArray($envData);
+        self::assertArrayHasKey('items', $envData);
+
+        // 4. 携有效令牌恢复完成安装并落锁、销毁令牌
+        $second = $controller->install($this->request('POST', '/api/setup/install', true, $token, $installPayload));
+        self::assertSame(200, $second->getStatusCode());
+        self::assertFileExists($this->root . '/runtime/install.lock');
+        self::assertFileDoesNotExist(SetupToken::path($this->root));
+
+        // 5. 落锁后：status 返回已安装，env-check 返回 409，install/test-db 拒绝再访问
+        $afterStatus = $controller->status($this->request('GET', '/api/setup/status'));
+        self::assertSame(200, $afterStatus->getStatusCode());
+        $afterStatusData = $this->body($afterStatus)['data'] ?? null;
+        self::assertIsArray($afterStatusData);
+        self::assertTrue($afterStatusData['installed'] ?? false);
+        self::assertTrue($afterStatusData['lock_exists'] ?? false);
+
+        $afterEnv = $controller->envCheck($this->request('GET', '/api/setup/env-check'));
+        self::assertSame(409, $afterEnv->getStatusCode());
+        self::assertSame('SETUP_ALREADY_INSTALLED', $this->body($afterEnv)['code'] ?? null);
+
+        $afterInstall = $controller->install($this->request('POST', '/api/setup/install', true, $token, $installPayload));
+        self::assertSame(403, $afterInstall->getStatusCode());
+        self::assertSame('SETUP_TOKEN_INVALID', $this->body($afterInstall)['code'] ?? null);
+    }
+
     private function controller(): SetupController
     {
         return new SetupController(
@@ -243,7 +349,8 @@ final class SetupControllerTest extends TestCase
         );
     }
 
-    private function request(string $method, string $path, bool $marker = true, ?string $token = null): Request
+    /** @param array<string, mixed> $payload */
+    private function request(string $method, string $path, bool $marker = true, ?string $token = null, array $payload = []): Request
     {
         $headers = "Host: example.test\r\nContent-Type: application/json\r\n";
         if ($marker) {
@@ -252,8 +359,9 @@ final class SetupControllerTest extends TestCase
         if ($token !== null) {
             $headers .= 'X-Setup-Token: ' . $token . "\r\n";
         }
+        $encoded = $payload === [] ? '{}' : (string) json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
-        return new Request($method . ' ' . $path . " HTTP/1.1\r\n" . $headers . "\r\n{}");
+        return new Request($method . ' ' . $path . " HTTP/1.1\r\n" . $headers . "\r\n" . $encoded);
     }
 
     /** @return array<string, mixed> */
@@ -268,5 +376,33 @@ final class SetupControllerTest extends TestCase
         }
 
         return $body;
+    }
+}
+
+/** 模拟 MySQL 8.4 版本并承载 SQLite 内存表，用于中断安装恢复回归测试。 */
+final class RecoveryMockPdo extends \PDO
+{
+    public function __construct(private readonly string $version)
+    {
+        parent::__construct('sqlite::memory:');
+    }
+
+    public function getAttribute(int $attribute): mixed
+    {
+        if ($attribute === \PDO::ATTR_DRIVER_NAME) {
+            return 'mysql';
+        }
+
+        return parent::getAttribute($attribute);
+    }
+
+    public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): \PDOStatement|false
+    {
+        $actual = $query === 'SELECT VERSION()' ? "SELECT '" . str_replace("'", "''", $this->version) . "'" : $query;
+        if ($fetchMode === null) {
+            return parent::query($actual);
+        }
+
+        return parent::query($actual, $fetchMode, ...$fetchModeArgs);
     }
 }

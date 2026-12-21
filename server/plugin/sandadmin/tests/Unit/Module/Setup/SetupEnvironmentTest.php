@@ -69,25 +69,66 @@ final class SetupEnvironmentTest extends TestCase
         self::assertSame('10.0.0.1', $values['SAND_TRUSTED_PROXIES'] ?? null);
     }
 
-    public function testInvalidExistingSecretsAreReplacedWithValidRandomKeys(): void
+    public function testInvalidExistingSecretsAbortReconfigureInsteadOfRotating(): void
     {
+        try {
+            SetupEnvironment::defaultEnv([], [
+                'SAND_CRYPTO_KEY' => 'broken',
+            ]);
+            self::fail('非法既有 SAND_CRYPTO_KEY 必须中止重配置，禁止静默换钥');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('SAND_CRYPTO_KEY', $error->getMessage());
+        }
+
+        try {
+            SetupEnvironment::defaultEnv([], [
+                'DB_CURSOR_HMAC_KEY' => 'short',
+            ]);
+            self::fail('非法既有 DB_CURSOR_HMAC_KEY 必须中止重配置，禁止静默换钥');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('DB_CURSOR_HMAC_KEY', $error->getMessage());
+        }
+    }
+
+    public function testDotenvVariableReferenceSecretsAreExpandedAndPreserved(): void
+    {
+        $rawCrypto = base64_encode(str_repeat('k', 32));
+        $expectedCrypto = 'v1=' . $rawCrypto;
+        $expectedHmac = base64_encode(str_repeat('h', 32));
         $values = SetupEnvironment::defaultEnv(
             [],
             [
-                'SAND_CRYPTO_KEY' => 'broken',
-                'DB_CURSOR_HMAC_KEY' => 'short',
+                'LOCAL_CRYPTO_RAW' => $rawCrypto,
+                'LOCAL_HMAC_KEY' => $expectedHmac,
+                'SAND_CRYPTO_KEY' => 'v1=${LOCAL_CRYPTO_RAW}',
+                'DB_CURSOR_HMAC_KEY' => '${LOCAL_HMAC_KEY}',
             ],
         );
 
-        $crypto = $values['SAND_CRYPTO_KEY'] ?? '';
-        self::assertStringStartsWith('v1=', $crypto);
-        $decodedCrypto = base64_decode(substr($crypto, 3), true);
-        self::assertIsString($decodedCrypto);
-        self::assertSame(32, strlen($decodedCrypto));
+        self::assertSame($expectedCrypto, $values['SAND_CRYPTO_KEY'] ?? null);
+        self::assertSame($expectedHmac, $values['DB_CURSOR_HMAC_KEY'] ?? null);
+    }
 
-        $decodedHmac = base64_decode($values['DB_CURSOR_HMAC_KEY'] ?? '', true);
-        self::assertIsString($decodedHmac);
-        self::assertSame(32, strlen($decodedHmac));
+    public function testUndefinedOrInvalidDotenvReferenceSecretsAbortReconfigure(): void
+    {
+        try {
+            SetupEnvironment::defaultEnv([], [
+                'SAND_CRYPTO_KEY' => '${UNDEFINED_LOCAL_KEY}',
+            ]);
+            self::fail('未定义变量引用的 SAND_CRYPTO_KEY 必须中止重配置，严禁静默换钥');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('SAND_CRYPTO_KEY', $error->getMessage());
+        }
+
+        try {
+            SetupEnvironment::defaultEnv([], [
+                'BAD_HMAC_REF' => 'not-32-bytes',
+                'DB_CURSOR_HMAC_KEY' => '${BAD_HMAC_REF}',
+            ]);
+            self::fail('展开后仍非法的 DB_CURSOR_HMAC_KEY 引用必须中止重配置，严禁静默换钥');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('DB_CURSOR_HMAC_KEY', $error->getMessage());
+        }
     }
 
     public function testSiteOriginReferenceIsResolvedWhenFormOriginOmitted(): void

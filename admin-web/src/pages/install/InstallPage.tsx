@@ -96,9 +96,10 @@ export default function InstallPage() {
   const { t } = useTranslation('install');
   const navigate = useNavigate();
 
+  const [submittedToken, setSubmittedToken] = useState('');
   const statusQuery = useQuery({
-    queryKey: ['install', 'status'],
-    queryFn: getInstallStatus,
+    queryKey: ['install', 'status', submittedToken],
+    queryFn: () => getInstallStatus(submittedToken || undefined),
     retry: false,
   });
 
@@ -130,8 +131,8 @@ export default function InstallPage() {
   const [finishMessage, setFinishMessage] = useState('');
 
   const envQuery = useQuery({
-    queryKey: ['install', 'environment'],
-    queryFn: getEnvironmentCheck,
+    queryKey: ['install', 'environment', submittedToken],
+    queryFn: () => getEnvironmentCheck(submittedToken || undefined),
     enabled: current === STEP_ENV && statusQuery.data?.installed === false,
     retry: false,
   });
@@ -232,8 +233,96 @@ export default function InstallPage() {
     }
   };
 
+  const shell = (children: React.ReactNode) => (
+    <div className="flex min-h-screen justify-center py-10" style={{ background: 'var(--semi-color-bg-0)' }}>
+      <Card style={{ width: 720 }} shadows="hover">
+        <div className="flex items-center gap-2 pb-4">
+          {env.appLogo ? (
+            <img src={env.appLogo} alt={env.appName} style={{ height: 36 }} />
+          ) : (
+            <IconSemiLogo size="large" style={{ color: 'var(--semi-color-primary)' }} />
+          )}
+          <div>
+            <Typography.Title heading={5} style={{ margin: 0 }}>
+              {t('title')}
+            </Typography.Title>
+            <Typography.Text type="secondary" size="small">
+              {t('intro')}
+            </Typography.Text>
+          </div>
+        </div>
+        {children}
+      </Card>
+    </div>
+  );
+
+  const tokenRequiredByStatus =
+    statusQuery.isError &&
+    isAdminApiError(statusQuery.error) &&
+    statusQuery.error.code === 'SETUP_TOKEN_INVALID';
+  const tokenRequiredByEnv =
+    envQuery.isError &&
+    isAdminApiError(envQuery.error) &&
+    envQuery.error.code === 'SETUP_TOKEN_INVALID';
+
+  const submitRecoveryToken = () => {
+    const trimmed = draft.setup_token.trim();
+    if (trimmed === '') {
+      return;
+    }
+    if (trimmed === submittedToken) {
+      void statusQuery.refetch();
+      if (tokenRequiredByEnv) {
+        void envQuery.refetch();
+      }
+      return;
+    }
+    setSubmittedToken(trimmed);
+  };
+
   if (statusQuery.isPending) {
     return <Loading fullPage />;
+  }
+
+  if (tokenRequiredByStatus || tokenRequiredByEnv) {
+    const tokenError = tokenRequiredByStatus ? statusQuery.error : envQuery.error;
+    return shell(
+      <div className="flex flex-col gap-4">
+        <div>
+          <Typography.Title heading={6} style={{ margin: '0 0 4px' }}>
+            {t('recovery.title')}
+          </Typography.Title>
+          <Typography.Text type="secondary" size="small">
+            {t('recovery.description')}
+          </Typography.Text>
+        </div>
+        {submittedToken !== '' && isAdminApiError(tokenError) ? (
+          <Banner type="danger" fullMode={false} description={tokenError.message} closeIcon={null} />
+        ) : null}
+        <label className="flex flex-col gap-1">
+          <Typography.Text strong size="small">{t('security.token')}</Typography.Text>
+          <Input
+            value={draft.setup_token}
+            placeholder={t('security.tokenPlaceholder')}
+            onChange={(value) => updateDraft({ setup_token: value })}
+          />
+          {draft.setup_token.trim() === '' ? (
+            <Typography.Text type="danger" size="small">{t('security.tokenRule')}</Typography.Text>
+          ) : null}
+        </label>
+        <div className="flex justify-end">
+          <Button
+            theme="solid"
+            type="primary"
+            disabled={!tokenValid}
+            loading={statusQuery.isFetching || envQuery.isFetching}
+            onClick={submitRecoveryToken}
+          >
+            {t('recovery.submit')}
+          </Button>
+        </div>
+      </div>,
+    );
   }
 
   if (statusQuery.isError) {
@@ -268,29 +357,6 @@ export default function InstallPage() {
 
   const envItems = envQuery.data?.items ?? [];
   const envAllOk = envQuery.data?.passed === true;
-
-  const shell = (children: React.ReactNode) => (
-    <div className="flex min-h-screen justify-center py-10" style={{ background: 'var(--semi-color-bg-0)' }}>
-      <Card style={{ width: 720 }} shadows="hover">
-        <div className="flex items-center gap-2 pb-4">
-          {env.appLogo ? (
-            <img src={env.appLogo} alt={env.appName} style={{ height: 36 }} />
-          ) : (
-            <IconSemiLogo size="large" style={{ color: 'var(--semi-color-primary)' }} />
-          )}
-          <div>
-            <Typography.Title heading={5} style={{ margin: 0 }}>
-              {t('title')}
-            </Typography.Title>
-            <Typography.Text type="secondary" size="small">
-              {t('intro')}
-            </Typography.Text>
-          </div>
-        </div>
-        {children}
-      </Card>
-    </div>
-  );
 
   if (installDone) {
     return shell(

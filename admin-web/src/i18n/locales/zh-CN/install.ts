@@ -55,6 +55,12 @@ export default {
     siteOriginRule: '请填写完整协议和域名（如 https://admin.example.com），不要带路径',
   },
 
+  recovery: {
+    title: '继续未完成的安装',
+    description: '检测到已有环境配置但安装尚未完成，请填写服务端生成的一次性安装令牌以验证状态并继续完成安装。',
+    submit: '验证令牌并继续',
+  },
+
   tls: {
     cliOnlyTip: '如需为远程数据库配置自定义 TLS 证书路径，请使用命令行 php webman sand:install。',
   },
