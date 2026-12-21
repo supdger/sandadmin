@@ -17,6 +17,7 @@ use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Module\Auth\AuthLoginException;
 use Sandadmin\Module\Auth\LoginService;
+use Sandadmin\Module\Org\OrgActor;
 use support\Request;
 use support\Response;
 use Throwable;
@@ -120,7 +121,7 @@ final class AuthController
             unset($result['session_token']);
             $userId = $result['user_id'];
             unset($result['user_id']);
-            $result['user'] = $kernel->users->show($userId);
+            $result['user'] = $kernel->users->show($userId, new OrgActor($userId, '', null, false, []));
             $result['first_setup'] = false;
             $response = $this->send(ApiOutcome::ok($result, $requestId));
             $response->withHeader('Set-Cookie', $this->sessionCookie($token));
@@ -173,7 +174,7 @@ final class AuthController
                 return $this->send($this->unauthenticated($requestId));
             }
 
-            return $this->send(ApiOutcome::ok($kernel->users->show($actor->userId), $requestId));
+            return $this->send(ApiOutcome::ok($kernel->users->show($actor->userId, $actor), $requestId));
         } catch (Throwable $error) {
             error_log('AuthController::me 异常 ' . $error::class . ': ' . $error->getMessage());
 

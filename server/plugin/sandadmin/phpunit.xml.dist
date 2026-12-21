@@ -16,6 +16,9 @@
         <testsuite name="contract">
             <directory>tests/Contract</directory>
         </testsuite>
+        <testsuite name="security">
+            <directory>tests/Security</directory>
+        </testsuite>
     </testsuites>
     <source>
         <include>

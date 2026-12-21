@@ -48,6 +48,8 @@ return [
     'password_required' => '请填写临时密码',
     'password_change_required' => '请先修改密码，再继续使用其他功能',
     'phone_taken' => '这个手机号已经有人用了',
+    'user_super_delete_forbidden' => '超级管理员账号不能删除',
+    'user_self_super_demote_forbidden' => '不能取消你自己的超级管理员权限',
     'request_id_invalid' => '申请编号不正确',
     'runtime_connection_registry_unavailable' => '任务命名连接注册表不可用',
     'runtime_webman_config_required' => '任务运行时需要 webman 配置环境',

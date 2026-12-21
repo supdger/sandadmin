@@ -45,7 +45,7 @@ final class UserService
      *
      * @return array{items: list<array<string, mixed>>, total: int, page: int, page_size: int}
      */
-    public function search(array $query): array
+    public function search(array $query, ?OrgActor $actor = null): array
     {
         $page = $this->page($query['page'] ?? null);
         $pageSize = $this->pageSize($query['page_size'] ?? null);
@@ -58,6 +58,13 @@ final class UserService
 
         $where = ['u.delete_time IS NULL'];
         $params = [];
+        if ($actor !== null) {
+            [$scopeWhere, $scopeParams] = $this->dataScopeClause($actor);
+            if ($scopeWhere !== null) {
+                $where[] = $scopeWhere;
+                $params += $scopeParams;
+            }
+        }
         if ($keyword !== '') {
             $dialect = $this->dialect();
             // username 为 NULL 时 like 结果等同空串不匹配：模式含转义后的字面字符，空串命中不了
@@ -124,6 +131,8 @@ final class UserService
     {
         $draft = $this->draft($body, true);
         $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
+        $this->assertDeptInScope($draft['dept_id'], $actor);
+        $this->assertRolesAssignable($draft['role_ids'], $actor, $draft['dept_id']);
         $flags = $this->flagsForRoles($draft['role_ids']);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $flags, $actor, $requestId, $ip, $device): array {
@@ -142,7 +151,7 @@ final class UserService
                     $device,
                 );
 
-                return $this->show($createdId);
+                return $this->show($createdId, $actor);
             });
         } catch (\Throwable $error) {
             OrgDbMap::map($error);
@@ -157,13 +166,20 @@ final class UserService
     public function update(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
     {
         $before = $this->requireAlive($id);
+        $this->assertUserInScope($before, $actor);
+        $this->assertSuperTargetWritable($before, $actor, 'update');
         $draft = $this->draft($body, false);
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
         $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
+        $this->assertDeptInScope($draft['dept_id'], $actor);
+        $this->assertRolesAssignable($draft['role_ids'], $actor, $draft['dept_id']);
         $flags = $this->flagsForRoles($draft['role_ids']);
         $this->guardLastAdmin($id, $draft['status'] === 1 && $flags['is_super']);
         if ($actor->userId === $id && $draft['status'] === 2) {
             throw OrgException::invalid([], '不能停用你自己');
+        }
+        if ($actor->userId === $id && $this->truthy($before['is_super'] ?? false) && !$flags['is_super']) {
+            throw OrgException::invalid([], ErrorText::detail('user_self_super_demote_forbidden'));
         }
         $beforeRoleIds = [];
         foreach ($this->connection->fetchFirstColumn('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$id]) as $roleId) {
@@ -227,7 +243,7 @@ final class UserService
             OrgDbMap::map($error);
         }
 
-        return $this->show($id);
+        return $this->show($id, $actor);
     }
 
     /** @return array<string, mixed> */
@@ -400,9 +416,12 @@ final class UserService
     }
 
     /** @return array<string, mixed> */
-    public function show(int $id): array
+    public function show(int $id, ?OrgActor $actor = null): array
     {
         $row = $this->requireAlive($id);
+        if ($actor !== null) {
+            $this->assertUserInScope($row, $actor);
+        }
         $roles = $this->rolesForUsers([$id]);
         $pair = $roles[$id] ?? ['ids' => [], 'names' => []];
         $item = $this->listItem($row, $pair['ids'], $pair['names']);
@@ -430,6 +449,11 @@ final class UserService
             throw OrgException::invalid([], '不能删除你自己');
         }
         $row = $this->requireAlive($id);
+        $this->assertUserInScope($row, $actor);
+        if ($this->truthy($row['is_super'] ?? false)) {
+            throw OrgException::invalid([], ErrorText::detail('user_super_delete_forbidden'));
+        }
+        $this->assertSuperTargetWritable($row, $actor, 'delete');
         $this->guardLastAdmin($id, false);
         $nickname = OrgSql::str($row['nickname'] ?? null);
         $this->connection->transactional(function () use ($id, $actor, $nickname, $requestId, $ip, $device): void {
@@ -469,6 +493,8 @@ final class UserService
             throw OrgException::invalid([], '不能停用你自己');
         }
         $row = $this->requireAlive($id);
+        $this->assertUserInScope($row, $actor);
+        $this->assertSuperTargetWritable($row, $actor, 'update');
         if ($status === 2) {
             $this->guardLastAdmin($id, false);
         }
@@ -487,9 +513,12 @@ final class UserService
     }
 
     /** @return list<array<string, mixed>> */
-    public function disableCheck(int $id): array
+    public function disableCheck(int $id, ?OrgActor $actor = null): array
     {
-        $this->requireAlive($id);
+        $row = $this->requireAlive($id);
+        if ($actor !== null) {
+            $this->assertUserInScope($row, $actor);
+        }
 
         return [];
     }
@@ -501,6 +530,8 @@ final class UserService
         }
         self::assertNotWeak($password, 'password');
         $row = $this->requireAlive($id);
+        $this->assertUserInScope($row, $actor);
+        $this->assertSuperTargetWritable($row, $actor, 'reset-password');
         $hash = $this->hashPassword($password);
         $nickname = OrgSql::str($row['nickname'] ?? null);
         $this->connection->transactional(function () use ($id, $hash, $actor, $nickname, $requestId, $ip, $device): void {
@@ -522,10 +553,16 @@ final class UserService
             throw OrgException::invalid(['role_ids' => ['请至少选一个角色']]);
         }
         $row = $this->requireAlive($id);
+        $this->assertUserInScope($row, $actor);
+        $this->assertSuperTargetWritable($row, $actor, 'assign-role');
         $this->assertRefs(OrgSql::int($row['dept_id'] ?? null), null, $roleIds);
+        $this->assertRolesAssignable($roleIds, $actor, ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']));
         $flags = $this->flagsForRoles($roleIds);
         $stillEnabled = OrgSql::int($row['status'] ?? 1) === 1;
         $this->guardLastAdmin($id, $stillEnabled && $flags['is_super']);
+        if ($actor->userId === $id && $this->truthy($row['is_super'] ?? false) && !$flags['is_super']) {
+            throw OrgException::invalid([], ErrorText::detail('user_self_super_demote_forbidden'));
+        }
         $nickname = OrgSql::str($row['nickname'] ?? null);
         $this->connection->transactional(function () use ($id, $roleIds, $flags, $actor, $nickname, $requestId, $ip, $device): void {
             $this->replaceRoles($id, $roleIds);
@@ -564,7 +601,7 @@ final class UserService
         if (!is_string($payload)) {
             $payload = '{}';
         }
-        $csv = $this->exportCsv($filters);
+        $csv = $this->exportCsv($filters, $actor);
         $fileId = UserExportFile::write($this->connection, $csv, $by);
         $result = json_encode(['file_id' => (string) $fileId], JSON_UNESCAPED_UNICODE);
         $dialect = $this->dialect();
@@ -599,7 +636,7 @@ final class UserService
     }
 
     /** @param array<string, mixed> $filters */
-    private function exportCsv(array $filters): string
+    private function exportCsv(array $filters, OrgActor $actor): string
     {
         $lines = ["\xEF\xBB\xBF" . '姓名,手机,登录账号,部门,岗位,状态'];
         $items = [];
@@ -608,7 +645,7 @@ final class UserService
             $query = $filters;
             $query['page'] = $page;
             $query['page_size'] = 100;
-            $found = $this->search($query);
+            $found = $this->search($query, $actor);
             $items = $found['items'];
             foreach ($items as $item) {
                 $status = ($item['status'] ?? '') === 'enabled' ? '已启用' : '已停用';
@@ -630,10 +667,17 @@ final class UserService
     /**
      * @return array{items: list<array<string, mixed>>}
      */
-    public function options(?string $keyword, ?int $deptId): array
+    public function options(?string $keyword, ?int $deptId, ?OrgActor $actor = null): array
     {
         $where = ['u.delete_time IS NULL'];
         $params = [];
+        if ($actor !== null) {
+            [$scopeWhere, $scopeParams] = $this->dataScopeClause($actor);
+            if ($scopeWhere !== null) {
+                $where[] = $scopeWhere;
+                $params += $scopeParams;
+            }
+        }
         if ($keyword !== null && $keyword !== '') {
             $dialect = $this->dialect();
             $where[] = '(' . $dialect->likeInsensitive('u.nickname', ':kw')
@@ -716,6 +760,173 @@ final class UserService
             'status' => OrgInput::status($body, 1),
             'password' => $password,
         ];
+    }
+
+    /** 非超管只能把不高于自己权限与数据范围的角色授给别人。
+     *
+     * @param list<int> $roleIds
+     */
+    private function assertRolesAssignable(array $roleIds, OrgActor $actor, ?int $targetDeptId): void
+    {
+        if ($actor->isSuper || $roleIds === []) {
+            return;
+        }
+        $in = implode(',', array_map('intval', $roleIds));
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT r.id, r.data_scope, r.is_super, rd.dept_id AS scope_dept_id, rp.permission_code'
+            . ' FROM sand_system_role r'
+            . ' LEFT JOIN sand_system_role_dept rd ON rd.role_id = r.id'
+            . ' LEFT JOIN sand_system_role_permission rp ON rp.role_id = r.id'
+            . ' WHERE r.id IN (' . $in . ')',
+        );
+        $actorDeptIds = $this->scopedDeptIds($actor);
+        foreach ($rows as $row) {
+            if ($this->truthy($row['is_super'] ?? false)) {
+                throw OrgException::denied();
+            }
+            $permission = $row['permission_code'] ?? null;
+            if (is_string($permission) && $permission !== '' && !$actor->can($permission)) {
+                throw OrgException::denied();
+            }
+            if ($actorDeptIds === null) {
+                continue;
+            }
+            $scope = OrgSql::str($row['data_scope'] ?? 'self');
+            if ($scope === 'all') {
+                throw OrgException::denied();
+            }
+            if ($scope === 'custom') {
+                $deptId = $row['scope_dept_id'] ?? null;
+                if (is_numeric($deptId) && !in_array((int) $deptId, $actorDeptIds, true)) {
+                    throw OrgException::denied();
+                }
+            }
+            if ($scope === 'dept'
+                && ($targetDeptId === null || !in_array($targetDeptId, $actorDeptIds, true))) {
+                throw OrgException::denied();
+            }
+            if ($scope === 'dept_and_child') {
+                if ($targetDeptId === null) {
+                    throw OrgException::denied();
+                }
+                foreach ($this->deptAndChildren($targetDeptId) as $childDeptId) {
+                    if (!in_array($childDeptId, $actorDeptIds, true)) {
+                        throw OrgException::denied();
+                    }
+                }
+            }
+        }
+    }
+
+    private function assertDeptInScope(int $deptId, OrgActor $actor): void
+    {
+        if ($actor->isSuper) {
+            return;
+        }
+        $deptIds = $this->scopedDeptIds($actor);
+        if ($deptIds !== null && !in_array($deptId, $deptIds, true)) {
+            throw OrgException::denied();
+        }
+    }
+
+    /** @param array<string, mixed> $row */
+    private function assertUserInScope(array $row, OrgActor $actor): void
+    {
+        if ($actor->isSuper || OrgSql::int($row['id'] ?? null) === $actor->userId) {
+            return;
+        }
+        $deptIds = $this->scopedDeptIds($actor);
+        if ($deptIds === null) {
+            return;
+        }
+        $deptId = ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']);
+        if ($deptId === null || !in_array($deptId, $deptIds, true)) {
+            throw OrgException::denied();
+        }
+    }
+
+    /** 操作超管账号的写动作只允许超管发起。
+     *
+     * @param array<string, mixed> $row
+     */
+    private function assertSuperTargetWritable(array $row, OrgActor $actor, string $action): void
+    {
+        if (!$this->truthy($row['is_super'] ?? false)) {
+            return;
+        }
+        if ($action === 'delete' || !$actor->isSuper) {
+            throw OrgException::denied();
+        }
+    }
+
+    /**
+     * 当前操作人的部门可见集；null 表示全公司。多个角色取并集，
+     * self 不提供部门集，自定义范围只取登记部门本身。
+     *
+     * @return list<int>|null
+     */
+    private function scopedDeptIds(OrgActor $actor): ?array
+    {
+        if ($actor->isSuper) {
+            return null;
+        }
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT r.data_scope, rd.dept_id FROM sand_system_user_role ur'
+            . ' JOIN sand_system_role r ON r.id = ur.role_id AND r.status = 1'
+            . ' LEFT JOIN sand_system_role_dept rd ON rd.role_id = r.id'
+            . ' WHERE ur.user_id = :actor',
+            ['actor' => $actor->userId],
+        );
+        if ($rows === []) {
+            return [];
+        }
+        $ids = [];
+        $ownDept = false;
+        $ownTree = false;
+        foreach ($rows as $row) {
+            $scope = OrgSql::str($row['data_scope'] ?? 'self');
+            if ($scope === 'all') {
+                return null;
+            }
+            if ($scope === 'dept') {
+                $ownDept = true;
+            } elseif ($scope === 'dept_and_child') {
+                $ownTree = true;
+            } elseif ($scope === 'custom' && is_numeric($row['dept_id'] ?? null)) {
+                $ids[] = (int) $row['dept_id'];
+            }
+        }
+        if (($ownDept || $ownTree) && $actor->deptId !== null) {
+            if ($ownTree) {
+                foreach ($this->deptAndChildren($actor->deptId) as $deptId) {
+                    $ids[] = $deptId;
+                }
+            } else {
+                $ids[] = $actor->deptId;
+            }
+        }
+
+        return array_values(array_unique($ids));
+    }
+
+    /** @return array{?string, array<string, int>} */
+    private function dataScopeClause(OrgActor $actor): array
+    {
+        $deptIds = $this->scopedDeptIds($actor);
+        if ($deptIds === null) {
+            return [null, []];
+        }
+        $clauses = ['u.id = :scope_actor'];
+        if ($deptIds !== []) {
+            $clauses[] = 'u.dept_id IN (' . implode(',', $deptIds) . ')';
+        }
+
+        return ['(' . implode(' OR ', $clauses) . ')', ['scope_actor' => $actor->userId]];
+    }
+
+    private function truthy(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
     }
 
     /** @param list<int> $roleIds */

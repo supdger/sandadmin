@@ -34,7 +34,7 @@ final class MeController
                 throw OrgException::unauthenticated();
             }
 
-            return ApiOutcome::ok($kernel->users->show($actor->userId), $requestId);
+            return ApiOutcome::ok($kernel->users->show($actor->userId, $actor), $requestId);
         });
     }
 

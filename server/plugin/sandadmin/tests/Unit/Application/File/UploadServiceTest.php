@@ -201,7 +201,7 @@ final class UploadServiceTest extends TestCase
         $uploads->upload($first, null, 'a.png', FileVisibility::Private, null, 5, 'key-2');
         fclose($first);
 
-        $second = FileKit::stream(self::PDF);
+        $second = FileKit::stream(self::PNG . 'changed');
         try {
             $uploads->upload($second, null, 'a.png', FileVisibility::Private, null, 5, 'key-2');
             self::fail('同键不同内容应报 409');
