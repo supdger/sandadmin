@@ -1,0 +1,32 @@
+我会严格按给定 8 处做纯机械改名/显式分发，不碰业务逻辑；先拉取分支并核对现场代码。
+
+8 处写法已按最小 diff 落地；现在先核对差异与机械扫描，再跑完整 `--fast` 门禁。
+
+本地 `--fast` 已全绿（0 FAIL；PHPUnit 1940 tests / 11342 assertions 通过）。接下来只推送这一个已验证提交。
+
+完成。结果文件：[RESULT.md](file:///Users/supdger/agent-work/assistant/14-swe-fix-pr235-naming-typephp-1220/RESULT.md)
+
+- 新提交：`dd572e78c20b6479d2e9fd17a90e7c5be603769d`
+- 已推送：`origin/release/1x-sandai-ready-1219`
+- `pre-merge --fast`：全部门禁通过，0 FAIL
+  - TypePHP：`FAIL=0 WARN=0`
+  - 命名检查：0 FAIL
+  - PHPStan：无错误
+  - 前端：tsc / eslint / Vitest 通过
+  - PHPUnit unit：1940 tests、11342 assertions 通过
+- 仅做指定机械修复，未改业务或安全逻辑。
+- 临时 clone、临时 PHP ini、日志和 PHPUnit cache 已清理。
+
+说明：本机 PHP CLI 默认 128M 内存不足以处理该分支相对 `origin/main` 的超大 diff，运行时只用临时 `PHP_INI_SCAN_DIR` 把本地 CLI memory_limit 调到 768M；未修改门禁脚本或仓库配置。
+
+## 模型记录
+- 主 Agent：`swe-2-1-high` / medium
+- 子 Agent：未使用
+
+## 任务记录
+- 已修改：`SetupEnvironment.php`、`InstallPage.tsx`、`SetupControllerTest.php`
+- 已验证：`PRE_MERGE_BASE=origin/main tools/pre-merge.sh --fast` → 全部门禁通过
+- 已提交/已部署：已提交并推送；未部署（本任务未要求）
+- 未完成：无
+
+=== RUN COMPLETE ===
