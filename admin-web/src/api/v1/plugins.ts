@@ -15,7 +15,7 @@ export type PluginLifecycleState =
 export type PluginState = PluginLifecycleState | 'installed';
 
 /** N00 冻结的派生运行状态；只用于诊断展示。 */
-export type PluginDerivedRuntimeState =
+export type DerivedRuntimeState =
   | 'ready'
   | 'draining'
   | 'blocked'
@@ -122,7 +122,7 @@ export interface Plugin {
   version: string;
   state: PluginState;
   /** N00 派生运行诊断状态。 */
-  derived_state?: PluginDerivedRuntimeState | null;
+  derived_state?: DerivedRuntimeState | null;
   /** 进行中生命周期申请的状态；无进行中申请为 null。 */
   task_state: TaskState | LifecycleRequestStatus | null;
   /** 上次安装/升级失败且已自动恢复。 */
@@ -152,7 +152,7 @@ export interface PluginRuntimeItem {
   app: string;
   version: string;
   state: PluginLifecycleState;
-  derived_state: PluginDerivedRuntimeState;
+  derived_state: DerivedRuntimeState;
   state_version: number;
   route_prefix: string;
   frontend_route_prefix: string;
@@ -171,7 +171,7 @@ export interface PluginRuntimeManifest {
   plugins: PluginRuntimeItem[];
 }
 
-export interface PluginEnableDisableRequest {
+export interface PluginToggleRequest {
   expected_state_version?: number;
   reason?: string;
 }
@@ -297,7 +297,7 @@ export function uninstallPlugin(pluginCode: string, options?: PluginWriteOptions
 
 export function enablePlugin(
   pluginCode: string,
-  body: PluginEnableDisableRequest = {},
+  body: PluginToggleRequest = {},
   options?: PluginWriteOptions,
 ): Promise<LifecycleRequestRecord> {
   return adminPost<LifecycleRequestRecord>(`/plugins/${encodeURIComponent(pluginCode)}/enable`, body, {
@@ -308,7 +308,7 @@ export function enablePlugin(
 
 export function disablePlugin(
   pluginCode: string,
-  body: PluginEnableDisableRequest = {},
+  body: PluginToggleRequest = {},
   options?: PluginWriteOptions,
 ): Promise<LifecycleRequestRecord> {
   return adminPost<LifecycleRequestRecord>(`/plugins/${encodeURIComponent(pluginCode)}/disable`, body, {
