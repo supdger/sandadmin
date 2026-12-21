@@ -108,6 +108,7 @@ final class MigrationEmitterTest extends TestCase
         self::assertStringContainsString('ADD COLUMN port integer NOT NULL DEFAULT 8791', $sql['pg_up']);
         self::assertStringContainsString('ADD COLUMN config jsonb NULL', $sql['pg_up']);
         self::assertStringNotContainsString('ADD COLUMN name', $sql['pg_up']);
+        self::assertStringContainsString("ADD COLUMN port int NOT NULL DEFAULT 8791 COMMENT 'port'", $sql['mysql_up']);
         self::assertStringContainsString('ALTER TABLE sand_system_mcp_server DROP COLUMN config;', $sql['pg_down']);
         self::assertStringContainsString('ALTER TABLE sand_system_mcp_server DROP COLUMN port;', $sql['pg_down']);
     }

@@ -104,7 +104,7 @@ final readonly class MigrationEmitter
             if (!in_array($name, $missing, true)) {
                 continue;
             }
-            $adds[] = '  ADD COLUMN ' . $this->columnLine($field, $dialect, false);
+            $adds[] = '  ADD COLUMN ' . $this->columnLine($field, $dialect, true);
             if ($this->bool($field, 'unique')) {
                 $constraints[] = '  ADD CONSTRAINT uk_' . $table . '_' . $name . ' UNIQUE (' . $name . ')';
             }
