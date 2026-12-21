@@ -59,8 +59,33 @@ require_once __DIR__ . '/gssencmode.php';
 defined('SAND_DEV_BUILD') || define('SAND_DEV_BUILD', is_file(base_path() . '/.sand-dev-build'));
 // SAND-DEV-END
 
+// 内核落位与双模互斥预检：在任何内核配置、中间件与路由加载之前执行（fail-closed）。
+if (!class_exists(\Sandadmin\Bootstrap\KernelLocationGuard::class)) {
+    throw new \RuntimeException('SandAdmin 内核缺失：未检测到可用内核源码或正式发包内核，拒绝启动。');
+}
+$kernelPaths = \Sandadmin\Bootstrap\KernelLocationGuard::assert(base_path());
+
 Config::clear();
 support\App::loadAllConfig(['route']);
+// 正式发包模式（模式 V）下内核位于 vendor/，需显式挂载其 config/ 到 plugin.sandadmin 命名空间。
+if ($kernelPaths->isVendor() && is_dir($kernelPaths->kernelConfigDir())) {
+    Config::load($kernelPaths->kernelConfigDir(), ['route'], 'plugin.sandadmin');
+}
+// 自定义 SAND_PLUGIN_DIR 指向非默认目录时，补充加载业务插件配置。
+$defaultPluginDir = rtrim(str_replace('\\', '/', base_path() . '/plugin'), '/');
+if ($kernelPaths->pluginDir() !== $defaultPluginDir && is_dir($kernelPaths->pluginDir())) {
+    foreach (Util::scanDir($kernelPaths->pluginDir(), false) as $pluginName) {
+        if ($pluginName === 'sandadmin') {
+            continue;
+        }
+        $pluginConfigDir = $kernelPaths->pluginDir($pluginName . '/config');
+        if (is_dir($pluginConfigDir)) {
+            Config::load($pluginConfigDir, ['route'], "plugin.$pluginName");
+        }
+    }
+}
+// 配置加载完成后刷新一次路径解析，使 config/plugin/sandadmin/assembly.php 配置生效。
+$kernelPaths = \Sandadmin\Infra\KernelPaths::fromHostRoot(base_path());
 if ($timezone = config('app.default_timezone')) {
     date_default_timezone_set($timezone);
 }
@@ -138,11 +163,13 @@ foreach (config('plugin', []) as $firm => $projects) {
 }
 
 // 插件路由入口不再扫目录，走契约构建期生成的 JSON 清单
-// （plugin/sandadmin/config/plugin-routes.generated.json，不用 require 装载——
-// 变量路径会被 TypePHP 门禁判动态加载）；无契约片段的插件
-// 在清单里仍指向旧 config/route.php，由构建期 warning 记录。
+// （优先读取激活装配代次的 plugin-routes.json，否则回落内核 config/plugin-routes.generated.json，
+// 不用 require 变量路径——避免触碰 TypePHP 动态加载禁令）。
 $paths = [config_path()];
-$pluginRouteManifest = base_path() . '/plugin/sandadmin/config/plugin-routes.generated.json';
+$activeAssembly = $kernelPaths->activeAssembly();
+$pluginRouteManifest = ($activeAssembly !== null && is_file($activeAssembly . '/plugin-routes.json'))
+    ? $activeAssembly . '/plugin-routes.json'
+    : $kernelPaths->kernelConfigDir('plugin-routes.generated.json');
 if (is_file($pluginRouteManifest)) {
     $manifestRaw = file_get_contents($pluginRouteManifest);
     $manifest = $manifestRaw === false ? null : json_decode($manifestRaw, true);
@@ -151,17 +178,26 @@ if (is_file($pluginRouteManifest)) {
         if (!is_string($entry)) {
             continue;
         }
-        $dir = base_path() . '/' . dirname($entry);
+        $dir = $entry === 'plugin/sandadmin/config/route.php'
+            ? $kernelPaths->kernelConfigDir()
+            : $kernelPaths->hostRoot(dirname($entry));
         if (is_dir($dir)) {
             $paths[] = $dir;
         }
     }
 } else {
-    // 清单缺失时回退旧扫描，避免升级途中的半成品状态起不来
-    $directory = base_path() . '/plugin';
-    foreach (Util::scanDir($directory) as $path) {
-        if (is_dir($path = "$path/config")) {
-            $paths[] = $path;
+    if (\Sandadmin\Infra\BuildKind::compiled($kernelPaths)) {
+        throw new \RuntimeException('生产构建缺少插件路由清单（plugin-routes.generated.json），拒绝回退扫描 plugin 目录。');
+    }
+    // 仅开发构建在清单缺失时回退扫描，避免升级途中的半成品状态起不来
+    if ($kernelPaths->isVendor() && is_dir($kernelPaths->kernelConfigDir())) {
+        $paths[] = $kernelPaths->kernelConfigDir();
+    }
+    if (is_dir($kernelPaths->pluginDir())) {
+        foreach (Util::scanDir($kernelPaths->pluginDir()) as $path) {
+            if (is_dir($path = "$path/config")) {
+                $paths[] = $path;
+            }
         }
     }
 }
