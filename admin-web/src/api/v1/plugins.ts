@@ -455,7 +455,7 @@ function operationKindOf(value: unknown): PluginOperationKind {
     case 'system_upgrade':
       return 'system_upgrade';
     default:
-      return 'install';
+      throw new Error('生命周期申请类型不在冻结契约内');
   }
 }
 
@@ -469,7 +469,7 @@ function operationStatusOf(value: unknown): LifecycleRequestStatus {
     case 'cancelled':
       return value;
     default:
-      return 'failed';
+      throw new Error('生命周期申请状态不在冻结契约内');
   }
 }
 
