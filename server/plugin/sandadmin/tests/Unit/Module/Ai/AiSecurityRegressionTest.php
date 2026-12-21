@@ -160,9 +160,11 @@ final class AiSecurityRegressionTest extends TestCase
         $contexts->set(new RequestContext(new AuthenticatedUser((string) $unscopedId, 1), 'req-no-scope'));
         $noScopeCol = $controller->knowledgeCollectionsIndex($this->httpRequest('GET', '/api/admin/v1/ai/knowledge/collections'));
         self::assertSame(200, $noScopeCol->getStatusCode());
-        $noScopeData = $this->json($noScopeCol->rawBody())['data'] ?? null;
-        self::assertIsArray($noScopeData);
-        self::assertSame([], $noScopeData['items'] ?? null);
+        $collectionPayload = $this->json($noScopeCol->rawBody())['data'] ?? null;
+        self::assertIsArray($collectionPayload);
+        $emptyItems = $collectionPayload['items'] ?? null;
+        self::assertIsArray($emptyItems);
+        self::assertSame([], $emptyItems);
         self::assertCount(5, $audit->events());
         self::assertSame('knowledge_collections', $audit->events()[4]->tool);
         self::assertSame('succeeded', $audit->events()[4]->state);
