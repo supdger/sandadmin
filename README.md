@@ -4,31 +4,19 @@ SandAdmin 1.x 是基于 Webman/Workerman 的 PHP 管理后台宿主：后端统�
 
 ## 最快跑起来
 
-> 准备：PHP 8.4+（含 pdo_pgsql 或 pdo_mysql）、Composer、PostgreSQL 15+（推荐）或 MySQL 8.4 LTS+、一个空数据库。源码安装还需要 Node.js 24+ 与 pnpm；发行包已带 `admin-web/dist` 时跳过前端构建。
+> 准备：PHP 8.4+（含 pdo_pgsql 或 pdo_mysql）、Composer、Node.js 24+、pnpm、PostgreSQL 15+（推荐）或 MySQL 8.4 LTS+，以及一个空数据库。
 
-**1. 拿代码并装依赖**（发行 zip 解压后进入目录即可）
-
-```bash
-git clone https://github.com/supdger/sandadmin.git
-cd sandadmin
-cd server && composer install --no-dev --optimize-autoloader
-cd ../admin-web && pnpm install --frozen-lockfile && pnpm build
-```
-
-**2. 先启动后端**
+三条命令启动：
 
 ```bash
-cd ../server
-php start.php start -d
+git clone https://github.com/supdger/sandadmin.git && cd sandadmin
+cd server && composer install --no-dev --optimize-autoloader && cd ../admin-web && pnpm install --frozen-lockfile && pnpm build
+cd ../server && php start.php start -d
 ```
 
-**3. 打开网页安装向导**
+浏览器打开 `http://127.0.0.1:8791`，会自动进入安装向导。第一次启动时终端会显示一串一次性安装令牌，粘贴到安装页；随后按页面填数据库、后台访问地址和第一个管理员。向导会自动生成密钥、写入精简 `server/.env`、建表并创建管理员：不用手工复制 `.env.example`，也不用自己生成密钥。
 
-浏览器打开 `http://127.0.0.1:8791/install`，按页面提示填数据库、站点地址和初始管理员。向导会自动生成密钥、写入精简 `server/.env`、执行迁移并创建管理员；不需要手工复制 `.env.example`，也不需要手搓密钥。
-
-**4. 登录使用**
-
-安装完成后打开 `http://127.0.0.1:8791`，用刚创建的管理员登录。停止服务：`php start.php stop`；查看状态：`php start.php status`。
+安装完成后用刚创建的管理员登录。停止服务：`php start.php stop`；查看状态：`php start.php status`。更细的图文步骤见 [3 分钟快速开始](docs/quickstart.md)。
 
 ## 自动化安装（备选）
 
@@ -60,6 +48,7 @@ php webman sand:install --help
 
 ## 文档
 
+- [3 分钟快速开始](docs/quickstart.md)
 - [安装详解](docs/install.md)
 - [宝塔 / Nginx 生产部署模板](docs/deploy/README.md)
 - [常见报错速查](docs/deploy/troubleshooting.md)

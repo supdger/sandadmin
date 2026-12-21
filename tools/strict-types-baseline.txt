@@ -10,7 +10,6 @@ server/plugin/sandadmin/bin/task-dispatch.php	no-strict-types
 server/plugin/sandadmin/bin/task-run-once.php	no-strict-types
 server/plugin/sandadmin/bin/task-show.php	no-strict-types
 server/config/plugin/webman/console/app.php	no-strict-types
-server/start.php	no-strict-types
 server/support/bootstrap.php	no-strict-types
 server/support/gssencmode.php	no-strict-types
 server/plugin/sandadmin/tests/Unit/Infra/Plugin/RegistrySourceConstraintsTest.php	eval-call
