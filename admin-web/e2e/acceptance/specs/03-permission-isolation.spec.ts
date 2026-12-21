@@ -1,11 +1,12 @@
 import { ShellPage } from '../page-objects/ShellPage';
 import { apiFetch, enterAsLimitedUser, expectHealthyPage, watchPageProblems } from '../support/browser';
-import { viewerAccount } from '../support/env';
+import { missingRealAccount, viewerAccount } from '../support/env';
 import { expect, test } from '../support/test';
 
 test.describe('@core 普通用户权限隔离', () => {
   test('只读用户只见授权菜单和按钮，越权路由与接口都被拦截', async ({ page }) => {
     const assertNoProblems = watchPageProblems(page);
+    test.skip(missingRealAccount(viewerAccount), '真实权限验收需要 SAND_ACCEPTANCE_VIEWER_PASSWORD');
     await enterAsLimitedUser(page, viewerAccount);
     await expectHealthyPage(page);
 

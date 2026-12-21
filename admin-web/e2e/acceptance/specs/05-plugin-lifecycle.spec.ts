@@ -35,6 +35,10 @@ test.describe('@plugin 插件市场、安装、启停与重装', () => {
 
   test('N00 启停卸载重装需要二次验证，数据库依赖与保留数据红线清晰', async ({ page }) => {
     const assertNoProblems = watchPageProblems(page);
+    test.skip(
+      isRealAcceptance && process.env.SAND_ACCEPTANCE_PLUGIN_MUTATION !== '1',
+      '真实环境会启停、卸载并重装插件，只有设置 SAND_ACCEPTANCE_PLUGIN_MUTATION=1 才执行',
+    );
     await loginAsAdmin(page);
     await installRuntime(page);
 

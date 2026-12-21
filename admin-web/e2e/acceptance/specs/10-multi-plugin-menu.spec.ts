@@ -2,7 +2,7 @@ import { LoginPage } from '../page-objects/LoginPage';
 import { ShellPage } from '../page-objects/ShellPage';
 import { apiFetch, expectHealthyPage, openClientRoute, waitForMockApi, watchPageProblems } from '../support/browser';
 import { expectOkEnvelope, expectRuntimeManifest } from '../support/contracts';
-import { adminAccount, secondPluginCode, testPluginCode } from '../support/env';
+import { adminAccount, isRealAcceptance, secondPluginCode, testPluginCode } from '../support/env';
 import { installN00RuntimeMock } from '../support/n00-runtime-mock';
 import { createSudoToken, pollLifecycleUntilDone } from '../support/sudo';
 import { expect, test } from '../support/test';
@@ -10,6 +10,10 @@ import { expect, test } from '../support/test';
 test.describe('@plugin 多插件动态菜单与扩展槽', () => {
   test('两个启用插件菜单同时挂载，切换后停用立即从运行清单和菜单消失', async ({ page }) => {
     const assertNoProblems = watchPageProblems(page);
+    test.skip(
+      isRealAcceptance && process.env.SAND_ACCEPTANCE_PLUGIN_MUTATION !== '1',
+      '真实环境会停用插件，只有设置 SAND_ACCEPTANCE_PLUGIN_MUTATION=1 才执行',
+    );
     await page.goto('/login');
     await waitForMockApi(page);
     await installN00RuntimeMock(page, {

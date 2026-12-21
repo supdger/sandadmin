@@ -5,6 +5,12 @@ set -euo pipefail
 #   bash admin-web/e2e/acceptance/run-real.sh
 #   SAND_ACCEPTANCE_PASSWORD='真实口令' bash admin-web/e2e/acceptance/run-real.sh --grep @core
 # 可选账号/对象用 SAND_ACCEPTANCE_* 环境变量传入；脚本不会写仓库内测试产物。
+# 高危或有夹具前提的用例默认条件跳过：
+#   SAND_ACCEPTANCE_INSTALLABLE=1                  允许真实安装向导写系统
+#   SAND_ACCEPTANCE_PLUGIN_MUTATION=1              允许真实启停/卸载/重装插件
+#   SAND_ACCEPTANCE_BROKEN_PLUGIN=1                验收插件已被预先置于文件缺失状态
+#   SAND_ACCEPTANCE_ROLE_TARGET_USER_ID='用户ID'   指定角色验收目标用户
+#   SAND_ACCEPTANCE_VIEWER_PASSWORD / GUEST_PASSWORD 指定权限验收账号口令
 
 ADMIN_WEB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ADMIN_WEB_DIR"

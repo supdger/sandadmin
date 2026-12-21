@@ -1,6 +1,6 @@
 import { RolesPage } from '../page-objects/RolesPage';
 import { apiFetch, expectHealthyPage, loginAsAdmin, watchPageProblems } from '../support/browser';
-import { roleUserId } from '../support/env';
+import { isRealAcceptance, roleUserId } from '../support/env';
 import { expect, test } from '../support/test';
 
 function dataOf<T>(body: unknown): T {
@@ -10,6 +10,10 @@ function dataOf<T>(body: unknown): T {
 test.describe('@core 管理员角色与数据范围', () => {
   test('创建编辑角色、保存菜单权限和数据范围后权限版本立即变化', async ({ page }) => {
     const assertNoProblems = watchPageProblems(page);
+    test.skip(
+      isRealAcceptance && !process.env.SAND_ACCEPTANCE_ROLE_TARGET_USER_ID,
+      '真实角色验收必须显式指定 SAND_ACCEPTANCE_ROLE_TARGET_USER_ID',
+    );
     await loginAsAdmin(page);
     const roleName = `验收角色${Date.now().toString(36)}`;
 
