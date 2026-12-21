@@ -256,11 +256,11 @@ export default function InstallPage() {
     </div>
   );
 
-  const tokenRequiredByStatus =
+  const statusNeedsToken =
     statusQuery.isError &&
     isAdminApiError(statusQuery.error) &&
     statusQuery.error.code === 'SETUP_TOKEN_INVALID';
-  const tokenRequiredByEnv =
+  const envNeedsToken =
     envQuery.isError &&
     isAdminApiError(envQuery.error) &&
     envQuery.error.code === 'SETUP_TOKEN_INVALID';
@@ -272,7 +272,7 @@ export default function InstallPage() {
     }
     if (trimmed === submittedToken) {
       void statusQuery.refetch();
-      if (tokenRequiredByEnv) {
+      if (envNeedsToken) {
         void envQuery.refetch();
       }
       return;
@@ -284,8 +284,8 @@ export default function InstallPage() {
     return <Loading fullPage />;
   }
 
-  if (tokenRequiredByStatus || tokenRequiredByEnv) {
-    const tokenError = tokenRequiredByStatus ? statusQuery.error : envQuery.error;
+  if (statusNeedsToken || envNeedsToken) {
+    const tokenError = statusNeedsToken ? statusQuery.error : envQuery.error;
     return shell(
       <div className="flex flex-col gap-4">
         <div>

@@ -306,17 +306,17 @@ final class SetupControllerTest extends TestCase
         // 3. 携带有效令牌查状态与环境检查：确认未完成安装并允许继续恢复
         $statusRes = $controller->status($this->request('GET', '/api/setup/status', true, $token));
         self::assertSame(200, $statusRes->getStatusCode());
-        $statusData = $this->body($statusRes)['data'] ?? null;
-        self::assertIsArray($statusData);
-        self::assertFalse($statusData['installed'] ?? true);
-        self::assertFalse($statusData['lock_exists'] ?? true);
-        self::assertFalse($statusData['admin_exists'] ?? true);
+        $statusBody = $this->body($statusRes)['data'] ?? null;
+        self::assertIsArray($statusBody);
+        self::assertFalse($statusBody['installed'] ?? true);
+        self::assertFalse($statusBody['lock_exists'] ?? true);
+        self::assertFalse($statusBody['admin_exists'] ?? true);
 
         $envRes = $controller->envCheck($this->request('GET', '/api/setup/env-check', true, $token));
         self::assertSame(200, $envRes->getStatusCode());
-        $envData = $this->body($envRes)['data'] ?? null;
-        self::assertIsArray($envData);
-        self::assertArrayHasKey('items', $envData);
+        $envBody = $this->body($envRes)['data'] ?? null;
+        self::assertIsArray($envBody);
+        self::assertArrayHasKey('items', $envBody);
 
         // 4. 携有效令牌恢复完成安装并落锁、销毁令牌
         $second = $controller->install($this->request('POST', '/api/setup/install', true, $token, $installPayload));
@@ -327,10 +327,10 @@ final class SetupControllerTest extends TestCase
         // 5. 落锁后：status 返回已安装，env-check 返回 409，install/test-db 拒绝再访问
         $afterStatus = $controller->status($this->request('GET', '/api/setup/status'));
         self::assertSame(200, $afterStatus->getStatusCode());
-        $afterStatusData = $this->body($afterStatus)['data'] ?? null;
-        self::assertIsArray($afterStatusData);
-        self::assertTrue($afterStatusData['installed'] ?? false);
-        self::assertTrue($afterStatusData['lock_exists'] ?? false);
+        $afterStatusBody = $this->body($afterStatus)['data'] ?? null;
+        self::assertIsArray($afterStatusBody);
+        self::assertTrue($afterStatusBody['installed'] ?? false);
+        self::assertTrue($afterStatusBody['lock_exists'] ?? false);
 
         $afterEnv = $controller->envCheck($this->request('GET', '/api/setup/env-check'));
         self::assertSame(409, $afterEnv->getStatusCode());

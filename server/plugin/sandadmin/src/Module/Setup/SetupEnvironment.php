@@ -138,7 +138,7 @@ final class SetupEnvironment
         #[\SensitiveParameter] array $database,
         #[\SensitiveParameter] array $existing = [],
         ?string $siteOrigin = null,
-        bool $existingResolvedByDotenv = false,
+        bool $resolvedEnv = false,
     ): array {
         $port = trim($existing['SANDADMIN_SERVER_PORT'] ?? '') !== '' ? trim($existing['SANDADMIN_SERVER_PORT']) : (string) self::DEFAULT_PORT;
         $type = self::normalizeDbType($database['DB_TYPE'] ?? 'pgsql');
@@ -198,16 +198,12 @@ final class SetupEnvironment
         $values['SAND_CRYPTO_KEY'] = self::resolveExistingSecret(
             'SAND_CRYPTO_KEY',
             $existing,
-            self::isValidCryptoKey(...),
-            static fn (): string => 'v1=' . base64_encode(random_bytes(32)),
-            !$existingResolvedByDotenv,
+            !$resolvedEnv,
         );
         $values['DB_CURSOR_HMAC_KEY'] = self::resolveExistingSecret(
             'DB_CURSOR_HMAC_KEY',
             $existing,
-            self::isValidHmacKey(...),
-            static fn (): string => base64_encode(random_bytes(32)),
-            !$existingResolvedByDotenv,
+            !$resolvedEnv,
         );
 
         $parsedInputOrigin = $siteOrigin !== null ? CsrfConfig::parseStrictOrigin($siteOrigin) : null;
@@ -252,22 +248,27 @@ final class SetupEnvironment
      * 引用未定义/解析失败/格式非法一律抛异常中止重配置，绝不静默换钥。
      *
      * @param array<string, string> $existing
-     * @param callable(string): bool $validator
-     * @param callable(): string $generator
      */
     private static function resolveExistingSecret(
         string $key,
         #[\SensitiveParameter] array $existing,
-        callable $validator,
-        callable $generator,
         bool $expandReferences = true,
     ): string {
         $raw = trim($existing[$key] ?? '');
         if ($raw === '') {
-            return $generator();
+            return match ($key) {
+                'SAND_CRYPTO_KEY' => 'v1=' . base64_encode(random_bytes(32)),
+                'DB_CURSOR_HMAC_KEY' => base64_encode(random_bytes(32)),
+                default => throw new \LogicException('Unsupported setup secret key'),
+            };
         }
         $resolved = $expandReferences ? trim(self::expandDotenvReferences($raw, $existing)) : $raw;
-        if (!$validator($resolved)) {
+        $valid = match ($key) {
+            'SAND_CRYPTO_KEY' => self::isValidCryptoKey($resolved),
+            'DB_CURSOR_HMAC_KEY' => self::isValidHmacKey($resolved),
+            default => throw new \LogicException('Unsupported setup secret key'),
+        };
+        if (!$valid) {
             throw new \RuntimeException(ErrorText::detail('setup_env_existing_secret_invalid', ['key' => $key]));
         }
 
