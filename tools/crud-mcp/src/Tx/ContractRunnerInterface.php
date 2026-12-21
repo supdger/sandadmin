@@ -9,5 +9,5 @@ namespace Sandadmin\CrudMcp\Tx;
  */
 interface ContractRunnerInterface
 {
-    public function run(string $candidateRoot): ContractRunResult;
+    public function run(string $candidateRoot, ?string $hostRepoRoot = null): ContractRunResult;
 }

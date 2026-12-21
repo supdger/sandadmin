@@ -208,7 +208,7 @@ final readonly class CandidateWorkspace
             $beforeScan = $this->scanDirectory($isolatedDir);
 
             // 5. 受控执行 contract-build
-            $contractRunner->run($isolatedDir);
+            $contractRunner->run($isolatedDir, $this->pathGuard->policy()->repoRoot);
 
             // 6. 扫描 contract-build 后的隔离目录全量文件快照并提取差异
             $afterScan = $this->scanDirectory($isolatedDir);

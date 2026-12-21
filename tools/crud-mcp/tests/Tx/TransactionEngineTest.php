@@ -129,6 +129,62 @@ final class TransactionEngineTest extends TestCase
         self::assertCount(3, $second->appliedFiles);
     }
 
+
+    public function testDefaultContractRunnerUsesHostToolAndVendorReadOnly(): void
+    {
+        if (!is_dir($this->repoDir . '/tools') && !mkdir($this->repoDir . '/tools', 0755, true)) {
+            self::fail('无法创建测试 tools 目录');
+        }
+        if (!is_dir($this->repoDir . '/server/vendor') && !mkdir($this->repoDir . '/server/vendor', 0755, true)) {
+            self::fail('无法创建测试 vendor 目录');
+        }
+        file_put_contents(
+            $this->repoDir . '/server/vendor/autoload.php',
+            "<?php\ndefine('HOST_AUTOLOAD_OK', true);\n",
+        );
+        $tool = <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+require __DIR__ . '/../server/vendor/autoload.php';
+
+if (!defined('HOST_AUTOLOAD_OK')) {
+    fwrite(STDERR, "host vendor autoload missing\n");
+    exit(3);
+}
+$cwd = getcwd();
+if (!is_string($cwd)) {
+    exit(2);
+}
+$file = $cwd . '/admin-web/src/api/generated/demo.ts';
+if (!is_dir(dirname($file))) {
+    mkdir(dirname($file), 0755, true);
+}
+file_put_contents($file, "export interface DemoItem { id: number; }\n");
+$report = null;
+foreach ($_SERVER['argv'] as $index => $arg) {
+    if ($arg === '--report') {
+        $report = $_SERVER['argv'][$index + 1] ?? null;
+    }
+}
+if (is_string($report)) {
+    file_put_contents($report, json_encode(['result' => 'ok']) . "\n");
+}
+PHP;
+        file_put_contents($this->repoDir . '/tools/contract-build', $tool);
+
+        $engine = $this->createEngine(new ContractRunner());
+        $result = $engine->apply($this->buildStandardPlan(true), $this->buildStandardTree());
+
+        self::assertSame(RunManifest::STATUS_APPLIED, $result->status);
+        self::assertSame(
+            "export interface DemoItem { id: number; }\n",
+            file_get_contents($this->repoDir . '/admin-web/src/api/generated/demo.ts'),
+        );
+        self::assertFileDoesNotExist($this->repoDir . '/server/vendor/autoload.php.orig');
+    }
+
     /**
      * @return array<string, array{string, ErrorCode}>
      */
