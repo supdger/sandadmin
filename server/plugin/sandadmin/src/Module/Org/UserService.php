@@ -59,7 +59,7 @@ final class UserService
         $where = ['u.delete_time IS NULL'];
         $params = [];
         if ($actor !== null) {
-            [$scopeWhere, $scopeParams] = $this->dataScopeClause($actor);
+            [$scopeWhere, $scopeParams] = $this->visibleUserClause($actor);
             if ($scopeWhere !== null) {
                 $where[] = $scopeWhere;
                 $params += $scopeParams;
@@ -672,7 +672,7 @@ final class UserService
         $where = ['u.delete_time IS NULL'];
         $params = [];
         if ($actor !== null) {
-            [$scopeWhere, $scopeParams] = $this->dataScopeClause($actor);
+            [$scopeWhere, $scopeParams] = $this->visibleUserClause($actor);
             if ($scopeWhere !== null) {
                 $where[] = $scopeWhere;
                 $params += $scopeParams;
@@ -910,7 +910,7 @@ final class UserService
     }
 
     /** @return array{?string, array<string, int>} */
-    private function dataScopeClause(OrgActor $actor): array
+    private function visibleUserClause(OrgActor $actor): array
     {
         $deptIds = $this->scopedDeptIds($actor);
         if ($deptIds === null) {

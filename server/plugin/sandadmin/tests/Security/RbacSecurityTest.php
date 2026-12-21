@@ -43,7 +43,7 @@ final class RbacSecurityTest extends SecurityCase
         self::assertInstanceOf(OrgActor::class, $allowed);
     }
 
-    public function testHorizontalDataScope(): void
+    public function testDeptScopeEnforced(): void
     {
         $rootId = $this->addDept('安测总部');
         $childId = $this->addDept('安测分部', $rootId);
@@ -52,24 +52,24 @@ final class RbacSecurityTest extends SecurityCase
         foreach ([PermissionRegistry::USER_INDEX, PermissionRegistry::USER_UPDATE, PermissionRegistry::USER_CREATE] as $permission) {
             $this->grant($roleId, $permission);
         }
-        $managerId = $this->addUser($rootId, '13800121101', '安测部门经理');
+        $leadId = $this->addUser($rootId, '13800121101', '安测部门经理');
         $insideId = $this->addUser($childId, '13800121102', '安测分部队员');
         $outsideUserId = $this->addUser($outsideId, '13800121103', '安测外部队员');
-        $this->attachRole($managerId, $roleId);
+        $this->attachRole($leadId, $roleId);
         $this->attachRole($insideId, $roleId);
         $this->attachRole($outsideUserId, $roleId);
-        $manager = $this->actorFor($managerId);
+        $lead = $this->actorFor($leadId);
 
-        $page = $this->kernel->users->search(['page_size' => 20], $manager);
+        $page = $this->kernel->users->search(['page_size' => 20], $lead);
         $ids = array_map(static fn (array $item): string => OrgSql::str($item['id'] ?? ''), $page['items']);
-        self::assertContains((string) $managerId, $ids);
+        self::assertContains((string) $leadId, $ids);
         self::assertContains((string) $insideId, $ids);
         self::assertNotContains((string) $outsideUserId, $ids);
         self::assertSame(2, $page['total']);
 
-        $this->kernel->users->show($insideId, $manager);
+        $this->kernel->users->show($insideId, $lead);
         try {
-            $this->kernel->users->show($outsideUserId, $manager);
+            $this->kernel->users->show($outsideUserId, $lead);
             self::fail('跨部门读取必须拒绝');
         } catch (OrgException $error) {
             self::assertSame(403, $error->status);
@@ -82,7 +82,7 @@ final class RbacSecurityTest extends SecurityCase
             'role_ids' => [$roleId],
         ];
         try {
-            $this->kernel->users->update($outsideUserId, $body, $manager, 'req-sec-outside', '127.0.0.1', 'phpunit');
+            $this->kernel->users->update($outsideUserId, $body, $lead, 'req-sec-outside', '127.0.0.1', 'phpunit');
             self::fail('跨部门修改必须拒绝');
         } catch (OrgException $error) {
             self::assertSame(403, $error->status);
@@ -95,7 +95,7 @@ final class RbacSecurityTest extends SecurityCase
             'role_ids' => [$roleId],
         ];
         try {
-            $this->kernel->users->update($insideId, $move, $manager, 'req-sec-move', '127.0.0.1', 'phpunit');
+            $this->kernel->users->update($insideId, $move, $lead, 'req-sec-move', '127.0.0.1', 'phpunit');
             self::fail('不能把用户移出自己数据范围');
         } catch (OrgException $error) {
             self::assertSame(403, $error->status);
@@ -105,26 +105,26 @@ final class RbacSecurityTest extends SecurityCase
     public function testRoleEscalationDenied(): void
     {
         $deptId = $this->addDept('安测授权部');
-        $managerRoleId = $this->addRole('安测授权员', 'all');
+        $leadRoleId = $this->addRole('安测授权员', 'all');
         foreach ([PermissionRegistry::USER_INDEX, PermissionRegistry::USER_CREATE, PermissionRegistry::USER_ASSIGN_ROLE] as $permission) {
-            $this->grant($managerRoleId, $permission);
+            $this->grant($leadRoleId, $permission);
         }
         $highRoleId = $this->addRole('安测高权角色', 'self');
         $this->grant($highRoleId, PermissionRegistry::USER_DELETE);
         $superRoleId = $this->addRole('安测超管角色', 'all', true);
-        $managerId = $this->addUser($deptId, '13800121201', '安测授权管理员');
+        $leadId = $this->addUser($deptId, '13800121201', '安测授权管理员');
         $targetId = $this->addUser($deptId, '13800121202', '安测授权目标');
-        $this->attachRole($managerId, $managerRoleId);
-        $manager = $this->actorFor($managerId);
+        $this->attachRole($leadId, $leadRoleId);
+        $lead = $this->actorFor($leadId);
 
         try {
-            $this->kernel->users->assignRoles($targetId, [$highRoleId], $manager, 'req-sec-high', '127.0.0.1', 'phpunit');
+            $this->kernel->users->assignRoles($targetId, [$highRoleId], $lead, 'req-sec-high', '127.0.0.1', 'phpunit');
             self::fail('不能授出操作人没有的权限');
         } catch (OrgException $error) {
             self::assertSame(403, $error->status);
         }
         try {
-            $this->kernel->users->assignRoles($targetId, [$superRoleId], $manager, 'req-sec-super', '127.0.0.1', 'phpunit');
+            $this->kernel->users->assignRoles($targetId, [$superRoleId], $lead, 'req-sec-super', '127.0.0.1', 'phpunit');
             self::fail('非超管不能授出超管角色');
         } catch (OrgException $error) {
             self::assertSame(403, $error->status);
@@ -136,7 +136,7 @@ final class RbacSecurityTest extends SecurityCase
                 'password' => self::PASSWORD,
                 'dept_id' => $deptId,
                 'role_ids' => [$highRoleId],
-            ], $manager, 'req-sec-create-high', '127.0.0.1', 'phpunit');
+            ], $lead, 'req-sec-create-high', '127.0.0.1', 'phpunit');
             self::fail('不能创建高过操作人权限的账号');
         } catch (OrgException $error) {
             self::assertSame(403, $error->status);
