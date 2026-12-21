@@ -37,6 +37,12 @@ use Workerman\Connection\TcpConnection;
 final class AiAdminController
 {
     private const ORG_ID = SingleOrgContext::DEFAULT_ORG_ID;
+    private const KNOWLEDGE_ID_KEYS = [
+        'id' => true,
+        'collection_id' => true,
+        'document_id' => true,
+        'chunk_id' => true,
+    ];
 
     public function __construct(
         private readonly ?AiModuleFactory $factory = null,
@@ -348,7 +354,7 @@ final class AiAdminController
                 $items[] = $collection->toArray();
             }
         }
-        $payload = $factory->redactor->redactArray(['items' => $items]);
+        $payload = $this->redactKnowledgePayload($factory, ['items' => $items]);
         $factory->toolAudit->record(new AiToolEvent(
             self::ORG_ID,
             $actorId,
@@ -428,7 +434,7 @@ final class AiAdminController
             throw AiModuleException::denied();
         }
 
-        $payload = $factory->redactor->redactArray([
+        $payload = $this->redactKnowledgePayload($factory, [
             'hits' => AiKnowledgeService::citations($factory->knowledge->search(
                 new AiKnowledgeQuery(self::ORG_ID, [$scope], $text, $limit, $filters),
             )),
@@ -456,7 +462,7 @@ final class AiAdminController
         $collectionId = AiInput::pathId($pathId, 'collection_id');
         $input = ['collection_id' => (string) $collectionId];
         $collection = $this->visibleKnowledgeCollection($factory, $actorId, $collectionId);
-        $payload = $factory->redactor->redactArray(['items' => $factory->knowledge->documents(self::ORG_ID, $collection->id)]);
+        $payload = $this->redactKnowledgePayload($factory, ['items' => $factory->knowledge->documents(self::ORG_ID, $collection->id)]);
         $this->recordKnowledgeAudit(
             $factory,
             $actorId,
@@ -572,7 +578,7 @@ final class AiAdminController
             );
             throw AiModuleException::denied();
         }
-        $payload = $factory->redactor->redactArray($detail);
+        $payload = $this->redactKnowledgePayload($factory, $detail);
         $this->recordKnowledgeAudit(
             $factory,
             $actorId,
@@ -603,6 +609,56 @@ final class AiAdminController
     }
 
     /**
+     * 知识库 HTTP 输出先整体脱敏，再只恢复服务端生成的结构编号。
+     * 身份证号和手机号样式的正文、标题、元数据仍保持脱敏；metadata 键由业务方控制，不在里面恢复同名键。
+     *
+     * @param array<string, mixed> $payload
+     *
+     * @return array<string, mixed>
+     */
+    private function redactKnowledgePayload(AiModuleFactory $factory, array $payload): array
+    {
+        $redacted = $factory->redactor->redactArray($payload);
+        $restored = self::restoreStructuralIds($redacted, $payload);
+        if (!is_array($restored)) {
+            return [];
+        }
+        $clean = [];
+        foreach ($restored as $key => $item) {
+            if (is_string($key)) {
+                $clean[$key] = $item;
+            }
+        }
+
+        return $clean;
+    }
+
+    private static function restoreStructuralIds(mixed $redacted, mixed $original): mixed
+    {
+        if (!is_array($redacted) || !is_array($original)) {
+            return $redacted;
+        }
+        foreach ($redacted as $key => $item) {
+            if (!array_key_exists($key, $original)) {
+                continue;
+            }
+            $fresh = $original[$key];
+            if (is_string($key) && isset(self::KNOWLEDGE_ID_KEYS[$key]) && (is_string($fresh) || is_int($fresh))) {
+                $redacted[$key] = $fresh;
+                continue;
+            }
+            if ($key === 'metadata') {
+                continue;
+            }
+            if (is_array($item)) {
+                $redacted[$key] = self::restoreStructuralIds($item, $fresh);
+            }
+        }
+
+        return $redacted;
+    }
+
+    /**
      * @param array<string, mixed> $input
      * @param array<string, mixed> $output
      */
@@ -626,8 +682,8 @@ final class AiAdminController
             $tier,
             $outcome,
             $errorCode,
-            AiDigest::ofArguments($factory->redactor->redactArray($input)),
-            $output === [] ? hash('sha256', '{}') : AiDigest::ofArguments($factory->redactor->redactArray($output)),
+            AiDigest::ofArguments($this->redactKnowledgePayload($factory, $input)),
+            $output === [] ? hash('sha256', '{}') : AiDigest::ofArguments($this->redactKnowledgePayload($factory, $output)),
             (int) round((microtime(true) - $started) * 1000),
         ));
     }

@@ -16,7 +16,12 @@ final class MemoryKnowledgeCatalog implements AiKnowledgeCatalog
     /** @var array<int, AiKnowledgeCollection> */
     private array $collections = [];
 
-    private int $nextId = 100;
+    private int $nextId;
+
+    public function __construct(int $firstId = 100)
+    {
+        $this->nextId = $firstId;
+    }
 
     public function create(int $orgId, string $scope, string $name, string $title, string $engine, ?int $actorId): AiKnowledgeCollection
     {

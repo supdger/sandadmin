@@ -89,7 +89,7 @@ final class AiSecurityRegressionTest extends TestCase
         [$factory, $audit] = $this->factoryWithLvxuExtension($conn);
         $statute = $factory->knowledge->createCollection(1, 'lvxu:statute', 'civil_code', '民法典 13812345678 lawyer@example.com');
         $payroll = $factory->knowledge->createCollection(1, 'hr:payroll', 'salary', '薪资制度');
-        $factory->knowledge->upsertDocument(1, $statute->id, new AiKnowledgeDocument(
+        $articleReceipt = $factory->knowledge->upsertDocument(1, $statute->id, new AiKnowledgeDocument(
             'art-1',
             '侵权责任',
             '当事人电话 13812345678 邮箱 lawyer@example.com 密钥 sk-live-secret9999 侵权责任条款。',
@@ -122,6 +122,7 @@ final class AiSecurityRegressionTest extends TestCase
         $firstItem = $items[0] ?? null;
         self::assertIsArray($firstItem);
         self::assertSame('lvxu:statute', $firstItem['scope'] ?? null);
+        self::assertSame((string) $statute->id, $firstItem['id'] ?? null, '雪花集合编号不能被当成身份证号脱敏');
         self::assertCount(1, $audit->events());
         self::assertSame('knowledge_collections', $audit->events()[0]->tool);
         self::assertSame('succeeded', $audit->events()[0]->state);
@@ -157,6 +158,15 @@ final class AiSecurityRegressionTest extends TestCase
         self::assertStringNotContainsString('lawyer@example.com', $rawOk, '邮箱必须被 AiRedactor 脱敏');
         self::assertStringNotContainsString('sk-live-secret9999', $rawOk, '密钥片段必须被 AiRedactor 脱敏');
         self::assertStringContainsString(AiRedactor::PLACEHOLDER, $rawOk);
+        $okBody = $this->json($rawOk);
+        $okData = $okBody['data'] ?? null;
+        self::assertIsArray($okData);
+        $hits = $okData['hits'] ?? null;
+        self::assertIsArray($hits);
+        $hit = $hits[0] ?? null;
+        self::assertIsArray($hit);
+        self::assertSame((string) $statute->id, $hit['collection_id'] ?? null, '检索命中的雪花集合编号必须保留');
+        self::assertSame((string) $articleReceipt->documentId, $hit['document_id'] ?? null, '检索命中的雪花文档编号必须保留');
         self::assertCount(4, $audit->events());
         self::assertSame('succeeded', $audit->events()[3]->state);
 
@@ -355,8 +365,8 @@ final class AiSecurityRegressionTest extends TestCase
         $providers = new AiProviderService(new AiProviderRepository($conn, $clock), $keys, $ids, new RecordingOutboundClient(200, '{"data":[]}'), $gate);
         $conversations = new AiConversationService(new AiConversationRepository($conn, $clock), $providers, $ids);
         $engines = new AiKnowledgeRegistry();
-        $engines->register(new MemoryKnowledgeProvider('database'));
-        $knowledge = new AiKnowledgeService(new MemoryKnowledgeCatalog(), $engines);
+        $engines->register(new MemoryKnowledgeProvider('database', 1.0, 202612210000001000));
+        $knowledge = new AiKnowledgeService(new MemoryKnowledgeCatalog(202612210000000000), $engines);
         $tools = new AiToolRegistry();
         AiBuiltinTools::register($tools, $conn, $knowledge);
         $agents = new AiAgentRegistry($tools);

@@ -28,10 +28,11 @@ final class MemoryKnowledgeProvider implements AiKnowledgeProvider
     /** @var list<list<int>> */
     public array $searchedCollections = [];
 
-    private int $nextId = 1000;
+    private int $nextId;
 
-    public function __construct(private readonly string $engine = 'memory', private readonly float $scoreScale = 1.0)
+    public function __construct(private readonly string $engine = 'memory', private readonly float $scoreScale = 1.0, int $firstId = 1000)
     {
+        $this->nextId = $firstId;
     }
 
     public function engine(): string
