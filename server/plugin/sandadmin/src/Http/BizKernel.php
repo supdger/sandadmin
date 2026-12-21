@@ -10,6 +10,7 @@ namespace Sandadmin\Http;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\DeferredPluginRegistry;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Infra\Log\RequestScope;
@@ -25,7 +26,6 @@ use Sandadmin\Module\Org\RoleRepository;
 use Sandadmin\Module\Org\RoleService;
 use Sandadmin\Module\Org\UserRepository;
 use Sandadmin\Module\Org\UserService;
-use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
 use Webman\Http\Request;
 use Webman\Http\Response;
@@ -82,7 +82,7 @@ final readonly class BizKernel
         $connection = $registry->host();
         $resolvedPlugins = $plugins;
         if ($resolvedPlugins === null && !$registry->hasPluginScope()) {
-            $resolvedPlugins = new DbalPluginRegistry($connection);
+            $resolvedPlugins = new DeferredPluginRegistry($registry);
         }
         $registry->resolvePluginScope($resolvedPlugins);
 

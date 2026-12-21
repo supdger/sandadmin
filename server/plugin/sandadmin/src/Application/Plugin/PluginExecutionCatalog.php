@@ -23,13 +23,21 @@ final readonly class PluginExecutionCatalog
     /** @var array<string, array{plugin: string, handler: callable}> */
     private array $fileUsages;
 
+    /** @var array<string, array{plugin: string, handler: callable}> */
+    private array $streamOperations;
+
     /**
      * @param list<array{method: string, path: string, handler: string, plugin: string, invoker?: mixed}> $httpBindings
      * @param array<string, string> $taskBindings 任务类型 => 插件标识
      * @param array<array-key, mixed> $fileUsageBindings 文件用途键 => 宿主登记的 plugin+handler 绑定
+     * @param array<array-key, mixed> $streamOperationBindings 流式短期操作键 => 宿主登记的 plugin+handler 绑定
      */
-    public function __construct(array $httpBindings = [], array $taskBindings = [], array $fileUsageBindings = [])
-    {
+    public function __construct(
+        array $httpBindings = [],
+        array $taskBindings = [],
+        array $fileUsageBindings = [],
+        array $streamOperationBindings = [],
+    ) {
         $httpRoutes = [];
         foreach ($httpBindings as $index => $binding) {
             $method = strtoupper($binding['method']);
@@ -63,6 +71,7 @@ final readonly class PluginExecutionCatalog
         $this->httpRoutes = $httpRoutes;
         $this->taskTypes = $taskTypes;
         $this->fileUsages = self::normalizeFileUsageBindings($fileUsageBindings);
+        $this->streamOperations = self::normalizeFileUsageBindings($streamOperationBindings);
     }
 
     public static function empty(): self
@@ -152,6 +161,18 @@ final readonly class PluginExecutionCatalog
                 return false;
             }
         }
+        if (array_keys($this->streamOperations) !== array_keys($other->streamOperations)) {
+            return false;
+        }
+        foreach ($this->streamOperations as $operationKey => $binding) {
+            $candidate = $other->streamOperations[$operationKey];
+            if ($binding['plugin'] !== $candidate['plugin']) {
+                return false;
+            }
+            if (!self::matchesCallback($binding['handler'], $candidate['handler'])) {
+                return false;
+            }
+        }
 
         return true;
     }
@@ -225,6 +246,16 @@ final readonly class PluginExecutionCatalog
     public function fileUsageHandler(string $usage): ?callable
     {
         return $this->fileUsages[$usage]['handler'] ?? null;
+    }
+
+    public function pluginForStreamOperation(string $operationKey): ?string
+    {
+        return $this->streamOperations[$operationKey]['plugin'] ?? null;
+    }
+
+    public function streamOperationHandler(string $operationKey): ?callable
+    {
+        return $this->streamOperations[$operationKey]['handler'] ?? null;
     }
 
     public function matchesFileUsageHandler(string $usage, callable $handler): bool

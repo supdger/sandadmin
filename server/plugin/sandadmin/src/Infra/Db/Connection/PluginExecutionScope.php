@@ -9,7 +9,10 @@ namespace Sandadmin\Infra\Db\Connection;
 
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Application\Stream\StreamSession;
 use Sandadmin\Contract\Generated\PluginHttpInvoker;
+use Sandadmin\Domain\Plugin\PluginDisabledException;
+use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Task\PluginTaskBindingProvider;
@@ -25,10 +28,8 @@ use Webman\Route\Route;
 
 /**
  * 宿主受信任插件执行边界：唯一有权签发与吊销 PluginConnectionIdentity 的内核对象。
- * 不提供任何接受回调或可执行输入的通用签发方法；只有 HTTP/文件/任务三个类型化入口，
- * 每个入口只接受登记数据（路由键/用途键/任务类型），在方法内部按宿主冻结装配反查
- * 受信任处理器并完成「签发-调用登记处理器-吊销」的原子序列。进程内代码即使拿到
- * 本对象，也只能触发宿主已登记的处理器，无法让任意回调或未登记控制器获得连接身份。
+ * 不提供任何接受外部任意回调的通用签发方法；只有 HTTP/文件/任务与受控流式短期域四个类型化入口，
+ * 每个入口都在方法内部按权威运行状态完成「资格核验-签发-执行-吊销」原子序列。
  */
 final class PluginExecutionScope
 {
@@ -39,6 +40,7 @@ final class PluginExecutionScope
         TaskExecutor::class,
         FileRuntime::class,
         ConnectionRegistry::class,
+        StreamSession::class,
     ];
 
     /** @var \SplObjectStorage<PluginExecutionGrant, true> */
@@ -63,8 +65,7 @@ final class PluginExecutionScope
 
     /**
      * HTTP 入口：method+path+handler 是宿主生成路由表的登记数据。处理器反查、存在性核验、
-     * 实例化与调用全部在内部按冻结登记表完成；未登记路由当场拒绝，攻击者无法借本入口
-     * 让未登记控制器或任意回调获得连接身份。
+     * 权威运行状态判定、实例化与调用全部在内部按冻结登记表完成；停用插件返回 403 PLUGIN_DISABLED。
      */
     public function dispatchHttp(string $method, string $path, string $handlerKey, Request $request): Response
     {
@@ -82,10 +83,8 @@ final class PluginExecutionScope
         if (!class_exists($class) || !method_exists($class, $action)) {
             throw new ConnectionAccessException('插件 HTTP 登记处理器不可解析');
         }
-        $this->assertInstalled($pluginCode);
+        $stateVersion = $this->assertExecutable($pluginCode);
 
-        // 签发-调用-吊销必须内联在同一方法体：任何可拆分出去的签发辅助方法都会成为
-        // 进程内攻击者经 Closure::bind 复用的独立能力，只有原子序列不构成可复用口径。
         $state = new PluginIdentityState();
         $grant = new PluginExecutionGrant();
         $this->activeGrants->attach($grant, true);
@@ -97,6 +96,7 @@ final class PluginExecutionScope
                 $state,
                 $this,
                 $grant,
+                $stateVersion,
             );
 
             $invoker = $catalog->httpInvoker($method, $path, $handlerKey) ?? new PluginHttpInvoker();
@@ -109,8 +109,7 @@ final class PluginExecutionScope
     }
 
     /**
-     * 文件入口：只接受用途键，受信任回调一律取冻结登记表内的宿主登记版本，
-     * 调用方传入什么回调在这里没有任何影响。
+     * 文件入口：只接受用途键，受信任回调一律取冻结登记表内的宿主登记版本。
      */
     public function dispatchFileUsage(string $usageKey): mixed
     {
@@ -121,7 +120,7 @@ final class PluginExecutionScope
         if ($pluginCode === null || $handler === null) {
             throw new ConnectionAccessException('插件文件用途未在宿主注册主体绑定，禁止进入执行上下文');
         }
-        $this->assertInstalled($pluginCode);
+        $stateVersion = $this->assertExecutable($pluginCode);
 
         $state = new PluginIdentityState();
         $grant = new PluginExecutionGrant();
@@ -134,6 +133,7 @@ final class PluginExecutionScope
                 $state,
                 $this,
                 $grant,
+                $stateVersion,
             );
             $closure = $handler instanceof \Closure ? $handler : \Closure::fromCallable($handler);
 
@@ -145,8 +145,7 @@ final class PluginExecutionScope
     }
 
     /**
-     * 任务入口：只接受任务类型与运行上下文，处理器与插件主体绑定一律取宿主冻结装配的
-     * 任务工厂；调用方无法传入或替换处理器，身份只会注入冻结装配解析出的登记处理器。
+     * 任务入口：只接受任务类型与运行上下文，处理器与插件主体绑定一律取宿主冻结装配的任务工厂。
      *
      * @return array<string, mixed>|null
      */
@@ -165,7 +164,7 @@ final class PluginExecutionScope
         if (!is_string($pluginCode) || $pluginCode === '') {
             throw new ConnectionAccessException('插件任务类型未在宿主任务定义中绑定插件主体');
         }
-        $this->assertInstalled($pluginCode);
+        $stateVersion = $this->assertExecutable($pluginCode);
 
         $state = new PluginIdentityState();
         $grant = new PluginExecutionGrant();
@@ -178,12 +177,74 @@ final class PluginExecutionScope
                 $state,
                 $this,
                 $grant,
+                $stateVersion,
             );
 
             return $handler->handleForPlugin($task, $progress, $identity);
         } finally {
             $state->revoke();
             $this->activeGrants->detach($grant);
+        }
+    }
+
+    /**
+     * 受控流式短期数据库访问入口（P0-13）：只接受宿主冻结登记的流式操作键与纯数据负载，
+     * 严禁接受任意可执行回调输入槽；在内部反查受信任处理器并重新核验插件执行资格与状态版本，
+     * 操作结束立即吊销身份并核对无悬挂事务。
+     *
+     * @param array<string, mixed> $payload
+     */
+    public function dispatchStreamOperation(
+        string $operationKey,
+        string $expectedPlugin,
+        int $expectedVersion,
+        string $releaseId,
+        array $payload = [],
+    ): mixed {
+        self::assertEntrypointCaller([StreamSession::class]);
+        $catalog = $this->connections->executionCatalog() ?? PluginExecutionCatalog::empty();
+        $pluginCode = $catalog->pluginForStreamOperation($operationKey);
+        $handler = $catalog->streamOperationHandler($operationKey);
+        if ($pluginCode === null || $handler === null || $pluginCode !== $expectedPlugin) {
+            throw new ConnectionAccessException('流式短期操作未在宿主冻结登记表绑定目标插件主体');
+        }
+        $stateVersion = $this->assertExecutable($pluginCode);
+        if ($expectedVersion > 0 && $stateVersion > 0 && $stateVersion !== $expectedVersion) {
+            throw new PluginDisabledException($pluginCode);
+        }
+
+        $state = new PluginIdentityState();
+        $grant = new PluginExecutionGrant();
+        $this->activeGrants->attach($grant, true);
+        $this->connections->beginUse();
+        $primaryError = null;
+        try {
+            $identity = PluginConnectionIdentity::issueFromKernel(
+                $pluginCode,
+                PluginExecutionEntrypoint::Http,
+                $this->plugins,
+                $state,
+                $this,
+                $grant,
+                $stateVersion,
+                $releaseId,
+            );
+            $closure = $handler instanceof \Closure ? $handler : \Closure::fromCallable($handler);
+
+            return $closure->__invoke($identity, $this->connections, $payload);
+        } catch (\Throwable $error) {
+            $primaryError = $error;
+            throw $error;
+        } finally {
+            $state->revoke();
+            $this->activeGrants->detach($grant);
+            try {
+                $this->connections->assertNoTransactions();
+            } catch (\Throwable $cleanupError) {
+                if (!$primaryError instanceof \Throwable) {
+                    throw $cleanupError;
+                }
+            }
         }
     }
 
@@ -212,20 +273,29 @@ final class PluginExecutionScope
         return $this->plugins === $registry;
     }
 
-    private function assertInstalled(string $pluginCode): void
+    private function assertExecutable(string $pluginCode): int
     {
         if (preg_match('/^[a-z][a-z0-9\-]{0,63}$/', $pluginCode) !== 1) {
             throw new ConnectionAccessException("插件标识 {$pluginCode} 非法");
         }
+        if ($this->plugins instanceof PluginRuntimeStatusInterface) {
+            if ($this->plugins->isExecutable($pluginCode)) {
+                return $this->plugins->stateVersion($pluginCode);
+            }
+            if ($this->plugins->installedVersion($pluginCode) !== null) {
+                throw new PluginDisabledException($pluginCode);
+            }
+            throw new ConnectionAccessException("插件 {$pluginCode} 未处于内核可运行状态，不能签发连接身份");
+        }
         if ($this->plugins->installedVersion($pluginCode) === null) {
             throw new ConnectionAccessException("插件 {$pluginCode} 未处于内核已安装状态，不能签发连接身份");
         }
+
+        return 0;
     }
 
     /**
-     * 类型化入口的第二道纵深：只许宿主对应调度内核驱动。主防线是类型化输入槽加
-     * 启动期冻结——本检查可被 Closure::bind 伪造调用栈绕过，但伪造者依然只能
-     * 触发冻结装配内已登记的处理器；普通「偷到执行域直接调用」在此当场拒绝。
+     * 类型化入口的第二道纵深：只许宿主对应调度内核驱动。
      *
      * @param list<class-string> $trusted
      */
