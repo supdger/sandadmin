@@ -135,7 +135,8 @@ final class BizDispatchTest extends TestCase
     {
         $connection = $this->postgresConnection();
         $body = ['user_id' => '2', 'status' => '2'];
-        $hash = hash('sha256', 'users_status|' . json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        $canonical = ['status' => '2', 'user_id' => '2'];
+        $hash = hash('sha256', 'users_status|' . json_encode($canonical, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         $connection->method('executeStatement')->willReturn(1);
         $connection->method('fetchAssociative')->willReturn(['request_hash' => $hash, 'response' => '{"item":{"id":"9"}}']);
         $connection->expects(self::never())->method('transactional');
@@ -145,10 +146,24 @@ final class BizDispatchTest extends TestCase
         self::assertSame(['item' => ['id' => '9']], $result);
     }
 
+    public function testOuterWriteIgnoresObjectKeyOrder(): void
+    {
+        $connection = $this->postgresConnection();
+        $canonical = ['status' => '2', 'user_id' => '2'];
+        $hash = hash('sha256', 'users_status|' . json_encode($canonical, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+        $connection->method('executeStatement')->willReturn(1);
+        $connection->method('fetchAssociative')->willReturn(['request_hash' => $hash, 'response' => '{"item":{"id":"9"}}']);
+        $connection->expects(self::never())->method('transactional');
+
+        $result = $this->writeOnce($connection, 'same_key', ['user_id' => '2', 'status' => '2']);
+
+        self::assertSame(['item' => ['id' => '9']], $result);
+    }
+
     public function testOuterWriteRejectsSameKeyDifferentBody(): void
     {
         $connection = $this->postgresConnection();
-        $first = ['user_id' => '2', 'status' => '2'];
+        $first = ['status' => '2', 'user_id' => '2'];
         $hash = hash('sha256', 'users_status|' . json_encode($first, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
         $connection->method('executeStatement')->willReturn(1);
         $connection->method('fetchAssociative')->willReturn(['request_hash' => $hash, 'response' => '{}']);

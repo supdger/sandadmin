@@ -244,12 +244,35 @@ final class BizDispatch
     private static function requestHash(string $operation, array $body): string
     {
         try {
-            $encoded = json_encode($body, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+            $encoded = json_encode(self::canonicalize($body), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
         } catch (\Throwable $error) {
             throw new \RuntimeException('idempotent request cannot be encoded', 0, $error);
         }
 
         return hash('sha256', $operation . '|' . $encoded);
+    }
+
+    /** JSON 对象键序不是语义；关联数组按键名排序，列表顺序仍保留。 */
+    private static function canonicalize(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+        if (array_is_list($value)) {
+            $out = [];
+            foreach ($value as $item) {
+                $out[] = self::canonicalize($item);
+            }
+
+            return $out;
+        }
+        ksort($value, SORT_STRING);
+        $out = [];
+        foreach ($value as $key => $item) {
+            $out[$key] = self::canonicalize($item);
+        }
+
+        return $out;
     }
 
     private static function normalizeReplay(mixed $value): mixed
