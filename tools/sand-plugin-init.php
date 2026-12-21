@@ -114,6 +114,36 @@ function spiReplaceTokens(string $content, array $replaces): string
     return strtr($content, $replaces);
 }
 
+function spiJsonInner(string $value): string
+{
+    $json = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if (!is_string($json) || strlen($json) < 2) {
+        spiFail('JSON 字符串编码失败');
+    }
+
+    return substr($json, 1, -1);
+}
+
+function spiYamlDoubleQuoted(string $value): string
+{
+    $json = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if (!is_string($json)) {
+        spiFail('YAML 字符串编码失败');
+    }
+
+    return $json;
+}
+
+function spiPhpSingleQuotedInner(string $value): string
+{
+    return str_replace(['\\', "'"], ['\\\\', "\\'"], $value);
+}
+
+function spiHtmlText(string $value): string
+{
+    return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+}
+
 function spiCopyTree(string $source, string $target, array $replaces, bool $withAi, bool $withFrontend, string $db): void
 {
     $iterator = new RecursiveIteratorIterator(
@@ -185,8 +215,15 @@ function spiSourceFiles(string $root): array
         if (!$item->isFile()) {
             continue;
         }
-        if (str_starts_with($relative, '.git/') || str_starts_with($relative, 'vendor/') || str_starts_with($relative, 'node_modules/') || str_starts_with($relative, 'output/')) {
+        if (str_starts_with($relative, '.git/')) {
+            continue;
+        }
+        if (str_starts_with($relative, 'vendor/') || str_starts_with($relative, 'node_modules/') || str_starts_with($relative, 'output/')) {
             spiFail('源码目录含禁止打包路径：' . $relative);
+        }
+        $base = basename($relative);
+        if (in_array($base, ['.env', 'install.sql', 'update.sql', 'uninstall.sql', '.DS_Store'], true) || preg_match('/\.(log|tmp|bak|swp)$/i', $base) === 1) {
+            spiFail('源码目录含本地环境或临时文件，拒绝打包：' . $relative);
         }
         $files[] = ['path' => $relative, 'full' => $full];
     }
@@ -222,16 +259,33 @@ function spiBuildZip(string $sourceDir, string $zipPath): void
             spiFail('发行包缺少根文件来源：' . $rootFile);
         }
     }
+    $sourceFiles = spiSourceFiles($sourceDir);
+    $checker = dirname(__FILE__) . '/sand-plugin-check.php';
+    if (is_file($checker)) {
+        $checkLines = [];
+        $checkStatus = 0;
+        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($checker) . ' --json ' . escapeshellarg($sourceDir) . ' 2>&1', $checkLines, $checkStatus);
+        if ($checkStatus !== 0) {
+            foreach ($checkLines as $line) {
+                fwrite(STDERR, $line . "\n");
+            }
+            spiFail('源码目录未通过合规体检，保留已有 ZIP 不打包');
+        }
+    }
     $zipDir = dirname($zipPath);
     if (!is_dir($zipDir) && !mkdir($zipDir, 0755, true) && !is_dir($zipDir)) {
         spiFail('无法创建 ZIP 输出目录：' . $zipDir);
     }
-    if (file_exists($zipPath) && !unlink($zipPath)) {
-        spiFail('无法替换已有 ZIP：' . $zipPath);
-    }
+    $temporaryZip = $zipPath . '.tmp-' . getmypid() . '-' . bin2hex(random_bytes(4));
+    $zipComplete = false;
+    register_shutdown_function(static function () use ($temporaryZip, &$zipComplete): void {
+        if (!$zipComplete && is_file($temporaryZip)) {
+            unlink($temporaryZip);
+        }
+    });
 
     $zip = new ZipArchive();
-    if ($zip->open($zipPath, ZipArchive::CREATE | ZipArchive::EXCL) !== true) {
+    if ($zip->open($temporaryZip, ZipArchive::CREATE | ZipArchive::EXCL) !== true) {
         spiFail('无法创建 ZIP：' . $zipPath);
     }
     $checksums = [];
@@ -249,12 +303,8 @@ function spiBuildZip(string $sourceDir, string $zipPath): void
     foreach (['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE'] as $rootFile) {
         $addFile($sourceDir . '/' . $rootFile, $rootFile);
     }
-    foreach (spiSourceFiles($sourceDir) as $file) {
-        if (in_array($file['path'], ['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE'], true)) {
-            $zipName = 'plugin/' . $app . '/' . $file['path'];
-        } else {
-            $zipName = 'plugin/' . $app . '/' . $file['path'];
-        }
+    foreach ($sourceFiles as $file) {
+        $zipName = 'plugin/' . $app . '/' . $file['path'];
         $addFile($file['full'], $zipName);
     }
     $checksumJson = json_encode([
@@ -268,6 +318,10 @@ function spiBuildZip(string $sourceDir, string $zipPath): void
     if (!$zip->close()) {
         spiFail('无法关闭 ZIP：' . $zipPath);
     }
+    if (!rename($temporaryZip, $zipPath)) {
+        spiFail('无法替换已有 ZIP：' . $zipPath);
+    }
+    $zipComplete = true;
 }
 
 $args = $_SERVER['argv'];
@@ -336,6 +390,9 @@ $namespaceStem = $compact;
 $namespace = 'plugin\\' . $namespaceStem . '\\src';
 $camelStem = str_replace(' ', '', ucwords(str_replace(['-', '_'], ' ', $stem)));
 $title = is_string($name) && trim($name) !== '' ? trim($name) : trim(ucwords(str_replace('-', ' ', $app)));
+if (preg_match('/[\x00-\x1f\x7f]/', $title) === 1) {
+    spiFail('插件显示名不得包含控制字符');
+}
 $databases = $db === 'dual' ? ['pgsql', 'mysql'] : [$db];
 $dbJson = json_encode($databases, JSON_UNESCAPED_SLASHES);
 if (!is_string($dbJson)) {
@@ -378,7 +435,8 @@ $frontendSection = '';
 $menuSection = '';
 if ($withFrontend) {
     $frontendSection = ",\n  \"frontend\": {\n    \"entry\": \"plugin-web/{$app}\",\n    \"route_prefix\": \"/plugin/{$app}\"\n  }";
-    $menuSection = ",\n  \"menus\": [\n    {\n      \"key\": \"home\",\n      \"path\": \"/plugin/{$app}\",\n      \"title\": \"{$title}\",\n      \"icon\": \"apps\",\n      \"permission\": \"{$permission}\",\n      \"sort\": 100\n    }\n  ]";
+    $titleJson = spiJsonInner($title);
+    $menuSection = ",\n  \"menus\": [\n    {\n      \"key\": \"home\",\n      \"path\": \"/plugin/{$app}\",\n      \"title\": \"{$titleJson}\",\n      \"icon\": \"apps\",\n      \"permission\": \"{$permission}\",\n      \"sort\": 100\n    }\n  ]";
 }
 $aiSection = '';
 if ($withAi) {
@@ -412,6 +470,12 @@ $replaces = [
     '{{PLUGIN_CODE}}' => $app,
     '{{PLUGIN_STEM}}' => $stem,
     '{{PLUGIN_TITLE}}' => $title,
+    '{{PLUGIN_TITLE_JSON}}' => spiJsonInner($title),
+    '{{PLUGIN_TITLE_PHP}}' => spiPhpSingleQuotedInner($title),
+    '{{PLUGIN_TITLE_HTML}}' => spiHtmlText($title),
+    '{{PLUGIN_TITLE_YAML}}' => spiYamlDoubleQuoted($title),
+    '{{PLUGIN_OPENAPI_TITLE_YAML}}' => spiYamlDoubleQuoted($title . '插件'),
+    '{{PLUGIN_OPENAPI_DESCRIPTION_YAML}}' => spiYamlDoubleQuoted($title . '的 SandAdmin 1.x N00 插件契约片段。'),
     '{{NAMESPACE}}' => $namespace,
     '{{NAMESPACE_JSON}}' => str_replace('\\', '\\\\', $namespace),
     '{{NAMESPACE_STEM}}' => $namespaceStem,
@@ -444,6 +508,29 @@ if ($checkStatus !== 0) {
         spiRemoveTree($target);
     }
     spiFail('生成结果未通过合规体检，已撤回本次生成');
+}
+
+$repoRoot = dirname(__DIR__);
+$resolvedTarget = realpath($target);
+$resolvedPluginRoot = realpath($repoRoot . '/server/plugin');
+$targetPath = is_string($resolvedTarget) ? str_replace('\\', '/', $resolvedTarget) : '';
+$pluginRootPath = is_string($resolvedPluginRoot) ? str_replace('\\', '/', $resolvedPluginRoot) : '';
+$inHost = $targetPath !== '' && $pluginRootPath !== '' && str_starts_with($targetPath, $pluginRootPath . '/');
+if ($inHost) {
+    if (!is_file($repoRoot . '/server/vendor/autoload.php')) {
+        spiFail('生成到宿主前需要先安装后端依赖：cd server && composer install');
+    }
+    $buildLines = [];
+    $buildStatus = 0;
+    exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($repoRoot . '/tools/contract-build') . ' 2>&1', $buildLines, $buildStatus);
+    if ($buildStatus !== 0) {
+        foreach ($buildLines as $line) {
+            fwrite(STDERR, $line . "\n");
+        }
+        spiRemoveTree($target);
+        spiFail('契约产物重建失败，已撤回刚生成的插件，避免宿主启动被卡住');
+    }
+    echo "PASS 契约产物已随新插件重建\n";
 }
 
 if ($zipPath !== null && $zipPath !== '') {

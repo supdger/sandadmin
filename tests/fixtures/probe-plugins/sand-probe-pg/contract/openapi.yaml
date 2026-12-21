@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
-  title: PG 探针插件
+  title: "PG 探针插件"
   version: "0.1.0"
-  description: PG 探针的 SandAdmin 1.x N00 插件契约片段。
+  description: "PG 探针的 SandAdmin 1.x N00 插件契约片段。"
 
 x-error-catalog:
   SAND_PROBE_PG_RECORD_NOT_FOUND: {http_status: 404, summary: 示例记录不存在}

@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
-  title: {{PLUGIN_TITLE}}插件
+  title: {{PLUGIN_OPENAPI_TITLE_YAML}}
   version: "0.1.0"
-  description: {{PLUGIN_TITLE}}的 SandAdmin 1.x N00 插件契约片段。
+  description: {{PLUGIN_OPENAPI_DESCRIPTION_YAML}}
 
 x-error-catalog:
   {{ERROR_PREFIX}}_RECORD_NOT_FOUND: {http_status: 404, summary: 示例记录不存在}

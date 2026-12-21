@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
-  title: 依赖探针插件
+  title: "依赖探针插件"
   version: "0.1.0"
-  description: 依赖探针的 SandAdmin 1.x N00 插件契约片段。
+  description: "依赖探针的 SandAdmin 1.x N00 插件契约片段。"
 
 x-error-catalog:
   SAND_PROBE_DEPENDENT_RECORD_NOT_FOUND: {http_status: 404, summary: 示例记录不存在}

@@ -1,6 +1,6 @@
 {
   "app": "{{PLUGIN_CODE}}",
-  "name": "{{PLUGIN_TITLE}}",
+  "name": "{{PLUGIN_TITLE_JSON}}",
   "version": "0.1.0",
   "license": "MIT",
   "kernel_api_min": "1.0.0",

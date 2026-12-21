@@ -13,7 +13,7 @@ export default function RecordsPage() {
 
   return (
     <main data-plugin-page="{{PLUGIN_CODE}}">
-      <h1>{{PLUGIN_TITLE}}</h1>
+      <h1>{{PLUGIN_TITLE_HTML}}</h1>
       {error !== '' ? <p role="alert">{error}</p> : null}
       {summary === null ? <p>正在加载示例记录状态…</p> : (
         <dl>
