@@ -23,11 +23,15 @@ final class RoleService
 
     private ?SqlDialect $dialect = null;
 
+    private readonly OrgScope $scopes;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
+        ?OrgScope $scopes = null,
     ) {
+        $this->scopes = $scopes ?? new OrgScope($connection);
     }
 
     private function dialect(): SqlDialect
@@ -360,6 +364,27 @@ final class RoleService
                 );
                 throw OrgException::denied();
             }
+        }
+        try {
+            $this->scopes->assertWritable($scope, $deptIds, $id, $actor);
+        } catch (OrgException $error) {
+            if ($error->status === 403) {
+                $this->audit->record(
+                    $actor,
+                    'role',
+                    'update',
+                    '拒绝了角色' . $name . '的越界数据范围保存',
+                    'role',
+                    (string) $id,
+                    $name,
+                    $requestId,
+                    $ip,
+                    $device,
+                    null,
+                    false,
+                );
+            }
+            throw $error;
         }
         $version = OrgInput::optionalId($body, 'base_version') ?? 0;
         if (!array_key_exists('base_version', $body)) {

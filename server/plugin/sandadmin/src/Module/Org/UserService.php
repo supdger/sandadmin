@@ -28,11 +28,15 @@ final class UserService
 
     private ?SqlDialect $dialect = null;
 
+    private readonly OrgScope $scopes;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
+        ?OrgScope $scopes = null,
     ) {
+        $this->scopes = $scopes ?? new OrgScope($connection);
     }
 
     private function dialect(): SqlDialect
@@ -54,7 +58,7 @@ final class UserService
         $deptId = $this->queryId($query['dept_id'] ?? null, 'dept_id');
         $roleId = $this->queryId($query['role_id'] ?? null, 'role_id');
         $postId = $this->queryId($query['post_id'] ?? null, 'post_id');
-        $deptIds = $deptId === null ? [] : $this->deptAndChildren($deptId);
+        $deptIds = $deptId === null ? [] : $this->scopes->deptAndChildren($deptId);
 
         $where = ['u.delete_time IS NULL'];
         $params = [];
@@ -172,15 +176,6 @@ final class UserService
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
         $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
         $this->assertDeptInScope($draft['dept_id'], $actor);
-        $this->assertRolesAssignable($draft['role_ids'], $actor, $draft['dept_id']);
-        $flags = $this->flagsForRoles($draft['role_ids']);
-        $this->guardLastAdmin($id, $draft['status'] === 1 && $flags['is_super']);
-        if ($actor->userId === $id && $draft['status'] === 2) {
-            throw OrgException::invalid([], '不能停用你自己');
-        }
-        if ($actor->userId === $id && $this->truthy($before['is_super'] ?? false) && !$flags['is_super']) {
-            throw OrgException::invalid([], ErrorText::detail('user_self_super_demote_forbidden'));
-        }
         $beforeRoleIds = [];
         foreach ($this->connection->fetchFirstColumn('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$id]) as $roleId) {
             if (is_numeric($roleId)) {
@@ -192,6 +187,17 @@ final class UserService
         sort($beforeRoleIds);
         sort($nextRoleIds);
         $rolesChanged = $beforeRoleIds !== $nextRoleIds;
+        if ($rolesChanged) {
+            $this->assertRolesAssignable($draft['role_ids'], $actor, $draft['dept_id']);
+        }
+        $flags = $this->flagsForRoles($draft['role_ids']);
+        $this->guardLastAdmin($id, $draft['status'] === 1 && $flags['is_super']);
+        if ($actor->userId === $id && $draft['status'] === 2) {
+            throw OrgException::invalid([], '不能停用你自己');
+        }
+        if ($actor->userId === $id && $this->truthy($before['is_super'] ?? false) && !$flags['is_super']) {
+            throw OrgException::invalid([], ErrorText::detail('user_self_super_demote_forbidden'));
+        }
         try {
             $this->connection->transactional(function () use ($id, $draft, $flags, $actor, $before, $rolesChanged, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
@@ -779,7 +785,7 @@ final class UserService
             . ' LEFT JOIN sand_system_role_permission rp ON rp.role_id = r.id'
             . ' WHERE r.id IN (' . $in . ')',
         );
-        $actorDeptIds = $this->scopedDeptIds($actor);
+        $actorDeptIds = $this->scopes->actorDeptIds($actor);
         foreach ($rows as $row) {
             if ($this->truthy($row['is_super'] ?? false)) {
                 throw OrgException::denied();
@@ -809,7 +815,7 @@ final class UserService
                 if ($targetDeptId === null) {
                     throw OrgException::denied();
                 }
-                foreach ($this->deptAndChildren($targetDeptId) as $childDeptId) {
+                foreach ($this->scopes->deptAndChildren($targetDeptId) as $childDeptId) {
                     if (!in_array($childDeptId, $actorDeptIds, true)) {
                         throw OrgException::denied();
                     }
@@ -823,7 +829,7 @@ final class UserService
         if ($actor->isSuper) {
             return;
         }
-        $deptIds = $this->scopedDeptIds($actor);
+        $deptIds = $this->scopes->actorDeptIds($actor);
         if ($deptIds !== null && !in_array($deptId, $deptIds, true)) {
             throw OrgException::denied();
         }
@@ -835,7 +841,7 @@ final class UserService
         if ($actor->isSuper || OrgSql::int($row['id'] ?? null) === $actor->userId) {
             return;
         }
-        $deptIds = $this->scopedDeptIds($actor);
+        $deptIds = $this->scopes->actorDeptIds($actor);
         if ($deptIds === null) {
             return;
         }
@@ -859,60 +865,10 @@ final class UserService
         }
     }
 
-    /**
-     * 当前操作人的部门可见集；null 表示全公司。多个角色取并集，
-     * self 不提供部门集，自定义范围只取登记部门本身。
-     *
-     * @return list<int>|null
-     */
-    private function scopedDeptIds(OrgActor $actor): ?array
-    {
-        if ($actor->isSuper) {
-            return null;
-        }
-        $rows = $this->connection->fetchAllAssociative(
-            'SELECT r.data_scope, rd.dept_id FROM sand_system_user_role ur'
-            . ' JOIN sand_system_role r ON r.id = ur.role_id AND r.status = 1'
-            . ' LEFT JOIN sand_system_role_dept rd ON rd.role_id = r.id'
-            . ' WHERE ur.user_id = :actor',
-            ['actor' => $actor->userId],
-        );
-        if ($rows === []) {
-            return [];
-        }
-        $ids = [];
-        $ownDept = false;
-        $ownTree = false;
-        foreach ($rows as $row) {
-            $scope = OrgSql::str($row['data_scope'] ?? 'self');
-            if ($scope === 'all') {
-                return null;
-            }
-            if ($scope === 'dept') {
-                $ownDept = true;
-            } elseif ($scope === 'dept_and_child') {
-                $ownTree = true;
-            } elseif ($scope === 'custom' && is_numeric($row['dept_id'] ?? null)) {
-                $ids[] = (int) $row['dept_id'];
-            }
-        }
-        if (($ownDept || $ownTree) && $actor->deptId !== null) {
-            if ($ownTree) {
-                foreach ($this->deptAndChildren($actor->deptId) as $deptId) {
-                    $ids[] = $deptId;
-                }
-            } else {
-                $ids[] = $actor->deptId;
-            }
-        }
-
-        return array_values(array_unique($ids));
-    }
-
     /** @return array{?string, array<string, int>} */
     private function visibleUserClause(OrgActor $actor): array
     {
-        $deptIds = $this->scopedDeptIds($actor);
+        $deptIds = $this->scopes->actorDeptIds($actor);
         if ($deptIds === null) {
             return [null, []];
         }
@@ -1209,27 +1165,6 @@ final class UserService
         }
 
         return $names === [] ? null : implode(' / ', $names);
-    }
-
-    /** @return list<int> */
-    private function deptAndChildren(int $deptId): array
-    {
-        $rows = $this->connection->fetchFirstColumn(
-            'WITH RECURSIVE tree AS ('
-            . ' SELECT id FROM sand_system_dept WHERE id = :id'
-            . ' UNION ALL SELECT d.id FROM sand_system_dept d JOIN tree t ON d.parent_id = t.id'
-            . ') SELECT id FROM tree',
-            ['id' => $deptId],
-        );
-        $ids = [];
-        foreach ($rows as $row) {
-            $ids[] = OrgSql::int($row);
-        }
-        if ($ids === []) {
-            throw OrgException::deptNotFound();
-        }
-
-        return $ids;
     }
 
     private static function invalidOldPassword(): OrgException

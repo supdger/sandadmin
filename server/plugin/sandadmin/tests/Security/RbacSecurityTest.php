@@ -210,6 +210,81 @@ final class RbacSecurityTest extends SecurityCase
         }
     }
 
+    public function testUnchangedRolesAllowProfileEdit(): void
+    {
+        $deptId = $this->addDept('安测资料部');
+        $leadRoleId = $this->addRole('安测资料管理员', 'all');
+        $this->grant($leadRoleId, PermissionRegistry::USER_UPDATE);
+        $highRoleId = $this->addRole('安测保留高权角色', 'self');
+        $this->grant($highRoleId, PermissionRegistry::USER_DELETE);
+        $leadId = $this->addUser($deptId, '13800121501', '安测资料管理员');
+        $targetId = $this->addUser($deptId, '13800121502', '安测资料目标');
+        $this->attachRole($leadId, $leadRoleId);
+        $this->attachRole($targetId, $highRoleId);
+        $lead = $this->actorFor($leadId);
+
+        $updated = $this->kernel->users->update($targetId, [
+            'nickname' => '安测资料目标改名',
+            'phone' => '13800121502',
+            'dept_id' => $deptId,
+            'role_ids' => [$highRoleId],
+        ], $lead, 'req-sec-unchanged-roles', '127.0.0.1', 'phpunit');
+
+        self::assertSame('安测资料目标改名', $updated['nickname']);
+    }
+
+    public function testRoleScopeExpansionDenied(): void
+    {
+        $rootId = $this->addDept('安测范围总部');
+        $childId = $this->addDept('安测范围分部', $rootId);
+        $outsideId = $this->addDept('安测范围外部');
+        $leadRoleId = $this->addRole('安测范围管理员', 'dept_and_child');
+        $this->grant($leadRoleId, PermissionRegistry::ROLE_PERMISSION_UPDATE);
+        $managedRoleId = $this->addRole('安测被编辑角色', 'self');
+        $leadId = $this->addUser($rootId, '13800121601', '安测范围管理员');
+        $outsideUserId = $this->addUser($outsideId, '13800121602', '安测范围外部用户');
+        $this->attachRole($leadId, $leadRoleId);
+        $lead = $this->actorFor($leadId);
+
+        foreach ([
+            ['data_scope' => 'all', 'dept_ids' => []],
+            ['data_scope' => 'custom', 'dept_ids' => [$outsideId]],
+        ] as $input) {
+            try {
+                $this->kernel->roles->savePermissions($managedRoleId, [
+                    'data_scope' => $input['data_scope'],
+                    'dept_ids' => $input['dept_ids'],
+                    'permission_codes' => [],
+                    'base_version' => 1,
+                ], $lead, 'req-sec-scope-denied', '127.0.0.1', 'phpunit');
+                self::fail('不能保存超出操作者范围的数据范围');
+            } catch (OrgException $error) {
+                self::assertSame(403, $error->status);
+            }
+        }
+
+        $saved = $this->kernel->roles->savePermissions($managedRoleId, [
+            'data_scope' => 'custom',
+            'dept_ids' => [$childId],
+            'permission_codes' => [],
+            'base_version' => 1,
+        ], $lead, 'req-sec-scope-allowed', '127.0.0.1', 'phpunit');
+        self::assertSame(0, $saved['affected_users']);
+
+        $this->attachRole($outsideUserId, $managedRoleId);
+        try {
+            $this->kernel->roles->savePermissions($managedRoleId, [
+                'data_scope' => 'dept_and_child',
+                'dept_ids' => [],
+                'permission_codes' => [],
+                'base_version' => 2,
+            ], $lead, 'req-sec-holder-scope', '127.0.0.1', 'phpunit');
+            self::fail('已有外部持有人时不能扩大到部门树');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+        }
+    }
+
     private function kernelWith(OrgActor $actor): BizKernel
     {
         $base = $this->kernel;
