@@ -48,7 +48,9 @@ cleanup() {
   if [[ -n "$server_pid" ]]; then
     kill "$server_pid" >/dev/null 2>&1 || true
   fi
-
+  if [[ -n "$log_file" ]]; then
+    rm -f "$log_file"
+  fi
 }
 trap cleanup EXIT
 
