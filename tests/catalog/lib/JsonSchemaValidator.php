@@ -86,31 +86,31 @@ final class JsonSchemaValidator
         }
 
         if ($data instanceof JsonEmptyObject || (is_array($data) && !$this->isList($data))) {
-            $objectData = $data instanceof JsonEmptyObject ? [] : $data;
-            if (isset($schema['minProperties']) && count($objectData) < $schema['minProperties']) {
+            $objectProperties = $data instanceof JsonEmptyObject ? [] : $data;
+            if (isset($schema['minProperties']) && count($objectProperties) < $schema['minProperties']) {
                 $errors[] = $path . ' 对象属性少于 minProperties';
             }
             foreach (($schema['required'] ?? []) as $requiredKey) {
-                if (!array_key_exists($requiredKey, $objectData)) {
+                if (!array_key_exists($requiredKey, $objectProperties)) {
                     $errors[] = $path . '.' . $requiredKey . ' 缺少必填字段';
                 }
             }
 
             $properties = is_array($schema['properties'] ?? null) ? $schema['properties'] : [];
             foreach ($properties as $key => $childSchema) {
-                if (array_key_exists($key, $objectData)) {
-                    array_push($errors, ...$this->validate($objectData[$key], $childSchema, $path . '.' . $key));
+                if (array_key_exists($key, $objectProperties)) {
+                    array_push($errors, ...$this->validate($objectProperties[$key], $childSchema, $path . '.' . $key));
                 }
             }
 
             if (isset($schema['propertyNames'])) {
-                foreach (array_keys($objectData) as $key) {
+                foreach (array_keys($objectProperties) as $key) {
                     array_push($errors, ...$this->validatePropertyName((string) $key, $schema['propertyNames'], $path));
                 }
             }
 
             $additional = $schema['additionalProperties'] ?? true;
-            foreach ($objectData as $key => $value) {
+            foreach ($objectProperties as $key => $value) {
                 if (array_key_exists($key, $properties)) {
                     continue;
                 }

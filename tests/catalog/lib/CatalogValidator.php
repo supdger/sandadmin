@@ -92,12 +92,12 @@ final class CatalogValidator
             $slugs[$slug] = true;
         }
 
-        $trustedKeyList = $catalog['distribution']['signature']['trusted_key_ids'] ?? [];
-        if (!is_array($trustedKeyList)) {
-            $trustedKeyList = [];
+        $trustedKeyIds = $catalog['distribution']['signature']['trusted_key_ids'] ?? [];
+        if (!is_array($trustedKeyIds)) {
+            $trustedKeyIds = [];
         }
-        $trustedKeyIds = array_fill_keys($trustedKeyList, true);
-        if ($plugins !== [] && $trustedKeyList === []) {
+        $trustedKeyLookup = array_fill_keys($trustedKeyIds, true);
+        if ($plugins !== [] && $trustedKeyIds === []) {
             $errors[] = 'distribution.signature.trusted_key_ids 有插件条目时必须登记至少一个可信公钥标识';
         }
 
@@ -147,7 +147,7 @@ final class CatalogValidator
                 }
                 $seenTags[$version['release_tag']] = true;
 
-                array_push($errors, ...$this->validateVersion($catalog, $plugin, $version, $versionPath, $trustedKeyIds, $slugs));
+                array_push($errors, ...$this->validateVersion($catalog, $plugin, $version, $versionPath, $trustedKeyLookup, $slugs));
             }
         }
 
@@ -158,11 +158,11 @@ final class CatalogValidator
      * @param array<string,mixed> $catalog
      * @param array<string,mixed> $plugin
      * @param array<string,mixed> $version
-     * @param array<string,bool> $trustedKeyIds
+     * @param array<string,bool> $trustedKeyLookup
      * @param array<string,bool> $knownSlugs
      * @return list<string>
      */
-    private function validateVersion(array $catalog, array $plugin, array $version, string $path, array $trustedKeyIds, array $knownSlugs): array
+    private function validateVersion(array $catalog, array $plugin, array $version, string $path, array $trustedKeyLookup, array $knownSlugs): array
     {
         $errors = [];
 
@@ -231,7 +231,7 @@ final class CatalogValidator
             }
         }
 
-        array_push($errors, ...$this->validateArtifact($catalog, $plugin, $version, $path . '.artifact', $trustedKeyIds));
+        array_push($errors, ...$this->validateArtifact($catalog, $plugin, $version, $path . '.artifact', $trustedKeyLookup));
 
         return $errors;
     }
@@ -240,10 +240,10 @@ final class CatalogValidator
      * @param array<string,mixed> $catalog
      * @param array<string,mixed> $plugin
      * @param array<string,mixed> $version
-     * @param array<string,bool> $trustedKeyIds
+     * @param array<string,bool> $trustedKeyLookup
      * @return list<string>
      */
-    private function validateArtifact(array $catalog, array $plugin, array $version, string $path, array $trustedKeyIds): array
+    private function validateArtifact(array $catalog, array $plugin, array $version, string $path, array $trustedKeyLookup): array
     {
         $errors = [];
         $artifact = $version['artifact'];
@@ -271,7 +271,7 @@ final class CatalogValidator
         if (!isset($signature['key_id'], $signature['signature_url'])) {
             return $errors;
         }
-        if (!isset($trustedKeyIds[$signature['key_id']])) {
+        if (!isset($trustedKeyLookup[$signature['key_id']])) {
             $errors[] = $path . '.signature.key_id 不在可信公钥标识集合内：' . $signature['key_id'];
         }
         $signatureFile = basename((string) parse_url($signature['signature_url'], PHP_URL_PATH));
