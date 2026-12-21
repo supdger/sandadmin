@@ -64,6 +64,7 @@ export interface KnowledgeIngestRequest {
   source_key?: string;
   source_uri?: string;
   metadata?: KnowledgeFilters;
+  replace?: boolean;
 }
 
 export interface KnowledgeIngestResult {

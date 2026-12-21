@@ -150,16 +150,39 @@ describe('KnowledgePage', () => {
     expect(screen.getAllByText('1 个切片').length).toBeGreaterThan(0);
   });
 
-  it('上传 Markdown 文件后直接入库切片', async () => {
+  it('上传 Markdown 文件后直接入库切片且不清掉粘贴草稿', async () => {
     setToken('mock-admin-token');
+    const user = userEvent.setup();
     renderPage();
 
     await screen.findByText('入职流程指南');
+    await user.type(screen.getByPlaceholderText('给这段内容起个容易认的名字'), '还没写完的草稿');
+    await user.type(screen.getByPlaceholderText('把要入库的纯文本或 Markdown 粘贴到这里'), '这里先写了一半。');
     const file = new File(['# 发布手册\n发布前要确认回滚方案。'], '发布手册.md', { type: 'text/markdown' });
     fireEvent.change(screen.getByTestId('knowledge-file-input'), { target: { files: [file] } });
 
     expect(await screen.findByText('发布手册')).toBeInTheDocument();
     expect(screen.getAllByText('1 个切片').length).toBeGreaterThan(0);
+    expect(screen.getByPlaceholderText('给这段内容起个容易认的名字')).toHaveValue('还没写完的草稿');
+    expect(screen.getByPlaceholderText('把要入库的纯文本或 Markdown 粘贴到这里')).toHaveValue('这里先写了一半。');
+  });
+
+  it('同名内容变化时先确认，确认后才替换旧切片', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    renderPage();
+
+    expect(await screen.findByText('入职流程指南')).toBeInTheDocument();
+    expect(screen.getByText('v2')).toBeInTheDocument();
+    await user.type(screen.getByPlaceholderText('给这段内容起个容易认的名字'), '入职流程指南');
+    await user.type(screen.getByPlaceholderText('把要入库的纯文本或 Markdown 粘贴到这里'), '入职流程已经更新：第一天必须完成权限复核。');
+    await user.click(screen.getByRole('button', { name: '入库并切片' }));
+
+    expect(await screen.findByText('替换已有同名文档？')).toBeInTheDocument();
+    expect(screen.getByText(/旧切片和聊天里的旧引用会失效/)).toBeInTheDocument();
+    await user.click(screen.getByText('确认替换'));
+
+    expect(await screen.findByText('v3')).toBeInTheDocument();
   });
 
   it('检索结果高亮命中关键词并保留四位相似度分值', async () => {

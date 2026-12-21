@@ -39,6 +39,7 @@ const COLLECTIONS: KnowledgeCollection[] = [
 
 interface MockDocument extends KnowledgeDocument {
   collection_id: string;
+  content: string;
 }
 
 const SEED_DOCUMENT: MockDocument = {
@@ -51,6 +52,7 @@ const SEED_DOCUMENT: MockDocument = {
   version: 2,
   create_time: '2026-12-18T10:00:00+08:00',
   update_time: '2026-12-20T09:30:00+08:00',
+  content: '新成员完成账号开通后，应在首个工作日完成安全培训并核对所属部门与岗位权限。',
 };
 
 const DOCUMENTS: MockDocument[] = [{ ...SEED_DOCUMENT }];
@@ -143,7 +145,7 @@ export default [
     if (!COLLECTIONS.some((item) => item.id === collectionId)) {
       return failV1(404, 'NOT_FOUND', '知识库不存在');
     }
-    const body = (await request.json()) as { title?: unknown; content?: unknown };
+    const body = (await request.json()) as { title?: unknown; content?: unknown; replace?: unknown };
     if (typeof body.title !== 'string' || body.title.trim() === '') {
       return failV1(422, 'VALIDATION_FAILED', '文档内容不符合入库要求，请检查标题、正文和来源地址', {
         title: ['必填项未填写'],
@@ -155,10 +157,24 @@ export default [
       });
     }
     const title = body.title.trim();
+    if (body.replace !== undefined && typeof body.replace !== 'boolean') {
+      return failV1(422, 'VALIDATION_FAILED', '参数格式不正确', {
+        replace: ['参数格式不正确'],
+      });
+    }
     const existing = DOCUMENTS.find((item) => item.collection_id === collectionId && item.title === title);
     const now = isoNow();
     const chunkCount = Math.max(1, Math.ceil(body.content.length / 800));
     if (existing) {
+      if (existing.content !== body.content && body.replace !== true) {
+        return failV1(422, 'VALIDATION_FAILED', '文档内容不符合入库要求，请检查标题、正文和来源地址', {
+          replace: ['已有同来源文档，确认后再替换旧切片'],
+        });
+      }
+      if (existing.content === body.content) {
+        return okV1({ document_id: existing.id, chunk_count: existing.chunk_count, changed: false });
+      }
+      existing.content = body.content;
       existing.chunk_count = chunkCount;
       existing.version += 1;
       existing.update_time = now;
@@ -175,13 +191,14 @@ export default [
       version: 1,
       create_time: now,
       update_time: now,
+      content: body.content,
     };
     DOCUMENTS.unshift(document);
     return okV1({ document_id: document.id, chunk_count: chunkCount, changed: true });
   }),
 
   http.get(`${v1Base}/ai/knowledge/chunks/:chunk_id`, ({ request, params }) => {
-    const auth = requirePermission(request, 'ai:knowledge:index');
+    const auth = requirePermission(request, 'ai:knowledge:search');
     if ('response' in auth) return auth.response;
     const chunkId = String(params.chunk_id);
     const hit = HITS.find((item) => item.chunk_id === chunkId) ?? HITS[0];

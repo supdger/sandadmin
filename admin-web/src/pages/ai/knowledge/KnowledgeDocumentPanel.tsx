@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 
-import { Button, Card, Input, Select, Table, Tag, TextArea, Toast, Typography } from '@douyinfe/semi-ui';
+import { Button, Card, Input, Modal, Select, Table, Tag, TextArea, Toast, Typography } from '@douyinfe/semi-ui';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 
@@ -13,9 +13,17 @@ import {
 import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { adminErrorMessage } from '@/lib/adminError';
+import { isAdminApiError } from '@/lib/adminClient';
 import { formatDateTime } from '@/lib/format';
 
 const MAX_CONTENT_BYTES = 2_000_000;
+
+interface IngestInput {
+  title: string;
+  content: string;
+  origin: 'paste' | 'file';
+  replace?: boolean;
+}
 
 export interface KnowledgeDocumentPanelProps {
   collections: KnowledgeCollection[];
@@ -30,6 +38,7 @@ export function KnowledgeDocumentPanel({ collections, canIngest }: KnowledgeDocu
   const [title, setTitle] = useState('');
   const [content, setContent] = useState('');
   const [formError, setFormError] = useState<string | null>(null);
+  const [replaceCandidate, setReplaceCandidate] = useState<IngestInput | null>(null);
 
   const fallbackCollectionId = (collections.find((item) => item.status === 1) ?? collections[0])?.id ?? '';
   const collectionId = chosenCollectionId !== null && collections.some((item) => item.id === chosenCollectionId)
@@ -42,18 +51,28 @@ export function KnowledgeDocumentPanel({ collections, canIngest }: KnowledgeDocu
   });
 
   const ingestMutation = useMutation({
-    mutationFn: (input: { title: string; content: string }) => ingestKnowledgeDocument(collectionId, input),
-    onSuccess: async (receipt) => {
+    mutationFn: (input: IngestInput) => ingestKnowledgeDocument(collectionId, {
+      title: input.title,
+      content: input.content,
+      ...(input.replace === true ? { replace: true } : {}),
+    }),
+    onSuccess: async (receipt, input) => {
       Toast.success(t('documents.ingestSuccess', { count: receipt.chunk_count }));
-      setTitle('');
-      setContent('');
+      if (input.origin === 'paste') {
+        setTitle('');
+        setContent('');
+      }
       setFormError(null);
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['knowledge', 'documents', collectionId] }),
         queryClient.invalidateQueries({ queryKey: ['v1', 'ai-knowledge-collections'] }),
       ]);
     },
-    onError: (error) => {
+    onError: (error, input) => {
+      if (input.replace !== true && isAdminApiError(error) && error.fields?.replace !== undefined) {
+        setReplaceCandidate(input);
+        return;
+      }
       setFormError(adminErrorMessage(error, t('documents.ingestFailed')));
     },
   });
@@ -82,7 +101,7 @@ export function KnowledgeDocumentPanel({ collections, canIngest }: KnowledgeDocu
       setFormError(t('documents.tooLarge'));
       return;
     }
-    ingestMutation.mutate({ title: cleanTitle, content: cleanContent });
+    ingestMutation.mutate({ title: cleanTitle, content: cleanContent, origin: 'paste' });
   };
 
   const submitFile = async (file: File | undefined) => {
@@ -112,7 +131,7 @@ export function KnowledgeDocumentPanel({ collections, canIngest }: KnowledgeDocu
       return;
     }
     const fileTitle = file.name.replace(/\.(md|txt)$/i, '').trim() || file.name;
-    ingestMutation.mutate({ title: fileTitle, content: text });
+    ingestMutation.mutate({ title: fileTitle, content: text, origin: 'file' });
   };
 
   const columns = [
@@ -204,6 +223,24 @@ export function KnowledgeDocumentPanel({ collections, canIngest }: KnowledgeDocu
         />
         {formError ? <Typography.Text type="danger">{formError}</Typography.Text> : null}
         {!canIngest ? <Typography.Text type="tertiary" size="small">{t('documents.noPermission')}</Typography.Text> : null}
+
+        <Modal
+          title={t('documents.replaceTitle')}
+          visible={replaceCandidate !== null}
+          okText={t('documents.replaceOk')}
+          cancelText={t('documents.replaceCancel')}
+          confirmLoading={ingestMutation.isPending && replaceCandidate?.replace === true}
+          onCancel={() => setReplaceCandidate(null)}
+          onOk={() => {
+            if (replaceCandidate !== null) {
+              const next = { ...replaceCandidate, replace: true };
+              setReplaceCandidate(null);
+              ingestMutation.mutate(next);
+            }
+          }}
+        >
+          <Typography.Text>{t('documents.replaceContent', { title: replaceCandidate?.title ?? '' })}</Typography.Text>
+        </Modal>
 
         {collections.length === 0 ? (
           <Empty title={t('documents.noCollection')} />
