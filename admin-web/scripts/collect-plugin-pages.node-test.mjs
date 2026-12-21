@@ -117,6 +117,27 @@ test('拒绝覆盖未受管或人工改动的输出文件', () => {
   }
 });
 
+test('输出冲突预检失败时不写入部分结果，清障后可重试', () => {
+  const paths = fixture();
+  try {
+    writeSource(paths.pluginRoot, 'sand-demo', 'a.txt', 'one\n');
+    collect(paths);
+
+    writeSource(paths.pluginRoot, 'sand-demo', 'a.txt', 'two\n');
+    writeSource(paths.pluginRoot, 'sand-demo', 'b.txt', 'new\n');
+    writeFileSync(join(paths.targetRoot, 'sand-demo', 'b.txt'), 'manual\n');
+    assert.throws(() => collect(paths), /未受管文件占用/);
+    assert.equal(readFileSync(join(paths.targetRoot, 'sand-demo', 'a.txt'), 'utf8'), 'one\n');
+
+    rmSync(join(paths.targetRoot, 'sand-demo', 'b.txt'));
+    collect(paths);
+    assert.equal(readFileSync(join(paths.targetRoot, 'sand-demo', 'a.txt'), 'utf8'), 'two\n');
+    assert.equal(readFileSync(join(paths.targetRoot, 'sand-demo', 'b.txt'), 'utf8'), 'new\n');
+  } finally {
+    paths.cleanup();
+  }
+});
+
 test('拒绝不规范插件名与保留字', () => {
   for (const app of ['Bad_Name', 'system', 'sandadmin', 'system-x', 'host-x', 'sand-system', 'sand-core-reports']) {
     const paths = fixture();

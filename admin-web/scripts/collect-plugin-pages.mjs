@@ -188,7 +188,7 @@ function cleanManagedOrphans(previousManifest, currentByApp, targetRoot) {
   }
 }
 
-function copyPluginFiles(plugin, targetRoot, previousFiles) {
+function validateCopyConflicts(plugin, targetRoot, previousFiles) {
   const targetDir = join(targetRoot, plugin.app);
   if (
     previousFiles.length === 0 &&
@@ -200,19 +200,25 @@ function copyPluginFiles(plugin, targetRoot, previousFiles) {
   const previousByPath = new Map(previousFiles.map((file) => [file.path, file.sha256]));
   for (const file of plugin.files) {
     const target = targetFilePath(targetRoot, plugin.app, file.path);
-    if (existsSync(target)) {
-      const previousHash = previousByPath.get(file.path);
-      if (!previousHash) {
-        fail(`插件 ${plugin.app} 的输出 ${file.path} 已被未受管文件占用，为避免覆盖已停止`);
-      }
-      if (!statSync(target).isFile() || sha256File(target) !== previousHash) {
-        fail(`插件 ${plugin.app} 的受管输出 ${file.path} 已被人工改动，为避免覆盖已停止`);
-      }
+    if (!existsSync(target)) {
+      continue;
     }
+    const previousHash = previousByPath.get(file.path);
+    if (!previousHash) {
+      fail(`插件 ${plugin.app} 的输出 ${file.path} 已被未受管文件占用，为避免覆盖已停止`);
+    }
+    if (!statSync(target).isFile() || sha256File(target) !== previousHash) {
+      fail(`插件 ${plugin.app} 的受管输出 ${file.path} 已被人工改动，为避免覆盖已停止`);
+    }
+  }
+}
+
+function copyPluginFiles(plugin, targetRoot) {
+  for (const file of plugin.files) {
+    const target = targetFilePath(targetRoot, plugin.app, file.path);
     mkdirSync(dirname(target), { recursive: true });
     copyFileSync(file.absolute, target);
   }
-  return targetDir;
 }
 
 /**
@@ -254,13 +260,16 @@ export function collectPluginPages({ pluginRoot, targetRoot, manifestPath }) {
 
   const currentByApp = new Map(plugins.map((plugin) => [plugin.app, plugin.files]));
   const previousManifest = readManagedManifest(manifestPath);
-  cleanManagedOrphans(previousManifest, currentByApp, targetRoot);
   const previousByApp = new Map(
     previousManifest.plugins.map((plugin) => [plugin.app, plugin.files]),
   );
 
   for (const plugin of plugins) {
-    copyPluginFiles(plugin, targetRoot, previousByApp.get(plugin.app) ?? []);
+    validateCopyConflicts(plugin, targetRoot, previousByApp.get(plugin.app) ?? []);
+  }
+  cleanManagedOrphans(previousManifest, currentByApp, targetRoot);
+  for (const plugin of plugins) {
+    copyPluginFiles(plugin, targetRoot);
   }
 
   const manifest = {
