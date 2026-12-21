@@ -7,12 +7,13 @@
   "scripts": {
     "collect:plugins": "node scripts/collect-plugin-pages.mjs",
     "dev": "node scripts/collect-plugin-pages.mjs && vite",
-    "build": "node scripts/collect-plugin-pages.mjs && vite build",
+    "build": "node scripts/collect-plugin-pages.mjs && vite build && node scripts/sync-server-public.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",
     "test:smoke": "playwright test",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:smoke:prod": "playwright test --config playwright.prod.config.ts"
   },
   "dependencies": {
     "@douyinfe/semi-icons": "2.104.0",

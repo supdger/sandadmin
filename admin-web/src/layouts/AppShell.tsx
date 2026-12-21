@@ -1,3 +1,5 @@
+import { useEffect, useState } from 'react';
+
 import { Layout, Typography } from '@douyinfe/semi-ui';
 import { AppLogo } from '@/components/layout/AppLogo';
 import { BackToTop } from '@/components/layout/BackToTop';
@@ -18,6 +20,29 @@ import { AnnouncementPopup } from './AnnouncementPopup';
 
 const SIDER_WIDTH = 240;
 const SIDER_COLLAPSED_WIDTH = 60;
+const MOBILE_QUERY = '(max-width: 767px)';
+
+/** 手机窄屏强制收起侧栏：图标仍可跳转，正文不被 240px 菜单挤没。 */
+function useMobileViewport(): boolean {
+  const [mobile, setMobile] = useState(() =>
+    typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia(MOBILE_QUERY).matches
+      : false,
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return undefined;
+    }
+    const media = window.matchMedia(MOBILE_QUERY);
+    const update = () => setMobile(media.matches);
+    update();
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
+
+  return mobile;
+}
 
 const siderStyle = {
   width: SIDER_WIDTH,
@@ -34,6 +59,8 @@ const siderStyle = {
 export function AppShell() {
   const { sidebarCollapsed: collapsed, layoutMode } = useLayoutSettings();
   const { tabsEnabled } = useGlobalUi();
+  const mobile = useMobileViewport();
+  const effectiveCollapsed = collapsed || mobile;
 
   const menus = useMyMenus();
 
@@ -44,7 +71,7 @@ export function AppShell() {
 
   const header =
     layoutMode === 'side' ? (
-      <HeaderBar />
+      <HeaderBar collapseTrigger={!mobile} />
     ) : (
       <HeaderBar
         collapseTrigger={false}
@@ -79,10 +106,10 @@ export function AppShell() {
       {layoutMode === 'side' ? (
         <Layout.Sider
           className="flex flex-col"
-          style={{ ...siderStyle, width: collapsed ? SIDER_COLLAPSED_WIDTH : SIDER_WIDTH }}
+          style={{ ...siderStyle, width: effectiveCollapsed ? SIDER_COLLAPSED_WIDTH : SIDER_WIDTH }}
         >
-          <AppLogo collapsed={collapsed} />
-          <SidebarMenu />
+          <AppLogo collapsed={effectiveCollapsed} />
+          <SidebarMenu collapsed={effectiveCollapsed} footerCollapse={!mobile} />
         </Layout.Sider>
       ) : null}
 
@@ -90,8 +117,11 @@ export function AppShell() {
         <Layout style={{ backgroundColor: 'var(--semi-color-bg-0)' }}>
           {header}
           <Layout>
-            <Layout.Sider className="flex flex-col" style={siderStyle}>
-              <SidebarMenu items={mixChildren} footerCollapse={false} />
+            <Layout.Sider
+              className="flex flex-col"
+              style={{ ...siderStyle, width: effectiveCollapsed ? SIDER_COLLAPSED_WIDTH : SIDER_WIDTH }}
+            >
+              <SidebarMenu items={mixChildren} collapsed={effectiveCollapsed} footerCollapse={false} />
             </Layout.Sider>
             {contentColumn}
           </Layout>

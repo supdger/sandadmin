@@ -29,6 +29,7 @@ import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
 import { useCan } from '@/hooks/useCan';
 import { adminErrorMessage } from '@/lib/adminError';
+import { createIdempotencyKey } from '@/lib/idempotencyKey';
 import { confirmDanger } from '@/lib/confirmAction';
 import { renderMarkdown } from '@/lib/markdown';
 import { CitationList } from './CitationList';
@@ -239,7 +240,7 @@ export function SandAiWorkbenchPage() {
     });
   };
 
-  const startStream = async (content: string, actionContext?: JsonObject, idempotencyKey: string = crypto.randomUUID()) => {
+  const startStream = async (content: string, actionContext?: JsonObject, idempotencyKey: string = createIdempotencyKey()) => {
     const conversationId = selectedId;
     const message = content.trim();
     if (!conversationId || !message || sending || !canChat) {

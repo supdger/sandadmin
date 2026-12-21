@@ -4,7 +4,6 @@ import { login } from '@/api/auth';
 import { getMe, getMyMenus } from '@/api/v1/me';
 import { getPreferences, putPreferences } from '@/api/preferences';
 import { env } from '@/config/env';
-import { ApiError } from '@/lib/apiClient';
 import { AdminApiError } from '@/lib/adminClient';
 import { clearToken, setToken } from '@/lib/authToken';
 
@@ -69,26 +68,26 @@ describe('mock demo account permissions', () => {
   it('allows read-only accounts to read and write their own preferences', async () => {
     setToken('mock-viewer-token');
     await expect(getPreferences()).resolves.toBeTruthy();
-    await expect(putPreferences({ theme: 'dark' })).resolves.toBeNull();
+    await expect(putPreferences({ theme: 'dark' })).resolves.toMatchObject({ theme: 'dark' });
   });
 
   it('allows no-permission accounts to use their own preferences', async () => {
     setToken('mock-guest-token');
     await expect(getPreferences()).resolves.toBeTruthy();
-    await expect(putPreferences({ theme: 'dark' })).resolves.toBeNull();
+    await expect(putPreferences({ theme: 'dark' })).resolves.toMatchObject({ theme: 'dark' });
   });
 
   it('still lets admin write', async () => {
     setToken('mock-admin-token');
-    await expect(putPreferences({ theme: 'light' })).resolves.toBeNull();
+    await expect(putPreferences({ theme: 'light' })).resolves.toMatchObject({ theme: 'light' });
   });
 
   it('rejects an unknown token on permission-scoped endpoints', async () => {
     setToken('t-unknown');
-    // /me、/me/menus 已迁 v1：错误类型是 AdminApiError；preferences 仍走旧 client。
+    // /me、/me/menus、preferences 都走 v1：错误类型是 AdminApiError。
     await expect(getMyMenus()).rejects.toBeInstanceOf(AdminApiError);
     await expect(getMe()).rejects.toBeInstanceOf(AdminApiError);
-    await expect(getPreferences()).rejects.toBeInstanceOf(ApiError);
+    await expect(getPreferences()).rejects.toBeInstanceOf(AdminApiError);
   });
 
   it.skipIf(!env.mockViewerPassword)('viewer can log in when the env password is set', async () => {

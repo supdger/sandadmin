@@ -4,7 +4,7 @@ SandAdmin 1.x 是基于 Webman/Workerman 的 PHP 管理后台宿主：后端统�
 
 ## 最快跑起来
 
-> 准备：PHP 8.4+（含 pdo_pgsql 或 pdo_mysql）、Composer、PostgreSQL 15+（推荐）或 MySQL 8.4 LTS+、一个空数据库。源码安装还需要 Node.js 24+ 与 pnpm；发行包已带 `admin-web/dist` 时跳过前端构建。
+> 准备：PHP 8.4+（含 pdo_pgsql 或 pdo_mysql）、Composer、PostgreSQL 15+（推荐）或 MySQL 8.4 LTS+、一个空数据库。源码安装还需要 Node.js 24+ 与 pnpm；发行包已带 `server/public/index.html` 时跳过前端构建。
 
 **1. 拿代码并装依赖**（发行 zip 解压后进入目录即可）
 
@@ -24,7 +24,7 @@ php start.php start -d
 
 **3. 打开网页安装向导**
 
-浏览器打开 `http://127.0.0.1:8791/install`，按页面提示填数据库、站点地址和初始管理员。向导会自动生成密钥、写入精简 `server/.env`、执行迁移并创建管理员；不需要手工复制 `.env.example`，也不需要手搓密钥。
+浏览器打开 `http://127.0.0.1:8791/install`，按页面提示填数据库、站点地址和初始管理员。`pnpm build` 已把前端产物并入 `server/public`，后端 8791 会直接托管页面、SPA 路由和 `/api/`，不需要再手工复制文件，也不需要先配 Nginx。向导会自动生成密钥、写入精简 `server/.env`、执行迁移并创建管理员；不需要手工复制 `.env.example`，也不需要手搓密钥。
 
 **4. 登录使用**
 
@@ -51,7 +51,7 @@ php webman sand:install --help
 | 路径 | 用途 |
 | --- | --- |
 | `server/` | 标准 Webman 宿主；`server/plugin/sandadmin/src/` 是 1.x 内核权威源码，`server/app/` 是薄壳 |
-| `admin-web/` | 唯一管理端前端，构建产物是 `admin-web/dist` |
+| `admin-web/` | 唯一管理端前端；先构建到 `admin-web/dist`，`pnpm build` 自动并入 `server/public` |
 | `server/plugin/` | 未发包代码与插件运行目录 |
 | `server/vendor/` | 只接发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件 |
 | `contract/` | OpenAPI 与接口约定 |

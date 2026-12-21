@@ -7,7 +7,7 @@ import { getPreferences, putPreferences, type Preferences } from '@/api/preferen
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
 import { useThemeMode } from '@/layouts/themeMode';
-import { apiErrorMessage } from '@/lib/apiClient';
+import { adminErrorMessage } from '@/lib/adminError';
 import type { ThemeMode } from '@/lib/theme';
 
 const PREFERENCES_QUERY_KEY = ['me', 'preferences'] as const;
@@ -41,14 +41,14 @@ export function PreferencesPage() {
       Toast.success(t('preferences.saved'));
     },
     onError: (error) => {
-      // ApiError.message is already user-safe: the backend's plain-language
+      // AdminApiError.message is already user-safe: the backend's plain-language
       // reason on business errors, the unified copy on system failures.
-      Toast.error(apiErrorMessage(error, t('preferences.saveFailed')));
+      Toast.error(adminErrorMessage(error, t('preferences.saveFailed')));
     },
   });
 
   const current = preference.data;
-  const emailNotify = current?.emailNotify === true;
+  const emailNotify = current?.email_notify === true;
 
   const onThemeChange = (e: RadioChangeEvent) => {
     setMode(e.target.value as ThemeMode);
@@ -56,7 +56,7 @@ export function PreferencesPage() {
 
   const onEmailNotifyChange = (checked: boolean) => {
     if (!current) return;
-    save.mutate({ ...current, emailNotify: checked });
+    save.mutate({ ...current, email_notify: checked });
   };
 
   return (

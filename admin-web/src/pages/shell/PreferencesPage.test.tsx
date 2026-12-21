@@ -29,7 +29,7 @@ if (typeof Range !== 'undefined' && !Range.prototype.getBoundingClientRect) {
     ({ width: 0, height: 0, top: 0, left: 0, right: 0, bottom: 0, x: 0, y: 0 }) as DOMRect;
 }
 
-const base = env.apiBaseUrl;
+const base = `${env.apiBaseUrl}/admin/v1`;
 
 function renderPage() {
   const queryClient = new QueryClient({
@@ -57,7 +57,7 @@ describe('PreferencesPage', () => {
     server.use(
       http.put(`${base}/me/preferences`, () => {
         putCalls += 1;
-        return HttpResponse.json({ code: 200, message: 'ok', data: null });
+        return HttpResponse.json({ code: 'OK', message: '操作成功', data: null, request_id: 'test' });
       }),
     );
 
@@ -85,7 +85,7 @@ describe('PreferencesPage', () => {
     server.use(
       http.put(`${base}/me/preferences`, async ({ request }) => {
         putBody = (await request.json()) as Record<string, unknown>;
-        return HttpResponse.json({ code: 200, message: 'ok', data: null });
+        return HttpResponse.json({ code: 'OK', message: '操作成功', data: null, request_id: 'test' });
       }),
     );
 
@@ -95,7 +95,7 @@ describe('PreferencesPage', () => {
     await userEvent.click(screen.getByLabelText('邮件通知'));
 
     await waitFor(() => {
-      expect(putBody).toMatchObject({ emailNotify: true });
+      expect(putBody).toMatchObject({ email_notify: true });
     });
   });
 
@@ -103,7 +103,7 @@ describe('PreferencesPage', () => {
     setToken('mock-admin-token');
     server.use(
       http.get(`${base}/me/preferences`, () =>
-        HttpResponse.json({ code: 5000, message: '服务开了小差', data: null }),
+        HttpResponse.json({ code: 'PREFERENCE_UNAVAILABLE', message: '服务开了小差', request_id: 'test' }, { status: 422 }),
       ),
     );
 
@@ -118,7 +118,7 @@ describe('PreferencesPage', () => {
     setToken('mock-admin-token');
     server.use(
       http.get(`${base}/me/preferences`, () =>
-        HttpResponse.json({ code: 5000, message: '偏好设置服务暂时不可用', data: null }, { status: 500 }),
+        HttpResponse.json({ code: 'INTERNAL_ERROR', message: '偏好设置服务暂时不可用', request_id: 'test' }, { status: 500 }),
       ),
     );
 
@@ -136,10 +136,10 @@ describe('PreferencesPage', () => {
     server.use(
       http.put(`${base}/me/preferences`, () =>
         HttpResponse.json({
-          code: 4030,
+          code: 'PREFERENCE_UNAVAILABLE',
           message: '今天系统维护，请明天下午再试',
-          data: null,
-        }),
+          request_id: 'test',
+        }, { status: 422 }),
       ),
     );
 
@@ -160,7 +160,7 @@ describe('PreferencesPage', () => {
     server.use(
       http.put(`${base}/me/preferences`, () => {
         putCalls += 1;
-        return HttpResponse.json({ code: 200, message: 'ok', data: null });
+        return HttpResponse.json({ code: 'OK', message: '操作成功', data: null, request_id: 'test' });
       }),
     );
 

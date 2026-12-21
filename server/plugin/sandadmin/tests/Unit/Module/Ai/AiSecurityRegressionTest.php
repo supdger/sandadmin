@@ -156,14 +156,18 @@ final class AiSecurityRegressionTest extends TestCase
         self::assertCount(4, $audit->events());
         self::assertSame('succeeded', $audit->events()[3]->state);
 
-        // 5. 无任何获准知识库作用域的用户调用列举与检索一律 403 PERMISSION_DENIED 且均落拒绝审计
+        // 5. 无任何获准知识库作用域时，集合列表是空集；点名检索未授权作用域仍拒绝并落审计
         $contexts->set(new RequestContext(new AuthenticatedUser((string) $unscopedId, 1), 'req-no-scope'));
         $noScopeCol = $controller->knowledgeCollectionsIndex($this->httpRequest('GET', '/api/admin/v1/ai/knowledge/collections'));
-        self::assertSame(403, $noScopeCol->getStatusCode());
-        self::assertSame('PERMISSION_DENIED', $this->json($noScopeCol->rawBody())['code'] ?? null);
+        self::assertSame(200, $noScopeCol->getStatusCode());
+        $collectionPayload = $this->json($noScopeCol->rawBody())['data'] ?? null;
+        self::assertIsArray($collectionPayload);
+        $emptyItems = $collectionPayload['items'] ?? null;
+        self::assertIsArray($emptyItems);
+        self::assertSame([], $emptyItems);
         self::assertCount(5, $audit->events());
         self::assertSame('knowledge_collections', $audit->events()[4]->tool);
-        self::assertSame('rejected', $audit->events()[4]->state);
+        self::assertSame('succeeded', $audit->events()[4]->state);
         $noScopeSearch = $controller->knowledgeSearch($this->httpRequest('POST', '/api/admin/v1/ai/knowledge/search', [
             'scope' => 'lvxu:statute',
             'query' => '侵权',

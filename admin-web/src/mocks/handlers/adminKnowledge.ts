@@ -1,6 +1,7 @@
 import type { HttpHandler } from 'msw';
 import { http } from 'msw';
 
+import type { AiAgent } from '@/api/v1/ai';
 import type { KnowledgeCollection, KnowledgeHit } from '@/api/v1/knowledge';
 import { failV1, okV1, queryParam, requirePermission, v1Base } from './_v1';
 
@@ -76,6 +77,24 @@ function filtersMatch(hit: MockHit, filters: Record<string, unknown>): boolean {
 }
 
 export default [
+  http.get(`${v1Base}/ai/agents`, ({ request }) => {
+    const auth = requirePermission(request, 'ai:conversation:index');
+    if ('response' in auth) return auth.response;
+    const items: AiAgent[] = [
+      {
+        key: 'demo.knowledge_assistant',
+        owner: 'demo',
+        title: '示例知识助手',
+        description: '开发演示用知识库助手',
+        tools: ['knowledge_search'],
+        max_tier: 'read',
+        model: null,
+        knowledge_scopes: ['demo:docs', 'demo:notes'],
+      },
+    ];
+    return okV1({ items });
+  }),
+
   http.get(`${v1Base}/ai/knowledge/collections`, ({ request }) => {
     const auth = requirePermission(request, 'ai:knowledge:index');
     if ('response' in auth) return auth.response;

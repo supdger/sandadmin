@@ -73,11 +73,14 @@ export function KnowledgePage() {
   const allCollectionsQuery = useQuery({
     queryKey: ['v1', 'ai-knowledge-collections', 'all'],
     queryFn: () => listKnowledgeCollections(),
+    retry: false,
   });
   const collectionsQuery = useQuery({
     queryKey: ['v1', 'ai-knowledge-collections', scope || 'all'],
     queryFn: () => listKnowledgeCollections(scope || undefined),
+    retry: false,
   });
+  const collectionsError = collectionsQuery.error ?? allCollectionsQuery.error;
 
   const collections = useMemo(() => collectionsQuery.data?.items ?? [], [collectionsQuery.data]);
   const scopeSource = allCollectionsQuery.data?.items ?? collections;
@@ -224,7 +227,7 @@ export function KnowledgePage() {
         title={t('title')}
         subtitle={t('subtitle')}
         extra={
-          <Button icon={<IconRefresh />} loading={collectionsQuery.isFetching} onClick={refresh}>
+          <Button icon={<IconRefresh />} loading={allCollectionsQuery.isFetching || collectionsQuery.isFetching} onClick={refresh}>
             {t('actions.refresh')}
           </Button>
         }
@@ -254,10 +257,10 @@ export function KnowledgePage() {
 
           {collectionsQuery.isPending ? (
             <Table columns={collectionColumns} dataSource={[]} loading pagination={false} />
-          ) : collectionsQuery.isError && collections.length === 0 ? (
+          ) : collectionsError !== null ? (
             <ErrorState
               kind="error"
-              error={collectionsQuery.error}
+              error={collectionsError}
               onRetry={refresh}
               showHome={false}
             />

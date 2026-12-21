@@ -29,7 +29,7 @@ export default {
       debug: '检索调试',
     },
     empty: '还没有知识库集合',
-    emptyDesc: '业务插件登记知识库后，会在这里显示。',
+    emptyDesc: '业务插件登记知识库并授权助手后，会在这里显示。',
     emptyFiltered: '没有找到匹配的集合',
     emptyFilteredDesc: '请换一个作用域或关键词再试。',
   },

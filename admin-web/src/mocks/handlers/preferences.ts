@@ -1,30 +1,36 @@
 import { http, type HttpHandler } from 'msw';
 
-import { env } from '@/config/env';
-import { mockUserForRequest } from './auth';
-import { fail, ok } from './_shared';
+import type { Preferences } from '@/api/preferences';
+import { failV1, okV1, requireUser, v1Base } from './_v1';
 
-const base = env.apiBaseUrl;
-
-let stored: Record<string, unknown> = { theme: 'auto' };
-
+let stored: Preferences = {
+  theme: 'system',
+  density: 'standard',
+  tabs_enabled: false,
+  sider_open: true,
+  locale: 'zh-CN',
+  email_notify: false,
+};
 
 export default [
-  http.get(`${base}/me/preferences`, ({ request }) => {
-    const user = mockUserForRequest(request);
-    if (!user) {
-      return fail(4010, '登录已过期，请重新登录');
-    }
-    return ok({ ...stored });
+  http.get(`${v1Base}/me/preferences`, ({ request }) => {
+    const auth = requireUser(request);
+    if ('response' in auth) return auth.response;
+    return okV1({ ...stored });
   }),
 
-  http.put(`${base}/me/preferences`, async ({ request }) => {
-    const user = mockUserForRequest(request);
-    if (!user) {
-      return fail(4010, '登录已过期，请重新登录');
+  http.put(`${v1Base}/me/preferences`, async ({ request }) => {
+    const auth = requireUser(request);
+    if ('response' in auth) return auth.response;
+    const body = (await request.json()) as Partial<Preferences>;
+    if (
+      (body.theme !== undefined && !['light', 'dark', 'system'].includes(body.theme))
+      || (body.density !== undefined && !['standard', 'compact'].includes(body.density))
+      || (body.locale !== undefined && body.locale !== 'zh-CN')
+    ) {
+      return failV1(422, 'VALIDATION_FAILED', '提交的内容没有通过检查');
     }
-    const body = (await request.json()) as Record<string, unknown>;
     stored = { ...stored, ...body };
-    return ok(null);
+    return okV1({ ...stored });
   }),
 ] satisfies HttpHandler[];

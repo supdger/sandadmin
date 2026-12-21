@@ -1,16 +1,19 @@
-// 遗留（FE0 偏好设置页）：仍走旧 apiClient + 旧信封。v1 契约的 Preferences
-// 字段集合不同（theme=density/tabs_enabled/sider_open/locale），页面改造属 FE0 范围。
-import { apiGet, apiPut } from '@/lib/apiClient';
+import { adminGet, adminPut } from '@/lib/adminClient';
 
+/** 账号级偏好；主题明暗仍按设备本地保存，不在这里。 */
 export interface Preferences {
-  theme: 'light' | 'dark' | 'auto';
-  [k: string]: unknown;
+  theme: 'light' | 'dark' | 'system';
+  density: 'standard' | 'compact';
+  tabs_enabled: boolean;
+  sider_open: boolean;
+  locale: string;
+  email_notify: boolean;
 }
 
 export function getPreferences(): Promise<Preferences> {
-  return apiGet<Preferences>('/me/preferences');
+  return adminGet<Preferences>('/me/preferences');
 }
 
-export function putPreferences(p: Preferences): Promise<void> {
-  return apiPut('/me/preferences', p);
+export function putPreferences(p: Partial<Preferences>): Promise<Preferences> {
+  return adminPut<Preferences>('/me/preferences', p);
 }

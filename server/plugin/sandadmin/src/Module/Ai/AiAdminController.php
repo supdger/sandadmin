@@ -307,7 +307,8 @@ final class AiAdminController
         $redactedInput = $factory->redactor->redactArray(['scope' => $scope]);
         $inputDigest = AiDigest::ofArguments($redactedInput);
         $grantedScopes = $this->grantedKnowledgeScopes($factory, $actorId);
-        if ($grantedScopes === [] || ($scope !== null && !in_array($scope, $grantedScopes, true))) {
+        // 未获任何作用域时列表就是空集；只有点名查看未授权作用域才按越权拒绝。
+        if ($scope !== null && !in_array($scope, $grantedScopes, true)) {
             $factory->toolAudit->record(new AiToolEvent(
                 self::ORG_ID,
                 $actorId,

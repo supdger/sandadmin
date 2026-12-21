@@ -4,6 +4,7 @@ import { env } from '@/config/env';
 import i18n from '@/i18n/i18n';
 import { getToken } from './authToken';
 import { eventBus } from './eventBus';
+import { createIdempotencyKey } from './idempotencyKey';
 
 /**
  * 1.x admin 契约（`/api/admin/v1`）客户端。全局联动走 eventBus：
@@ -240,7 +241,7 @@ async function request<T>(
       headers['Content-Type'] = 'application/json';
     }
     if (method !== 'GET') {
-      headers['Idempotency-Key'] = options?.idempotencyKey ?? crypto.randomUUID();
+      headers['Idempotency-Key'] = options?.idempotencyKey ?? createIdempotencyKey();
     }
     Object.assign(headers, buildDevAuthorization());
 
@@ -457,7 +458,7 @@ export async function adminUpload<T>(
   try {
     const headers: Record<string, string> = {
       Accept: 'application/json',
-      'Idempotency-Key': options?.idempotencyKey ?? crypto.randomUUID(),
+      'Idempotency-Key': options?.idempotencyKey ?? createIdempotencyKey(),
     };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
     Object.assign(headers, buildDevAuthorization());
