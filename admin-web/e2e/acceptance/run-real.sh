@@ -23,31 +23,36 @@ fi
 export SAND_ACCEPTANCE_REAL=1
 export VITE_ENABLE_MOCKS=false
 
-started_server=0
 server_pid=""
+log_file=""
 if curl -fsS --max-time 2 "http://localhost:19100" >/dev/null 2>&1; then
-  echo "复用已运行的 admin-web:19100"
-else
-  log_file="$(mktemp /tmp/sandadmin-admin-web.XXXXXX.log)"
-  pnpm dev --port 19100 --strictPort >"$log_file" 2>&1 &
-  server_pid="$!"
-  started_server=1
-  for _ in $(seq 1 60); do
-    if curl -fsS --max-time 2 "http://localhost:19100" >/dev/null 2>&1; then
-      break
-    fi
-    sleep 1
-  done
+  echo "19100 已被占用。真实验收要输入真实口令，不能复用无法确认来源的页面；请先关闭占用进程。" >&2
+  exit 1
 fi
 
+log_file="$(mktemp /tmp/sandadmin-admin-web.XXXXXX.log)"
+pnpm dev --port 19100 --strictPort >"$log_file" 2>&1 &
+server_pid="$!"
+for _ in $(seq 1 60); do
+  if ! kill -0 "$server_pid" >/dev/null 2>&1; then
+    echo "admin-web:19100 启动失败。" >&2
+    exit 1
+  fi
+  if curl -fsS --max-time 2 "http://localhost:19100" >/dev/null 2>&1; then
+    break
+  fi
+  sleep 1
+done
+
 cleanup() {
-  if [[ "$started_server" == "1" && -n "$server_pid" ]]; then
+  if [[ -n "$server_pid" ]]; then
     kill "$server_pid" >/dev/null 2>&1 || true
   fi
+
 }
 trap cleanup EXIT
 
-if ! curl -fsS --max-time 2 "http://localhost:19100" >/dev/null 2>&1; then
+if ! kill -0 "$server_pid" >/dev/null 2>&1 || ! curl -fsS --max-time 2 "http://localhost:19100" >/dev/null 2>&1; then
   echo "admin-web:19100 启动失败。" >&2
   exit 1
 fi
