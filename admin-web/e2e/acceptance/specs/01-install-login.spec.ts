@@ -2,7 +2,7 @@ import { InstallPage } from '../page-objects/InstallPage';
 import { LoginPage } from '../page-objects/LoginPage';
 import { ShellPage } from '../page-objects/ShellPage';
 import { waitForMockApi, watchPageProblems } from '../support/browser';
-import { adminAccount, isRealAcceptance } from '../support/env';
+import { adminAccount, installToken, isRealAcceptance } from '../support/env';
 import { installSetupMock } from '../support/setup-mock';
 import { expect, test } from '../support/test';
 
@@ -16,13 +16,13 @@ test.describe('@core 首次安装至登录', () => {
 
     await page.goto('/login');
     await waitForMockApi(page);
-    await installSetupMock(page, { token: 'mock-setup-token' });
+    await installSetupMock(page, { token: installToken });
 
     const install = new InstallPage(page);
     await install.open();
     await install.passEnvironment();
     await install.fillInstaller({
-      token: 'mock-setup-token',
+      token: installToken,
       adminPassword: adminAccount.password,
     });
     await install.start();
