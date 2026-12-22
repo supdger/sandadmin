@@ -168,6 +168,7 @@ final class ProcessDatabaseMysqlTest extends TestCase
                 if ($connectionId > 0) {
                     $control = self::rawPdo();
                     $control->exec('KILL ' . $connectionId);
+                    self::waitConnectionGone($control, $connectionId);
                     throw new \RuntimeException('force cleanup after backend termination');
                 }
             });
@@ -318,6 +319,21 @@ final class ProcessDatabaseMysqlTest extends TestCase
         self::assertNotFalse($id);
 
         return (int) $id;
+    }
+
+    private static function waitConnectionGone(\PDO $control, int $connectionId): void
+    {
+        $statement = $control->prepare('SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = :id');
+        self::assertNotFalse($statement);
+        for ($attempt = 0; $attempt < 20; $attempt++) {
+            $statement->execute(['id' => $connectionId]);
+            $count = $statement->fetchColumn();
+            if (is_numeric($count) && (int) $count === 0) {
+                return;
+            }
+            usleep(100000);
+        }
+        self::fail('数据库连接终止没有生效，无法验证回滚清理失败');
     }
 
     private static function database(): ProcessDatabase

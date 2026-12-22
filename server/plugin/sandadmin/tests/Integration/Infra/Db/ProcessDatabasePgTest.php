@@ -163,6 +163,7 @@ final class ProcessDatabasePgTest extends TestCase
                 if ($backendPid > 0) {
                     $control = self::rawPdo();
                     $control->query(sprintf('SELECT pg_terminate_backend(%d)', $backendPid));
+                    self::waitBackendGone($control, $backendPid);
                     throw new \RuntimeException('force cleanup after backend termination');
                 }
             });
@@ -413,6 +414,21 @@ final class ProcessDatabasePgTest extends TestCase
         self::assertNotFalse($pid);
 
         return (int) $pid;
+    }
+
+    private static function waitBackendGone(\PDO $control, int $backendPid): void
+    {
+        $statement = $control->prepare('SELECT COUNT(*) FROM pg_stat_activity WHERE pid = :pid');
+        self::assertNotFalse($statement);
+        for ($attempt = 0; $attempt < 20; $attempt++) {
+            $statement->execute(['pid' => $backendPid]);
+            $count = $statement->fetchColumn();
+            if (is_numeric($count) && (int) $count === 0) {
+                return;
+            }
+            usleep(100000);
+        }
+        self::fail('数据库后端进程终止没有生效，无法验证回滚清理失败');
     }
 
     private static function thinkConnection(): Pgsql
