@@ -8,12 +8,14 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Module\Lifecycle\PackageQuarantine;
 use Sandadmin\Module\Lifecycle\SudoException;
 use Sandadmin\Module\Lifecycle\SudoOperation;
@@ -32,6 +34,8 @@ final class PackageOps
     private const IDEMPOTENCY_PATTERN = '/\A[A-Za-z0-9._~-]{1,128}\z/';
 
     private const PLUGIN_CODE_PATTERN = '/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/';
+
+    private const SINGLE_FLIGHT_LOCK_KEY = 'package:lifecycle:single-flight';
 
     private const ACTIVE_STATES = ['enabled', 'installed'];
 
@@ -973,8 +977,37 @@ final class PackageOps
             ? $idempotencyKey
             : 'pkg_' . bin2hex(random_bytes(16));
         $requestHash = $scope->requestHash;
+        $lockKey = hash('sha256', self::SINGLE_FLIGHT_LOCK_KEY, true);
+        $this->ensureSingleFlightLockRow($lockKey);
         $this->connection->beginTransaction();
         try {
+            $locked = $this->connection->fetchOne(
+                'SELECT id FROM sand_system_cache WHERE cache_key = :cache_key FOR UPDATE',
+                ['cache_key' => $lockKey],
+                ['cache_key' => ParameterType::BINARY],
+            );
+            if ($locked === false || $locked === null) {
+                $this->rollbackQuietly();
+
+                return ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
+            }
+            $existingKey = $this->connection->fetchOne(
+                'SELECT 1 FROM sand_system_lifecycle_request WHERE request_id = :key LIMIT 1',
+                ['key' => $clientKey],
+            );
+            if ($existingKey !== false && $existingKey !== null) {
+                $this->rollbackQuietly();
+
+                return $this->insertConflictOutcome($clientKey, $kind, $target, $toVersion, $packageHash, $requestHash, $requestId);
+            }
+            $busy = $this->connection->fetchOne(
+                'SELECT 1 FROM sand_system_lifecycle_request WHERE state IN (\'queued\', \'running\') LIMIT 1',
+            );
+            if ($busy !== false && $busy !== null) {
+                $this->rollbackQuietly();
+
+                return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_BUSY, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_BUSY), [], $requestId);
+            }
             try {
                 $approvalId = $this->sudoService->consumeApproval($sudoToken, $scope);
             } catch (SudoException $error) {
@@ -1074,6 +1107,33 @@ final class PackageOps
             $this->rollbackQuietly();
             throw $error;
         }
+    }
+
+    /** 单飞互斥行只承载锁语义；业务单飞裁决发生在同一事务的锁内复查。 */
+    private function ensureSingleFlightLockRow(string $lockKey): void
+    {
+        $dialect = $this->resolveDialect();
+        $utc = new \DateTimeZone('UTC');
+        $format = $dialect->isMysql() ? 'Y-m-d H:i:s.v' : 'Y-m-d H:i:s.vP';
+        $now = (new \DateTimeImmutable('now', $utc))->format($format);
+        $expire = (new \DateTimeImmutable('2999-12-31 23:59:59.999', $utc))->format($format);
+        $this->connection->executeStatement(
+            'INSERT INTO sand_system_cache (id, cache_key, payload, expire_time, create_time, update_time)'
+            . ' VALUES (:id, :cache_key, :payload, :expire_time, :create_time, :update_time) '
+            . $dialect->upsertNothingClause(['cache_key']),
+            [
+                'id' => SnowflakeRuntime::next(),
+                'cache_key' => $lockKey,
+                'payload' => '1',
+                'expire_time' => $expire,
+                'create_time' => $now,
+                'update_time' => $now,
+            ],
+            [
+                'cache_key' => ParameterType::BINARY,
+                'payload' => ParameterType::BINARY,
+            ],
+        );
     }
 
     private function rollbackQuietly(): void
