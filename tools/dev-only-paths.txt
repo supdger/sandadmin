@@ -36,6 +36,9 @@ rm server/plugin/sandadmin/src/Domain/Mcp
 rm server/plugin/sandadmin/src/Infra/Mcp
 rm server/plugin/sandadmin/config/mcp.php
 rm server/plugin/sandadmin/config/mcp-prod-strip.json
+# MCP 自举验证与接入文档只服务开发期，随 MCP 链一起从生产包剔除
+rm docs/mcp
+rm tools/mcp-selfhost-smoke.sh
 
 # ── 测试与开发期门禁/工具，发布包不携带 ───────────────────────
 rm server/plugin/sandadmin/tests
