@@ -21,6 +21,7 @@ final class ReadOnlyDeploymentTest extends TestCase
         'SANDADMIN_RUNTIME_DIR',
         'SANDADMIN_SERVER_LISTEN',
         'SANDADMIN_WEB_WORKERS',
+        'APP_ENV',
     ];
 
     #[Group('pgsql')]
@@ -89,6 +90,7 @@ final class ReadOnlyDeploymentTest extends TestCase
         putenv('SANDADMIN_RUNTIME_DIR=' . $runtimeDir);
         putenv('SANDADMIN_SERVER_LISTEN=http://127.0.0.1:' . $port);
         putenv('SANDADMIN_WEB_WORKERS=1');
+        putenv('APP_ENV');
 
         $started = false;
         try {
