@@ -1,8 +1,6 @@
 const TASK_TYPE_LABELS: Record<string, string> = {
   'user.export': '用户导出',
   'cleanup.files': '文件清理',
-  // 老数据里出现过这个顺序；只用于把已有记录显示成白话。
-  'file.cleanup': '文件清理',
 };
 
 const TASK_STAGE_LABELS: Record<string, string> = {

@@ -85,12 +85,12 @@ describe('TasksPage', () => {
     renderPage();
 
     const input = await screen.findByPlaceholderText('输入类型名称，如 用户导出');
-    expect((await screen.findAllByText('文件清理')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText('后台任务')).length).toBeGreaterThan(0);
     await user.type(input, '用户导出');
 
-    await waitFor(() => expect(screen.queryAllByText('文件清理')).toHaveLength(0));
+    await waitFor(() => expect(screen.queryAllByText('后台任务')).toHaveLength(0));
     await waitFor(() => expect(screen.getAllByText('用户导出').length).toBeGreaterThan(0));
-    expect(screen.queryAllByText('文件清理')).toHaveLength(0);
+    expect(screen.queryAllByText('后台任务')).toHaveLength(0);
   });
 
   it('打开详情抽屉展示任务字段', async () => {
