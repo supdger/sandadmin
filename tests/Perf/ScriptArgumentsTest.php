@@ -1,0 +1,121 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace SandadminPerf\Tests;
+
+require_once __DIR__ . '/bootstrap.php';
+
+use PHPUnit\Framework\TestCase;
+
+final class ScriptArgumentsTest extends TestCase
+{
+    public function testBenchmarkHelpAndSelfTestPass(): void
+    {
+        $root = perfRepoRoot();
+        $help = perfRunCommand(['bash', $root . '/tools/perf/run-benchmark.sh', '--help']);
+        self::assertSame(0, $help['code']);
+        self::assertStringContainsString('场景 A', $help['output']);
+        self::assertStringContainsString('8791', $help['output']);
+
+        $before = glob(sys_get_temp_dir() . '/sand-perf-bench-selftest.*') ?: [];
+        $selfTest = perfRunCommand(['bash', $root . '/tools/perf/run-benchmark.sh', '--self-test', '--db-type=mysql84']);
+        $after = glob(sys_get_temp_dir() . '/sand-perf-bench-selftest.*') ?: [];
+        self::assertSame(0, $selfTest['code'], $selfTest['output']);
+        self::assertStringContainsString('PASS', $selfTest['output']);
+        self::assertSame([], array_values(array_diff($after, $before)));
+    }
+
+    public function testChaosHelpAndSelfTestPass(): void
+    {
+        $root = perfRepoRoot();
+        $help = perfRunCommand(['bash', $root . '/tools/perf/run-chaos.sh', '--help']);
+        self::assertSame(0, $help['code']);
+        self::assertStringContainsString('数据库连接瞬断', $help['output']);
+        self::assertStringContainsString('Redis', $help['output']);
+
+        $before = glob(sys_get_temp_dir() . '/sand-perf-chaos-selftest.*') ?: [];
+        $selfTest = perfRunCommand(['bash', $root . '/tools/perf/run-chaos.sh', '--self-test']);
+        $after = glob(sys_get_temp_dir() . '/sand-perf-chaos-selftest.*') ?: [];
+        self::assertSame(0, $selfTest['code'], $selfTest['output']);
+        self::assertStringContainsString('PASS', $selfTest['output']);
+        self::assertSame([], array_values(array_diff($after, $before)));
+    }
+
+    public function testWrapperRejectsUnknownArgumentAndBadDatabaseType(): void
+    {
+        $root = perfRepoRoot();
+        $unknown = perfRunCommand(['bash', $root . '/tools/perf/run-benchmark.sh', '--not-a-real-arg']);
+        self::assertSame(2, $unknown['code']);
+        self::assertStringContainsString('未知或不支持的参数', $unknown['output']);
+
+        $badDb = perfRunCommand(['bash', $root . '/tools/perf/run-chaos.sh', '--self-test', '--db-type=mysql80']);
+        self::assertSame(2, $badDb['code']);
+        self::assertStringContainsString('pgsql|mysql84', $badDb['output']);
+    }
+
+    public function testOrchestratorRejectsBadThresholdAndBadModeCombination(): void
+    {
+        $root = perfRepoRoot();
+        $badThreshold = perfRunCommand([
+            PHP_BINARY,
+            $root . '/tools/perf/bench-orchestrator.php',
+            '--output=' . sys_get_temp_dir(),
+            '--dry-run',
+            '--threshold=health_light.qps=100',
+        ]);
+        self::assertSame(2, $badThreshold['code']);
+        self::assertStringContainsString('阈值参数格式非法', $badThreshold['output']);
+
+        $badMode = perfRunCommand([
+            PHP_BINARY,
+            $root . '/tools/perf/chaos-orchestrator.php',
+            '--output=' . sys_get_temp_dir(),
+            '--dry-run',
+            '--quick',
+            '--full',
+        ]);
+        self::assertSame(2, $badMode['code']);
+        self::assertStringContainsString('只能选择一个', $badMode['output']);
+
+        $badVersion = perfRunCommand([
+            PHP_BINARY,
+            $root . '/tools/perf/bench-orchestrator.php',
+            '--output=' . sys_get_temp_dir(),
+            '--dry-run',
+            '--db-type=pgsql',
+            '--db-version=16',
+        ]);
+        self::assertSame(2, $badVersion['code']);
+        self::assertStringContainsString('15|17', $badVersion['output']);
+    }
+
+    public function testGenerateReportCliDryRunAndEmptyInputValidation(): void
+    {
+        $root = perfRepoRoot();
+        $selfTest = perfRunCommand([PHP_BINARY, $root . '/tools/perf/generate-report.php', '--self-test']);
+        self::assertSame(0, $selfTest['code'], $selfTest['output']);
+        self::assertStringContainsString('PASS', $selfTest['output']);
+
+        $empty = sys_get_temp_dir() . '/sand-perf-empty-' . bin2hex(random_bytes(4));
+        mkdir($empty, 0775, true);
+        try {
+            $missing = perfRunCommand([PHP_BINARY, $root . '/tools/perf/generate-report.php', '--input=' . $empty]);
+            self::assertSame(2, $missing['code']);
+            self::assertStringContainsString('benchmark-result.json', $missing['output']);
+        } finally {
+            perfRemoveTree($empty);
+        }
+    }
+
+    public function testHttpLoadHelpIsAvailable(): void
+    {
+        $root = perfRepoRoot();
+        $help = perfRunCommand([PHP_BINARY, $root . '/tools/perf/http-load.php', '--help']);
+        self::assertSame(0, $help['code']);
+        self::assertStringContainsString('--plan=计划.json', $help['output']);
+    }
+}

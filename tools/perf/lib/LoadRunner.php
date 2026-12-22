@@ -1,0 +1,192 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace SandadminPerf;
+
+require_once __DIR__ . '/SampleStats.php';
+
+/**
+ * 轻量 PHP 并发压测器：pcntl fork 出并发 worker；样本以 JSONL 分块落盘，
+ * 父进程流式聚合，避免长时间压测把全部请求样本堆进内存。
+ */
+final class LoadRunner
+{
+    /**
+     * @param \Closure(int,int):list<array<string,mixed>> $iteration
+     * @return array<string,mixed>
+     */
+    public static function run(string $label, int $workers, int $durationSeconds, \Closure $iteration, int $warmupIterations = 1): array
+    {
+        if ($workers < 1) {
+            throw new \InvalidArgumentException('并发数必须大于 0');
+        }
+        if ($durationSeconds < 1) {
+            throw new \InvalidArgumentException('压测时长必须大于 0 秒');
+        }
+        $canFork = function_exists('pcntl_fork') && function_exists('pcntl_waitpid');
+        if (!$canFork && $workers > 1) {
+            throw new \RuntimeException('当前 PHP 缺少 pcntl，无法执行多并发压测');
+        }
+        $runningWorkers = $canFork ? $workers : 1;
+        $measureStart = microtime(true) + 0.25;
+        $deadline = $measureStart + $durationSeconds;
+        $files = [];
+        $children = [];
+
+        try {
+            for ($worker = 0; $worker < $runningWorkers; $worker++) {
+                $file = tempnam(sys_get_temp_dir(), 'sand-perf-load-');
+                if (!is_string($file)) {
+                    throw new \RuntimeException('无法创建压测临时文件');
+                }
+                $files[$worker] = $file;
+                if (!$canFork) {
+                    self::workerLoop($worker, $measureStart, $deadline, $warmupIterations, $iteration, $file);
+                    continue;
+                }
+                $pid = pcntl_fork();
+                if ($pid === -1) {
+                    throw new \RuntimeException('pcntl_fork 失败');
+                }
+                if ($pid === 0) {
+                    self::workerLoop($worker, $measureStart, $deadline, $warmupIterations, $iteration, $file);
+                    exit(0);
+                }
+                $children[] = $pid;
+            }
+            foreach ($children as $pid) {
+                pcntl_waitpid($pid, $status);
+            }
+
+            return self::aggregateFiles($label, $files, $measureStart, $runningWorkers, $workers, $canFork);
+        } finally {
+            foreach ($files as $file) {
+                @unlink($file);
+                @unlink($file . '.meta');
+            }
+        }
+    }
+
+    /**
+     * @param array<int,string> $files
+     * @return array<string,mixed>
+     */
+    private static function aggregateFiles(string $label, array $files, float $measureStart, int $runningWorkers, int $requestedWorkers, bool $canFork): array
+    {
+        $stats = new SampleStats();
+        $iterations = 0;
+        $workerErrors = [];
+        $maxEnd = $measureStart;
+        foreach ($files as $worker => $file) {
+            $metaRaw = is_file($file . '.meta') ? file_get_contents($file . '.meta') : false;
+            $meta = is_string($metaRaw) ? json_decode($metaRaw, true) : null;
+            if (!is_array($meta)) {
+                $workerErrors[] = 'worker ' . $worker . ' 元数据不可读';
+            } else {
+                $iterations += (int) ($meta['iterations'] ?? 0);
+                $maxEnd = max($maxEnd, (float) ($meta['ended_at'] ?? $measureStart));
+            }
+            $handle = is_file($file) ? fopen($file, 'rb') : false;
+            if (!is_resource($handle)) {
+                $workerErrors[] = 'worker ' . $worker . ' 样本不可读';
+            } else {
+                while (($line = fgets($handle)) !== false) {
+                    $sample = json_decode($line, true);
+                    if (is_array($sample)) {
+                        $stats->add($sample);
+                    }
+                }
+                fclose($handle);
+            }
+        }
+
+        $elapsed = max(0.001, $maxEnd - $measureStart);
+        $summary = $stats->summary($elapsed);
+        $summary['label'] = $label;
+        $summary['workers'] = $runningWorkers;
+        $summary['requested_workers'] = $requestedWorkers;
+        $summary['duration_seconds'] = round($elapsed, 3);
+        $summary['iterations'] = $iterations;
+        $summary['worker_errors'] = $workerErrors;
+        $summary['forked'] = $canFork;
+
+        return $summary;
+    }
+
+    /** @param \Closure(int,int):list<array<string,mixed>> $iteration */
+    private static function workerLoop(int $worker, float $measureStart, float $deadline, int $warmupIterations, \Closure $iteration, string $file): void
+    {
+        for ($warmup = 0; $warmup < $warmupIterations; $warmup++) {
+            try {
+                $iteration($worker, -1 - $warmup);
+            } catch (\Throwable) {
+                // 预热失败由正式采样如实暴露。
+            }
+        }
+        while (microtime(true) < $measureStart) {
+            usleep(1000);
+        }
+        $handle = fopen($file, 'wb');
+        if (!is_resource($handle)) {
+            return;
+        }
+        $buffer = '';
+        $count = 0;
+        while (microtime(true) < $deadline) {
+            try {
+                $batch = $iteration($worker, $count);
+                foreach ($batch as $sample) {
+                    if (!is_array($sample)) {
+                        continue;
+                    }
+                    $sample['worker'] = $worker;
+                    $sample['iteration'] = $count;
+                    $buffer .= json_encode($sample, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+                }
+            } catch (\Throwable $error) {
+                $buffer .= json_encode([
+                    'operation' => 'exception',
+                    'ok' => false,
+                    'status' => 0,
+                    'latency_ms' => 0.0,
+                    'error' => $error::class,
+                    'worker' => $worker,
+                    'iteration' => $count,
+                ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
+            }
+            if (strlen($buffer) >= 65536) {
+                fwrite($handle, $buffer);
+                $buffer = '';
+            }
+            $count++;
+        }
+        if ($buffer !== '') {
+            fwrite($handle, $buffer);
+        }
+        fclose($handle);
+        file_put_contents($file . '.meta', json_encode([
+            'iterations' => $count,
+            'ended_at' => microtime(true),
+        ], JSON_UNESCAPED_SLASHES));
+    }
+
+    /**
+     * 流式汇总请求样本。latency 直方图按 0.1ms 分桶，长压测不保留逐请求数组。
+     *
+     * @param list<array<string,mixed>> $samples
+     * @return array<string,mixed>
+     */
+    public static function summarizeSamples(array $samples, float $elapsed): array
+    {
+        $stats = new SampleStats();
+        foreach ($samples as $sample) {
+            $stats->add($sample);
+        }
+
+        return $stats->summary($elapsed);
+    }
+}

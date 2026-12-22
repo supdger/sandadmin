@@ -1,0 +1,74 @@
+#!/usr/bin/env bash
+# SandAdmin 1.x Workerman 压测矩阵入口。
+# 用法：tools/perf/run-benchmark.sh [--quick|--full] [php bench-orchestrator.php 参数]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+OUTPUT=""
+SELF_TEST=0
+DB_TYPE=pgsql
+ARGS=()
+
+usage() {
+  cat <<'EOF'
+用法：tools/perf/run-benchmark.sh [选项]
+
+压测矩阵：
+  场景 A 健康检查与轻量接口吞吐
+  场景 B 登录事务、菜单权限树与分页列表并发读取
+  场景 C 持续流量下 Workerman 平滑 reload 零中断验证
+  场景 D 常驻内存 RSS 斜率泄漏检测
+
+常用选项：
+  --quick                 快档（默认，目标 60 秒内）
+  --full                  全档长压测
+  --output=目录           原始结果与 report.json/report.md 输出目录
+  --base-url=URL          默认 http://127.0.0.1:8791
+  --db-type=pgsql|mysql84 数据库类型标注
+  --db-version=15|17|8.4   数据库版本标注
+  --duration=秒 --concurrency=数 --rounds=数
+  --threshold=场景.键=值  覆盖门禁阈值，可重复
+  --self-test             用 dry-run 夹具验证脚本链路与报告格式，临时产物自动清理
+  --help                  显示帮助
+
+真实鉴权压测：传 --username、--password、--db-url；或 --session-cookie + --skip-login。
+完整参数：php tools/perf/bench-orchestrator.php --help
+EOF
+}
+
+for arg in "$@"; do
+  case "$arg" in
+    --help) usage; exit 0 ;;
+    --self-test) SELF_TEST=1 ;;
+    --output=*) OUTPUT=${arg#--output=} ;;
+    --db-type=*) DB_TYPE=${arg#--db-type=}; ARGS+=("$arg") ;;
+    --base-url=*|--db-version=*|--duration=*|--concurrency=*|--rounds=*|--username=*|--password=*|--db-url=*|--session-cookie=*|--server-root=*|--threshold=*|--quick|--full|--skip-login|--dry-run)
+      ARGS+=("$arg") ;;
+    *)
+      echo "未知或不支持的参数：$arg" >&2
+      echo "执行 tools/perf/run-benchmark.sh --help 查看用法" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$DB_TYPE" in pgsql|mysql84) ;; *) echo "--db-type 只支持 pgsql|mysql84" >&2; exit 2 ;; esac
+
+if [ "$SELF_TEST" = 1 ]; then
+  TMP_DIR=$(mktemp -d /tmp/sand-perf-bench-selftest.XXXXXX)
+  cleanup() { rm -rf "$TMP_DIR"; }
+  trap cleanup EXIT
+  php "$ROOT/tools/perf/bench-orchestrator.php" --output="$TMP_DIR" --dry-run --db-type="$DB_TYPE" >/dev/null
+  php "$ROOT/tools/perf/generate-report.php" --input="$TMP_DIR" --db-type="$DB_TYPE" >/dev/null
+  test -s "$TMP_DIR/report.json"
+  test -s "$TMP_DIR/report.md"
+  echo "压测套件自测 PASS（临时目录已清理）"
+  exit 0
+fi
+
+if [ -z "$OUTPUT" ]; then
+  OUTPUT="$ROOT/server/runtime/perf/$(date -u +%Y%m%dT%H%M%SZ)-benchmark"
+fi
+mkdir -p "$OUTPUT"
+php "$ROOT/tools/perf/bench-orchestrator.php" --output="$OUTPUT" "${ARGS[@]}"
+php "$ROOT/tools/perf/generate-report.php" --input="$OUTPUT" --db-type="$DB_TYPE"

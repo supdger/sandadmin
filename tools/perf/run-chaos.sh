@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# SandAdmin 1.x 故障演练自动化入口。
+# 用法：tools/perf/run-chaos.sh [选项]
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+OUTPUT=""
+SELF_TEST=0
+DB_TYPE=pgsql
+ARGS=()
+
+usage() {
+  cat <<'EOF'
+用法：tools/perf/run-chaos.sh [选项]
+
+演练：
+  1. 数据库连接瞬断/重启后的自动重连恢复
+  2. Redis 瞬断时的受控降级与恢复
+  3. 单个 Webman Worker 异常退出后的自动拉起与状态一致性
+
+常用选项：
+  --output=目录             原始结果与 report.json/report.md 输出目录
+  --base-url=URL            默认 http://127.0.0.1:8791
+  --db-type=pgsql|mysql84   数据库类型标注
+  --db-version=15|17|8.4     数据库版本标注
+  --db-url=URL              数据库连接 URL（用于验证码坐标与无容器断连）
+  --db-container=名称       显式指定测试数据库容器做 docker restart
+  --redis-container=名称    显式指定测试 Redis 容器做 docker stop/start
+  --username=账号 --password=口令  或  --session-cookie=64位token
+  --only=database,redis,worker     只跑指定演练
+  --quick / --full          快档/全档等待口径
+  --self-test               dry-run 验证脚本链路和报告格式，临时产物自动清理
+  --help                    显示帮助
+
+脚本不会擅自启动新数据库/Redis 容器；只操作显式传入的已有测试容器。
+完整参数：php tools/perf/chaos-orchestrator.php --help
+EOF
+}
+
+for arg in "$@"; do
+  case "$arg" in
+    --help) usage; exit 0 ;;
+    --self-test) SELF_TEST=1 ;;
+    --output=*) OUTPUT=${arg#--output=} ;;
+    --db-type=*) DB_TYPE=${arg#--db-type=}; ARGS+=("$arg") ;;
+    --base-url=*|--db-version=*|--db-url=*|--db-container=*|--redis-container=*|--redis-down-cmd=*|--redis-up-cmd=*|--username=*|--password=*|--session-cookie=*|--server-root=*|--recovery-timeout=*|--hold-ms=*|--only=*|--quick|--full|--dry-run)
+      ARGS+=("$arg") ;;
+    *)
+      echo "未知或不支持的参数：$arg" >&2
+      echo "执行 tools/perf/run-chaos.sh --help 查看用法" >&2
+      exit 2
+      ;;
+  esac
+done
+
+case "$DB_TYPE" in pgsql|mysql84) ;; *) echo "--db-type 只支持 pgsql|mysql84" >&2; exit 2 ;; esac
+
+if [ "$SELF_TEST" = 1 ]; then
+  TMP_DIR=$(mktemp -d /tmp/sand-perf-chaos-selftest.XXXXXX)
+  cleanup() { rm -rf "$TMP_DIR"; }
+  trap cleanup EXIT
+  php "$ROOT/tools/perf/chaos-orchestrator.php" --output="$TMP_DIR" --dry-run --db-type="$DB_TYPE" >/dev/null
+  php "$ROOT/tools/perf/generate-report.php" --input="$TMP_DIR" --db-type="$DB_TYPE" >/dev/null
+  test -s "$TMP_DIR/report.json"
+  test -s "$TMP_DIR/report.md"
+  echo "故障演练套件自测 PASS（临时目录已清理）"
+  exit 0
+fi
+
+if [ -z "$OUTPUT" ]; then
+  OUTPUT="$ROOT/server/runtime/perf/$(date -u +%Y%m%dT%H%M%SZ)-chaos"
+fi
+mkdir -p "$OUTPUT"
+php "$ROOT/tools/perf/chaos-orchestrator.php" --output="$OUTPUT" "${ARGS[@]}"
+php "$ROOT/tools/perf/generate-report.php" --input="$OUTPUT" --db-type="$DB_TYPE"
