@@ -24,19 +24,25 @@ final class TransactionGuard
     /** @var Closure(): float */
     private readonly Closure $clock;
 
+    /** @var null|Closure(): void */
+    private readonly ?Closure $isolateConnection;
+
     /**
      * @param float $warnSeconds 慢事务告警阈值（秒）
      * @param null|Closure(): float $clock 单调时钟，测试注入
+     * @param null|Closure(): void $isolateConnection 回滚清理失败后的物理连接隔离回调
      */
     public function __construct(
         private readonly float $warnSeconds = self::DEFAULT_WARN_SECONDS,
         private readonly ?MetricsRegistry $metrics = null,
         ?Closure $clock = null,
+        ?Closure $isolateConnection = null,
     ) {
         if ($warnSeconds <= 0.0) {
             throw new \InvalidArgumentException('慢事务阈值必须是正数秒');
         }
         $this->clock = $clock ?? static fn (): float => microtime(true);
+        $this->isolateConnection = $isolateConnection;
     }
 
     /**
@@ -86,12 +92,33 @@ final class TransactionGuard
 
     private function rollbackTo(Connection $connection, int $targetDepth): void
     {
+        $cleanupFailed = false;
         while ($connection->getTransactionNestingLevel() > $targetDepth && $connection->isTransactionActive()) {
             try {
                 $connection->rollBack();
             } catch (\Throwable) {
+                $cleanupFailed = true;
                 break;
             }
+        }
+        if ($connection->getTransactionNestingLevel() > $targetDepth && $connection->isTransactionActive()) {
+            $cleanupFailed = true;
+        }
+        if (!$cleanupFailed) {
+            return;
+        }
+
+        $this->metrics?->increment('sandadmin_db_transaction_cleanup_failures_total', [
+            'worker_pid' => MetricsRegistry::resolveWorkerPid(),
+        ]);
+        try {
+            if ($this->isolateConnection instanceof Closure) {
+                ($this->isolateConnection)();
+            } else {
+                $connection->close();
+            }
+        } catch (\Throwable) {
+            // 隔离失败不能再抛出第二个异常覆盖原业务错误；连接已在指标中计数。
         }
     }
 

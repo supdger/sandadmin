@@ -35,7 +35,7 @@ final class MetricsController
             return new Response(403, ['Content-Type' => 'text/plain; charset=utf-8'], "forbidden\n");
         }
         $registry = $this->registry ?? $this->sharedRegistry();
-        $monitor = $this->monitor ?? new WorkerMonitor();
+        $monitor = $this->monitor ?? $this->sharedMonitor();
         $monitor->publishMetrics($registry, $this->recycle, $this->drain);
         $this->applyRecycleTotals($registry);
 
@@ -70,6 +70,18 @@ final class MetricsController
         foreach ($history->totals() as $reason => $total) {
             $registry->setCounter('sandadmin_worker_recycle_total', ['reason' => $reason], (float) $total);
         }
+    }
+
+    private function sharedMonitor(): WorkerMonitor
+    {
+        if (class_exists(Container::class)) {
+            $candidate = Container::get(WorkerMonitor::class);
+            if ($candidate instanceof WorkerMonitor) {
+                return $candidate;
+            }
+        }
+
+        return new WorkerMonitor();
     }
 
     private function sharedRegistry(): MetricsRegistry

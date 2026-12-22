@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Sandadmin\Infra\BuildKind;
+use Sandadmin\Module\Setup\SetupLayout;
 
 /**
  * 信任来源装配：发行信任根必读，开发测试钥只在 development 构建并入，
@@ -28,7 +29,7 @@ final class PackageTrustStore
         return new self(
             $repoRoot . '/server/plugin/sandadmin/config/package-trust-root.json',
             $repoRoot . '/server/plugin/sandadmin/config/package-trust-test-keys.json',
-            $repoRoot . '/server/runtime/package-trust/whitelist.json',
+            SetupLayout::fromServerRoot($repoRoot . '/server')->runtimePath('package-trust/whitelist.json'),
             $buildManifest,
         );
     }

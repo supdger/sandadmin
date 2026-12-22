@@ -12,6 +12,7 @@ use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\IlluminateTransactionGuard;
 use Sandadmin\Infra\Db\ThinkOrmGuard;
+use Sandadmin\Infra\Observability\WorkerMonitor;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
 use Sandadmin\Infra\Runtime\WorkerDrain;
 use support\Container;
@@ -36,16 +37,20 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
 
     private readonly ?ConnectionLifecycleInterface $database;
 
+    private readonly ?WorkerMonitor $monitor;
+
     public function __construct(
         ?RequestContextStore $contexts = null,
         ?ProcessRecycle $recycle = null,
         ?WorkerDrain $drain = null,
         ?ConnectionLifecycleInterface $database = null,
+        ?WorkerMonitor $monitor = null,
     ) {
         $this->contexts = $contexts ?? new RequestContextStore();
         $this->recycle = $recycle ?? ProcessRecycle::fromConfig();
         $this->drain = $drain ?? self::sharedDrain();
         $this->database = $database ?? ConnectionRegistry::fromWebman();
+        $this->monitor = $monitor ?? self::sharedMonitor();
     }
 
     public function process(Request $request, callable $handler): Response
@@ -73,6 +78,7 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
                 }
             } finally {
                 try {
+                    $this->monitor?->noteRequest();
                     $this->recycle->noteRequest();
                     $this->recycle->checkMemory();
                 } finally {
@@ -85,6 +91,21 @@ final class RuntimeGuardMiddleware implements MiddlewareInterface
         }
 
         return $response;
+    }
+
+    private static function sharedMonitor(): ?WorkerMonitor
+    {
+        if (!class_exists(Container::class)) {
+            return null;
+        }
+        try {
+            $container = Container::instance();
+            $monitor = $container instanceof \Psr\Container\ContainerInterface ? $container->get(WorkerMonitor::class) : null;
+
+            return $monitor instanceof WorkerMonitor ? $monitor : null;
+        } catch (\Throwable) {
+            return null;
+        }
     }
 
     private static function sharedDrain(): WorkerDrain

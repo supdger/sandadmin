@@ -80,12 +80,16 @@ final class ConnectionRegistryTest extends TestCase
     public function testNamedRuntimeConnectionsAreIsolatedAndReused(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $read = $registry->host('default', ConnectionUsage::RuntimeRead);
+        $readAgain = $registry->host('default', ConnectionUsage::RuntimeRead);
         $write = $registry->host();
         $writeAgain = $registry->host('default', ConnectionUsage::RuntimeWrite);
-        $read = $registry->host('default', ConnectionUsage::RuntimeRead);
+        $readAfterWrite = $registry->host('default', ConnectionUsage::RuntimeRead);
 
+        self::assertSame($read, $readAgain, '同一 owner:name:usage 在进程内必须复用');
         self::assertSame($write, $writeAgain, '同一 owner:name:usage 在进程内必须复用');
         self::assertNotSame($write, $read, '写/读用途不得共用同一连接对象');
+        self::assertSame('host_write', $readAfterWrite->getParams()['dbname'] ?? null, '写后读必须粘滞主库，禁止读到副本延迟');
         self::assertSame('host_write', $write->getParams()['dbname'] ?? null);
         self::assertSame('host_read', $read->getParams()['dbname'] ?? null);
     }

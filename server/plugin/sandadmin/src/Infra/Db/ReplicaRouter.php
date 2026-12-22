@@ -135,8 +135,15 @@ final class ReplicaRouter
         if (!$this->replicaProvider instanceof Closure) {
             return false;
         }
+        $healthy = ($this->clock)() >= $this->unhealthyUntil;
+        if ($healthy && $this->unhealthyUntil > 0.0) {
+            $this->unhealthyUntil = 0.0;
+            $this->metrics?->setGauge('sandadmin_db_replica_healthy', [
+                'worker_pid' => MetricsRegistry::resolveWorkerPid(),
+            ], 1.0);
+        }
 
-        return ($this->clock)() >= $this->unhealthyUntil;
+        return $healthy;
     }
 
     public function fallbackCount(): int

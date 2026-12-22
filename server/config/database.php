@@ -7,7 +7,8 @@ declare(strict_types=1);
  * 未安装时返回空值让安装向导可打开，此时不会发起数据库连接。
  * 解析规则与抛出顺序固定，故按声明顺序逐变量展开，不用闭包（TypePHP 要求调用静态可确定）。
  */
-$envFileExists = is_file(base_path() . DIRECTORY_SEPARATOR . '.env');
+$setupLayout = \Sandadmin\Module\Setup\SetupLayout::fromServerRoot(base_path(false));
+$envFileExists = is_file($setupLayout->envFile);
 // 值 true 表示允许空字符串（仅 DB_PASSWORD）。
 $requiredEnvKeys = [
     'DB_HOST' => false,

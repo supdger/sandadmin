@@ -6,7 +6,9 @@ namespace Sandadmin\Bootstrap;
 
 use InvalidArgumentException;
 use Sandadmin\Domain\Stream\StreamTicker;
+use Sandadmin\Infra\Db\ConnectionBudget;
 use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Db\DatabaseControl;
 use Sandadmin\Infra\Db\DatabaseFailure;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Runtime\DatabaseStartupCheck;
@@ -48,7 +50,7 @@ final class RuntimeConfigGuard implements Bootstrap
         }
 
         if (is_object($worker)) {
-            self::assertDatabaseHandshake($runtimeConfig['database'] ?? null);
+            self::assertDatabaseHandshake($runtimeConfig['database'] ?? null, self::configuredProcessCount($runtimeConfig));
             register_shutdown_function(static function (): void {
                 try {
                     ProcessDatabase::fromWebman()?->close();
@@ -73,7 +75,7 @@ final class RuntimeConfigGuard implements Bootstrap
      *
      * @param mixed $database
      */
-    private static function assertDatabaseHandshake(mixed $database): void
+    private static function assertDatabaseHandshake(mixed $database, int $processes): void
     {
         if (!is_array($database)) {
             return;
@@ -94,6 +96,7 @@ final class RuntimeConfigGuard implements Bootstrap
         $pdo = null;
         try {
             $pdo = DatabaseStartupCheck::connect($connection);
+            self::assertConnectionBudget($pdo, $processes);
         } catch (\Throwable $error) {
             if (!DatabaseFailure::isConnectionFailure($error)) {
                 throw $error;
@@ -103,6 +106,49 @@ final class RuntimeConfigGuard implements Bootstrap
             \Sandadmin\Bootstrap\Stderr::write('[sandadmin] 数据库暂不可达，进程继续启动并按未就绪处理：' . $error->getMessage() . PHP_EOL);
         }
         unset($pdo);
+    }
+
+    /** 启动期把契约连接预算与数据库 max_connections 复算接入正式入口；超 70% 红线直接拒启。 */
+    private static function assertConnectionBudget(\PDO $pdo, int $processes): void
+    {
+        $driver = $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
+        $sql = $driver === 'mysql' ? 'SELECT @@max_connections' : 'SHOW max_connections';
+        $statement = DatabaseControl::query($pdo, $sql);
+        $maxConnections = $statement instanceof \PDOStatement ? $statement->fetchColumn() : null;
+        if (!is_numeric($maxConnections) || (int) $maxConnections < 1) {
+            throw new \RuntimeException('数据库 max_connections 读取失败，无法核验连接预算');
+        }
+        $budgetFile = base_path() . '/plugin/sandadmin/config/connection-budget.generated.json';
+        $report = ConnectionBudget::evaluateFile($budgetFile, max(1, $processes), (int) $maxConnections);
+        if (!$report['ok']) {
+            throw new \RuntimeException(sprintf(
+                '数据库连接预算超红线：需要 %d，安全上限 %d（max_connections=%d），请减少 worker 或提高数据库连接上限',
+                $report['required'],
+                $report['limit'],
+                $report['max_connections'],
+            ));
+        }
+    }
+
+    /** @param array<mixed> $runtimeConfig */
+    private static function configuredProcessCount(array $runtimeConfig): int
+    {
+        $total = 0;
+        $pluginProcess = function_exists('config') ? config('plugin.sandadmin.process', []) : [];
+        foreach (['process' => $runtimeConfig['process'] ?? [], 'plugin_process' => $pluginProcess] as $group) {
+            if (!is_array($group)) {
+                continue;
+            }
+            foreach ($group as $process) {
+                if (!is_array($process) || !isset($process['handler'])) {
+                    continue;
+                }
+                $count = $process['count'] ?? 1;
+                $total += is_int($count) && $count > 0 ? $count : 1;
+            }
+        }
+
+        return max(1, $total);
     }
 
     /** @return array<mixed> */

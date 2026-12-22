@@ -112,7 +112,7 @@ final class SetupService
         if (!function_exists('posix_kill') || !defined('SIGUSR2')) {
             return false;
         }
-        $pidFile = $root . '/runtime/webman.pid';
+        $pidFile = SetupLayout::fromServerRoot($root)->pidPath();
         $raw = is_file($pidFile) ? file_get_contents($pidFile) : false;
         $pid = is_string($raw) && preg_match('/^\d+$/', trim($raw)) === 1 ? (int) trim($raw) : 0;
 
@@ -345,70 +345,95 @@ final class SetupService
             }
 
             // 使用合并后的最终配置（含最终 APP_ENV）连接校验，避免预检通、重载后拒启。
+            // 同一条目标库会话继续持有跨实例初始化锁：写配置、迁移、建管理员、落完成锁都在锁内完成。
             $pdo = $this->connectChecked($env);
-            $version = $this->serverVersion($pdo);
-            $this->assertSupportedVersion($pdo, $version);
-            unset($pdo);
-
-            if (!$this->layout->isEnvWritable()) {
-                throw new SetupException(
-                    ErrorText::detail('setup_config_writable_fail'),
-                    ErrorCodeRegistry::VALIDATION_FAILED,
-                    422,
-                );
-            }
-            $renderedEnv = SetupEnvironment::renderEnv($env);
-            SetupEnvironment::writePrivateFile($envPath, $renderedEnv);
-            $migrationDone = false;
-
             try {
-                $migrationCode = ($this->runMigration)($env, $this->serverRoot);
-                if ($migrationCode !== 0) {
-                    throw new SetupException(
-                        ErrorText::detail('setup_migration_failed'),
-                        ErrorCodeRegistry::DB_CONNECTION_FAILED,
-                        422,
-                    );
-                }
-                $migrationDone = true;
+                $version = $this->serverVersion($pdo);
+                $this->assertSupportedVersion($pdo, $version);
+                $userId = SetupCoordinator::runExclusive(
+                    $pdo,
+                    function () use ($pdo, $env, $envPath, $previousEnv, $admin, $database): int {
+                        $targetInstalled = SetupCoordinator::installationCompleted($pdo);
+                        if ($targetInstalled === true) {
+                            throw new SetupException(
+                                ErrorText::forCode(ErrorCodeRegistry::SETUP_ALREADY_INSTALLED),
+                                ErrorCodeRegistry::SETUP_ALREADY_INSTALLED,
+                                409,
+                            );
+                        }
+                        if ($targetInstalled === null) {
+                            throw new SetupException(
+                                ErrorText::detail('setup_state_uncertain'),
+                                ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE,
+                                503,
+                            );
+                        }
+                        if (!$this->layout->isEnvWritable()) {
+                            throw new SetupException(
+                                ErrorText::detail('setup_config_writable_fail'),
+                                ErrorCodeRegistry::VALIDATION_FAILED,
+                                422,
+                            );
+                        }
+                        $renderedEnv = SetupEnvironment::renderEnv($env);
+                        SetupEnvironment::writePrivateFile($envPath, $renderedEnv);
+                        $migrationDone = false;
 
-                $adminResult = ($this->createAdmin)(
-                    $env,
-                    $admin['username'],
-                    $admin['password'],
-                    $admin['phone'],
-                    $admin['nickname'],
+                        try {
+                            $migrationCode = ($this->runMigration)($env, $this->serverRoot);
+                            if ($migrationCode !== 0) {
+                                throw new SetupException(
+                                    ErrorText::detail('setup_migration_failed'),
+                                    ErrorCodeRegistry::DB_CONNECTION_FAILED,
+                                    422,
+                                );
+                            }
+                            $migrationDone = true;
+
+                            $adminResult = ($this->createAdmin)(
+                                $env,
+                                $admin['username'],
+                                $admin['password'],
+                                $admin['phone'],
+                                $admin['nickname'],
+                            );
+                            $createdUserId = $adminResult['user_id'];
+                            if (!is_int($createdUserId) || $createdUserId <= 0) {
+                                throw new \RuntimeException(ErrorText::detail('setup_admin_id_missing'));
+                            }
+                            SetupLock::writeCompletion($this->serverRoot, $createdUserId, $this->layout);
+                            SetupToken::destroy($this->serverRoot, $this->layout);
+
+                            return $createdUserId;
+                        } catch (SetupException $error) {
+                            if (!$migrationDone) {
+                                $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
+                            }
+                            throw $error;
+                        } catch (\InvalidArgumentException $error) {
+                            if (!$migrationDone) {
+                                $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
+                            }
+                            throw new SetupException(
+                                $error->getMessage(),
+                                ErrorCodeRegistry::VALIDATION_FAILED,
+                                422,
+                            );
+                        } catch (\Throwable $error) {
+                            if (!$migrationDone) {
+                                $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
+                            }
+                            $this->logSanitizedError('setup.install', $error, $database['DB_PASSWORD']);
+                            throw new SetupException(
+                                ErrorText::detail('setup_install_failed'),
+                                ErrorCodeRegistry::INTERNAL_ERROR,
+                                500,
+                            );
+                        }
+                    },
                 );
-                $userId = $adminResult['user_id'];
-                if (!is_int($userId) || $userId <= 0) {
-                    throw new \RuntimeException(ErrorText::detail('setup_admin_id_missing'));
-                }
-                SetupLock::writeCompletion($this->serverRoot, $userId, $this->layout);
-                SetupToken::destroy($this->serverRoot, $this->layout);
-            } catch (SetupException $error) {
-                if (!$migrationDone) {
-                    $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
-                }
-                throw $error;
-            } catch (\InvalidArgumentException $error) {
-                if (!$migrationDone) {
-                    $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
-                }
-                throw new SetupException(
-                    $error->getMessage(),
-                    ErrorCodeRegistry::VALIDATION_FAILED,
-                    422,
-                );
-            } catch (\Throwable $error) {
-                if (!$migrationDone) {
-                    $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
-                }
-                $this->logSanitizedError('setup.install', $error, $database['DB_PASSWORD']);
-                throw new SetupException(
-                    ErrorText::detail('setup_install_failed'),
-                    ErrorCodeRegistry::INTERNAL_ERROR,
-                    500,
-                );
+            } finally {
+                unset($pdo);
             }
 
             $reloadSignaled = ($this->signalReload)($this->serverRoot);

@@ -12,11 +12,14 @@ use Workerman\Worker;
 ini_set('display_errors', 'on');
 error_reporting(E_ALL);
 
-if (class_exists('Dotenv\Dotenv') && file_exists(base_path() . '/.env')) {
+$setupLayout = \Sandadmin\Module\Setup\SetupLayout::fromServerRoot(base_path(false));
+if (class_exists('Dotenv\Dotenv') && file_exists($setupLayout->envFile)) {
+    $envDirectory = dirname($setupLayout->envFile);
+    $envName = basename($setupLayout->envFile);
     if (method_exists('Dotenv\Dotenv', 'createUnsafeImmutable')) {
-        Dotenv::createUnsafeImmutable(base_path())->load();
+        Dotenv::createUnsafeImmutable($envDirectory, $envName)->load();
     } else {
-        Dotenv::createMutable(base_path())->load();
+        Dotenv::createMutable($envDirectory, $envName)->load();
     }
 }
 

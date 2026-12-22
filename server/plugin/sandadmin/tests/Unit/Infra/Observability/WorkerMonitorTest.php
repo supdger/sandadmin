@@ -16,6 +16,8 @@ use Sandadmin\Infra\Observability\WorkerSnapshot;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
 use Sandadmin\Infra\Runtime\WorkerDrain;
 use support\Request;
+use Webman\Config as WebmanConfig;
+use Webman\Container as WebmanContainer;
 
 final class WorkerMonitorTest extends TestCase
 {
@@ -134,6 +136,44 @@ final class WorkerMonitorTest extends TestCase
         self::assertStringContainsString('sandadmin_worker_requests_total{role="stream",worker_pid="9001"} 2', $body);
         self::assertStringContainsString('sandadmin_worker_memory_watermark_bytes{role="stream",worker_pid="9001"}', $body);
         self::assertStringContainsString('sandadmin_worker_draining{role="stream",worker_pid="9001"} 0', $body);
+    }
+
+    public function testMetricsScrapeReusesWorkerMonitorInstanceAcrossScrapes(): void
+    {
+        $container = new WebmanContainer();
+        $container->addDefinitions([
+            WorkerMonitor::class => static fn (): WorkerMonitor => new WorkerMonitor(),
+        ]);
+        $configProperty = new \ReflectionProperty(WebmanConfig::class, 'config');
+        $cacheProperty = new \ReflectionProperty(WebmanConfig::class, 'flatCache');
+        $originalConfig = $configProperty->getValue();
+        $originalCache = $cacheProperty->getValue();
+        self::assertIsArray($originalConfig);
+        self::assertIsArray($originalCache);
+        $testConfig = $originalConfig;
+        $testConfig['container'] = $container;
+
+        try {
+            $configProperty->setValue(null, $testConfig);
+            $cacheProperty->setValue(null, []);
+            $shared = $container->get(WorkerMonitor::class);
+            self::assertInstanceOf(WorkerMonitor::class, $shared);
+            $before = $shared->snapshot()->requestsHandled;
+            $shared->noteRequest();
+
+            $metrics = new MetricsRegistry();
+            $controller = new MetricsController(registry: $metrics, token: 'metrics-secret');
+            $request = new Request("GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer metrics-secret\r\n\r\n");
+            $response = $controller->index($request);
+            self::assertSame(200, $response->getStatusCode());
+            if (preg_match('/^sandadmin_worker_requests_total\{[^}]*\} ([0-9]+(?:\.0)?)$/m', (string) $response->rawBody(), $match) !== 1) {
+                self::fail('抓取输出缺少 worker 请求数指标');
+            }
+            self::assertGreaterThanOrEqual($before + 1, (int) $match[1], '抓取必须复用同一 WorkerMonitor，禁止每次重建导致运行态归零');
+        } finally {
+            $configProperty->setValue(null, $originalConfig);
+            $cacheProperty->setValue(null, $originalCache);
+        }
     }
 
     public function testReadinessCheckerRespectsOptionalRuntimeBudgetProbe(): void

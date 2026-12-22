@@ -57,6 +57,8 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
 
     private bool $hasConnected = false;
 
+    private bool $budgetAcquired = false;
+
     /** @var null|\Closure(array<array-key, mixed>, string, DatabaseSessionGeneration, ?SqlObserverInterface, string, bool): \PDO */
     private readonly ?\Closure $connector;
 
@@ -76,6 +78,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         private readonly ?MetricsRegistry $metrics = null,
         ?\Closure $connector = null,
         ?bool $requireWritable = null,
+        private readonly ?ConnectionBudget $budget = null,
     ) {
         try {
             $normalized = DatabaseConfig::normalize($databaseConfig);
@@ -262,7 +265,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
             if ($this->sqlObserver instanceof SqlObserverInterface) {
                 $driver = new ObservingDriver($driver, $this->sqlObserver, $this->connectionName, new RequestScope());
             }
-            $this->dbal = new Connection([
+            $this->dbal = new GuardedConnection([
                 'driver' => $this->driver,
                 'host' => $this->host,
                 'port' => $this->port,
@@ -270,7 +273,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
                 'user' => $this->username,
                 'password' => $this->password,
                 'charset' => $this->charset,
-            ], $driver);
+            ], $driver, null, $this, $this->metrics);
         }
 
         return $this->dbal;
@@ -280,6 +283,22 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
     public function assertNoTransactions(): void
     {
         $this->assertNoTransaction();
+    }
+
+    /** 事务回滚清理失败后隔离物理会话，禁止这个连接再进入复用。 */
+    public function isolateAfterCleanupFailure(): void
+    {
+        $this->broken = true;
+        $dbal = $this->dbal;
+        if ($dbal instanceof Connection && ($dbal->isTransactionActive() || $dbal->getTransactionNestingLevel() > 0)) {
+            try {
+                $dbal->close();
+            } catch (\Throwable) {
+                // 下面仍会丢弃物理会话。
+            }
+        }
+        $this->discard();
+        $this->verified = false;
     }
 
     /** 执行单元收尾断言；发现残留事务先尽力回滚，再让当前请求/任务失败。 */
@@ -346,7 +365,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         if (!$this->metrics instanceof MetricsRegistry) {
             return;
         }
-        $labels = ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()];
+        $labels = ['driver' => $this->driver, 'connection' => $this->connectionName, 'worker_pid' => MetricsRegistry::resolveWorkerPid()];
         $this->metrics->increment('sandadmin_db_queries_total', $labels);
         $this->metrics->observe('sandadmin_db_query_duration_seconds', max(0.0, $seconds), [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0], $labels);
         $thresholdMs = function_exists('config') ? config('plugin.sandadmin.observability.slow_query_ms', 200) : 200;
@@ -362,7 +381,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         if (PdoError::isConnectionFailure($error) || ($this->requireWritable && PdoError::isReadOnlyFailover($error))) {
             $this->broken = true;
         }
-        $this->metrics?->increment('sandadmin_db_errors_total', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()]);
+        $this->metrics?->increment('sandadmin_db_errors_total', ['driver' => $this->driver, 'connection' => $this->connectionName, 'worker_pid' => MetricsRegistry::resolveWorkerPid()]);
     }
 
     private function ensureConnected(): void
@@ -399,36 +418,46 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         $isReconnect = $this->hasConnected;
         $startedAt = microtime(true);
         $this->discard();
-        $this->pdo = $this->connector instanceof \Closure
-            ? ($this->connector)(
-                $this->databaseConfig,
-                $this->purpose,
-                $this,
-                $this->sqlObserver,
-                $this->connectionName,
-                $this->requireWritable,
-            )
-            : DatabaseStartupCheck::connect(
-                $this->databaseConfig,
-                $this->purpose,
-                $this,
-                $this->sqlObserver,
-                $this->connectionName,
-                $this->requireWritable,
-            );
+        $this->budget?->acquire();
+        $acquired = $this->budget instanceof ConnectionBudget;
+        try {
+            $this->pdo = $this->connector instanceof \Closure
+                ? ($this->connector)(
+                    $this->databaseConfig,
+                    $this->purpose,
+                    $this,
+                    $this->sqlObserver,
+                    $this->connectionName,
+                    $this->requireWritable,
+                )
+                : DatabaseStartupCheck::connect(
+                    $this->databaseConfig,
+                    $this->purpose,
+                    $this,
+                    $this->sqlObserver,
+                    $this->connectionName,
+                    $this->requireWritable,
+                );
+        } catch (\Throwable $error) {
+            if ($acquired) {
+                $this->budget->release();
+            }
+            throw $error;
+        }
+        $this->budgetAcquired = $acquired;
         $this->hasConnected = true;
-        $this->metrics?->increment('sandadmin_db_connects_total', ['driver' => $this->driver]);
+        $this->metrics?->increment('sandadmin_db_connects_total', ['driver' => $this->driver, 'connection' => $this->connectionName]);
         if ($isReconnect) {
             $elapsed = max(0.0, microtime(true) - $startedAt);
-            $this->metrics?->increment('sandadmin_db_reconnects_total', ['driver' => $this->driver]);
+            $this->metrics?->increment('sandadmin_db_reconnects_total', ['driver' => $this->driver, 'connection' => $this->connectionName]);
             $this->metrics?->observe(
                 'sandadmin_db_reconnect_duration_seconds',
                 $elapsed,
                 [0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 3.0, 5.0],
-                ['driver' => $this->driver],
+                ['driver' => $this->driver, 'connection' => $this->connectionName],
             );
         }
-        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 1.0);
+        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'connection' => $this->connectionName, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 1.0);
         $this->generation++;
         $this->broken = false;
     }
@@ -437,9 +466,13 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
     {
         $hadPhysicalSession = $this->pdo instanceof \PDO;
         if ($hadPhysicalSession) {
-            $this->metrics?->increment('sandadmin_db_disconnects_total', ['driver' => $this->driver]);
+            $this->metrics?->increment('sandadmin_db_disconnects_total', ['driver' => $this->driver, 'connection' => $this->connectionName]);
         }
-        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 0.0);
+        if ($this->budgetAcquired) {
+            $this->budget?->release();
+            $this->budgetAcquired = false;
+        }
+        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'connection' => $this->connectionName, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 0.0);
         $this->pdo = null;
         if ($hadPhysicalSession) {
             $this->generation++;

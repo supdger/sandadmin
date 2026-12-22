@@ -105,7 +105,9 @@ final class ProcessPdoConnection implements ConnectionInterface
     public function beginTransaction(): void
     {
         try {
-            $this->database->pdo()->beginTransaction();
+            if (!$this->database->pdo()->beginTransaction()) {
+                throw new \PDOException('数据库事务开启失败');
+            }
         } catch (\PDOException $error) {
             throw $this->convert($error);
         }
@@ -114,7 +116,9 @@ final class ProcessPdoConnection implements ConnectionInterface
     public function commit(): void
     {
         try {
-            $this->database->pdo()->commit();
+            if (!$this->database->pdo()->commit()) {
+                throw new \PDOException('数据库事务提交失败');
+            }
         } catch (\PDOException $error) {
             throw $this->convert($error);
         }
@@ -123,7 +127,9 @@ final class ProcessPdoConnection implements ConnectionInterface
     public function rollBack(): void
     {
         try {
-            $this->database->pdo()->rollBack();
+            if (!$this->database->pdo()->rollBack()) {
+                throw new \PDOException('数据库事务回滚失败');
+            }
         } catch (\PDOException $error) {
             throw $this->convert($error);
         }

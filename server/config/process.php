@@ -53,7 +53,7 @@ return [
                 base_path() . '/support',
                 base_path() . '/plugin/sandadmin/resource',
                 base_path() . '/plugin/sandadmin/src',
-                base_path() . '/.env',
+                \Sandadmin\Module\Setup\SetupLayout::fromServerRoot(base_path(false))->envFile,
             ], glob(base_path() . '/plugin/*/app'), glob(base_path() . '/plugin/*/config'), glob(base_path() . '/plugin/*/api')),
             // Files with these suffixes will be monitored
             'monitorExtensions' => [

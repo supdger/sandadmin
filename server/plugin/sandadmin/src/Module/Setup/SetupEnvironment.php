@@ -49,7 +49,12 @@ final class SetupEnvironment
 
     public static function envPath(): string
     {
-        return self::serverRoot() . '/.env';
+        return SetupLayout::fromServerRoot(self::serverRoot())->envFile;
+    }
+
+    public static function runtimePath(string $suffix = ''): string
+    {
+        return SetupLayout::fromServerRoot(self::serverRoot())->runtimePath($suffix);
     }
 
     /**

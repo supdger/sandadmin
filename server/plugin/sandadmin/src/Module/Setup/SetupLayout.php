@@ -36,12 +36,11 @@ final readonly class SetupLayout
         $this->serverRoot = $normalizedRoot;
 
         $resolvedRuntime = $runtimeRoot !== null && trim($runtimeRoot) !== ''
-            ? rtrim(trim($runtimeRoot), '/\\')
+            ? rtrim(self::absolutePath($normalizedRoot, trim($runtimeRoot)), '/\\')
             : $normalizedRoot . '/runtime';
         $this->runtimeRoot = $resolvedRuntime;
-
         $resolvedEnv = $envFile !== null && trim($envFile) !== ''
-            ? trim($envFile)
+            ? self::absolutePath($normalizedRoot, trim($envFile))
             : $normalizedRoot . '/.env';
         $this->envFile = $resolvedEnv;
     }
@@ -101,6 +100,35 @@ final readonly class SetupLayout
     public function setupTokenPath(): string
     {
         return $this->runtimeRoot . '/setup.token';
+    }
+
+    public function rateLimitPath(): string
+    {
+        return $this->runtimeRoot . '/setup-ratelimit.json';
+    }
+
+    public function pidPath(): string
+    {
+        return $this->runtimeRoot . '/webman.pid';
+    }
+
+    public function runtimePath(string $suffix = ''): string
+    {
+        return $suffix === '' ? $this->runtimeRoot : $this->runtimeRoot . '/' . ltrim($suffix, '/\\');
+    }
+
+    /** 相对路径固定按 server 根解析，禁止随调用进程 cwd 漂移。 */
+    private static function absolutePath(string $serverRoot, string $path): string
+    {
+        $windowsAbsolute = strlen($path) >= 3
+            && ctype_alpha($path[0])
+            && $path[1] === ':'
+            && in_array($path[2], ['/', '\\'], true);
+        if (str_starts_with($path, '/') || str_starts_with($path, '\\') || $windowsAbsolute) {
+            return $path;
+        }
+
+        return $serverRoot . '/' . $path;
     }
 
     private static function readEnvVar(string $name): string

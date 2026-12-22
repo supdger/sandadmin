@@ -16,11 +16,14 @@ if (!$appConfigFile = config_path('app.php')) {
     throw new RuntimeException('Config file not found: app.php');
 }
 
-if (class_exists(Dotenv::class) && file_exists(run_path('.env'))) {
+$setupLayout = \Sandadmin\Module\Setup\SetupLayout::fromServerRoot(run_path());
+if (class_exists(Dotenv::class) && file_exists($setupLayout->envFile)) {
+    $envDirectory = dirname($setupLayout->envFile);
+    $envName = basename($setupLayout->envFile);
     if (method_exists(Dotenv::class, 'createUnsafeImmutable')) {
-        Dotenv::createUnsafeImmutable(run_path())->load();
+        Dotenv::createUnsafeImmutable($envDirectory, $envName)->load();
     } else {
-        Dotenv::createMutable(run_path())->load();
+        Dotenv::createMutable($envDirectory, $envName)->load();
     }
 }
 

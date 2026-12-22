@@ -63,8 +63,8 @@ final class DatabaseGovernanceTest extends TestCase
         self::assertFalse($database->isBroken());
 
         $rendered = $metrics->render();
-        self::assertStringContainsString('sandadmin_db_reconnects_total{driver="pdo_pgsql"} 1', $rendered);
-        self::assertStringContainsString('sandadmin_db_reconnect_duration_seconds_count{driver="pdo_pgsql"} 1', $rendered);
+        self::assertStringContainsString('sandadmin_db_reconnects_total{connection="default",driver="pdo_pgsql"} 1', $rendered);
+        self::assertStringContainsString('sandadmin_db_reconnect_duration_seconds_count{connection="default",driver="pdo_pgsql"} 1', $rendered);
     }
 
     public function testProcessDatabaseMarksBrokenOnReadOnlyFailoverAndIgnoresConstraintError(): void
@@ -354,6 +354,88 @@ final class DatabaseGovernanceTest extends TestCase
         TransactionGuard::assertClean($connection);
     }
 
+    public function testConnectionBudgetIsEnforcedAcrossPhysicalConnectionLifecycle(): void
+    {
+        $budget = new ConnectionBudget(1);
+        $connector = static fn (): PDO => new PDO('sqlite::memory:');
+        $first = new ProcessDatabase(self::validConfig(), DatabaseSession::PURPOSE_RUNTIME, null, 'first', null, $connector, null, $budget);
+        $second = new ProcessDatabase(self::validConfig(), DatabaseSession::PURPOSE_RUNTIME, null, 'second', null, $connector, null, $budget);
+
+        $first->pdo();
+        self::assertSame(1, $budget->active());
+        try {
+            $second->pdo();
+            self::fail('第二个物理连接超出进程预算时必须拒绝');
+        } catch (ConnectionAccessException) {
+            // 拒绝不得占用槽位；下面关闭首个连接后用第二个连接验证可恢复。
+        }
+
+        $first->close();
+        self::assertSame(0, $budget->active());
+        $second->pdo();
+        self::assertSame(1, $budget->active());
+    }
+
+    public function testProcessDatabaseTransactionalRunsThroughGuard(): void
+    {
+        $metrics = new MetricsRegistry();
+        $database = new ProcessDatabase(
+            self::validConfig(),
+            DatabaseSession::PURPOSE_RUNTIME,
+            null,
+            'default',
+            $metrics,
+            static fn (): PDO => new PDO('sqlite::memory:'),
+        );
+        $connection = $database->dbal();
+        $connection->executeStatement('CREATE TABLE guarded_items (id INTEGER PRIMARY KEY)');
+
+        try {
+            $connection->transactional(static function (Connection $db): void {
+                if ($db->executeStatement('INSERT INTO guarded_items (id) VALUES (1)') !== 0) {
+                    throw new \RuntimeException('rollback through guard');
+                }
+            });
+            self::fail('事务内异常必须向外抛出');
+        } catch (\RuntimeException $error) {
+            self::assertSame('rollback through guard', $error->getMessage());
+        }
+
+        $remaining = $connection->fetchOne('SELECT COUNT(*) FROM guarded_items');
+        self::assertTrue($remaining === 0 || $remaining === '0');
+        self::assertStringContainsString('outcome="rolled_back"', $metrics->render());
+    }
+
+    public function testTransactionCleanupFailureIsMeasuredAndIsolatesConnection(): void
+    {
+        $base = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $connection = new RollbackFailureConnection($base->getParams(), $base->getDriver());
+        $metrics = new MetricsRegistry();
+        $isolated = false;
+        $guard = new TransactionGuard(
+            2.0,
+            $metrics,
+            null,
+            static function () use (&$isolated): void {
+                $isolated = true;
+            },
+        );
+
+        try {
+            $guard->run($connection, static function () use ($connection): void {
+                if ($connection->getTransactionNestingLevel() > 0) {
+                    throw new \RuntimeException('business failure');
+                }
+            });
+            self::fail('业务异常不能因为回滚失败而吞掉');
+        } catch (\RuntimeException $error) {
+            self::assertSame('business failure', $error->getMessage());
+        }
+
+        self::assertTrue($isolated, '回滚清理失败必须隔离连接');
+        self::assertStringContainsString('sandadmin_db_transaction_cleanup_failures_total', $metrics->render());
+    }
+
     /** @return array<string, mixed> */
     private static function validConfig(): array
     {
@@ -366,5 +448,14 @@ final class DatabaseGovernanceTest extends TestCase
             'password' => 'secret',
             'app_env' => 'local',
         ];
+    }
+}
+
+/** 只在回滚路径失败的连接替身，用来验证清理失败会计量并隔离连接。 */
+final class RollbackFailureConnection extends Connection
+{
+    public function rollBack(): void
+    {
+        throw new \RuntimeException('rollback backend failed');
     }
 }

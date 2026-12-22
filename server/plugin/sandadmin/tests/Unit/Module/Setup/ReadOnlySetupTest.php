@@ -16,6 +16,7 @@ use Sandadmin\Module\Setup\SetupEnvironment;
 use Sandadmin\Module\Setup\SetupException;
 use Sandadmin\Module\Setup\SetupLayout;
 use Sandadmin\Module\Setup\SetupLock;
+use Sandadmin\Module\Setup\SetupRateLimiter;
 use Sandadmin\Module\Setup\SetupService;
 use Sandadmin\Module\Setup\SetupToken;
 
@@ -116,6 +117,22 @@ final class ReadOnlySetupTest extends TestCase
         $parsed = SetupEnvironment::parseEnvFile($envFile);
         self::assertSame('8791', $parsed['SANDADMIN_SERVER_PORT'] ?? null);
         self::assertSame([], SetupEnvironment::forbiddenEnvKeys($parsed));
+    }
+
+    public function testEnvironmentAndRuntimeEntrypointsHonorExternalLayout(): void
+    {
+        $envFile = $this->baseDir . '/config-volume/.env';
+        $runtimeDir = $this->baseDir . '/runtime-volume';
+        putenv(SetupLayout::ENV_FILE_VAR . '=' . $envFile);
+        putenv(SetupLayout::RUNTIME_DIR_VAR . '=' . $runtimeDir);
+        $_ENV[SetupLayout::ENV_FILE_VAR] = $envFile;
+        $_ENV[SetupLayout::RUNTIME_DIR_VAR] = $runtimeDir;
+
+        self::assertSame($envFile, SetupEnvironment::envPath());
+        self::assertSame($runtimeDir, SetupEnvironment::runtimePath());
+        self::assertSame($runtimeDir . '/webman.pid', SetupLayout::fromServerRoot(SetupEnvironment::serverRoot())->pidPath());
+        self::assertTrue(SetupRateLimiter::forServerRoot(SetupEnvironment::serverRoot())->consume('127.0.0.1')['allowed']);
+        self::assertFileExists($runtimeDir . '/setup-ratelimit.json');
     }
 
     public function testReadOnlyHostWithoutExternalEnvVolumeRejectsInstallCleanly(): void
@@ -220,6 +237,50 @@ final class ReadOnlySetupTest extends TestCase
         );
     }
 
+    public function testFormalInstallReturnsConflictWhenAnotherInstanceHoldsDatabaseLock(): void
+    {
+        $hostRoot = $this->baseDir . '/host-lock-conflict';
+        mkdir($hostRoot . '/runtime', 0755, true);
+        $service = new SetupService(
+            serverRoot: $hostRoot,
+            connectDatabase: fn (): PDO => $this->fakeLockPdo('pgsql', false),
+            runMigration: static fn (): int => 0,
+            signalReload: static fn (): bool => true,
+            createAdmin: static fn (): array => ['created' => true, 'username' => 'admin_root', 'user_id' => 1, 'existing_username' => null],
+        );
+
+        try {
+            $service->install([
+                'db_type' => 'pgsql',
+                'db_host' => '127.0.0.1',
+                'db_port' => '5432',
+                'db_name' => 'sandadmin',
+                'db_user' => 'sandadmin',
+                'db_password' => 'SecretPass1234',
+                'site_origin' => 'http://127.0.0.1:8791',
+                'admin_username' => 'admin_root',
+                'admin_phone' => '13800138000',
+                'admin_nickname' => '系统管理员',
+                'admin_password' => 'StrongPass9876',
+            ]);
+            self::fail('另一实例持有数据库初始化锁时正式安装必须返回冲突');
+        } catch (SetupException $error) {
+            self::assertSame(409, $error->status);
+            self::assertSame(ErrorCodeRegistry::SETUP_IN_PROGRESS, $error->errorCode);
+        }
+        self::assertFileDoesNotExist($hostRoot . '/.env', '抢锁失败不得写出配置');
+    }
+
+    public function testInstallationStateProbeTreatsEmptyDatabaseAsUninstalledAndCompletionAsInstalled(): void
+    {
+        $pdo = new RuntimeSetupFakePdo('pgsql', '16.4');
+        self::assertFalse(SetupCoordinator::installationCompleted($pdo));
+        $pdo->exec('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY, is_super INTEGER, delete_time INTEGER NULL)');
+        self::assertFalse(SetupCoordinator::installationCompleted($pdo));
+        $pdo->exec('INSERT INTO sand_system_user (id, is_super, delete_time) VALUES (1, 1, NULL)');
+        self::assertTrue(SetupCoordinator::installationCompleted($pdo));
+    }
+
     public function testSetupCoordinatorAcquiresAndReleasesForBothDialects(): void
     {
         $pgPdo = $this->fakeLockPdo('pgsql', true);
@@ -238,13 +299,7 @@ final class ReadOnlySetupTest extends TestCase
 
     private function fakePdo(string $driver, string $version): PDO
     {
-        $pdo = $this->createMock(PDO::class);
-        $pdo->method('getAttribute')->with(PDO::ATTR_DRIVER_NAME)->willReturn($driver);
-        $statement = $this->createMock(PDOStatement::class);
-        $statement->method('fetchColumn')->willReturn($version);
-        $pdo->method('query')->willReturn($statement);
-
-        return $pdo;
+        return new RuntimeSetupFakePdo($driver, $version);
     }
 
     private function fakeLockPdo(string $driver, bool $acquired): PDO
@@ -266,6 +321,9 @@ final class ReadOnlySetupTest extends TestCase
 
             return $acquireStmt;
         });
+        $queryStmt = $this->createMock(PDOStatement::class);
+        $queryStmt->method('fetchColumn')->willReturn('16.4');
+        $pdo->method('query')->willReturn($queryStmt);
 
         return $pdo;
     }
@@ -289,5 +347,53 @@ final class ReadOnlySetupTest extends TestCase
             }
         }
         @rmdir($path);
+    }
+}
+
+/** SQLite 承担本地语句执行；锁 SQL 与版本查询按目标驱动替身改写。 */
+final class RuntimeSetupFakePdo extends PDO
+{
+    public function __construct(private readonly string $driver, private readonly string $version)
+    {
+        parent::__construct('sqlite::memory:');
+    }
+
+    public function getAttribute(int $attribute): mixed
+    {
+        if ($attribute === PDO::ATTR_DRIVER_NAME) {
+            return $this->driver;
+        }
+
+        return parent::getAttribute($attribute);
+    }
+
+    public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
+    {
+        $actual = $query;
+        if ($query === 'SELECT VERSION()' || str_contains($query, "current_setting('server_version')")) {
+            $actual = "SELECT '" . str_replace("'", "''", $this->version) . "'";
+        }
+        if ($fetchMode === null) {
+            return parent::query($actual);
+        }
+
+        return parent::query($actual, $fetchMode, ...$fetchModeArgs);
+    }
+
+    /** @param array<array-key, mixed> $options */
+    public function prepare(string $query, array $options = []): PDOStatement|false
+    {
+        if (
+            str_contains($query, 'pg_try_advisory_lock')
+            || str_contains($query, 'pg_advisory_unlock')
+            || str_contains($query, 'GET_LOCK')
+            || str_contains($query, 'RELEASE_LOCK')
+        ) {
+            $parameter = str_contains($query, ':key') ? 'key' : 'name';
+
+            return parent::prepare('SELECT 1 WHERE (:' . $parameter . ' IS NULL OR 1 = 1)', $options);
+        }
+
+        return parent::prepare($query, $options);
     }
 }

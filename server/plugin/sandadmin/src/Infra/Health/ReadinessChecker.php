@@ -9,6 +9,8 @@ namespace Sandadmin\Infra\Health;
 
 use Closure;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\ConnectionBudget;
+use Sandadmin\Infra\Db\DatabaseControl;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Migration\LedgerConsistency;
 use Sandadmin\Infra\Migration\LedgerRow;
@@ -92,10 +94,54 @@ final class ReadinessChecker
                     return self::migrationStatus($database, $catalog);
                 },
                 self::redisProbe(),
+                null,
+                static function () use ($database, $registry): bool {
+                    return self::connectionBudgetReady($database, $registry);
+                },
             );
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /** 就绪探针复算数据库 max_connections 红线；装配账本越界或预算文件缺失都按未就绪。 */
+    private static function connectionBudgetReady(ProcessDatabase $database, ConnectionRegistry $registry): bool
+    {
+        try {
+            $driver = $database->pdo()->getAttribute(\PDO::ATTR_DRIVER_NAME);
+            $sql = $driver === 'mysql' ? 'SELECT @@max_connections' : 'SHOW max_connections';
+            $statement = DatabaseControl::query($database->pdo(), $sql);
+            $maxConnections = $statement instanceof \PDOStatement ? $statement->fetchColumn() : null;
+            if (!is_numeric($maxConnections) || (int) $maxConnections < 1) {
+                return false;
+            }
+            $budgetFile = base_path() . '/plugin/sandadmin/config/connection-budget.generated.json';
+            $report = ConnectionBudget::evaluateFile($budgetFile, self::configuredProcessCount(), (int) $maxConnections);
+            $budget = $registry->connectionBudget();
+
+            return $report['ok'] && $budget->active() <= $budget->capacity();
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private static function configuredProcessCount(): int
+    {
+        $total = 0;
+        foreach ([config('process', []), config('plugin.sandadmin.process', [])] as $group) {
+            if (!is_array($group)) {
+                continue;
+            }
+            foreach ($group as $process) {
+                if (!is_array($process) || !isset($process['handler'])) {
+                    continue;
+                }
+                $count = $process['count'] ?? 1;
+                $total += is_int($count) && $count > 0 ? $count : 1;
+            }
+        }
+
+        return max(1, $total);
     }
 
     /** 真实部署配置决定是否检查 Redis；redis.php 文件存在不等于启用。 */

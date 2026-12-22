@@ -11,6 +11,7 @@ use Closure;
 use PDO;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Infra\Db\DatabaseControl;
 
 /**
  * 多实例首次初始化唯一执行者协调器：
@@ -27,6 +28,9 @@ final class SetupCoordinator
         $driver = self::driverOf($pdo);
         if ($driver === 'pgsql') {
             $statement = $pdo->prepare('SELECT pg_try_advisory_lock(:key)');
+            if (!$statement instanceof \PDOStatement) {
+                throw new \RuntimeException(ErrorText::detail('setup_db_connection_failed'));
+            }
             $statement->execute(['key' => self::PG_LOCK_KEY]);
             $locked = $statement->fetchColumn();
 
@@ -34,8 +38,14 @@ final class SetupCoordinator
         }
         if ($driver === 'mysql') {
             $statement = $pdo->prepare('SELECT GET_LOCK(:name, 0)');
+            if (!$statement instanceof \PDOStatement) {
+                throw new \RuntimeException(ErrorText::detail('setup_db_connection_failed'));
+            }
             $statement->execute(['name' => self::MYSQL_LOCK_NAME]);
             $locked = $statement->fetchColumn();
+            if ($locked === null || $locked === false) {
+                throw new \RuntimeException(ErrorText::detail('setup_db_connection_failed'));
+            }
 
             return in_array($locked, [1, '1'], true);
         }
@@ -48,14 +58,62 @@ final class SetupCoordinator
         $driver = self::driverOf($pdo);
         if ($driver === 'pgsql') {
             $statement = $pdo->prepare('SELECT pg_advisory_unlock(:key)');
-            $statement->execute(['key' => self::PG_LOCK_KEY]);
+            if ($statement instanceof \PDOStatement) {
+                $statement->execute(['key' => self::PG_LOCK_KEY]);
+            }
 
             return;
         }
         if ($driver === 'mysql') {
             $statement = $pdo->prepare('SELECT RELEASE_LOCK(:name)');
-            $statement->execute(['name' => self::MYSQL_LOCK_NAME]);
+            if ($statement instanceof \PDOStatement) {
+                $statement->execute(['name' => self::MYSQL_LOCK_NAME]);
+            }
         }
+    }
+
+    /**
+     * 目标库初始化状态探测：任一未软删超管或完成记录存在即已安装；
+     * 空库缺表按未安装，连接/权限等不确定错误返回 null，调用方必须 fail-closed。
+     */
+    public static function installationCompleted(PDO $pdo): ?bool
+    {
+        $uncertain = false;
+        foreach ([
+            'SELECT COUNT(*) FROM sand_system_user WHERE is_super AND delete_time IS NULL',
+            "SELECT COUNT(*) FROM sand_system_installation WHERE id = 1 AND setup_state = 'completed'",
+        ] as $sql) {
+            try {
+                $statement = DatabaseControl::query($pdo, $sql);
+                $count = $statement === false ? 0 : $statement->fetchColumn();
+                if (is_numeric($count) && (int) $count > 0) {
+                    return true;
+                }
+            } catch (\Throwable $error) {
+                if (self::isMissingTableError($error)) {
+                    continue;
+                }
+                $uncertain = true;
+            }
+        }
+
+        return $uncertain ? null : false;
+    }
+
+    private static function isMissingTableError(\Throwable $error): bool
+    {
+        $message = strtolower($error->getMessage());
+        if ($error instanceof \PDOException) {
+            $sqlState = $error->errorInfo[0] ?? null;
+            if (is_string($sqlState) && in_array(strtolower($sqlState), ['42p01', '42s02'], true)) {
+                return true;
+            }
+        }
+
+        return str_contains($message, 'no such table')
+            || str_contains($message, 'undefined table')
+            || (str_contains($message, 'relation') && str_contains($message, 'does not exist'))
+            || (str_contains($message, 'table') && str_contains($message, "doesn't exist"));
     }
 
     /**
