@@ -17,13 +17,13 @@ use Doctrine\DBAL\Platforms\SQLitePlatform;
  * 所有 state_version、全局单调版本和状态事件都必须与插件状态写在同一个数据库事务里；
  * 老库缺 N08 列/事件表/运行态指针表时静默退化为无持久版本（读取侧会拒绝使用缓存证明）。
  */
-final class PluginRuntimeStateWriter
+final class PluginStateWriter
 {
     private ?bool $hasStateVersion = null;
 
     private ?bool $hasEventTable = null;
 
-    private ?bool $hasRuntimeStateTable = null;
+    private ?bool $hasStateTable = null;
 
     public function __construct(private readonly Connection $connection)
     {
@@ -216,15 +216,15 @@ final class PluginRuntimeStateWriter
 
     private function supportsRuntimeStateTable(): bool
     {
-        if ($this->hasRuntimeStateTable !== null) {
-            return $this->hasRuntimeStateTable;
+        if ($this->hasStateTable !== null) {
+            return $this->hasStateTable;
         }
         try {
-            $this->hasRuntimeStateTable = $this->connection->createSchemaManager()->tablesExist(['sand_system_plugin_runtime_state']);
+            $this->hasStateTable = $this->connection->createSchemaManager()->tablesExist(['sand_system_plugin_runtime_state']);
         } catch (\Throwable) {
-            $this->hasRuntimeStateTable = false;
+            $this->hasStateTable = false;
         }
 
-        return $this->hasRuntimeStateTable;
+        return $this->hasStateTable;
     }
 }

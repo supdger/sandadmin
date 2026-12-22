@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Application\Plugin\PluginRuntimeStateWriter;
+use Sandadmin\Application\Plugin\PluginStateWriter;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\Plugin\PluginResidue;
 
@@ -21,11 +21,11 @@ use Sandadmin\Infra\Plugin\PluginResidue;
  */
 final class DbalPluginRegistry implements PluginRegistry
 {
-    private readonly PluginRuntimeStateWriter $stateWriter;
+    private readonly PluginStateWriter $stateWriter;
 
     public function __construct(private readonly Connection $connection)
     {
-        $this->stateWriter = new PluginRuntimeStateWriter($connection);
+        $this->stateWriter = new PluginStateWriter($connection);
     }
 
     public function installedVersion(string $app): ?string

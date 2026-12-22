@@ -15,7 +15,9 @@ use Sandadmin\Domain\Plugin\PluginDisabledException;
 use Sandadmin\Domain\Plugin\PluginKernelIdentity;
 use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
 use Sandadmin\Domain\Tenancy\SingleOrgContext;
+use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Task\PluginTaskBindingProvider;
@@ -331,7 +333,19 @@ final class PluginExecutionScope
 
     private function kernelIdentityForHttp(string $pluginCode, int $stateVersion, Request $request): PluginKernelIdentity
     {
-        $context = (new RequestContextStore())->ensure($request);
+        $contexts = new RequestContextStore();
+        $context = $contexts->get();
+        if (!$context instanceof RequestContext) {
+            // 正式管线已在 PluginHttpEntry 建立请求上下文。手工/测试装配只有显式日志 request_id 时，
+            // 必须沿用同一个编号，不能在这里二次 ensure 生成随机号把观测事件写到另一条请求上。
+            $bound = (new RequestScope())->fields()['request_id'] ?? null;
+            if (is_string($bound) && $bound !== '') {
+                $context = new RequestContext(null, $bound);
+                $contexts->set($context);
+            } else {
+                $context = $contexts->ensure($request);
+            }
+        }
         $user = $context->user;
 
         return new PluginKernelIdentity(

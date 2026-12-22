@@ -193,7 +193,7 @@ final class PluginSdkTest extends TestCase
             'invoker' => $invoker,
         ]]);
         // sqlite 测试库走正式单行指针发布：当前权威快照绑定本进程冻结装配代次。
-        (new \Sandadmin\Application\Plugin\PluginRuntimeStateWriter($connection))->publishAssemblyRelease($catalog->releaseId());
+        (new \Sandadmin\Application\Plugin\PluginStateWriter($connection))->publishAssemblyRelease($catalog->releaseId());
 
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
         $status = new PluginRuntimeStatusService(new DbalPluginStore($connection));

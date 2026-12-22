@@ -10,7 +10,7 @@ namespace Sandadmin\Infra\Db\Connection;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
-use Sandadmin\Application\Plugin\PluginRuntimeStateWriter;
+use Sandadmin\Application\Plugin\PluginStateWriter;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\Observation\SqlLogObserver;
@@ -190,7 +190,7 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
             $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory());
             if ($catalog instanceof PluginExecutionCatalog) {
                 try {
-                    (new PluginRuntimeStateWriter($this->host()))->publishAssemblyRelease($catalog->releaseId());
+                    (new PluginStateWriter($this->host()))->publishAssemblyRelease($catalog->releaseId());
                 } catch (\Throwable) {
                     // 装配事件账本不可用时不放行执行：运行态快照会缺权威代次并在签发前拒绝。
                 }

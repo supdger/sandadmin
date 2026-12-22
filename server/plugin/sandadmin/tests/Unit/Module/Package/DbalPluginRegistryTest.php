@@ -192,7 +192,7 @@ final class DbalPluginRegistryTest extends TestCase
         $store = new DbalPluginStore($this->conn);
         self::assertSame('', $store->snapshot(self::APP)?->releaseId);
 
-        $writer = new \Sandadmin\Application\Plugin\PluginRuntimeStateWriter($this->conn);
+        $writer = new \Sandadmin\Application\Plugin\PluginStateWriter($this->conn);
         $writer->publishAssemblyRelease('release-a');
         $writer->publishAssemblyRelease('release-b');
         $writer->publishAssemblyRelease('release-b');

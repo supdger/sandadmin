@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Application\Plugin\PluginRuntimeStateWriter;
+use Sandadmin\Application\Plugin\PluginStateWriter;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Http\ApiOutcome;
@@ -520,9 +520,9 @@ final class PackageOps
     }
 
 
-    private function runtimeStateWriter(): PluginRuntimeStateWriter
+    private function runtimeStateWriter(): PluginStateWriter
     {
-        return new PluginRuntimeStateWriter($this->connection);
+        return new PluginStateWriter($this->connection);
     }
 
     /**

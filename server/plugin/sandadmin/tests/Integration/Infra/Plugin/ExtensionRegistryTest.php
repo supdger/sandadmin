@@ -63,7 +63,7 @@ final class ExtensionRegistryTest extends TestCase
         $this->registry = new ExtensionRegistry(
             $this->repository,
             ExtensionCatalog::fromManifests(self::manifests()),
-            new AlwaysExecutableRuntimeStatus(),
+            new ExecutableStatus(),
         );
     }
 
@@ -220,7 +220,7 @@ final class ExtensionRegistryTest extends TestCase
         self::assertNotContains('acme:general', $keys);
         self::assertNotContains('acme:hidden', $keys);
 
-        $fresh = new ExtensionRegistry($this->repository, ExtensionCatalog::fromManifests(self::manifests()), new AlwaysExecutableRuntimeStatus());
+        $fresh = new ExtensionRegistry($this->repository, ExtensionCatalog::fromManifests(self::manifests()), new ExecutableStatus());
         self::assertCount(4, $fresh->settingsCategories());
         self::assertSame(
             3,
@@ -434,7 +434,7 @@ final class ExtensionRegistryTest extends TestCase
 
     public function testRealResolveEntryFiltersDisabledPlugins(): void
     {
-        $status = new AlwaysExecutableRuntimeStatus();
+        $status = new ExecutableStatus();
         $registry = new ExtensionRegistry($this->repository, ExtensionCatalog::fromManifests(self::manifests()), $status);
         self::assertContains('acme:general', array_map(
             static fn (SettingsCategory $category): string => $category->pluginCode . ':' . $category->key,
@@ -459,7 +459,7 @@ final class ExtensionRegistryTest extends TestCase
         self::assertCount(2, $drafts);
         /** @var list<ExtensionDraft> $drafts */
         $catalog = new ExtensionCatalog([new PluginExtensions('solo', $drafts)]);
-        $tasks = (new ExtensionRegistry($this->repository, $catalog, new AlwaysExecutableRuntimeStatus()))->cronTasks();
+        $tasks = (new ExtensionRegistry($this->repository, $catalog, new ExecutableStatus()))->cronTasks();
         self::assertCount(2, $tasks);
         self::assertSame(5, $tasks[0]->schedule->interval);
         self::assertSame(1, $tasks[1]->schedule->weekday);
@@ -467,7 +467,7 @@ final class ExtensionRegistryTest extends TestCase
 }
 
 
-final class AlwaysExecutableRuntimeStatus implements PluginRuntimeStatusInterface
+final class ExecutableStatus implements PluginRuntimeStatusInterface
 {
     /** @var array<string, true> */
     private array $disabled = [];

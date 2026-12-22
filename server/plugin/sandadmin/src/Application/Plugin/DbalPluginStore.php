@@ -19,11 +19,11 @@ final class DbalPluginStore implements PluginStateStoreInterface
 {
     private ?bool $hasVersionColumn = null;
 
-    private readonly PluginRuntimeStateWriter $stateWriter;
+    private readonly PluginStateWriter $stateWriter;
 
     public function __construct(private readonly Connection $connection)
     {
-        $this->stateWriter = new PluginRuntimeStateWriter($connection);
+        $this->stateWriter = new PluginStateWriter($connection);
     }
 
     public function snapshot(string $pluginCode): ?PluginRuntimeSnapshot

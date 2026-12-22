@@ -4,3 +4,7 @@ HttpIdWindowWitness # Step 2 契约 §3.8 指定类名，HTTP witness 实现必�
 FakeIdWindowWitness # Step 2 契约 §3.8 指定测试 fake 类名，契约命名优先
 lock_key # Step 2 契约 0009 迁移定稿 sand_system_lock.lock_key 与唯一键
 cache_key # Step 2 契约 0010 迁移定稿 sand_system_cache.cache_key 与唯一键
+HostAuditSummaryQueryInterface # kernel-api-surface.json 冻结 controlled_service 符号，契约命名优先
+HostHealthSummaryQueryInterface # kernel-api-surface.json 冻结 controlled_service 符号，契约命名优先
+HostOrgStatsQueryInterface # kernel-api-surface.json 冻结 controlled_service 符号，契约命名优先
+HostTaskSummaryQueryInterface # kernel-api-surface.json 冻结 controlled_service 符号，契约命名优先
