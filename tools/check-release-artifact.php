@@ -35,10 +35,10 @@ const RELEASE_DEV_CONTENT_PATTERNS = [
     RELEASE_DEV_SENTINEL_END,
     'Dev' . 'Login',
     'dev' . 'Login',
-    'dev_crud',
-    'crud_mcp',
-    'crud-mcp',
-    'CrudMcp',
+    'dev' . '_crud',
+    'crud' . '_mcp',
+    'crud' . '-mcp',
+    'Crud' . 'Mcp',
 ];
 
 /** @return array{code:string,check:string,message:string,file:?string,line:?int} */
@@ -187,6 +187,28 @@ function releaseGlobMatch(string $pattern, string $path): bool
     return preg_match('#^' . $regex . '$#', $path) === 1;
 }
 
+/** 生产启动守卫与说明文档按既有 dev 链门禁口径允许提到被禁止的开发符号。 */
+const RELEASE_DEV_SCAN_WHITELIST = [
+    'server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php',
+    'RELEASE-NOTES-0.2.4.md',
+    'RELEASE-CHECKLIST.md',
+    'admin-web/README.md',
+    'tools/typephp-盘点.md',
+    'admin-web/vite.config.ts',
+    'admin-web/eslint.config.js',
+];
+
+function releaseDevScanWhitelisted(string $rel): bool
+{
+    foreach (RELEASE_DEV_SCAN_WHITELIST as $path) {
+        $prefix = rtrim($path, '/');
+        if ($rel === $prefix || str_starts_with($rel, $prefix . '/')) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function releaseDevVendorPackage(string $rel): bool
 {
     if (!str_starts_with($rel, 'server/vendor/')) {
@@ -232,7 +254,7 @@ function releaseScanDevMcp(string $root, array $files, array &$violations): int
         if (str_contains($rel, RELEASE_DEV_MCP_PATH) || str_contains($rel, 'config/mcp.php')) {
             releaseAdd($violations, 'RELEASE_DEV_MCP_PATH_RESIDUE', 'dev_crud_mcp_zero', '发行包仍含开发期 MCP 文件或配置', $rel);
         }
-        if (!releaseIsTextFile($rel)) {
+        if (releaseDevScanWhitelisted($rel) || !releaseIsTextFile($rel)) {
             continue;
         }
         $full = $root . '/' . $rel;

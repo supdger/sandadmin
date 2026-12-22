@@ -90,6 +90,10 @@ function purityTestCleanArtifact(string $root): void
     purityTestWrite($root . '/server/plugin/sandadmin/src/Kernel.php', "<?php\n\nfinal class Kernel {}\n");
     purityTestWrite($root . '/server/plugin/sandadmin/config/app.php', "<?php\n\nreturn [];\n");
     purityTestWrite($root . '/server/public/index.html', "<!doctype html><html><body>sandadmin</body></html>\n");
+    purityTestWrite(
+        $root . '/server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php',
+        "<?php\n\ngetenv('SAND_DEV_LOGIN');\ngetenv('SAND_MCP_DEV_TOKEN');\n",
+    );
     purityTestWrite($root . '/server/vendor/phpstan/phpdoc-parser/Parser.php', "<?php\n");
     purityTestWrite($root . '/server/composer.json', "{\"require\":{\"php\":\">=8.4\"}}\n");
     purityTestWrite($root . '/server/composer.lock', "{\"packages\":[],\"packages-dev\":[]}\n");
