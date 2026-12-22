@@ -25,13 +25,14 @@ COPY server/config ./server/config
 COPY server/plugin ./server/plugin
 COPY server/public ./server/public
 COPY server/support ./server/support
-COPY server/start.php server/webman server/build-manifest.json server/windows.php server/windows.bat server/.sand-dev-build ./server/
+COPY server/start.php server/webman server/build-manifest.json server/windows.php server/windows.bat ./server/
 COPY tools/dev-only-paths.txt tools/strip-dev.php tools/dev-manifest.php ./tools/
 
-# 复用仓内唯一开发代码清单，只取 server/ 条目；镜像内标记为编译制品。
+# 复用仓内唯一开发代码清单，只取 server/ 条目；生产上下文本就不复制开发标记，故用宽容复剔模式。
 RUN awk '$2 ~ /^server\// {print}' tools/dev-only-paths.txt > /tmp/server-dev-only-paths.txt \
     && mv /tmp/server-dev-only-paths.txt tools/dev-only-paths.txt \
-    && php tools/strip-dev.php /src \
+    && php tools/strip-dev.php /src --reapply \
+    && php tools/strip-dev.php /src --verify \
     && printf '%s\n' '{"build_kind":"compiled"}' > server/build-manifest.json
 
 FROM php:8.4-cli-bookworm

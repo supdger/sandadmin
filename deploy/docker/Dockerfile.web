@@ -12,7 +12,7 @@ COPY admin-web/package.json admin-web/pnpm-lock.yaml admin-web/pnpm-workspace.ya
 COPY admin-web/index.html admin-web/vite.config.ts admin-web/tsconfig.json ./admin-web/
 COPY tools/dev-only-paths.txt tools/strip-dev.php tools/dev-manifest.php ./tools/
 
-# 复用仓内唯一开发代码清单，只取 admin-web/ 条目；生产构建不携带 mock、测试和 dev-login 文案。
+# 复用仓内唯一开发代码清单，只取 admin-web/ 条目；生产构建不携带 mock、测试和开发登录文案。
 RUN awk '$2 ~ /^admin-web\// {print}' tools/dev-only-paths.txt > /tmp/admin-web-dev-only-paths.txt \
     && mv /tmp/admin-web-dev-only-paths.txt tools/dev-only-paths.txt \
     && php tools/strip-dev.php /src
