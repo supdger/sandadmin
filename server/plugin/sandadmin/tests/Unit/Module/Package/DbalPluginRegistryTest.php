@@ -38,6 +38,9 @@ final class DbalPluginRegistryTest extends TestCase
             . ' host_constraint VARCHAR(32),'
             . ' manifest_sha256 VARCHAR(64),'
             . ' state VARCHAR(16) NOT NULL,'
+            . ' desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\','
+            . ' state_version INTEGER NOT NULL DEFAULT 1,'
+            . ' migration_namespace VARCHAR(64),'
             . ' uninstall_time DATETIME,'
             . ' update_time DATETIME)',
             'CREATE TABLE sand_system_schedule ('
@@ -62,13 +65,13 @@ final class DbalPluginRegistryTest extends TestCase
         $this->conn->close();
     }
 
-    public function testRecordInstallInsertsInstalledRow(): void
+    public function testRecordInstallInsertsEnabledRow(): void
     {
         $this->registry->recordInstall(self::APP, 'Hello', '0.1.0', str_repeat('a', 64));
 
         self::assertSame('0.1.0', $this->registry->installedVersion(self::APP));
         self::assertSame(['sand-hello' => '0.1.0'], $this->registry->installedVersions());
-        self::assertSame('installed', $this->pluginState());
+        self::assertSame('enabled', $this->pluginState());
     }
 
     public function testRecordUninstallSuspendsResidue(): void
@@ -95,9 +98,25 @@ final class DbalPluginRegistryTest extends TestCase
 
         $this->registry->recordInstall(self::APP, 'Hello', '0.2.0', 'y');
 
-        self::assertSame('installed', $this->pluginState());
+        self::assertSame('enabled', $this->pluginState());
         self::assertSame('0.2.0', $this->registry->installedVersion(self::APP));
         self::assertSame(0, $this->suspendedResidueRows());
+    }
+
+    public function testDisableStopsExecutionButKeepsInstalledPresence(): void
+    {
+        $this->registry->recordInstall(self::APP, 'Hello', '0.1.0', 'x');
+
+        $this->registry->recordDisable(self::APP);
+
+        self::assertSame('disabled', $this->pluginState());
+        self::assertSame('0.1.0', $this->registry->installedVersion(self::APP));
+        self::assertNull($this->registry->enabledVersion(self::APP));
+        self::assertFalse($this->registry->isExecutable(self::APP));
+
+        $this->registry->recordEnable(self::APP);
+        self::assertSame('0.1.0', $this->registry->enabledVersion(self::APP));
+        self::assertTrue($this->registry->isExecutable(self::APP));
     }
 
     public function testRecordUninstallPurgeDeletesRow(): void
@@ -129,7 +148,7 @@ final class DbalPluginRegistryTest extends TestCase
         }
 
         self::assertTrue($thrown, 'recordUninstall 应当在残留表缺失时抛错');
-        self::assertSame('installed', $this->pluginState());
+        self::assertSame('enabled', $this->pluginState());
     }
 
     private function seedResidue(string $app): void

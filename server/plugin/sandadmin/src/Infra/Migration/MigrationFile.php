@@ -25,6 +25,8 @@ final class MigrationFile
         private readonly string $sqlBytes,
         private readonly ?string $downSqlBytes,
         private readonly ?string $downChecksumValue,
+        private readonly ?string $backfillSqlBytes = null,
+        private readonly ?string $backfillChecksumValue = null,
     ) {
     }
 
@@ -64,6 +66,22 @@ final class MigrationFile
             $downChecksum = hash('sha256', $downBytes);
         }
 
+        // N01 一次性历史数据修复与 0081 七态约束属于同一恢复单元：目录加载时
+        // 一并冻结字节，执行器只在 0081 up 前应用；其他任何迁移不得附带数据回填。
+        $backfillBytes = null;
+        $backfillChecksum = null;
+        if ($namespace === 'host' && $match[1] === '0081') {
+            $backfillPath = $dir . '/backfill/legacy_plugin_state_to_enabled.sql';
+            if (!is_file($backfillPath)) {
+                throw new \InvalidArgumentException("迁移 {$name} 缺少配套回填文件：{$backfillPath}");
+            }
+            $backfillBytes = file_get_contents($backfillPath);
+            if ($backfillBytes === false) {
+                throw new \InvalidArgumentException("迁移回填文件不可读：{$backfillPath}");
+            }
+            $backfillChecksum = hash('sha256', $backfillBytes);
+        }
+
         return new self(
             $namespace,
             $match[1],
@@ -76,6 +94,8 @@ final class MigrationFile
             $content,
             $downBytes,
             $downChecksum,
+            $backfillBytes,
+            $backfillChecksum,
         );
     }
 
@@ -87,6 +107,29 @@ final class MigrationFile
     public function sql(): string
     {
         return $this->sqlBytes;
+    }
+
+    public function hasBackfill(): bool
+    {
+        return $this->backfillSqlBytes !== null;
+    }
+
+    public function backfillSql(): string
+    {
+        if ($this->backfillSqlBytes === null) {
+            throw new \LogicException("迁移 {$this->name} 没有配套回填文件");
+        }
+
+        return $this->backfillSqlBytes;
+    }
+
+    public function backfillChecksum(): string
+    {
+        if ($this->backfillChecksumValue === null) {
+            throw new \LogicException("迁移 {$this->name} 没有配套回填文件");
+        }
+
+        return $this->backfillChecksumValue;
     }
 
     public function downSql(): string

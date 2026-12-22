@@ -59,7 +59,7 @@ final class PluginResidueTest extends TestCase
     public function testSuspendStopsDueTaskAndKeepsRunHistory(): void
     {
         $past = new \DateTimeImmutable('2026-11-11 12:00:00', new \DateTimeZone('UTC'));
-        $this->insertPlugin(self::PLUGIN, 'installed');
+        $this->insertPlugin(self::PLUGIN, 'enabled');
         $this->insertSchedule(self::PLUGIN . '.tick', self::PLUGIN, $past);
         $this->conn->executeStatement(
             'INSERT INTO sand_system_schedule_run (schedule_code, '
@@ -90,7 +90,7 @@ final class PluginResidueTest extends TestCase
     {
         $past = new \DateTimeImmutable('2026-11-11 12:00:00', new \DateTimeZone('UTC'));
         $now = $past->modify('+1 hour');
-        $this->insertPlugin(self::PLUGIN, 'installed');
+        $this->insertPlugin(self::PLUGIN, 'enabled');
         $this->insertSchedule(self::PLUGIN . '.tick', self::PLUGIN, $past);
         $this->insertExtension(self::PLUGIN);
         $residue = new PluginResidue($this->conn);
@@ -123,12 +123,25 @@ final class PluginResidueTest extends TestCase
         self::assertSame(['host.residue'], $codes);
     }
 
+    public function testDisabledPluginIsNotDue(): void
+    {
+        $past = new \DateTimeImmutable('2026-11-11 12:00:00', new \DateTimeZone('UTC'));
+        $now = $past->modify('+1 hour');
+        $this->insertPlugin(self::OTHER, 'disabled');
+        $this->insertSchedule(self::OTHER . '.tick', self::OTHER, $past);
+        $this->insertSchedule('host.residue', null, $past);
+
+        $codes = $this->ownedDue(new ScheduleClaim($this->conn), $now);
+
+        self::assertSame(['host.residue'], $codes);
+    }
+
     private function insertPlugin(string $code, string $state): void
     {
         $this->conn->executeStatement(
-            'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
-            . ' VALUES (?, ?, ?, ?, ?, ?)',
-            [$code, $code, '1.0.0', '^1.0', str_repeat('a', 64), $state],
+            'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state, desired_state)'
+            . ' VALUES (?, ?, ?, ?, ?, ?, ?)',
+            [$code, $code, '1.0.0', '^1.0', str_repeat('a', 64), $state, $state === 'enabled' ? 'enabled' : 'disabled'],
         );
     }
 

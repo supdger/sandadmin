@@ -196,6 +196,18 @@ final class MigrationSchema
             } elseif ($down !== null) {
                 $problems[] = "结构清单 {$file->namespace}/{$file->version} 登记了不存在的 down 文件";
             }
+            $backfill = $entry['backfill'] ?? null;
+            if ($file->hasBackfill()) {
+                if (!is_array($backfill)
+                    || ($backfill['name'] ?? null) !== 'backfill/legacy_plugin_state_to_enabled.sql'
+                    || ($backfill['sha256'] ?? null) !== $file->backfillChecksum()) {
+                    $problems[] = "结构清单 {$file->namespace}/{$file->version} 的回填文件摘要不符";
+                } elseif (!is_array($backfill['steps'] ?? null) || self::canonicalize($backfill['steps']) !== self::canonicalize(self::stepsForSql($file->backfillSql(), $file->version, 'up', $this->dialect, $file->namespace, true))) {
+                    $problems[] = "结构清单 {$file->namespace}/{$file->version} 的回填步骤清单不符";
+                }
+            } elseif ($backfill !== null) {
+                $problems[] = "结构清单 {$file->namespace}/{$file->version} 登记了不存在的回填文件";
+            }
         }
 
         return $problems;
@@ -497,7 +509,7 @@ final class MigrationSchema
 
     /**
      * 生成文件步骤清单。每步记录顺序、类型与规范化语句摘要；历史 host/0007 的
-     * MySQL UPDATE 是唯一允许的数据步骤，其它显式事务、动态 SQL、会话切换均拒绝。
+     * MySQL UPDATE 与 0081 配套回填的 plugin UPDATE 是仅有的数据步骤，其它显式事务、动态 SQL、会话切换均拒绝。
      *
      * @param 'up'|'down' $direction
      * @return list<array{seq: int, kind: string, sha256: string}>
@@ -508,12 +520,13 @@ final class MigrationSchema
         string $direction,
         MigrationDialect $dialect,
         string $namespace = 'host',
+        bool $allowPluginBackfill = false,
     ): array {
         $steps = [];
         foreach (SqlStatementSplitter::split($sql) as $index => $statement) {
             $steps[] = [
                 'seq' => $index + 1,
-                'kind' => self::statementKind($statement, $version, $direction, $dialect, $namespace),
+                'kind' => self::statementKind($statement, $version, $direction, $dialect, $namespace, $allowPluginBackfill),
                 'sha256' => hash('sha256', self::normalizeStatementBytes($statement)),
             ];
         }
@@ -528,6 +541,7 @@ final class MigrationSchema
         string $direction,
         MigrationDialect $dialect,
         string $namespace = 'host',
+        bool $allowPluginBackfill = false,
     ): string {
         $normalized = self::stripLeadingComments($statement);
         $upper = strtoupper(preg_replace('/\s+/', ' ', trim($normalized)) ?? trim($normalized));
@@ -557,6 +571,12 @@ final class MigrationSchema
             && $version === '0007'
             && preg_match('/^UPDATE\s+sand_system_metric_sample\b/i', $normalized) === 1) {
             return $direction === 'up' ? 'data_update_up' : 'data_update_down';
+        }
+        if ($allowPluginBackfill
+            && $version === '0081'
+            && $direction === 'up'
+            && preg_match('/^UPDATE\s+sand_system_plugin\b/i', $normalized) === 1) {
+            return 'data_update_up';
         }
 
         throw new MigrationException('迁移 SQL 包含未编目或不支持的语句类型：' . substr($upper, 0, 48));

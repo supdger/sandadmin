@@ -15,7 +15,7 @@ use Sandadmin\Infra\Migration\MigrationSchema;
 require_once dirname(__DIR__, 7) . '/tools/check-db-schema.php';
 
 /**
- * 施工包 N01 契约核验：D01 历史 AI 迁移编号冻结、0041–0079 双库结构扩展、
+ * 施工包 N01 契约核验：D01 历史 AI 迁移编号冻结、0041–0104 双库结构扩展、
  * 对象所有权登记表与两套 schema-contract.json 一致性。
  */
 final class LifecycleSchemaN01Test extends TestCase
@@ -108,10 +108,11 @@ final class LifecycleSchemaN01Test extends TestCase
         $schema = MigrationSchema::fromFile(self::PG_DIR . '/schema-contract.json', MigrationDialect::Postgres);
         self::assertSame([], $schema->catalogProblems($catalog));
 
-        $objects = $schema->expectedObjects('host', '0079');
+        $objects = $schema->expectedObjects('host', '0104');
         $this->assertPluginTableContract($objects['table:public.sand_system_plugin'] ?? null);
         $this->assertLifecycleRequestContract($objects['table:public.sand_system_lifecycle_request'] ?? null);
         $this->assertPluginObjectContract($objects['table:public.sand_system_plugin_object'] ?? null);
+        $this->assertFkSupportIndexes($objects, 'table:public.');
     }
 
     public function testMysqlSchemaContractCoversN01TablesAndColumns(): void
@@ -121,10 +122,62 @@ final class LifecycleSchemaN01Test extends TestCase
         $schema = MigrationSchema::fromFile(self::MYSQL_DIR . '/schema-contract.json', MigrationDialect::Mysql);
         self::assertSame([], $schema->catalogProblems($catalog));
 
-        $objects = $schema->expectedObjects('host', '0079');
+        $objects = $schema->expectedObjects('host', '0104');
         $this->assertPluginTableContract($objects['table:mysql.sand_system_plugin'] ?? null);
         $this->assertLifecycleRequestContract($objects['table:mysql.sand_system_lifecycle_request'] ?? null);
         $this->assertPluginObjectContract($objects['table:mysql.sand_system_plugin_object'] ?? null);
+        $this->assertFkSupportIndexes($objects, 'table:mysql.');
+    }
+
+    public function testEveryForeignKeyColumnHasLeadingSupportIndexInBothContracts(): void
+    {
+        ini_set('memory_limit', '512M');
+        foreach ([
+            [MigrationDialect::Postgres, self::PG_DIR],
+            [MigrationDialect::Mysql, self::MYSQL_DIR],
+        ] as [$dialect, $dir]) {
+            $schema = MigrationSchema::fromFile($dir . '/schema-contract.json', $dialect);
+            $objects = $schema->expectedObjects('host', '0104');
+            $foreignKeys = 0;
+            foreach ($objects as $objectKey => $table) {
+                if (!str_starts_with($objectKey, 'table:') || !is_array($table)) {
+                    continue;
+                }
+                $constraints = $table['constraints'] ?? [];
+                $indexes = $table['indexes'] ?? [];
+                if (!is_array($constraints) || !is_array($indexes)) {
+                    continue;
+                }
+                foreach ($constraints as $constraintName => $constraint) {
+                    if (!is_array($constraint) || ($constraint['type'] ?? null) !== 'foreign_key') {
+                        continue;
+                    }
+                    ++$foreignKeys;
+                    $columns = [];
+                    if ($dialect === MigrationDialect::Mysql) {
+                        $rawColumns = $constraint['columns'] ?? null;
+                        if (is_array($rawColumns)) {
+                            foreach ($rawColumns as $rawColumn) {
+                                if (is_string($rawColumn)) {
+                                    $columns[] = $rawColumn;
+                                }
+                            }
+                        }
+                    } else {
+                        $definition = $constraint['definition'] ?? null;
+                        if (is_string($definition)) {
+                            $columns = self::postgresForeignKeyColumns($definition);
+                        }
+                    }
+                    self::assertNotSame([], $columns, "{$objectKey}.{$constraintName} 外键列必须可识别");
+                    self::assertTrue(
+                        self::hasLeadingIndex($indexes, $columns, $dialect),
+                        "{$dialect->value} {$objectKey}.{$constraintName} 缺少外键列最左支撑索引",
+                    );
+                }
+            }
+            self::assertGreaterThanOrEqual(50, $foreignKeys, "{$dialect->value} 最终结构清单必须覆盖全部外键");
+        }
     }
 
     public function testLegacyInstalledBackfillScriptIsIdempotent(): void
@@ -135,8 +188,11 @@ final class LifecycleSchemaN01Test extends TestCase
         self::assertIsString($sql);
         self::assertStringContainsString('UPDATE sand_system_plugin', $sql);
         self::assertStringContainsString("WHERE state = 'installed'", $sql);
-        self::assertStringContainsString("state = 'enabled'", $sql);
-        self::assertStringContainsString("desired_state = 'enabled'", $sql);
+        self::assertStringContainsString("'plugin_install', 'plugin_enable', 'plugin_disable'", $sql);
+        self::assertStringContainsString("= 'plugin_disable' THEN 'disabled'", $sql);
+        self::assertStringContainsString("ELSE 'enabled'", $sql);
+        self::assertStringContainsString('state_version = state_version + 1', $sql);
+        self::assertStringNotContainsString("SET state = 'enabled',", $sql, '禁止再把全部历史记录一刀切为 enabled');
     }
 
     private function assertPluginTableContract(mixed $table): void
@@ -173,9 +229,14 @@ final class LifecycleSchemaN01Test extends TestCase
         self::assertIsArray($stateConstraint);
         $rawDef = $stateConstraint['definition'] ?? $stateConstraint['check_clause'] ?? '';
         $stateDef = is_string($rawDef) ? $rawDef : '';
-        foreach (['installing', 'disabled', 'enabled', 'upgrading', 'uninstalling', 'uninstalled', 'broken', 'installed'] as $state) {
+        foreach (['installing', 'disabled', 'enabled', 'upgrading', 'uninstalling', 'uninstalled', 'broken'] as $state) {
             self::assertStringContainsString($state, $stateDef);
         }
+        self::assertStringNotContainsString("'installed'", $stateDef, '最终七态 CHECK 不得保留旧 installed 漏网');
+
+        $stateColumn = $columns['state'] ?? null;
+        self::assertIsArray($stateColumn);
+        self::assertContains($stateColumn['default'] ?? null, ["'disabled'", 'disabled'], 'state 默认值必须是 disabled');
     }
 
     private function assertLifecycleRequestContract(mixed $table): void
@@ -208,6 +269,18 @@ final class LifecycleSchemaN01Test extends TestCase
         $indexes = $table['indexes'] ?? null;
         self::assertIsArray($indexes);
         self::assertArrayHasKey('uk_sand_system_lifecycle_request_single_flight', $indexes);
+
+        $constraints = $table['constraints'] ?? null;
+        self::assertIsArray($constraints);
+        $sourceConstraint = $constraints['ck_sand_system_lifecycle_request_source'] ?? null;
+        self::assertIsArray($sourceConstraint);
+        $rawSourceDef = $sourceConstraint['definition'] ?? $sourceConstraint['check_clause'] ?? '';
+        $sourceDef = is_string($rawSourceDef) ? $rawSourceDef : '';
+        foreach (['official', 'upload', 'web', 'cli', 'deployment'] as $source) {
+            self::assertStringContainsString($source, $sourceDef);
+        }
+        $actorConstraint = $constraints['ck_sand_system_lifecycle_request_actor_type'] ?? null;
+        self::assertIsArray($actorConstraint, '网页入口通道必须由 actor_type=user 表达，不能只靠 source 猜测');
     }
 
     private function assertPluginObjectContract(mixed $table): void
@@ -240,10 +313,173 @@ final class LifecycleSchemaN01Test extends TestCase
         self::assertArrayHasKey('fk_sand_system_plugin_object_request', $constraints);
         self::assertArrayHasKey('ck_sand_system_plugin_object_state', $constraints);
         self::assertArrayHasKey('ck_sand_system_plugin_object_type', $constraints);
+        self::assertArrayHasKey('ck_sand_system_plugin_object_identity_trim', $constraints);
 
         $indexes = $table['indexes'] ?? null;
         self::assertIsArray($indexes);
         self::assertArrayHasKey('ix_sand_system_plugin_object_plugin_state', $indexes);
+        self::assertArrayHasKey('ix_sand_system_plugin_object_request', $indexes, 'created_request_id 外键必须有显式支撑索引');
+
+        foreach (['database_identity', 'schema_name', 'object_type', 'object_name'] as $identityColumn) {
+            $column = $columns[$identityColumn] ?? null;
+            self::assertIsArray($column);
+            $collation = $column['collation'] ?? null;
+            if ($collation !== 'default') {
+                self::assertSame('utf8mb4_0900_bin', $collation, "{$identityColumn} 必须使用不忽略尾空格的严格二进制 collation");
+            }
+        }
+    }
+
+    /** @return list<string> */
+    private static function postgresForeignKeyColumns(string $definition): array
+    {
+        if (preg_match('/FOREIGN\s+KEY\s*\(([^)]*)\)/i', $definition, $match) !== 1) {
+            return [];
+        }
+
+        return array_map(
+            static fn (string $column): string => trim($column, " \t\n\r\0\x0B`\""),
+            explode(',', $match[1]),
+        );
+    }
+
+    /**
+     * @param array<array-key, mixed> $indexes
+     * @param list<string> $columns
+     */
+    private static function hasLeadingIndex(array $indexes, array $columns, MigrationDialect $dialect): bool
+    {
+        foreach ($indexes as $index) {
+            if (!is_array($index)) {
+                continue;
+            }
+            $definition = $index['definition'] ?? null;
+            $indexColumns = $dialect === MigrationDialect::Mysql
+                ? self::mysqlIndexColumns($index)
+                : self::postgresIndexColumns(is_string($definition) ? $definition : '');
+            if (array_slice($indexColumns, 0, count($columns)) === $columns) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * @param array<array-key, mixed> $index
+     * @return list<string>
+     */
+    private static function mysqlIndexColumns(array $index): array
+    {
+        $columns = [];
+        $keys = $index['keys'] ?? [];
+        if (!is_array($keys)) {
+            return [];
+        }
+        foreach ($keys as $key) {
+            if (!is_array($key) || !is_string($key['column'] ?? null)) {
+                return [];
+            }
+            $columns[] = $key['column'];
+        }
+
+        return $columns;
+    }
+
+    /** @return list<string> */
+    private static function postgresIndexColumns(string $definition): array
+    {
+        $usingPos = stripos($definition, 'USING');
+        if ($usingPos === false) {
+            return [];
+        }
+        $open = strpos($definition, '(', $usingPos);
+        if ($open === false) {
+            return [];
+        }
+        $depth = 0;
+        $end = null;
+        $length = strlen($definition);
+        for ($i = $open; $i < $length; $i++) {
+            if ($definition[$i] === '(') {
+                ++$depth;
+            } elseif ($definition[$i] === ')') {
+                --$depth;
+                if ($depth === 0) {
+                    $end = $i;
+                    break;
+                }
+            }
+        }
+        if ($end === null) {
+            return [];
+        }
+        $inside = substr($definition, $open + 1, $end - $open - 1);
+        $columns = [];
+        foreach (explode(',', $inside) as $part) {
+            $part = trim((string) preg_replace('/\s+(ASC|DESC)\b/i', '', trim($part)));
+            if (preg_match('/^[a-zA-Z_][a-zA-Z0-9_]*$/', $part) !== 1) {
+                return [];
+            }
+            $columns[] = $part;
+        }
+
+        return $columns;
+    }
+
+    /** @param array<string, mixed> $objects */
+    private function assertFkSupportIndexes(array $objects, string $prefix): void
+    {
+        foreach ([
+            'sand_system_announcement' => [
+                'ix_sand_system_announcement_created_by',
+                'ix_sand_system_announcement_updated_by',
+            ],
+            'sand_system_dept' => [
+                'ix_sand_system_dept_created_by',
+                'ix_sand_system_dept_leader_id',
+                'ix_sand_system_dept_updated_by',
+            ],
+            'sand_system_dict_item' => [
+                'ix_sand_system_dict_item_created_by',
+                'ix_sand_system_dict_item_updated_by',
+            ],
+            'sand_system_dict_type' => [
+                'ix_sand_system_dict_type_created_by',
+                'ix_sand_system_dict_type_updated_by',
+            ],
+            'sand_system_file' => ['ix_sand_system_file_uploader_id'],
+            'sand_system_lifecycle_request' => [
+                'ix_sand_system_lifecycle_request_package_file_id',
+                'ix_sand_system_lifecycle_request_requested_by',
+            ],
+            'sand_system_menu_custom' => [
+                'ix_sand_system_menu_custom_created_by',
+                'ix_sand_system_menu_custom_updated_by',
+            ],
+            'sand_system_plugin_object' => ['ix_sand_system_plugin_object_request'],
+            'sand_system_post' => [
+                'ix_sand_system_post_created_by',
+                'ix_sand_system_post_updated_by',
+            ],
+            'sand_system_role' => [
+                'ix_sand_system_role_created_by',
+                'ix_sand_system_role_updated_by',
+            ],
+            'sand_system_user' => [
+                'ix_sand_system_user_avatar_file_id',
+                'ix_sand_system_user_created_by',
+                'ix_sand_system_user_updated_by',
+            ],
+        ] as $table => $expectedIndexes) {
+            $object = $objects[$prefix . $table] ?? null;
+            self::assertIsArray($object, "{$table} 必须进入最终结构清单");
+            $indexes = $object['indexes'] ?? null;
+            self::assertIsArray($indexes);
+            foreach ($expectedIndexes as $index) {
+                self::assertArrayHasKey($index, $indexes, "{$table} 缺少外键支撑索引 {$index}");
+            }
+        }
     }
 
     /**

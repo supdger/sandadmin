@@ -545,7 +545,8 @@ final class PackageOps
                 $this->connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$code]);
             } else {
                 $this->connection->executeStatement(
-                    'UPDATE sand_system_plugin SET state = \'uninstalled\', uninstall_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP WHERE code = ?',
+                    'UPDATE sand_system_plugin SET state = \'uninstalled\', desired_state = \'disabled\', state_version = state_version + 1,'
+                    . ' uninstall_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP WHERE code = ?',
                     [$code],
                 );
                 (new PluginResidue($this->connection))->suspend($code, new \DateTimeImmutable());
@@ -577,10 +578,11 @@ final class PackageOps
         $kept = $this->connection->fetchOne('SELECT id FROM sand_system_plugin WHERE code = ?', [$code]);
         if ($kept === false && $kind === 'plugin_install') {
             $this->connection->executeStatement(
-                'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
-                . ' VALUES (:code, :name, :version, :host, :sha, \'installed\')',
+                'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state, desired_state, migration_namespace)'
+                . ' VALUES (:code, :name, :version, :host, :sha, \'enabled\', \'enabled\', :namespace)',
                 [
                     'code' => $code,
+                    'namespace' => $code,
                     'name' => $entry['name'],
                     'version' => $version,
                     'host' => '^1.1',
@@ -589,7 +591,9 @@ final class PackageOps
             );
         } else {
             $this->connection->executeStatement(
-                'UPDATE sand_system_plugin SET version = :version, state = \'installed\', uninstall_time = NULL, update_time = CURRENT_TIMESTAMP WHERE code = :code',
+                'UPDATE sand_system_plugin SET version = :version, state = \'enabled\', desired_state = \'enabled\','
+                    . ' state_version = state_version + 1, migration_namespace = COALESCE(migration_namespace, code),'
+                    . ' uninstall_time = NULL, update_time = CURRENT_TIMESTAMP WHERE code = :code',
                 ['version' => $version, 'code' => $code],
             );
         }
@@ -768,7 +772,7 @@ final class PackageOps
     private function installedVersion(string $code): ?string
     {
         $version = $this->connection->fetchOne(
-            'SELECT version FROM sand_system_plugin WHERE code = ? AND state = \'installed\'',
+            'SELECT version FROM sand_system_plugin WHERE code = ? AND state <> \'uninstalled\'',
             [$code],
         );
 

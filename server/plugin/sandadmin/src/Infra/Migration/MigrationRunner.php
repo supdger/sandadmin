@@ -922,6 +922,9 @@ final class MigrationRunner
                 }
             }
             $foreignBefore = $this->foreignObjectSnapshot($file);
+            if ($direction === 'up' && $file->hasBackfill()) {
+                $this->execNative($file->backfillSql());
+            }
             $this->execNative($sql);
             $this->assertForeignObjectsUnchanged($file, $foreignBefore);
             $this->ledger->ensureTable();
@@ -991,22 +994,14 @@ final class MigrationRunner
                     }
                 }
                 $foreignBefore = $this->foreignObjectSnapshot($file);
+                if ($direction === 'up' && $file->hasBackfill()) {
+                    foreach (SqlStatementSplitter::split($file->backfillSql()) as $backfillStatement) {
+                        $this->executeMysqlBackfillStatement($backfillStatement, $attempt, $completed);
+                    }
+                }
                 foreach (SqlStatementSplitter::split($sql) as $statement) {
-                    if ($this->isMysqlDataStatement($file, $statement)) {
-                        $this->conn->beginTransaction();
-                        try {
-                            $this->execNative($statement);
-                            $this->assertMysqlNoWarnings();
-                            ++$completed;
-                            $this->journal->confirmStep($attempt, $completed);
-                            $this->assertProtectedSession();
-                            $this->conn->commit();
-                        } catch (\Throwable $error) {
-                            if ($this->conn->isTransactionActive()) {
-                                $this->conn->rollBack();
-                            }
-                            throw $error;
-                        }
+                    if ($this->isMysqlDataStatement($statement)) {
+                        $this->executeMysqlBackfillStatement($statement, $attempt, $completed);
                     } else {
                         $this->execNative($statement);
                         $this->assertMysqlNoWarnings();
@@ -1090,6 +1085,9 @@ final class MigrationRunner
         }
         $sql = $direction === 'up' ? $file->sql() : $file->downSql();
         $count = count(SqlStatementSplitter::split($sql));
+        if ($direction === 'up' && $file->hasBackfill()) {
+            $count += count(SqlStatementSplitter::split($file->backfillSql()));
+        }
         $isBaseline = $file->namespace === 'host' && $file->version === '0001';
         if ($isBaseline || !$this->ledger->exists()) {
             ++$count;
@@ -1098,11 +1096,27 @@ final class MigrationRunner
         return max(1, $count);
     }
 
-    private function isMysqlDataStatement(MigrationFile $file, string $statement): bool
+    private function executeMysqlBackfillStatement(string $statement, MigrationAttempt $attempt, int &$completed): void
     {
-        return $file->namespace === 'host'
-            && $file->version === '0007'
-            && preg_match('/^\s*UPDATE\s+sand_system_metric_sample\b/i', $statement) === 1;
+        $this->conn->beginTransaction();
+        try {
+            $this->execNative($statement);
+            $this->assertMysqlNoWarnings();
+            ++$completed;
+            $this->journal->confirmStep($attempt, $completed);
+            $this->assertProtectedSession();
+            $this->conn->commit();
+        } catch (\Throwable $error) {
+            if ($this->conn->isTransactionActive()) {
+                $this->conn->rollBack();
+            }
+            throw $error;
+        }
+    }
+
+    private function isMysqlDataStatement(string $statement): bool
+    {
+        return preg_match('/^\s*UPDATE\s+sand_system_(metric_sample|plugin)\b/i', $statement) === 1;
     }
 
     private function assertMysqlNoWarnings(): void
@@ -1754,13 +1768,17 @@ final class MigrationRunner
     {
         $items = [];
         foreach ($files as $file) {
-            $items[] = [
+            $item = [
                 'namespace' => $file->namespace,
                 'version' => $file->version,
                 'direction' => $direction,
                 'up_sha256' => $file->checksum,
                 'down_sha256' => $file->hasDown() ? $file->downChecksum() : null,
             ];
+            if ($file->hasBackfill()) {
+                $item['backfill_sha256'] = $file->backfillChecksum();
+            }
+            $items[] = $item;
         }
 
         return self::hashCanonical([

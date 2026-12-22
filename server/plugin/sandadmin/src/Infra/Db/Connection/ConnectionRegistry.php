@@ -286,7 +286,7 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
             !$this->pluginScope instanceof PluginExecutionScope
             || !$plugin->belongsTo($this->pluginScope)
             || !$plugin->isCurrentExecution()
-            || !$plugin->isInstalled()
+            || !$plugin->isExecutable()
         ) {
             throw new ConnectionAccessException("插件 {$plugin->code()} 连接身份不是当前宿主调度上下文或已失效");
         }
