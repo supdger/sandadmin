@@ -253,8 +253,21 @@ export function UsersPage() {
     items: DisableCheckItem[];
   } | null>(null);
   const [pendingRowId, setPendingRowId] = useState<string | null>(null);
-  const [selectedKeys, setSelectedKeys] = useState<(string | number)[]>([]);
+  const selectionScope = JSON.stringify([keyword, status, deptId, roleId, postId, page, pageSize]);
+  const [selection, setSelection] = useState<{
+    scope: string;
+    keys: (string | number)[];
+  }>({ scope: selectionScope, keys: [] });
+  const selectedKeys = selection.scope === selectionScope ? selection.keys : [];
+  const actionableSelectedKeys = selectedKeys.filter((key) =>
+    users.some((u) => u.id === key && u.id !== selfId && !u.is_super),
+  );
+  const selectedTargets = users.filter((u) => actionableSelectedKeys.includes(u.id));
+  const updateSelectedKeys = (keys: (string | number)[]) => {
+    setSelection({ scope: selectionScope, keys });
+  };
   const [exporting, setExporting] = useState(false);
+
   const exportCancelled = useRef(false);
   useEffect(
     () => () => {
@@ -391,7 +404,11 @@ export function UsersPage() {
   };
 
   const batchRun = async (kind: 'disable' | 'delete') => {
-    const targets = users.filter((u) => selectedKeys.includes(u.id));
+    const targets = selectedTargets;
+    if (targets.length === 0) {
+      updateSelectedKeys([]);
+      return;
+    }
     const results = await Promise.allSettled(
       targets.map((u) => (kind === 'disable' ? runStatus(u, 'disabled') : runDelete(u))),
     );
@@ -412,12 +429,12 @@ export function UsersPage() {
         duration: 0,
       });
     }
-    setSelectedKeys([]);
+    updateSelectedKeys([]);
     invalidateUsers();
   };
 
   const confirmBatch = (kind: 'disable' | 'delete') => {
-    const count = selectedKeys.length;
+    const count = selectedTargets.length;
     const isDisable = kind === 'disable';
     confirmDanger({
       title: t(isDisable ? 'users.batch.disableTitle' : 'users.batch.removeTitle', { count }),
@@ -455,7 +472,7 @@ export function UsersPage() {
           break;
         }
         if (task.state === 'failed' || task.state === 'cancelled') {
-          Toast.error(task.error?.message || t('users.exportFailed'));
+          Toast.error(t('users.exportFailed'));
           finished = true;
           break;
         }
@@ -601,7 +618,7 @@ export function UsersPage() {
       render: (_: unknown, record: User) => {
         const isSelf = record.id === selfId;
         const menuItems = [
-          canUpdate && !isSelf
+          canUpdate && !isSelf && !record.is_super
             ? {
                 key: 'toggle',
                 name:
@@ -621,7 +638,7 @@ export function UsersPage() {
                 onClick: () => setResetTarget(record),
               }
             : null,
-          canDelete && !isSelf
+          canDelete && !isSelf && !record.is_super
             ? {
                 key: 'delete',
                 name: t('users.table.delete'),
@@ -804,9 +821,9 @@ export function UsersPage() {
           ) : null}
         </div>
 
-        {selectedKeys.length > 0 ? (
+        {selectedTargets.length > 0 ? (
           <div className="flex items-center gap-3 rounded-md border border-[var(--semi-color-border)] bg-[var(--semi-color-fill-0)] px-3 py-2">
-            <Typography.Text>{t('users.batch.selected', { count: selectedKeys.length })}</Typography.Text>
+            <Typography.Text>{t('users.batch.selected', { count: selectedTargets.length })}</Typography.Text>
             {canUpdate ? (
               <Button type="tertiary" size="small" onClick={() => confirmBatch('disable')}>
                 {t('users.batch.disable')}
@@ -822,7 +839,7 @@ export function UsersPage() {
                 {t('users.batch.remove')}
               </Button>
             ) : null}
-            <Button type="tertiary" size="small" onClick={() => setSelectedKeys([])}>
+            <Button type="tertiary" size="small" onClick={() => updateSelectedKeys([])}>
               {t('users.batch.cancel')}
             </Button>
           </div>
@@ -861,8 +878,11 @@ export function UsersPage() {
               loading={usersQuery.isFetching && !isFirstLoading}
               pagination={false}
               rowSelection={{
-                selectedRowKeys: selectedKeys,
-                onChange: (keys) => setSelectedKeys(keys as (string | number)[]),
+                selectedRowKeys: actionableSelectedKeys,
+                getCheckboxProps: (record) => ({
+                  disabled: record.id === selfId || record.is_super,
+                }),
+                onChange: (keys) => updateSelectedKeys(keys as (string | number)[]),
               }}
             />
             {total > pageSize || page > 1 ? (
@@ -872,7 +892,7 @@ export function UsersPage() {
                   currentPage={page}
                   pageSize={pageSize}
                   pageSizeOpts={[10, 20, 50, 100]}
-                  onChange={(p, ps) => setValues({ page: p, page_size: ps })}
+                  onChange={(p, ps) => setValues({ page: ps === pageSize ? p : 1, page_size: ps })}
                   showTotal
                   showSizeChanger
                 />

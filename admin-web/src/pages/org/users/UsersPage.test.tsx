@@ -1,7 +1,7 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -62,5 +62,15 @@ describe('UsersPage', () => {
 
     expect(await screen.findByText('张伟')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /添加用户/ })).not.toBeInTheDocument();
+  });
+
+  it('当前登录的超管不能被勾选批量操作', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    const adminRow = (await screen.findByText('管理员')).closest('tr')!;
+    const normalRow = screen.getByText('张伟').closest('tr')!;
+    expect(within(adminRow).getByRole('checkbox')).toBeDisabled();
+    expect(within(normalRow).getByRole('checkbox')).not.toBeDisabled();
   });
 });

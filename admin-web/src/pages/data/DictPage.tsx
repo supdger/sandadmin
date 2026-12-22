@@ -61,6 +61,12 @@ export function DictPage() {
 
   const keywordParam = searchParams.get('kw') ?? '';
   const [keywordInput, setKeywordInput] = useState(keywordParam);
+  // 浏览器前进/后退改了地址栏时，输入框跟着 URL 走。
+  const [prevKeywordParam, setPrevKeywordParam] = useState(keywordParam);
+  if (prevKeywordParam !== keywordParam) {
+    setPrevKeywordParam(keywordParam);
+    setKeywordInput(keywordParam);
+  }
   const debouncedKeyword = useDebouncedValue(keywordInput);
   const selectedTypeId = searchParams.get('type');
 
@@ -395,9 +401,9 @@ export function DictPage() {
     <div className="flex flex-col gap-4">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
 
-      <div className="flex gap-4">
+      <div className="flex flex-col gap-4 min-[1280px]:flex-row">
         {/* 左栏：选项组 */}
-        <div className="flex w-[240px] shrink-0 flex-col gap-2 min-[1440px]:w-[260px] min-[1920px]:w-[280px]">
+        <div className="flex w-full shrink-0 flex-col gap-2 min-[1280px]:w-[240px] min-[1440px]:w-[260px] min-[1920px]:w-[280px]">
           <Input
             prefix={<IconSearch />}
             placeholder={t('group.searchPlaceholder')}

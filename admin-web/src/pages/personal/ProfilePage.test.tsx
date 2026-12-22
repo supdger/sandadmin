@@ -72,6 +72,19 @@ describe('ProfilePage', () => {
     ).toBeInTheDocument();
   });
 
+  it('手机号不是大陆手机号格式时先在本页提示', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+    await screen.findByDisplayValue('管理员');
+
+    const phone = screen.getByDisplayValue('13800000001');
+    await userEvent.clear(phone);
+    await userEvent.type(phone, '01234567890');
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    expect(await screen.findByText('手机号要 11 位数字，请检查后再填')).toBeInTheDocument();
+  });
+
   it('hides the devices tab until that api exists', async () => {
     setToken('mock-admin-token');
     renderPage('/profile?tab=devices');
