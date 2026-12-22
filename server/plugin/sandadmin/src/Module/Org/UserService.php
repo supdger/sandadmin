@@ -10,12 +10,14 @@ namespace Sandadmin\Module\Org;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\CsvCellCodec;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Module\Auth\SudoService;
 
 /**
  * 用户管理写读。口令只以哈希落库，响应里不出现口令。
@@ -30,13 +32,21 @@ final class UserService
 
     private readonly OrgScope $scopes;
 
+    private readonly OrgUserAuthorization $authorization;
+
+    private readonly SudoService $sudo;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly OrgAudit $audit,
         private readonly OrgIdempotency $keys,
         ?OrgScope $scopes = null,
+        ?OrgUserAuthorization $authorization = null,
+        ?SudoService $sudo = null,
     ) {
         $this->scopes = $scopes ?? new OrgScope($connection);
+        $this->authorization = $authorization ?? new OrgUserAuthorization($connection, $this->scopes);
+        $this->sudo = $sudo ?? new SudoService($connection, $audit);
     }
 
     private function dialect(): SqlDialect
@@ -134,12 +144,14 @@ final class UserService
     public function create(array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?string $idempotencyKey = null): array
     {
         $draft = $this->draft($body, true);
-        $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
-        $this->assertDeptInScope($draft['dept_id'], $actor);
-        $this->assertRolesAssignable($draft['role_ids'], $actor, $draft['dept_id']);
-        $flags = $this->flagsForRoles($draft['role_ids']);
         try {
-            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $flags, $actor, $requestId, $ip, $device): array {
+            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
+                $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
+                $this->authorization->assertCreateWithinActor($draft['role_ids'], $draft['dept_id'], $actor);
+                $flags = $this->flagsForRoles($draft['role_ids']);
+                if ($flags['is_super']) {
+                    $this->sudo->assertActive($actor);
+                }
                 $createdId = $this->insertUser($draft, $flags['is_super'], $flags['is_admin'], $actor->userId);
                 $this->replaceRoles($createdId, $draft['role_ids']);
                 $this->audit->record(
@@ -158,6 +170,9 @@ final class UserService
                 return $this->show($createdId, $actor);
             });
         } catch (\Throwable $error) {
+            if ($error instanceof OrgException) {
+                $this->recordDenied($error, $actor, 'create', 'user', 'new', $draft['nickname'], $requestId, $ip, $device);
+            }
             OrgDbMap::map($error);
         }
     }
@@ -169,38 +184,30 @@ final class UserService
      */
     public function update(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
     {
-        $before = $this->requireAlive($id);
-        $this->assertUserInScope($before, $actor);
-        $this->assertSuperTargetWritable($before, $actor, 'update');
         $draft = $this->draft($body, false);
-        $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
-        $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
-        $this->assertDeptInScope($draft['dept_id'], $actor);
-        $beforeRoleIds = [];
-        foreach ($this->connection->fetchFirstColumn('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$id]) as $roleId) {
-            if (is_numeric($roleId)) {
-                $beforeRoleIds[] = (int) $roleId;
-            }
-        }
-        $beforeRoleIds = array_values(array_unique($beforeRoleIds));
-        $nextRoleIds = array_values(array_unique($draft['role_ids']));
-        sort($beforeRoleIds);
-        sort($nextRoleIds);
-        $rolesChanged = $beforeRoleIds !== $nextRoleIds;
-        $deptChanged = $draft['dept_id'] !== OrgSql::int($before['dept_id'] ?? null);
-        if ($rolesChanged || $deptChanged) {
-            $this->assertRolesAssignable($draft['role_ids'], $actor, $draft['dept_id']);
-        }
-        $flags = $this->flagsForRoles($draft['role_ids']);
-        $this->guardLastAdmin($id, $draft['status'] === 1 && $flags['is_super']);
-        if ($actor->userId === $id && $draft['status'] === 2) {
-            throw OrgException::invalid([], '不能停用你自己');
-        }
-        if ($actor->userId === $id && $this->truthy($before['is_super'] ?? false) && !$flags['is_super']) {
-            throw OrgException::invalid([], ErrorText::detail('user_self_super_demote_forbidden'));
-        }
         try {
-            $this->connection->transactional(function () use ($id, $draft, $flags, $actor, $before, $rolesChanged, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $draft, $body, $actor, $requestId, $ip, $device): void {
+                $before = $this->authorization->lockUser($id);
+                $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
+                $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
+                $beforeRoleIds = $this->authorization->roleIdsForUser($id);
+                $nextRoleIds = array_values(array_unique($draft['role_ids']));
+                sort($beforeRoleIds);
+                sort($nextRoleIds);
+                $rolesChanged = $beforeRoleIds !== $nextRoleIds;
+                $this->authorization->assertWriteWithinActor($before, $actor, $draft['role_ids'], $draft['dept_id']);
+                $flags = $this->flagsForRoles($draft['role_ids']);
+                $this->guardLastAdmin($id, $draft['status'] === 1 && $flags['is_super']);
+                if ($actor->userId === $id && $draft['status'] === 2) {
+                    throw OrgException::invalid([], '不能停用你自己');
+                }
+                if ($actor->userId === $id && $this->truthy($before['is_super'] ?? false) && !$flags['is_super']) {
+                    throw OrgException::invalid([], ErrorText::detail('user_self_super_demote_forbidden'));
+                }
+                $this->assertSuperTargetWritable($before, $actor, 'update');
+                if ($this->truthy($before['is_super'] ?? false) || $flags['is_super']) {
+                    $this->sudo->assertActive($actor);
+                }
                 $this->connection->executeStatement(
                     'UPDATE sand_system_user SET username = :username, phone = :phone, nickname = :nickname,'
                     . ' email = :email, dept_id = :dept_id, post_id = :post_id, status = :status,'
@@ -247,6 +254,9 @@ final class UserService
                 );
             });
         } catch (\Throwable $error) {
+            if ($error instanceof OrgException) {
+                $this->recordDenied($error, $actor, 'update', 'user', (string) $id, is_string($body['nickname'] ?? null) ? $body['nickname'] : ErrorText::detail('audit_user_fallback_label'), $requestId, $ip, $device);
+            }
             OrgDbMap::map($error);
         }
 
@@ -455,43 +465,50 @@ final class UserService
         if ($actor->userId === $id) {
             throw OrgException::invalid([], '不能删除你自己');
         }
-        $row = $this->requireAlive($id);
-        $this->assertUserInScope($row, $actor);
-        if ($this->truthy($row['is_super'] ?? false)) {
-            throw OrgException::invalid([], ErrorText::detail('user_super_delete_forbidden'));
-        }
-        $this->assertSuperTargetWritable($row, $actor, 'delete');
-        $this->guardLastAdmin($id, false);
-        $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $actor, $nickname, $requestId, $ip, $device): void {
-            $this->connection->executeStatement(
-                'UPDATE sand_system_user SET delete_time = CURRENT_TIMESTAMP, dept_id = NULL, update_time = CURRENT_TIMESTAMP'
-                . ' WHERE id = ? AND delete_time IS NULL',
-                [$id],
-            );
-            $leaderRows = $this->connection->fetchAllAssociative(
-                'SELECT id, version FROM sand_system_dept WHERE leader_id = ? FOR UPDATE',
-                [$id],
-            );
-            foreach ($leaderRows as $leaderRow) {
-                if (OrgSql::int($leaderRow['version'] ?? null) >= PHP_INT_MAX) {
-                    throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_exhausted')]]);
+        try {
+            $this->connection->transactional(function () use ($id, $actor, $requestId, $ip, $device): void {
+                $row = $this->authorization->lockUser($id);
+                $this->authorization->assertWriteWithinActor($row, $actor);
+                if ($this->truthy($row['is_super'] ?? false)) {
+                    throw OrgException::invalid([], ErrorText::detail('user_super_delete_forbidden'));
                 }
-                $affected = $this->connection->executeStatement(
-                    'UPDATE sand_system_dept SET leader_id = NULL, version = version + 1, update_time = CURRENT_TIMESTAMP'
-                    . ' WHERE id = :dept_id AND version = :expected_version',
-                    [
-                        'dept_id' => OrgSql::int($leaderRow['id'] ?? null),
-                        'expected_version' => OrgSql::int($leaderRow['version'] ?? null),
-                    ],
+                $this->assertSuperTargetWritable($row, $actor, 'delete');
+                $this->guardLastAdmin($id, false);
+                $nickname = OrgSql::str($row['nickname'] ?? null);
+                $this->connection->executeStatement(
+                    'UPDATE sand_system_user SET delete_time = CURRENT_TIMESTAMP, dept_id = NULL, update_time = CURRENT_TIMESTAMP'
+                    . ' WHERE id = ? AND delete_time IS NULL',
+                    [$id],
                 );
-                if ($affected !== 1) {
-                    throw OrgException::stale();
+                $leaderRows = $this->connection->fetchAllAssociative(
+                    'SELECT id, version FROM sand_system_dept WHERE leader_id = ? FOR UPDATE',
+                    [$id],
+                );
+                foreach ($leaderRows as $leaderRow) {
+                    if (OrgSql::int($leaderRow['version'] ?? null) >= PHP_INT_MAX) {
+                        throw OrgException::invalid(['version' => [ErrorText::detail('dept_version_exhausted')]]);
+                    }
+                    $affected = $this->connection->executeStatement(
+                        'UPDATE sand_system_dept SET leader_id = NULL, version = version + 1, update_time = CURRENT_TIMESTAMP'
+                        . ' WHERE id = :dept_id AND version = :expected_version',
+                        [
+                            'dept_id' => OrgSql::int($leaderRow['id'] ?? null),
+                            'expected_version' => OrgSql::int($leaderRow['version'] ?? null),
+                        ],
+                    );
+                    if ($affected !== 1) {
+                        throw OrgException::stale();
+                    }
                 }
+                $this->revokeSessions($id, 'user_deleted');
+                $this->audit->record($actor, 'user', 'delete', '删除了用户' . $nickname, 'user', (string) $id, $nickname, $requestId, $ip, $device);
+            });
+        } catch (\Throwable $error) {
+            if ($error instanceof OrgException) {
+                $this->recordDenied($error, $actor, 'delete', 'user', (string) $id, ErrorText::detail('audit_user_fallback_label'), $requestId, $ip, $device);
             }
-            $this->revokeSessions($id, 'user_deleted');
-            $this->audit->record($actor, 'user', 'delete', '删除了用户' . $nickname, 'user', (string) $id, $nickname, $requestId, $ip, $device);
-        });
+            OrgDbMap::map($error);
+        }
     }
 
     public function setStatus(int $id, int $status, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
@@ -499,24 +516,34 @@ final class UserService
         if ($actor->userId === $id && $status === 2) {
             throw OrgException::invalid([], '不能停用你自己');
         }
-        $row = $this->requireAlive($id);
-        $this->assertUserInScope($row, $actor);
-        $this->assertSuperTargetWritable($row, $actor, 'update');
-        if ($status === 2) {
-            $this->guardLastAdmin($id, false);
-        }
-        $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $status, $actor, $nickname, $requestId, $ip, $device): void {
-            $this->connection->executeStatement(
-                'UPDATE sand_system_user SET status = :status, update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
-                ['status' => $status, 'by' => $actor->writerId(), 'id' => $id],
-            );
-            if ($status === 2) {
-                $this->revokeSessions($id, 'user_disabled');
+        try {
+            $this->connection->transactional(function () use ($id, $status, $actor, $requestId, $ip, $device): void {
+                $row = $this->authorization->lockUser($id);
+                $this->authorization->assertWriteWithinActor($row, $actor);
+                $this->assertSuperTargetWritable($row, $actor, 'update');
+                if ($status === 2) {
+                    $this->guardLastAdmin($id, false);
+                }
+                if ($this->truthy($row['is_super'] ?? false)) {
+                    $this->sudo->assertActive($actor);
+                }
+                $nickname = OrgSql::str($row['nickname'] ?? null);
+                $this->connection->executeStatement(
+                    'UPDATE sand_system_user SET status = :status, update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
+                    ['status' => $status, 'by' => $actor->writerId(), 'id' => $id],
+                );
+                if ($status === 2) {
+                    $this->revokeSessions($id, 'user_disabled');
+                }
+                $verb = $status === 2 ? '停用了用户' : '启用了用户';
+                $this->audit->record($actor, 'user', 'update', $verb . $nickname, 'user', (string) $id, $nickname, $requestId, $ip, $device);
+            });
+        } catch (\Throwable $error) {
+            if ($error instanceof OrgException) {
+                $this->recordDenied($error, $actor, 'update', 'user', (string) $id, ErrorText::detail('audit_user_fallback_label'), $requestId, $ip, $device);
             }
-            $verb = $status === 2 ? '停用了用户' : '启用了用户';
-            $this->audit->record($actor, 'user', 'update', $verb . $nickname, 'user', (string) $id, $nickname, $requestId, $ip, $device);
-        });
+            OrgDbMap::map($error);
+        }
     }
 
     /** @return list<array<string, mixed>> */
@@ -536,21 +563,29 @@ final class UserService
             throw OrgException::invalid(['password' => ['密码太短了，至少要 6 位']]);
         }
         self::assertNotWeak($password, 'password');
-        $row = $this->requireAlive($id);
-        $this->assertUserInScope($row, $actor);
-        $this->assertSuperTargetWritable($row, $actor, 'reset-password');
-        $hash = $this->hashPassword($password);
-        $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $hash, $actor, $nickname, $requestId, $ip, $device): void {
-            $this->connection->executeStatement(
-                'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = \'temp\','
-                . ' must_change_password = true, must_change_reason = \'temp\', password_changed_time = CURRENT_TIMESTAMP,'
-                . ' update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
-                ['hash' => $hash, 'by' => $actor->writerId(), 'id' => $id],
-            );
-            $this->revokeSessions($id, 'password_reset');
-            $this->audit->record($actor, 'user', 'reset-password', '重置了用户' . $nickname . '的密码', 'user', (string) $id, $nickname, $requestId, $ip, $device);
-        });
+        try {
+            $this->connection->transactional(function () use ($id, $password, $actor, $requestId, $ip, $device): void {
+                $row = $this->authorization->lockUser($id);
+                $this->authorization->assertWriteWithinActor($row, $actor);
+                $this->assertSuperTargetWritable($row, $actor, 'reset-password');
+                $this->sudo->assertActive($actor);
+                $hash = $this->hashPassword($password);
+                $nickname = OrgSql::str($row['nickname'] ?? null);
+                $this->connection->executeStatement(
+                    'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = \'temp\','
+                    . ' must_change_password = true, must_change_reason = \'temp\', password_changed_time = CURRENT_TIMESTAMP,'
+                    . ' update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
+                    ['hash' => $hash, 'by' => $actor->writerId(), 'id' => $id],
+                );
+                $this->revokeSessions($id, 'password_reset');
+                $this->audit->record($actor, 'user', 'reset-password', '重置了用户' . $nickname . '的密码', 'user', (string) $id, $nickname, $requestId, $ip, $device);
+            });
+        } catch (\Throwable $error) {
+            if ($error instanceof OrgException) {
+                $this->recordDenied($error, $actor, 'reset-password', 'user', (string) $id, ErrorText::detail('audit_user_fallback_label'), $requestId, $ip, $device);
+            }
+            OrgDbMap::map($error);
+        }
     }
 
     /** @param list<int> $roleIds */
@@ -559,32 +594,43 @@ final class UserService
         if ($roleIds === []) {
             throw OrgException::invalid(['role_ids' => ['请至少选一个角色']]);
         }
-        $row = $this->requireAlive($id);
-        $this->assertUserInScope($row, $actor);
-        $this->assertSuperTargetWritable($row, $actor, 'assign-role');
-        $this->assertRefs(OrgSql::int($row['dept_id'] ?? null), null, $roleIds);
-        $this->assertRolesAssignable($roleIds, $actor, ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']));
-        $flags = $this->flagsForRoles($roleIds);
-        $stillEnabled = OrgSql::int($row['status'] ?? 1) === 1;
-        $this->guardLastAdmin($id, $stillEnabled && $flags['is_super']);
-        if ($actor->userId === $id && $this->truthy($row['is_super'] ?? false) && !$flags['is_super']) {
-            throw OrgException::invalid([], ErrorText::detail('user_self_super_demote_forbidden'));
+        try {
+            $this->connection->transactional(function () use ($id, $roleIds, $actor, $requestId, $ip, $device): void {
+                $row = $this->authorization->lockUser($id);
+                $deptId = ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']);
+                if ($deptId === null) {
+                    throw OrgException::deptNotFound();
+                }
+                $this->assertRefs($deptId, null, $roleIds);
+                $this->authorization->assertWriteWithinActor($row, $actor, $roleIds, $deptId);
+                $flags = $this->flagsForRoles($roleIds);
+                $stillEnabled = OrgSql::int($row['status'] ?? 1) === 1;
+                $this->guardLastAdmin($id, $stillEnabled && $flags['is_super']);
+                if ($actor->userId === $id && $this->truthy($row['is_super'] ?? false) && !$flags['is_super']) {
+                    throw OrgException::invalid([], ErrorText::detail('user_self_super_demote_forbidden'));
+                }
+                $this->assertSuperTargetWritable($row, $actor, 'assign-role');
+                $this->sudo->assertActive($actor);
+                $nickname = OrgSql::str($row['nickname'] ?? null);
+                $this->replaceRoles($id, $roleIds);
+                $this->connection->executeStatement(
+                    'UPDATE sand_system_user SET is_super = :is_super, is_admin = :is_admin, authz_version = authz_version + 1,'
+                    . ' update_time = CURRENT_TIMESTAMP WHERE id = :id',
+                    [
+                        'is_super' => (int) $this->dialect()->booleanValue($flags['is_super']),
+                        'is_admin' => (int) $this->dialect()->booleanValue($flags['is_admin']),
+                        'id' => $id,
+                    ],
+                );
+                $this->revokeSessions($id, 'kicked');
+                $this->audit->record($actor, 'user', 'assign-role', '调整了用户' . $nickname . '的角色', 'user', (string) $id, $nickname, $requestId, $ip, $device);
+            });
+        } catch (\Throwable $error) {
+            if ($error instanceof OrgException) {
+                $this->recordDenied($error, $actor, 'assign-role', 'user', (string) $id, ErrorText::detail('audit_user_fallback_label'), $requestId, $ip, $device);
+            }
+            OrgDbMap::map($error);
         }
-        $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $roleIds, $flags, $actor, $nickname, $requestId, $ip, $device): void {
-            $this->replaceRoles($id, $roleIds);
-            $this->connection->executeStatement(
-                'UPDATE sand_system_user SET is_super = :is_super, is_admin = :is_admin, authz_version = authz_version + 1,'
-                . ' update_time = CURRENT_TIMESTAMP WHERE id = :id',
-                [
-                    'is_super' => (int) $this->dialect()->booleanValue($flags['is_super']),
-                    'is_admin' => (int) $this->dialect()->booleanValue($flags['is_admin']),
-                    'id' => $id,
-                ],
-            );
-            $this->revokeSessions($id, 'kicked');
-            $this->audit->record($actor, 'user', 'assign-role', '调整了用户' . $nickname . '的角色', 'user', (string) $id, $nickname, $requestId, $ip, $device);
-        });
     }
 
     /**
@@ -609,37 +655,63 @@ final class UserService
             $payload = '{}';
         }
         $csv = $this->exportCsv($filters, $actor);
-        $fileId = UserExportFile::write($this->connection, $csv, $by);
-        $result = json_encode(['file_id' => (string) $fileId], JSON_UNESCAPED_UNICODE);
-        $dialect = $this->dialect();
-        // public_id 由库默认值生成；uuid 在 PG 经驱动读出即为文本，与回读列同形
-        $params = ['payload' => $payload, 'result' => is_string($result) ? $result : '{}', 'by' => $by];
-        $idColumn = '';
-        $idValue = '';
-        $idPolicy = LegacyIdPolicy::current();
-        if ($idPolicy->useExplicitId(
-            LegacyIdPolicy::TABLE_TASK_RUN,
-            LegacyIdPolicy::WRITER_USER_EXPORT_TASK,
-            $dialect->isMysql(),
-        )) {
-            // 兼容期保留 UserService 在 MySQL 的既有雪花写点；其他任务 writer 仍走默认取号。
-            $params['id'] = $idPolicy->nextFor(LegacyIdPolicy::TABLE_TASK_RUN, LegacyIdPolicy::WRITER_USER_EXPORT_TASK, $dialect->isMysql());
-            $idColumn = 'id, ';
-            $idValue = ':id, ';
+        try {
+            $this->sudo->assertActive($actor);
+        } catch (OrgException $error) {
+            $this->recordDenied($error, $actor, 'export', 'task', 'new', ErrorText::detail('audit_user_export_label'), $requestId, $ip, $device);
+            throw $error;
         }
-        $inserted = $dialect->insertAndReturn(
-            $this->connection,
-            'INSERT INTO sand_system_task_run (' . $idColumn . 'type, payload, state, stage, progress, result, created_by, start_time, finish_time)'
-            . ' VALUES (' . $idValue . '\'user.export\', ' . $dialect->jsonParameter(':payload') . ', \'succeeded\', \'已完成\', 100, '
-            . $dialect->jsonParameter(':result') . ', :by, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
-            $params,
-            'sand_system_task_run',
-            ['public_id'],
-        );
-        $publicId = OrgSql::str($inserted['public_id'] ?? null);
-        $this->audit->record($actor, 'user', 'export', '导出了用户列表', 'task', $publicId, '用户列表', $requestId, $ip, $device);
+        $dialect = $this->dialect();
+        $storageKey = null;
+        try {
+            return $this->connection->transactional(function () use ($csv, $by, $payload, $dialect, $actor, $requestId, $ip, $device, &$storageKey): array {
+                $this->sudo->assertActive($actor);
+                $written = UserExportFile::writeDetailed($this->connection, $csv, $by);
+                $fileId = $written['file_id'];
+                $storageKey = $written['storage_key'];
+                $result = json_encode(['file_id' => (string) $fileId], JSON_UNESCAPED_UNICODE);
+                // public_id 由库默认值生成；uuid 在 PG 经驱动读出即为文本，与回读列同形
+                $params = ['payload' => $payload, 'result' => is_string($result) ? $result : '{}', 'by' => $by];
+                $idColumn = '';
+                $idValue = '';
+                $idPolicy = LegacyIdPolicy::current();
+                if ($idPolicy->useExplicitId(
+                    LegacyIdPolicy::TABLE_TASK_RUN,
+                    LegacyIdPolicy::WRITER_USER_EXPORT_TASK,
+                    $dialect->isMysql(),
+                )) {
+                    // 兼容期保留 UserService 在 MySQL 的既有雪花写点；其他任务 writer 仍走默认取号。
+                    $params['id'] = $idPolicy->nextFor(LegacyIdPolicy::TABLE_TASK_RUN, LegacyIdPolicy::WRITER_USER_EXPORT_TASK, $dialect->isMysql());
+                    $idColumn = 'id, ';
+                    $idValue = ':id, ';
+                }
+                $inserted = $dialect->insertAndReturn(
+                    $this->connection,
+                    'INSERT INTO sand_system_task_run (' . $idColumn . 'type, payload, state, stage, progress, result, created_by, start_time, finish_time)'
+                    . ' VALUES (' . $idValue . '\'user.export\', ' . $dialect->jsonParameter(':payload') . ', \'succeeded\', \'已完成\', 100, '
+                    . $dialect->jsonParameter(':result') . ', :by, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)',
+                    $params,
+                    'sand_system_task_run',
+                    ['public_id'],
+                );
+                $publicId = OrgSql::str($inserted['public_id'] ?? null);
+                $this->audit->record($actor, 'user', 'export', '导出了用户列表', 'task', $publicId, '用户列表', $requestId, $ip, $device);
 
-        return ['task_id' => $publicId, 'state' => 'succeeded'];
+                return ['task_id' => $publicId, 'state' => 'succeeded'];
+            });
+        } catch (\Throwable $error) {
+            if ($storageKey !== null) {
+                try {
+                    \Sandadmin\Infra\File\LocalFileStorage::open(UserExportFile::root())->delete($storageKey);
+                } catch (\Throwable $cleanupError) {
+                    error_log('用户导出补偿清理失败 ' . $cleanupError::class . ': ' . $cleanupError->getMessage());
+                }
+            }
+            if ($error instanceof OrgException) {
+                $this->recordDenied($error, $actor, 'export', 'task', 'new', ErrorText::detail('audit_user_export_label'), $requestId, $ip, $device);
+            }
+            throw $error;
+        }
     }
 
     /** @param array<string, mixed> $filters */
@@ -769,73 +841,6 @@ final class UserService
         ];
     }
 
-    /** 非超管只能把不高于自己权限与数据范围的角色授给别人。
-     *
-     * @param list<int> $roleIds
-     */
-    private function assertRolesAssignable(array $roleIds, OrgActor $actor, ?int $targetDeptId): void
-    {
-        if ($actor->isSuper || $roleIds === []) {
-            return;
-        }
-        $in = implode(',', array_map('intval', $roleIds));
-        $rows = $this->connection->fetchAllAssociative(
-            'SELECT r.id, r.data_scope, r.is_super, rd.dept_id AS scope_dept_id, rp.permission_code'
-            . ' FROM sand_system_role r'
-            . ' LEFT JOIN sand_system_role_dept rd ON rd.role_id = r.id'
-            . ' LEFT JOIN sand_system_role_permission rp ON rp.role_id = r.id'
-            . ' WHERE r.id IN (' . $in . ')',
-        );
-        $actorDeptIds = $this->scopes->actorDeptIds($actor);
-        foreach ($rows as $row) {
-            if ($this->truthy($row['is_super'] ?? false)) {
-                throw OrgException::denied();
-            }
-            $permission = $row['permission_code'] ?? null;
-            if (is_string($permission) && $permission !== '' && !$actor->can($permission)) {
-                throw OrgException::denied();
-            }
-            if ($actorDeptIds === null) {
-                continue;
-            }
-            $scope = OrgSql::str($row['data_scope'] ?? 'self');
-            if ($scope === 'all') {
-                throw OrgException::denied();
-            }
-            if ($scope === 'custom') {
-                $deptId = $row['scope_dept_id'] ?? null;
-                if (is_numeric($deptId) && !in_array((int) $deptId, $actorDeptIds, true)) {
-                    throw OrgException::denied();
-                }
-            }
-            if ($scope === 'dept'
-                && ($targetDeptId === null || !in_array($targetDeptId, $actorDeptIds, true))) {
-                throw OrgException::denied();
-            }
-            if ($scope === 'dept_and_child') {
-                if ($targetDeptId === null) {
-                    throw OrgException::denied();
-                }
-                foreach ($this->scopes->deptAndChildren($targetDeptId) as $childDeptId) {
-                    if (!in_array($childDeptId, $actorDeptIds, true)) {
-                        throw OrgException::denied();
-                    }
-                }
-            }
-        }
-    }
-
-    private function assertDeptInScope(int $deptId, OrgActor $actor): void
-    {
-        if ($actor->isSuper) {
-            return;
-        }
-        $deptIds = $this->scopes->actorDeptIds($actor);
-        if ($deptIds !== null && !in_array($deptId, $deptIds, true)) {
-            throw OrgException::denied();
-        }
-    }
-
     /** @param array<string, mixed> $row */
     private function assertUserInScope(array $row, OrgActor $actor): void
     {
@@ -879,6 +884,46 @@ final class UserService
         }
 
         return ['(' . implode(' OR ', $clauses) . ')', ['scope_actor' => $actor->userId]];
+    }
+
+    /** 越权类拒绝写持久业务审计；失败不覆盖原拒绝，目标业务状态已由事务回滚保持零变化。 */
+    private function recordDenied(
+        OrgException $error,
+        OrgActor $actor,
+        string $action,
+        string $targetType,
+        string $targetId,
+        string $targetLabel,
+        string $requestId,
+        ?string $ip,
+        ?string $device,
+    ): void {
+        if (!in_array($error->errorCode, [
+            ErrorCodeRegistry::PERMISSION_DENIED,
+            ErrorCodeRegistry::SUDO_REQUIRED,
+            ErrorCodeRegistry::SYSTEM_ROLE_READONLY,
+            ErrorCodeRegistry::SELF_LOCKOUT,
+        ], true)) {
+            return;
+        }
+        try {
+            $this->audit->record(
+                $actor,
+                'user',
+                $action,
+                ErrorText::detail('audit_user_denied'),
+                $targetType,
+                $targetId,
+                $targetLabel,
+                $requestId,
+                $ip,
+                $device,
+                ['result' => 'denied', 'code' => $error->errorCode],
+                false,
+            );
+        } catch (\Throwable $auditError) {
+            error_log('用户越权拒绝审计失败 ' . $auditError::class . ': ' . $auditError->getMessage());
+        }
     }
 
     private function truthy(mixed $value): bool

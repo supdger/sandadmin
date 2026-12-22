@@ -45,7 +45,16 @@ final class OrgController
 
     public function usersShow(Request $request, string $user_id): Response
     {
-        return $this->run($request, PermissionRegistry::USER_INDEX, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->users->show(OrgInput::pathId($user_id, 'user_id'), $actor), $requestId));
+        return $this->run($request, PermissionRegistry::USER_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($user_id): array {
+            try {
+                return ApiOutcome::ok($kernel->users->show(OrgInput::pathId($user_id, 'user_id'), $actor), $requestId);
+            } catch (OrgException $error) {
+                if ($error->errorCode === ErrorCodeRegistry::PERMISSION_DENIED) {
+                    PermissionDenialAudit::record($kernel, $actor, PermissionRegistry::USER_INDEX, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+                }
+                throw $error;
+            }
+        });
     }
 
     public function usersUpdate(Request $request, string $user_id): Response
@@ -80,10 +89,18 @@ final class OrgController
                 throw OrgException::unauthenticated();
             }
             if (!$actor->isSuper && !DisableCheckAccess::allowed($actor->permissions)) {
+                PermissionDenialAudit::record($kernel, $actor, PermissionRegistry::USER_UPDATE, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
                 throw OrgException::denied();
             }
 
-            return ApiOutcome::ok($kernel->users->disableCheck(OrgInput::pathId($user_id, 'user_id'), $actor), $requestId);
+            try {
+                return ApiOutcome::ok($kernel->users->disableCheck(OrgInput::pathId($user_id, 'user_id'), $actor), $requestId);
+            } catch (OrgException $error) {
+                if ($error->errorCode === ErrorCodeRegistry::PERMISSION_DENIED) {
+                    PermissionDenialAudit::record($kernel, $actor, PermissionRegistry::USER_UPDATE, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+                }
+                throw $error;
+            }
         });
     }
 
@@ -256,7 +273,7 @@ final class OrgController
     private function run(Request $request, string $permission, callable $work): Response
     {
         return $this->execute($request, function (BizKernel $kernel, Request $request, string $requestId) use ($permission, $work): array {
-            $actor = $this->permit($kernel, $request, $permission);
+            $actor = $this->permit($kernel, $request, $permission, $requestId);
 
             return $work($kernel, $actor, $request, $requestId);
         });
@@ -301,13 +318,14 @@ final class OrgController
         }
     }
 
-    private function permit(BizKernel $kernel, Request $request, string $permission): OrgActor
+    private function permit(BizKernel $kernel, Request $request, string $permission, string $requestId): OrgActor
     {
         $actor = $kernel->principal->resolve($request);
         if ($actor === null) {
             throw OrgException::unauthenticated();
         }
         if (!$actor->can($permission)) {
+            PermissionDenialAudit::record($kernel, $actor, $permission, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
             throw OrgException::denied();
         }
 

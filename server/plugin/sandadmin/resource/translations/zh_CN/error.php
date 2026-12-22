@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:6780ddecad7cdf86fe235548c0fdf0f522928bad78b50129d590ac3308da2bde
+// 源哈希: sha256:a3ab370e115c379b77982c12ba5f5891146d94f97bd6103fe4919494ee261441
 // 生成器: contract-build v1
 
 // 错误码默认文案（domain=error）。key 是错误码小写蛇形。
@@ -69,6 +69,7 @@ return [
     'stream_duration_limit' => '流式连接已达时长上限，已断开',
     'stream_idle_timeout' => '流式连接空闲超时，已断开',
     'stream_limit_reached' => '流式连接数已达上限，稍后再试',
+    'sudo_required' => '这个操作需要再次验证本人密码',
     'system_role_readonly' => '系统角色不能修改',
     'system_update_operation_forbidden' => '系统更新被禁（编译版或开关关闭）',
     'task_not_found' => '要找的内容不存在或已被删除',

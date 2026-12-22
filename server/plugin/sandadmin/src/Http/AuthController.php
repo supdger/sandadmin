@@ -19,6 +19,9 @@ use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Module\Auth\AuthLoginException;
 use Sandadmin\Module\Auth\LoginService;
+use Sandadmin\Module\Auth\SudoService;
+use Sandadmin\Module\Org\OrgAudit;
+use Sandadmin\Module\Org\OrgException;
 use support\Request;
 use support\Response;
 use Throwable;
@@ -170,6 +173,42 @@ final class AuthController
             return $response;
         } catch (Throwable $error) {
             error_log('AuthController::logout 异常 ' . $error::class . ': ' . $error->getMessage());
+
+            return $this->send($this->unexpected($error, $requestId));
+        }
+    }
+
+    public function sudoConfirm(Request $request): Response
+    {
+        $requestId = $this->contexts->ensure($request)->requestId;
+        try {
+            $kernel = BizKernel::fromWebman();
+            if (!$kernel instanceof BizKernel) {
+                return $this->send($this->dependency($requestId));
+            }
+            $token = $request->cookie(SessionCookie::NAME);
+            if (!is_string($token)) {
+                return $this->send($this->unauthenticated($requestId));
+            }
+            $body = $this->body($request);
+            $password = is_string($body['password'] ?? null) ? $body['password'] : '';
+            $agent = $request->header('user-agent');
+            $agent = is_string($agent) ? $agent : null;
+            $result = (new SudoService($kernel->connection, new OrgAudit($kernel->connection)))->confirm(
+                $token,
+                $password,
+                $requestId,
+                ClientIpResolver::clientIp($request),
+                $agent !== null ? mb_substr($agent, 0, 64) : null,
+            );
+
+            return $this->send(ApiOutcome::ok($result, $requestId));
+        } catch (AuthLoginException $error) {
+            return $this->send(ApiOutcome::fail($error->httpStatus, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+        } catch (OrgException $error) {
+            return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+        } catch (Throwable $error) {
+            error_log('AuthController::sudoConfirm 异常 ' . $error::class . ': ' . $error->getMessage());
 
             return $this->send($this->unexpected($error, $requestId));
         }

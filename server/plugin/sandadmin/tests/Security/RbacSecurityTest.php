@@ -22,7 +22,12 @@ final class RbacSecurityTest extends SecurityCase
 {
     public function testVerticalGateForbidden(): void
     {
-        $reader = new OrgActor(7, '只读账号', null, false, [PermissionRegistry::USER_INDEX]);
+        $deptId = $this->addDept('安测竖向权限部');
+        $roleId = $this->addRole('安测只读角色', 'all');
+        $this->grant($roleId, PermissionRegistry::USER_INDEX);
+        $readerId = $this->addUser($deptId, '13800121001', '安测只读账号');
+        $this->attachRole($readerId, $roleId);
+        $reader = $this->actorFor($readerId);
         $kernel = $this->kernelWith($reader);
         $controller = new OrgController();
         $method = new \ReflectionMethod($controller, 'permit');
@@ -31,7 +36,7 @@ final class RbacSecurityTest extends SecurityCase
 
         foreach ([PermissionRegistry::USER_CREATE, PermissionRegistry::ROLE_CREATE, PermissionRegistry::MENU_CREATE] as $permission) {
             try {
-                $method->invoke($controller, $kernel, $request, $permission);
+                $method->invoke($controller, $kernel, $request, $permission, 'req-sec-vertical');
                 self::fail('只读角色不能调用高权限写接口：' . $permission);
             } catch (OrgException $error) {
                 self::assertSame(403, $error->status);
@@ -39,8 +44,96 @@ final class RbacSecurityTest extends SecurityCase
             }
         }
 
-        $allowed = $method->invoke($controller, $kernel, $request, PermissionRegistry::USER_INDEX);
+        $allowed = $method->invoke($controller, $kernel, $request, PermissionRegistry::USER_INDEX, 'req-sec-vertical');
         self::assertInstanceOf(OrgActor::class, $allowed);
+    }
+
+    public function testRealHttpEntryAllowsAuthorizedAndDeniesEscalationWithAudit(): void
+    {
+        $this->ensureHttpServer();
+        $deptId = $this->addDept('安测 HTTP 部');
+        $managerRoleId = $this->addRole('安测 HTTP 管理员', 'all');
+        foreach ([PermissionRegistry::USER_INDEX, PermissionRegistry::USER_RESET_PASSWORD] as $permission) {
+            $this->grant($managerRoleId, $permission);
+        }
+        $readerRoleId = $this->addRole('安测 HTTP 只读', 'all');
+        $this->grant($readerRoleId, PermissionRegistry::USER_INDEX);
+        $lowRoleId = $this->addRole('安测 HTTP 低权角色', 'self');
+        $highRoleId = $this->addRole('安测 HTTP 高权角色', 'self');
+        $this->grant($highRoleId, PermissionRegistry::USER_DELETE);
+        $managerId = $this->addUser($deptId, '13800122001', '安测 HTTP 管理员');
+        $readerId = $this->addUser($deptId, '13800122002', '安测 HTTP 只读');
+        $lowTargetId = $this->addUser($deptId, '13800122003', '安测 HTTP 低权目标');
+        $highTargetId = $this->addUser($deptId, '13800122004', '安测 HTTP 高权目标');
+        $this->attachRole($managerId, $managerRoleId);
+        $this->attachRole($readerId, $readerRoleId);
+        $this->attachRole($lowTargetId, $lowRoleId);
+        $this->attachRole($highTargetId, $highRoleId);
+        $managerSession = $this->addSessionWithToken($managerId, true);
+        $readerSession = $this->addSessionWithToken($readerId);
+        $password = 'X7tq9Vh2mZ';
+
+        $allowed = $this->httpJson('POST', '/api/admin/v1/users/' . $lowTargetId . '/reset-password', $managerSession['token'], ['password' => $password]);
+        self::assertSame(200, $allowed['status']);
+
+        $vertical = $this->httpJson('POST', '/api/admin/v1/users/' . $lowTargetId . '/reset-password', $readerSession['token'], ['password' => $password]);
+        self::assertSame(403, $vertical['status']);
+        self::assertSame('PERMISSION_DENIED', $vertical['body']['code'] ?? null);
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_audit_log'
+            . ' WHERE module = \'security\' AND action = \'permission-denied\' AND succeeded = false'
+            . ' AND target_id = ?',
+            [PermissionRegistry::USER_RESET_PASSWORD],
+        )));
+
+        $beforeHash = $this->conn->fetchOne('SELECT password_hash FROM sand_system_user WHERE id = ?', [$highTargetId]);
+        $denied = $this->httpJson('POST', '/api/admin/v1/users/' . $highTargetId . '/reset-password', $managerSession['token'], ['password' => $password]);
+        self::assertSame(403, $denied['status']);
+        self::assertSame('PERMISSION_DENIED', $denied['body']['code'] ?? null);
+        self::assertSame($beforeHash, $this->conn->fetchOne('SELECT password_hash FROM sand_system_user WHERE id = ?', [$highTargetId]));
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_audit_log'
+            . ' WHERE module = \'user\' AND action = \'reset-password\' AND target_id = ? AND succeeded = false',
+            [(string) $highTargetId],
+        )));
+    }
+
+    public function testRealHttpSuperWriteRequiresAndAcceptsSudo(): void
+    {
+        $this->ensureHttpServer();
+        $deptId = $this->addDept('安测 HTTP sudo 部');
+        $superRoleId = $this->addRole('安测 HTTP sudo 超管角色', 'all', true);
+        $operatorId = $this->addUser($deptId, '13800122201', '安测 HTTP sudo 操作超管', true);
+        $targetId = $this->addUser($deptId, '13800122202', '安测 HTTP sudo 目标超管', true);
+        $this->attachRole($operatorId, $superRoleId, true);
+        $this->attachRole($targetId, $superRoleId, true);
+        $session = $this->addSessionWithToken($operatorId, false);
+        $password = 'X7tq9Vh2mZ';
+
+        $missing = $this->httpJson('POST', '/api/admin/v1/users/' . $targetId . '/reset-password', $session['token'], ['password' => $password]);
+        self::assertSame(403, $missing['status']);
+        self::assertSame('SUDO_REQUIRED', $missing['body']['code'] ?? null);
+
+        $bad = $this->httpJson('POST', '/api/admin/v1/sudo/confirm', $session['token'], ['password' => 'wrong-password']);
+        self::assertSame(401, $bad['status']);
+        self::assertSame('CREDENTIAL_INVALID', $bad['body']['code'] ?? null);
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_audit_log'
+            . ' WHERE module = \'auth\' AND action = \'sudo\' AND succeeded = false'
+        )));
+
+        $confirmed = $this->httpJson('POST', '/api/admin/v1/sudo/confirm', $session['token'], ['password' => self::PASSWORD]);
+        self::assertSame(200, $confirmed['status']);
+        $sudoUntil = $this->conn->fetchOne('SELECT sudo_until_time FROM sand_system_session WHERE id = ?', [$session['id']]);
+        self::assertNotNull($sudoUntil);
+
+        $allowed = $this->httpJson('POST', '/api/admin/v1/users/' . $targetId . '/reset-password', $session['token'], ['password' => $password]);
+        self::assertSame(200, $allowed['status']);
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_audit_log'
+            . ' WHERE module = \'user\' AND action = \'reset-password\' AND target_id = ? AND succeeded = true',
+            [(string) $targetId],
+        )));
     }
 
     public function testDeptScopeEnforced(): void
@@ -106,11 +199,19 @@ final class RbacSecurityTest extends SecurityCase
     {
         $deptId = $this->addDept('安测授权部');
         $leadRoleId = $this->addRole('安测授权员', 'all');
-        foreach ([PermissionRegistry::USER_INDEX, PermissionRegistry::USER_CREATE, PermissionRegistry::USER_ASSIGN_ROLE] as $permission) {
+        foreach ([
+            PermissionRegistry::USER_INDEX,
+            PermissionRegistry::USER_CREATE,
+            PermissionRegistry::USER_UPDATE,
+            PermissionRegistry::USER_ASSIGN_ROLE,
+            PermissionRegistry::USER_RESET_PASSWORD,
+        ] as $permission) {
             $this->grant($leadRoleId, $permission);
         }
         $highRoleId = $this->addRole('安测高权角色', 'self');
         $this->grant($highRoleId, PermissionRegistry::USER_DELETE);
+        $disabledHighRoleId = $this->addRole('安测停用高权角色', 'self', false, 2);
+        $this->grant($disabledHighRoleId, PermissionRegistry::USER_DELETE);
         $superRoleId = $this->addRole('安测超管角色', 'all', true);
         $leadId = $this->addUser($deptId, '13800121201', '安测授权管理员');
         $targetId = $this->addUser($deptId, '13800121202', '安测授权目标');
@@ -130,6 +231,12 @@ final class RbacSecurityTest extends SecurityCase
             self::assertSame(403, $error->status);
         }
         try {
+            $this->kernel->users->assignRoles($targetId, [$disabledHighRoleId], $lead, 'req-sec-disabled-high', '127.0.0.1', 'phpunit');
+            self::fail('停用角色也不能绕过权限边界');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+        }
+        try {
             $this->kernel->users->create([
                 'nickname' => '安测提权新人',
                 'phone' => '13800121203',
@@ -141,6 +248,32 @@ final class RbacSecurityTest extends SecurityCase
         } catch (OrgException $error) {
             self::assertSame(403, $error->status);
         }
+
+        $this->attachRole($targetId, $highRoleId);
+        try {
+            $this->kernel->users->resetPassword($targetId, 'Another123', $lead, 'req-sec-reset-high', '127.0.0.1', 'phpunit');
+            self::fail('同范围内也不能重置权限更高账号的密码');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+        }
+        try {
+            $this->kernel->users->update($targetId, [
+                'nickname' => '安测授权目标改名',
+                'phone' => '13800121202',
+                'dept_id' => $deptId,
+                'role_ids' => [$highRoleId],
+            ], $lead, 'req-sec-edit-high', '127.0.0.1', 'phpunit');
+            self::fail('同范围内也不能修改权限更高账号');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+        }
+        self::assertSame('安测授权目标', $this->conn->fetchOne('SELECT nickname FROM sand_system_user WHERE id = ?', [$targetId]));
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_audit_log'
+            . ' WHERE module = \'user\' AND action = \'reset-password\' AND target_id = ? AND succeeded = false'
+            . ' AND request_id = \'req-sec-reset-high\'',
+            [(string) $targetId],
+        )));
     }
 
     public function testSuperAccountsProtected(): void
@@ -186,6 +319,167 @@ final class RbacSecurityTest extends SecurityCase
         }
     }
 
+    public function testSuperHighRiskWriteRequiresSessionSudo(): void
+    {
+        $deptId = $this->addDept('安测 sudo 部');
+        $superRoleId = $this->addRole('安测 sudo 超管角色', 'all', true);
+        $operatorId = $this->addUser($deptId, '13800121801', '安测 sudo 操作超管', true);
+        $targetId = $this->addUser($deptId, '13800121802', '安测 sudo 目标超管', true);
+        $this->attachRole($operatorId, $superRoleId, true);
+        $this->attachRole($targetId, $superRoleId, true);
+        $operator = $this->actorFor($operatorId);
+
+        try {
+            $this->kernel->users->resetPassword($targetId, 'Another123', $operator, 'req-sec-sudo-missing', '127.0.0.1', 'phpunit');
+            self::fail('超管高危写没有 sudo 必须拒绝');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('SUDO_REQUIRED', $error->errorCode);
+        }
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_audit_log'
+            . ' WHERE module = \'user\' AND action = \'reset-password\' AND target_id = ? AND succeeded = false'
+            . ' AND request_id = \'req-sec-sudo-missing\'',
+            [(string) $targetId],
+        )));
+
+        $sessionId = $this->addSession($operatorId, true);
+        $sudoOperator = $this->actorForWithSession($operatorId, $sessionId);
+        $this->kernel->users->resetPassword($targetId, 'Another123', $sudoOperator, 'req-sec-sudo-ok', '127.0.0.1', 'phpunit');
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_audit_log'
+            . ' WHERE module = \'user\' AND action = \'reset-password\' AND target_id = ? AND succeeded = true'
+            . ' AND request_id = \'req-sec-sudo-ok\'',
+            [(string) $targetId],
+        )));
+    }
+
+    public function testRoleCopyCannotBypassPermissionBoundary(): void
+    {
+        $deptId = $this->addDept('安测复制角色部');
+        $leadRoleId = $this->addRole('安测复制管理员', 'all');
+        foreach ([PermissionRegistry::ROLE_CREATE, PermissionRegistry::USER_INDEX] as $permission) {
+            $this->grant($leadRoleId, $permission);
+        }
+        $highRoleId = $this->addRole('安测复制高权来源', 'self');
+        $this->grant($highRoleId, PermissionRegistry::USER_DELETE);
+        $safeRoleId = $this->addRole('安测复制安全来源', 'self');
+        $this->grant($safeRoleId, PermissionRegistry::USER_INDEX);
+        $leadId = $this->addUser($deptId, '13800122301', '安测复制操作员');
+        $this->attachRole($leadId, $leadRoleId);
+        $lead = $this->actorFor($leadId);
+
+        try {
+            $this->kernel->roles->copy($highRoleId, ['name' => '安测复制高权副本'], $lead, 'req-sec-copy-high', '127.0.0.1', 'phpunit');
+            self::fail('复制角色不能绕过权限边界');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+        }
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_audit_log'
+            . ' WHERE module = \'role\' AND action = \'create\' AND target_id = ? AND succeeded = false'
+            . ' AND request_id = \'req-sec-copy-high\'',
+            [(string) $highRoleId],
+        )));
+
+        $copied = $this->kernel->roles->copy($safeRoleId, ['name' => '安测复制安全副本'], $lead, 'req-sec-copy-safe', '127.0.0.1', 'phpunit');
+        self::assertSame('安测复制安全副本', $copied['name'] ?? null);
+    }
+
+    public function testExportAuditFailureRollsBackRowsAndDeletesFile(): void
+    {
+        $driver = (string) ($this->conn->getParams()['driver'] ?? '');
+        if ($driver === 'pdo_mysql') {
+            $this->conn->executeStatement(
+                'CREATE TRIGGER sand_fail_export_audit BEFORE INSERT ON sand_system_audit_log'
+                . ' FOR EACH ROW SIGNAL SQLSTATE \'45000\' SET MESSAGE_TEXT = \'forced audit failure\''
+            );
+        } else {
+            $this->conn->executeStatement(
+                'CREATE OR REPLACE FUNCTION sand_fail_export_audit() RETURNS trigger AS $$'
+                . ' BEGIN RAISE EXCEPTION \'forced audit failure\'; END;'
+                . ' $$ LANGUAGE plpgsql'
+            );
+            $this->conn->executeStatement(
+                'CREATE TRIGGER sand_fail_export_audit BEFORE INSERT ON sand_system_audit_log'
+                . ' FOR EACH ROW EXECUTE FUNCTION sand_fail_export_audit()'
+            );
+        }
+        $root = sys_get_temp_dir() . '/sandadmin-security-export-' . getmypid();
+        $previousRoot = getenv('SAND_FILE_ROOT');
+        putenv('SAND_FILE_ROOT=' . $root);
+        try {
+            $deptId = $this->addDept('安测导出部');
+            $roleId = $this->addRole('安测导出角色', 'all');
+            $this->grant($roleId, PermissionRegistry::USER_EXPORT);
+            $userId = $this->addUser($deptId, '13800122101', '安测导出操作员');
+            $this->attachRole($userId, $roleId);
+            $sessionId = $this->addSession($userId, true);
+            $actor = $this->actorForWithSession($userId, $sessionId);
+            try {
+                $this->kernel->users->export([], $actor, 'req-sec-export-audit-fail', '127.0.0.1', 'phpunit');
+                self::fail('审计写入失败时导出必须整体失败');
+            } catch (\Throwable $error) {
+                self::assertNotSame('', $error->getMessage());
+            }
+        } finally {
+            if ($driver === 'pdo_mysql') {
+                $this->conn->executeStatement('DROP TRIGGER IF EXISTS sand_fail_export_audit');
+            } else {
+                $this->conn->executeStatement('DROP TRIGGER IF EXISTS sand_fail_export_audit ON sand_system_audit_log');
+                $this->conn->executeStatement('DROP FUNCTION IF EXISTS sand_fail_export_audit()');
+            }
+            if (is_string($previousRoot) && $previousRoot !== '') {
+                putenv('SAND_FILE_ROOT=' . $previousRoot);
+            } else {
+                putenv('SAND_FILE_ROOT');
+            }
+        }
+
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_task_run')));
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_file')));
+        $files = is_dir($root) ? glob($root . '/*') : [];
+        self::assertSame([], is_array($files) ? $files : []);
+    }
+
+    public function testRoleDeleteReplacementChecksEveryAffectedUser(): void
+    {
+        $deptId = $this->addDept('安测换角部');
+        $leadRoleId = $this->addRole('安测换角管理员', 'all');
+        foreach ([PermissionRegistry::ROLE_DELETE, PermissionRegistry::USER_INDEX] as $permission) {
+            $this->grant($leadRoleId, $permission);
+        }
+        $oldRoleId = $this->addRole('安测待删角色', 'self');
+        $highReplacementId = $this->addRole('安测高权替换角色', 'self');
+        $this->grant($highReplacementId, PermissionRegistry::USER_DELETE);
+        $safeReplacementId = $this->addRole('安测安全替换角色', 'self');
+        $this->grant($safeReplacementId, PermissionRegistry::USER_INDEX);
+        $leadId = $this->addUser($deptId, '13800121901', '安测换角管理员');
+        $targetId = $this->addUser($deptId, '13800121902', '安测换角目标');
+        $this->attachRole($leadId, $leadRoleId);
+        $this->attachRole($targetId, $oldRoleId);
+        $lead = $this->actorFor($leadId);
+
+        try {
+            $this->kernel->roles->remove($oldRoleId, $highReplacementId, $lead, 'req-sec-replace-high', '127.0.0.1', 'phpunit');
+            self::fail('删除角色时不能越权换成高权限角色');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+        }
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_role WHERE id = ?', [$oldRoleId])));
+        self::assertSame($oldRoleId, OrgSql::int($this->conn->fetchOne('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$targetId])));
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_audit_log'
+            . ' WHERE module = \'role\' AND action = \'delete\' AND target_id = ? AND succeeded = false'
+            . ' AND request_id = \'req-sec-replace-high\'',
+            [(string) $oldRoleId],
+        )));
+
+        $removed = $this->kernel->roles->remove($oldRoleId, $safeReplacementId, $lead, 'req-sec-replace-ok', '127.0.0.1', 'phpunit');
+        self::assertSame(1, $removed['moved_count']);
+        self::assertSame($safeReplacementId, OrgSql::int($this->conn->fetchOne('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$targetId])));
+    }
+
     public function testRoleLockoutBlocked(): void
     {
         $deptId = $this->addDept('安测锁死部');
@@ -210,7 +504,7 @@ final class RbacSecurityTest extends SecurityCase
         }
     }
 
-    public function testUnchangedRolesAllowProfileEdit(): void
+    public function testUnchangedHigherRolesStillBlockProfileEdit(): void
     {
         $deptId = $this->addDept('安测资料部');
         $leadRoleId = $this->addRole('安测资料管理员', 'all');
@@ -223,14 +517,23 @@ final class RbacSecurityTest extends SecurityCase
         $this->attachRole($targetId, $highRoleId);
         $lead = $this->actorFor($leadId);
 
-        $userPayload = $this->kernel->users->update($targetId, [
-            'nickname' => '安测资料目标改名',
-            'phone' => '13800121502',
-            'dept_id' => $deptId,
-            'role_ids' => [$highRoleId],
-        ], $lead, 'req-sec-unchanged-roles', '127.0.0.1', 'phpunit');
-
-        self::assertSame('安测资料目标改名', $userPayload['nickname']);
+        try {
+            $this->kernel->users->update($targetId, [
+                'nickname' => '安测资料目标改名',
+                'phone' => '13800121502',
+                'dept_id' => $deptId,
+                'role_ids' => [$highRoleId],
+            ], $lead, 'req-sec-unchanged-roles', '127.0.0.1', 'phpunit');
+            self::fail('角色不变也不能修改权限高于自己的账号');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+        }
+        self::assertSame('安测资料目标', $this->conn->fetchOne('SELECT nickname FROM sand_system_user WHERE id = ?', [$targetId]));
+        self::assertSame(1, OrgSql::int($this->conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_audit_log'
+            . ' WHERE module = \'user\' AND action = \'update\' AND target_id = ? AND succeeded = false AND request_id = \'req-sec-unchanged-roles\'',
+            [(string) $targetId],
+        )));
     }
 
     public function testDeptMoveRechecksUnchangedRoles(): void
@@ -278,7 +581,8 @@ final class RbacSecurityTest extends SecurityCase
         $leadId = $this->addUser($rootId, '13800121601', '安测范围管理员');
         $outsideUserId = $this->addUser($outsideId, '13800121602', '安测范围外部用户');
         $this->attachRole($leadId, $leadRoleId);
-        $lead = $this->actorFor($leadId);
+        $sessionId = $this->addSession($leadId, true);
+        $lead = $this->actorForWithSession($leadId, $sessionId);
 
         foreach ([
             ['data_scope' => 'all', 'dept_ids' => []],

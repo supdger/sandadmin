@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:6780ddecad7cdf86fe235548c0fdf0f522928bad78b50129d590ac3308da2bde
+// 源哈希: sha256:a3ab370e115c379b77982c12ba5f5891146d94f97bd6103fe4919494ee261441
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -87,6 +87,7 @@ Route::get('/api/admin/v1/auth/captcha', [AuthController::class, 'captcha']);
 Route::post('/api/admin/v1/auth/captcha/verify', [AuthController::class, 'verifyCaptcha']);
 Route::post('/api/admin/v1/auth/login', [AuthController::class, 'login']);
 Route::post('/api/admin/v1/auth/logout', [AuthController::class, 'logout']);
+Route::post('/api/admin/v1/sudo/confirm', [AuthController::class, 'sudoConfirm']);
 Route::get('/api/admin/v1/auth/me', [AuthController::class, 'me']);
 Route::get('/api/admin/v1/auth/password-policy', [MeController::class, 'passwordPolicy']);
 Route::post('/api/admin/v1/auth/password/change', [MeController::class, 'changePassword']);

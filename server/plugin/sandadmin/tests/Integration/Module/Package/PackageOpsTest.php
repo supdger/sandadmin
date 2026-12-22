@@ -70,7 +70,22 @@ final class PackageOpsTest extends TestCase
         }
         self::wipe();
         $this->ops = new PackageOps(self::$conn, sys_get_temp_dir() . '/sand-package-test-' . getmypid());
-        $this->super = new OrgActor(self::$superId, '超管', null, true, ['*']);
+        $sessionId = $this->addSudoSession(self::$superId);
+        $this->super = new OrgActor(self::$superId, '超管', null, true, ['*'], $sessionId);
+    }
+
+    private function addSudoSession(int $userId): int
+    {
+        self::$conn->insert('sand_system_session', [
+            'user_id' => $userId,
+            'token_hash' => hash('sha256', bin2hex(random_bytes(32))),
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => gmdate('Y-m-d H:i:s', time() + 86400),
+            'sudo_until_time' => gmdate('Y-m-d H:i:s', time() + 600),
+        ]);
+
+        return (int) self::$conn->lastInsertId();
     }
 
     protected function tearDown(): void

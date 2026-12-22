@@ -230,4 +230,12 @@ return [
     'ai_tool_knowledge_search_description' => '在当前助手被授权的知识库里检索相关条文或资料，返回带编号的引用来源',
     'ai_knowledge_citation_instruction' => '回答涉及知识库内容时，先调用 knowledge_search 检索，并在引用处用 [序号] 标注来源；检索不到就如实说明，不要编造出处。',
     'ai_citation_card_title' => '引用来源',
+    'audit_user_denied' => '拒绝了用户越权操作',
+    'audit_role_denied' => '拒绝了角色越权操作',
+    'audit_permission_denied' => '拒绝了越权接口调用',
+    'audit_sudo_denied' => '拒绝了缺少二次验证的高危操作',
+    'audit_system_update_label' => '系统更新',
+    'audit_plugin_operation_label' => '插件操作',
+    'audit_user_fallback_label' => '用户',
+    'audit_user_export_label' => '用户列表',
 ];

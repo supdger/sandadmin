@@ -14,7 +14,6 @@ use Sandadmin\Http\Middleware\RateLimitMiddleware;
 use Sandadmin\Infra\Auth\SessionAuthenticator;
 use Sandadmin\Infra\Security\DatabaseLimitStore;
 use Sandadmin\Module\Auth\AuthLoginException;
-use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use Webman\Context;
 use Webman\Http\Request;
@@ -95,7 +94,9 @@ final class AuthenticationSecurityTest extends SecurityCase
         $authenticator = new SessionAuthenticator($this->conn);
         self::assertSame($userId, OrgSql::int($authenticator->authenticate($token)->id));
 
-        $super = new OrgActor(0, '安测超管', null, true, ['*']);
+        $superId = $this->addUser($deptId, '13800121005', '安测超管', true);
+        $superSessionId = $this->addSession($superId, true);
+        $super = $this->actorForWithSession($superId, $superSessionId);
         $this->kernel->users->resetPassword($userId, 'Newpass123', $super, 'req-sec-revoke', '127.0.0.1', 'phpunit');
 
         try {
