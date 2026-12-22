@@ -428,6 +428,12 @@ final class MigrationRunnerTest extends TestCase
             dirname(__DIR__, 6),
         ));
 
+        if (self::dialect() === MigrationDialect::Mysql) {
+            self::assertTrue($this->tableExists('bad_broken'), 'MySQL 首句 DDL 必须如实保留半成品');
+            $this->conn()->executeStatement('DROP TABLE bad_broken');
+        } else {
+            self::assertFalse($this->tableExists('bad_broken'), 'PostgreSQL 失败事务必须整体回滚');
+        }
         $attemptId = $this->conn()->fetchOne(
             'SELECT id FROM sand_system_migration_attempt WHERE open_slot = 1'
         );
