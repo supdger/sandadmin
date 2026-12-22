@@ -87,9 +87,12 @@ describe('filterMenuTree', () => {
     };
 
     expect(filterMenuTree([legacyGroup], ['*'])).toEqual([]);
-    expect(filterMenuTree([page('home', '/'), page('ai:knowledge', '/ai/knowledge')], [])).toEqual([
-      expect.objectContaining({ key: 'home' }),
-    ]);
+    expect(
+      filterMenuTree(
+        [page('home', '/'), page('preferences', '/preferences'), page('ai:knowledge', '/ai/knowledge')],
+        [],
+      ),
+    ).toEqual([expect.objectContaining({ key: 'home' }), expect.objectContaining({ key: 'preferences' })]);
   });
 });
 

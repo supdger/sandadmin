@@ -85,6 +85,9 @@ const SYSTEM_MENU_PERMISSIONS: Record<string, string> = {
   'system:update': 'system:update:index',
 };
 
+// 登录后即可用的宿主页面没有单独查看权限码。
+const UNGATED_HOST_MENU_KEYS = new Set(['home', 'preferences']);
+
 function menuVisible(item: MyMenuNode, permissions: Set<string>): boolean {
   const required = SYSTEM_MENU_PERMISSIONS[item.key];
   if (required !== undefined) {
@@ -92,7 +95,7 @@ function menuVisible(item: MyMenuNode, permissions: Set<string>): boolean {
   }
   if (
     item.type !== 'page' ||
-    item.key === 'home' ||
+    UNGATED_HOST_MENU_KEYS.has(item.key) ||
     item.plugin ||
     item.key.startsWith('plugin:') ||
     item.key.startsWith('custom:')
