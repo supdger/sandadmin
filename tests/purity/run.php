@@ -66,6 +66,7 @@ function purityTestCleanCore(string $root): void
     purityTestWrite($root . '/server/plugin/sandadmin/src/Module/System/SystemService.php', "<?php\n\ndeclare(strict_types=1);\n\nfinal class SystemService {}\n");
     purityTestWrite($root . '/server/plugin/sandadmin/config/route.php', "<?php\n\nreturn [];\n");
     purityTestWrite($root . '/server/config/app.php', "<?php\n\nreturn ['debug' => false];\n");
+    purityTestWrite($root . '/server/.env.example', 'APP_DEBUG=false' . "\n" . 'DB_PASSWORD=change-me' . "\n");
     purityTestWrite($root . '/admin-web/src/router/index.ts', "export const routes = [{ path: '/', name: 'home' }];\n");
     purityTestWrite(
         $root . '/admin-web/src/routes/modules/plugin.tsx',
@@ -379,6 +380,23 @@ try {
         1,
         false,
         ['AI_ROUTE_RESIDUE', 'AI_MENU_RESIDUE'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        '.env.example 高熵密钥被拦截',
+        static function (string $base) use ($cleanArtifact): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            purityTestWrite($base . '/artifact/server/.env.example', 'DB_PASSWORD=9f27cdef15ab48c990aa77d218aa3311' . "\n");
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json'],
+        1,
+        false,
+        ['RELEASE_SECRET_VALUE_RESIDUE'],
         null,
         $failures,
         $passed,

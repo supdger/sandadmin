@@ -274,6 +274,15 @@ function releaseDevVendorPackage(string $rel): bool
     return false;
 }
 
+function releaseIsExampleSecretPlaceholder(string $value): bool
+{
+    $normalized = strtolower(trim($value));
+    if ($normalized === '' || str_contains($normalized, '<') || str_contains($normalized, '{{')) {
+        return true;
+    }
+    return preg_match('/^(?:change[-_]?me|changeme|password|secret|example|test|null|none|x+|\*+|your[-_a-z0-9]*|replace[-_a-z0-9]*|todo)$/i', $normalized) === 1;
+}
+
 function releaseWithinRoot(string $path, string $root): bool
 {
     $normalizedPath = rtrim(str_replace('\\', '/', $path), '/');
@@ -356,9 +365,12 @@ function releaseScanProductionSafety(string $root, array $files, array &$violati
             if (preg_match('/^\s*APP_DEBUG\s*=\s*(?:true|1)\s*$/i', $line) === 1) {
                 releaseAdd($violations, 'RELEASE_APP_DEBUG_ENABLED', 'production_security', '发行包默认开启 APP_DEBUG', $rel, $index + 1);
             }
-            if (preg_match('/^\s*(?:APP_KEY|DB_PASSWORD|REDIS_PASSWORD|JWT_SECRET|TOKEN|SECRET)\s*=\s*[^\s#]+/i', $line) === 1
+            if (preg_match('/^\s*(?:APP_KEY|DB_PASSWORD|REDIS_PASSWORD|JWT_SECRET|TOKEN|SECRET)\s*=\s*([^\s#]+)/i', $line, $secretMatch) === 1
                 && (str_starts_with($base, '.env') || str_ends_with($rel, '.env'))) {
-                releaseAdd($violations, 'RELEASE_SECRET_VALUE_RESIDUE', 'production_security', '环境文件含疑似真实密钥值', $rel, $index + 1);
+                $isExampleFile = $base === '.env.example' || str_ends_with($rel, '.env.example');
+                if (!$isExampleFile || !releaseIsExampleSecretPlaceholder($secretMatch[1])) {
+                    releaseAdd($violations, 'RELEASE_SECRET_VALUE_RESIDUE', 'production_security', '环境文件含疑似真实密钥值', $rel, $index + 1);
+                }
             }
         }
     }
