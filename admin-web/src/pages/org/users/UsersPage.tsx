@@ -258,6 +258,11 @@ export function UsersPage() {
     scope: string;
     keys: (string | number)[];
   }>({ scope: selectionScope, keys: [] });
+  // 筛选、分页一变就丢掉旧选择；不能只在界面上暂时藏起，
+  // 否则回到原筛选时旧人会重新被选中。
+  if (selection.scope !== selectionScope) {
+    setSelection({ scope: selectionScope, keys: [] });
+  }
   const selectedKeys = selection.scope === selectionScope ? selection.keys : [];
   const actionableSelectedKeys = selectedKeys.filter((key) =>
     users.some((u) => u.id === key && u.id !== selfId && !u.is_super),

@@ -70,10 +70,17 @@ export function DictPage() {
   const debouncedKeyword = useDebouncedValue(keywordInput);
   const selectedTypeId = searchParams.get('type');
 
-  // 输入防抖后写回 URL，刷新/分享后筛选仍在。
+  // 输入防抖后写回 URL，刷新/分享后筛选仍在。防抖值还没追上输入框时
+  // 不写回，否则「清空搜索」会把旧关键词重新塞进地址栏。
   useEffect(() => {
+    if (debouncedKeyword !== keywordInput) {
+      return;
+    }
     setSearchParams(
       (prev) => {
+        if ((prev.get('kw') ?? '') === debouncedKeyword) {
+          return prev;
+        }
         const next = new URLSearchParams(prev);
         if (debouncedKeyword) next.set('kw', debouncedKeyword);
         else next.delete('kw');
@@ -81,7 +88,7 @@ export function DictPage() {
       },
       { replace: true },
     );
-  }, [debouncedKeyword, setSearchParams]);
+  }, [debouncedKeyword, keywordInput, setSearchParams]);
 
   const types = useQuery({
     queryKey: [...DICT_QUERY_KEY, 'types', debouncedKeyword],

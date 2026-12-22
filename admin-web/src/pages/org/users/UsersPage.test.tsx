@@ -2,6 +2,7 @@ import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -72,5 +73,24 @@ describe('UsersPage', () => {
     const normalRow = screen.getByText('张伟').closest('tr')!;
     expect(within(adminRow).getByRole('checkbox')).toBeDisabled();
     expect(within(normalRow).getByRole('checkbox')).not.toBeDisabled();
+  });
+
+  it('筛选变化后，旧的批量选择不会悄悄恢复', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    renderPage();
+
+    const normalRow = (await screen.findByText('张伟')).closest('tr')!;
+    await user.click(within(normalRow).getByRole('checkbox'));
+    expect(screen.getByText('已选 1 人')).toBeInTheDocument();
+
+    await user.type(screen.getByPlaceholderText('搜姓名、手机或登录账号'), '运营');
+    expect(await screen.findByText('没有找到符合条件的用户')).toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: /清空筛选条件/ })[0]);
+
+    expect(await screen.findByText('张伟')).toBeInTheDocument();
+    expect(screen.queryByText('已选 1 人')).not.toBeInTheDocument();
+    const restoredRow = screen.getByText('张伟').closest('tr')!;
+    expect(within(restoredRow).getByRole('checkbox')).not.toBeChecked();
   });
 });
