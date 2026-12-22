@@ -37,7 +37,7 @@ services:
       SANDADMIN_INSTANCES: "1"
       SAND_IDGEN_ALLOCATION_MODE: ${SAND_IDGEN_ALLOCATION_MODE:-standalone}
       SAND_SITE_ORIGIN: ${SAND_SITE_ORIGIN:-http://localhost:8080}
-      SAND_TRUSTED_PROXIES: ${SAND_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}
+      SAND_TRUSTED_PROXIES: "${SAND_DOCKER_MYSQL_WEB_IP:-172.31.251.10}/32,${SAND_DOCKER_MYSQL_GATEWAY_IP:-172.31.251.1}/32"
       DB_CURSOR_HMAC_KEY: ${DB_CURSOR_HMAC_KEY:?DB_CURSOR_HMAC_KEY must be set}
       SAND_CRYPTO_KEY: ${SAND_CRYPTO_KEY:?SAND_CRYPTO_KEY must be set}
     volumes:
@@ -99,7 +99,8 @@ services:
       server:
         condition: service_healthy
     networks:
-      - internal
+      internal:
+        ipv4_address: ${SAND_DOCKER_MYSQL_WEB_IP:-172.31.251.10}
 
   mysql:
     image: mysql:8.4
@@ -158,6 +159,10 @@ services:
 networks:
   internal:
     driver: bridge
+    ipam:
+      config:
+        - subnet: ${SAND_DOCKER_MYSQL_SUBNET:-172.31.251.0/24}
+          gateway: ${SAND_DOCKER_MYSQL_GATEWAY_IP:-172.31.251.1}
 
 volumes:
   server-runtime:

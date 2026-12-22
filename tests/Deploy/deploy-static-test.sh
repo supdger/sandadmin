@@ -122,6 +122,8 @@ require_grep 'server:8791' deploy/nginx/docker.conf 'Docker Nginx 反代后端 8
 require_grep 'resolver 127\.0\.0\.11' deploy/nginx/docker.conf 'Docker Nginx 使用内嵌 DNS'
 require_grep 'proxy_pass \$sandadmin_api;' deploy/nginx/docker.conf 'Docker Nginx 运行时再解析后端'
 require_grep 'pg_isready -h 127\.0\.0\.1' deploy/docker/docker-compose.pg.yml 'PostgreSQL 健康检查使用 TCP'
+require_grep 'pick_subnet' deploy/docker/init-env.sh 'Docker 初始化自动选择空闲内网段'
+require_grep 'SAND_DOCKER_PG_SUBNET' deploy/docker/init-env.sh 'Docker 初始化写入 PG 内网段'
 require_grep 'EXPOSE 8791' deploy/docker/Dockerfile.server '后端镜像声明 8791'
 
 # Nginx 关键指令。
@@ -145,9 +147,9 @@ python3 - <<'PY' || fail=1
 from pathlib import Path
 import sys, yaml
 errors=[]
-for file,db_service,db_image in [
- ('deploy/docker/docker-compose.pg.yml','postgres','postgres:17-alpine'),
- ('deploy/docker/docker-compose.mysql.yml','mysql','mysql:8.4'),
+for file,db_service,db_image,env_prefix,default_base in [
+ ('deploy/docker/docker-compose.pg.yml','postgres','postgres:17-alpine','PG','172.31.250'),
+ ('deploy/docker/docker-compose.mysql.yml','mysql','mysql:8.4','MYSQL','172.31.251'),
 ]:
     data=yaml.safe_load(Path(file).read_text())
     services=data.get('services') or {}
@@ -164,11 +166,12 @@ for file,db_service,db_image in [
         errors.append(f'{file} server 端口不是 8791')
     web_networks=services.get('web',{}).get('networks') or {}
     web_internal=web_networks.get('internal') if isinstance(web_networks,dict) else {}
-    if isinstance(web_internal,dict) and web_internal.get('ipv4_address'):
-        errors.append(f'{file} web 不应固定内网地址，避免与宿主机网段冲突')
-    expected_proxy='${SAND_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}'
-    if env.get('SAND_TRUSTED_PROXIES') != expected_proxy:
-        errors.append(f'{file} server 未按 Compose 私网代理链配置可信代理')
+    if not isinstance(web_internal,dict) or not web_internal.get('ipv4_address'):
+        errors.append(f'{file} web 缺少固定内网地址，登录限流无法精确信任反代')
+    trusted=str(env.get('SAND_TRUSTED_PROXIES') or '')
+    expected_proxy='${SAND_DOCKER_'+env_prefix+'_WEB_IP:-'+default_base+'.10}/32,${SAND_DOCKER_'+env_prefix+'_GATEWAY_IP:-'+default_base+'.1}/32'
+    if trusted != expected_proxy:
+        errors.append(f'{file} server 应精确信任编排内反代和宿主机网关')
     if env.get('DB_TLS_MODE') != 'disable' or env.get('DB_INSECURE_TRANSPORT_REF') != 'docker-compose-private-network':
         errors.append(f'{file} server 缺少 Compose 私网数据库传输例外')
     for name in ['server',db_service,'redis-cache','redis-session']:
