@@ -78,7 +78,7 @@ final class LifecycleWorker
         }
         $rowId = OrgSql::int($row['id'] ?? 0);
         $actorId = OrgSql::int($row['requested_by'] ?? 0);
-        $expectedVersion = self::parseExpectedAuthzVersion($row['stage_key'] ?? null, $row['items'] ?? null);
+        $expectedVersion = self::parseExpectedAuthzVersion($row['authz_version'] ?? null, $row['stage_key'] ?? null, $row['items'] ?? null);
 
         if (!$this->isActorAuthorized($connection, $actorId, $expectedVersion)) {
             $this->markCancelled(
@@ -137,7 +137,7 @@ final class LifecycleWorker
         $row = $connection->fetchAssociative(
             'SELECT id, public_id, kind, target_code, from_version, to_version, source,'
             . ' package_file_id, package_sha256, purge_data, items, state, stage, stage_key,'
-            . ' progress, requested_by, request_id'
+            . ' authz_version, progress, requested_by, request_id'
             . ' FROM sand_system_lifecycle_request'
             . ' WHERE state = \'queued\''
             . ' ORDER BY id ASC LIMIT 1',
@@ -268,8 +268,13 @@ final class LifecycleWorker
         }
     }
 
-    private static function parseExpectedAuthzVersion(mixed $stageKey, mixed $rawItems): ?int
+    private static function parseExpectedAuthzVersion(mixed $storedVersion, mixed $stageKey, mixed $rawItems): ?int
     {
+        $version = OrgSql::int($storedVersion);
+        if ($version > 0) {
+            return $version;
+        }
+        // 兼容 N09 初版短暂写入的 authz:<version> 标记；新申请统一写 authz_version 列。
         if (is_string($stageKey) && preg_match('/\Aauthz:([1-9][0-9]*)\z/', $stageKey, $matches) === 1) {
             return (int) $matches[1];
         }

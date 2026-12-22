@@ -922,7 +922,7 @@ final class PackageOps
             'purge' => 0,
             'by' => $actor->userId,
             'request_id' => $clientKey,
-            'stage_key' => 'authz:' . max(1, $authzVersion),
+            'authz_version' => max(1, $authzVersion),
             'package_file_id' => $packageFileId,
             'package_sha256' => $packageHash,
             'items' => $items,
@@ -939,12 +939,12 @@ final class PackageOps
             $this->connection,
             'INSERT INTO sand_system_lifecycle_request ('
             . ' ' . $idColumn . 'kind, target_code, from_version, to_version, source, purge_data,'
-            . ' package_file_id, package_sha256, items, state, stage, stage_key, progress,'
+            . ' package_file_id, package_sha256, items, state, stage, authz_version, progress,'
             . ' requested_by, request_id, executor_id'
             . ' ) VALUES ('
             . ' ' . $idValue . ':kind, :target, :from_version, :to_version, :source, (:purge <> 0),'
             . ' :package_file_id, :package_sha256, ' . $dialect->jsonParameter(':items')
-            . ', \'queued\', \'queued\', :stage_key, 0, :by, :request_id, NULL'
+            . ', \'queued\', \'queued\', :authz_version, 0, :by, :request_id, NULL'
             . ' )',
             $params,
             'sand_system_lifecycle_request',

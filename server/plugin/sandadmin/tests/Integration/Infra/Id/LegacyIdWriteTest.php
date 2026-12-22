@@ -31,10 +31,12 @@ use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\UserExportFile;
 use Sandadmin\Module\Org\UserService;
+use Sandadmin\Module\Lifecycle\PackageQuarantine;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Module\Package\PackageTrustAudit;
 use Sandadmin\Task\Clock;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
+use Sandadmin\Tests\Support\IntegrationSudo;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 
@@ -104,10 +106,25 @@ final class LegacyIdWriteTest extends PgFileCase
         $exportId = UserExportFile::write($connection, "name,phone\n张三,13900000011\n", self::$userId);
         LegacyIdFixture::assertSnowflakeId($exportId);
 
-        $ops = new PackageOps($connection);
-        $storePackage = new \ReflectionMethod(PackageOps::class, 'storePackage');
-        $storePackage->setAccessible(true);
-        $packageId = $storePackage->invoke($ops, '安装包.json', '{"ok":true}', self::$userId);
+        $legacyRoot = sys_get_temp_dir() . '/sand-legacy-id-' . getmypid();
+        $ops = new PackageOps(
+            $connection,
+            $legacyRoot,
+            null,
+            null,
+            IntegrationSudo::service($connection),
+            new PackageQuarantine($legacyRoot . '/quarantine'),
+        );
+        $recordPackage = new \ReflectionMethod(PackageOps::class, 'recordQuarantinedFile');
+        $recordPackage->setAccessible(true);
+        $packageId = $recordPackage->invoke(
+            $ops,
+            '安装包.zip',
+            'quarantine/legacy-id-test.zip.quarantine',
+            128,
+            hash('sha256', 'package'),
+            self::$userId,
+        );
         LegacyIdFixture::assertSnowflakeId($packageId);
 
         $service = new UserService($connection, new OrgAudit($connection), new OrgIdempotency(null));
@@ -131,9 +148,11 @@ final class LegacyIdWriteTest extends PgFileCase
             'official',
             null,
             '1.0.0',
-            false,
             null,
             null,
+            null,
+            1,
+            'legacy-id-key',
             'legacy-id-write',
         );
         self::assertIsArray($accepted);

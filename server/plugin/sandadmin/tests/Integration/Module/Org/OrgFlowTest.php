@@ -11,10 +11,14 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\BizKernel;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Http\ScheduleHttp;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Dict\DictException;
+use Sandadmin\Module\Lifecycle\PackageQuarantine;
+use Sandadmin\Module\Lifecycle\SudoOperation;
+use Sandadmin\Module\Lifecycle\SudoScope;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgSql;
@@ -23,6 +27,7 @@ use Sandadmin\Task\StoredExportResolver;
 use Sandadmin\Task\TaskRun;
 use Sandadmin\Task\TaskState;
 use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
+use Sandadmin\Tests\Support\IntegrationSudo;
 
 /**
  * 用户、部门、角色、岗位、选项的写后回读，以及定时任务时间错误码。
@@ -694,135 +699,123 @@ final class OrgFlowTest extends TestCase
         }
     }
 
-    public function testEnvironmentDoesNotTightenDevelopmentBuild(): void
+    public function testCompiledBuildHidesPackageWriteRequests(): void
     {
         $this->withPackageOpsEnabled(function (): void {
             $owner = $this->ownerActor('13700009051', 'pkgowner', '甲测安装人');
             putenv('APP_ENV=production');
             putenv('SAND_COMPILED=1');
-            $ops = new PackageOps(self::$conn);
+            $compiledManifest = tempnam(sys_get_temp_dir(), 'sand-compiled-manifest-');
+            $this->assertIsString($compiledManifest);
+            file_put_contents($compiledManifest, '{"build_kind":"production"}');
+            $ops = $this->packageOps($compiledManifest);
             $phar = $ops->upload('evil.phar', '{"code":"flow"}', $owner, 'req-pkg-phar');
-            $this->assertSame(403, $phar['status']);
-            $accepted = $ops->install('flow', $owner, 'req-pkg-prod');
-            $this->assertSame(200, $accepted['status']);
-            $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE executor_id = 'package-ops'"));
+            $this->assertSame(404, $phar['status'], '生产编译态上传通道必须整体隐藏');
+            $denied = $ops->install('flow', $owner, 'req-pkg-prod');
+            $this->assertSame(404, $denied['status'], '生产编译态安装通道必须整体隐藏');
+            $this->assertSame(0, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE target_code = 'flow'"));
         });
     }
 
-    public function testPackageInstallAdvancesWithoutExecutingCode(): void
-    {
-        $root = sys_get_temp_dir() . '/sandadmin-export-' . getmypid();
-        $previous = getenv('SAND_FILE_ROOT');
-        putenv('SAND_FILE_ROOT=' . $root);
-        try {
-            $this->withPackageOpsEnabled(function (): void {
-                $owner = $this->ownerActor('13700009061', 'pkgdev', '甲测开发装');
-                $ops = new PackageOps(self::$conn);
-                $compiled = $ops->upload('pack.json', '{"compiled":true,"code":"flow"}', $owner, 'req-pkg-c');
-                $this->assertSame(403, $compiled['status']);
-                $bad = $ops->upload('pack.json', 'not-json', $owner, 'req-pkg-b');
-                $this->assertSame(422, $bad['status']);
-                $accepted = $ops->install('flow', $owner, 'req-pkg-ok');
-                $this->assertSame(200, $accepted['status']);
-                $data = $accepted['body']['data'] ?? null;
-                $this->assertIsArray($data);
-                $requestId = $data['request_id'] ?? '';
-                $this->assertIsString($requestId);
-                for ($step = 0; $step < 4; $step++) {
-                    $ops->advance($requestId);
-                }
-                $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow' AND state = 'installed'"));
-                $this->assertSame('1.0.0', self::$conn->fetchOne("SELECT version FROM sand_system_plugin WHERE code = 'flow'"));
-                $started = $ops->startUpdate($owner, 'req-up');
-                $this->assertSame(200, $started['status']);
-                $update = $started['body']['data'] ?? null;
-                $this->assertIsArray($update);
-                $updateId = $update['request_id'] ?? '';
-                $this->assertIsString($updateId);
-                $seen = [];
-                for ($step = 0; $step < 6; $step++) {
-                    $ops->advance($updateId);
-                    $key = self::$conn->fetchOne(
-                        'SELECT stage_key FROM sand_system_lifecycle_request WHERE public_id = ?',
-                        [$updateId],
-                    );
-                    if (is_string($key)) {
-                        $seen[$key] = true;
-                    }
-                }
-                foreach (['check', 'backup', 'download', 'switch', 'verify'] as $stage) {
-                    $this->assertArrayHasKey($stage, $seen);
-                }
-                $state = self::$conn->fetchOne(
-                    'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
-                    [$updateId],
-                );
-                $this->assertSame('succeeded', $state);
-            });
-        } finally {
-            if (is_string($previous) && $previous !== '') {
-                putenv('SAND_FILE_ROOT=' . $previous);
-            } else {
-                putenv('SAND_FILE_ROOT');
-            }
-        }
-    }
-
-    public function testReinstallKeepsPluginExtension(): void
+    public function testWebInstallQueuesWithoutAdvancingOrExecuting(): void
     {
         $this->withPackageOpsEnabled(function (): void {
-            self::$conn->executeStatement("DELETE FROM sand_system_lifecycle_request WHERE target_code = 'flow'");
-            self::$conn->executeStatement("DELETE FROM sand_system_plugin_extension WHERE plugin_code = 'flow'");
-            self::$conn->executeStatement("DELETE FROM sand_system_plugin WHERE code = 'flow'");
-            $owner = $this->ownerActor('13700009071', 'pkgkeep', '甲测重装人');
-            $ops = new PackageOps(self::$conn);
-            $accepted = $ops->install('flow', $owner, 'req-pkg-keep');
+            $owner = $this->ownerActor('13700009061', 'pkgdev', '甲测开发装');
+            $ops = $this->packageOps();
+            $token = $this->sudoToken(
+                SudoOperation::PluginInstall,
+                'flow',
+                ['plugin_code' => 'flow', 'target_version' => null],
+                $owner,
+            );
+            $accepted = $ops->install(
+                'flow',
+                $owner,
+                'req-pkg-ok',
+                '127.0.0.1',
+                $token,
+                'org-flow-sudo',
+                1,
+                'org-install-1',
+            );
             $this->assertSame(200, $accepted['status']);
             $data = $accepted['body']['data'] ?? null;
             $this->assertIsArray($data);
             $requestId = $data['request_id'] ?? '';
             $this->assertIsString($requestId);
-            $this->finishPackageRequest($ops, $requestId);
-            $pluginId = self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow' AND state = 'installed'");
-            $this->assertNotFalse($pluginId);
-            self::$conn->executeStatement(
-                "INSERT INTO sand_system_plugin_extension (plugin_code, kind, extension_key, enabled, sort)"
-                . " VALUES ('flow', 'workbench_card', 'flow.pending', false, 3)",
+            for ($step = 0; $step < 4; $step++) {
+                $ops->advance($requestId);
+            }
+            $row = self::$conn->fetchAssociative(
+                'SELECT state, progress, executor_id, authz_version FROM sand_system_lifecycle_request WHERE public_id = ?',
+                [$requestId],
             );
-            $removed = $ops->uninstall('flow', false, $owner, 'req-pkg-off');
-            $this->assertSame(200, $removed['status']);
-            $off = $removed['body']['data'] ?? null;
-            $this->assertIsArray($off);
-            $offId = $off['request_id'] ?? '';
-            $this->assertIsString($offId);
-            $this->finishPackageRequest($ops, $offId);
-            $this->assertSame('uninstalled', self::$conn->fetchOne("SELECT state FROM sand_system_plugin WHERE id = ?", [$pluginId]));
-            $again = $ops->install('flow', $owner, 'req-pkg-back');
-            $this->assertSame(200, $again['status']);
-            $back = $again['body']['data'] ?? null;
-            $this->assertIsArray($back);
-            $backId = $back['request_id'] ?? '';
-            $this->assertIsString($backId);
-            $this->finishPackageRequest($ops, $backId);
-            $this->assertSame($pluginId, self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow' AND state = 'installed'"));
-            $this->assertSame(1, $this->rowsMatching(
-                "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND extension_key = 'flow.pending' AND enabled = false AND sort = 3",
-            ));
+            $this->assertIsArray($row);
+            $this->assertSame('queued', $row['state']);
+            $this->assertSame(0, OrgSql::int($row['progress'] ?? null));
+            $this->assertNull($row['executor_id']);
+            $this->assertSame(1, OrgSql::int($row['authz_version'] ?? null));
+            $this->assertSame(0, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow'"));
+            $started = $ops->startUpdate($owner, 'req-up');
+            $this->assertSame(403, $started['status']);
+            $this->assertSame(ErrorCodeRegistry::SYSTEM_UPDATE_OPERATION_FORBIDDEN, $started['body']['code'] ?? null);
         });
     }
 
-    public function testUninstallWithoutPurgeSuspendsResidueAndReinstallResumes(): void
+    public function testEnableRequestUsesDedicatedLifecycleKindAndExpectedState(): void
+    {
+        $this->withPackageOpsEnabled(function (): void {
+            $owner = $this->ownerActor('13700009071', 'pkgena', '甲测启用人');
+            self::$conn->insert('sand_system_plugin', [
+                'code' => 'flow',
+                'name' => '流程审批',
+                'version' => '1.0.0',
+                'host_constraint' => '^1.0',
+                'manifest_sha256' => hash('sha256', 'flow-1.0.0'),
+                'state' => 'disabled',
+            ]);
+            $payload = ['expected_state_version' => 7, 'reason' => '维护窗口结束'];
+            $token = $this->sudoToken(SudoOperation::PluginEnable, 'flow', $payload, $owner);
+            $ops = $this->packageOps();
+            $accepted = $ops->enable(
+                'flow',
+                $owner,
+                'req-pkg-enable',
+                '127.0.0.1',
+                $token,
+                'org-flow-sudo',
+                1,
+                'org-enable-1',
+                7,
+                '维护窗口结束',
+            );
+
+            $this->assertSame(200, $accepted['status']);
+            $data = $accepted['body']['data'] ?? null;
+            $this->assertIsArray($data);
+            $row = self::$conn->fetchAssociative(
+                'SELECT kind, state, authz_version FROM sand_system_lifecycle_request WHERE public_id = ?',
+                [$data['request_id'] ?? ''],
+            );
+            $this->assertIsArray($row);
+            $this->assertSame('plugin_enable', $row['kind']);
+            $this->assertSame('queued', $row['state']);
+            $this->assertSame(1, OrgSql::int($row['authz_version'] ?? null));
+        });
+    }
+
+    public function testWebUninstallLeavesExtensionAndScheduleResidueUntouched(): void
     {
         $this->withPackageOpsEnabled(function (): void {
             $owner = $this->ownerActor('13700009072', 'pkgsusp', '甲测停用人');
-            $ops = new PackageOps(self::$conn);
-            $accepted = $ops->install('flow', $owner, 'req-pkg-sus');
-            $this->assertSame(200, $accepted['status']);
-            $data = $accepted['body']['data'] ?? null;
-            $this->assertIsArray($data);
-            $requestId = $data['request_id'] ?? '';
-            $this->assertIsString($requestId);
-            $this->finishPackageRequest($ops, $requestId);
+            self::$conn->insert('sand_system_plugin', [
+                'code' => 'flow',
+                'name' => '流程审批',
+                'version' => '1.0.0',
+                'host_constraint' => '^1.0',
+                'manifest_sha256' => hash('sha256', 'flow-1.0.0'),
+                'state' => 'installed',
+            ]);
             self::$conn->executeStatement(
                 "INSERT INTO sand_system_plugin_extension (plugin_code, kind, extension_key, enabled, sort)"
                 . " VALUES ('flow', 'workbench_card', 'flow.pending', false, 3)",
@@ -831,48 +824,70 @@ final class OrgFlowTest extends TestCase
                 "INSERT INTO sand_system_schedule (code, plugin_code, enabled, next_run_time)"
                 . " VALUES ('flow.tick', 'flow', true, CURRENT_TIMESTAMP)",
             );
-            $removed = $ops->uninstall('flow', false, $owner, 'req-pkg-sus-off');
+            $token = $this->sudoToken(
+                SudoOperation::PluginUninstall,
+                'flow',
+                ['plugin_code' => 'flow', 'purge_data' => false],
+                $owner,
+            );
+            $ops = $this->packageOps();
+            $removed = $ops->uninstall(
+                'flow',
+                false,
+                $owner,
+                'req-pkg-sus-off',
+                '127.0.0.1',
+                $token,
+                'org-flow-sudo',
+                1,
+                'org-uninstall-1',
+            );
             $this->assertSame(200, $removed['status']);
-            $off = $removed['body']['data'] ?? null;
-            $this->assertIsArray($off);
-            $offId = $off['request_id'] ?? '';
-            $this->assertIsString($offId);
-            $this->finishPackageRequest($ops, $offId);
-            $this->assertSame(1, $this->rowsMatching(
-                "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND suspend_time IS NOT NULL",
+            $data = $removed['body']['data'] ?? null;
+            $this->assertIsArray($data);
+            $requestId = $data['request_id'] ?? '';
+            $this->assertIsString($requestId);
+            $ops->advance($requestId);
+            $this->assertSame('queued', self::$conn->fetchOne(
+                'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
+                [$requestId],
             ));
             $this->assertSame(1, $this->rowsMatching(
-                "SELECT COUNT(*) FROM sand_system_schedule WHERE code = 'flow.tick' AND suspend_time IS NOT NULL",
-            ));
-            $again = $ops->install('flow', $owner, 'req-pkg-sus-back');
-            $this->assertSame(200, $again['status']);
-            $back = $again['body']['data'] ?? null;
-            $this->assertIsArray($back);
-            $backId = $back['request_id'] ?? '';
-            $this->assertIsString($backId);
-            $this->finishPackageRequest($ops, $backId);
-            $this->assertSame(1, $this->rowsMatching(
-                "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND suspend_time IS NULL",
+                "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND enabled = false AND suspend_time IS NULL",
             ));
             $this->assertSame(1, $this->rowsMatching(
-                "SELECT COUNT(*) FROM sand_system_schedule WHERE code = 'flow.tick' AND suspend_time IS NULL",
+                "SELECT COUNT(*) FROM sand_system_schedule WHERE code = 'flow.tick' AND enabled = true AND suspend_time IS NULL",
             ));
         });
     }
 
-    private function finishPackageRequest(PackageOps $ops, string $requestId): void
+    private function packageOps(?string $buildManifest = null): PackageOps
     {
-        for ($step = 0; $step < 6; $step++) {
-            $ops->advance($requestId);
-            $state = self::$conn->fetchOne(
-                'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
-                [$requestId],
-            );
-            if ($state === 'succeeded') {
-                return;
-            }
-        }
-        $this->fail('生命周期没有完成');
+        $root = sys_get_temp_dir() . '/sand-org-package-' . getmypid();
+
+        return new PackageOps(
+            self::$conn,
+            $root,
+            $buildManifest,
+            null,
+            IntegrationSudo::service(self::$conn),
+            new PackageQuarantine($root . '/quarantine'),
+        );
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function sudoToken(SudoOperation $operation, string $pluginCode, array $payload, OrgActor $actor): string
+    {
+        return IntegrationSudo::token(IntegrationSudo::service(self::$conn), new SudoScope(
+            userId: $actor->userId,
+            sessionId: 'org-flow-sudo',
+            authzVersion: 1,
+            operation: $operation,
+            pluginCode: $pluginCode,
+            targetVersion: null,
+            packageHash: null,
+            requestHash: SudoScope::hashPayload($payload),
+        ));
     }
 
     private function ownerActor(string $phone, string $username, string $nickname): OrgActor
@@ -926,7 +941,8 @@ final class OrgFlowTest extends TestCase
 
     private static function wipe(): void
     {
-        self::$conn->executeStatement("DELETE FROM sand_system_lifecycle_request WHERE executor_id = 'package-ops' OR target_code IN ('flow', 'host')");
+        self::$conn->executeStatement("DELETE FROM sand_system_lifecycle_request WHERE target_code IN ('flow', 'host')");
+        self::$conn->executeStatement('DELETE FROM sand_system_cache');
         self::$conn->executeStatement("DELETE FROM sand_system_task_run WHERE created_by IN (SELECT id FROM sand_system_user WHERE phone LIKE '13700009%')");
         self::$conn->executeStatement("DELETE FROM sand_system_file WHERE uploader_id IN (SELECT id FROM sand_system_user WHERE phone LIKE '13700009%')");
         self::$conn->executeStatement("DELETE FROM sand_system_plugin WHERE code = 'flow'");

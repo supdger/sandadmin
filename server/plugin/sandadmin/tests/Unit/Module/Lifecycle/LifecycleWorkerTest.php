@@ -28,7 +28,8 @@ final class LifecycleWorkerTest extends TestCase
                     'kind' => 'plugin_install',
                     'target_code' => 'sand-ai',
                     'requested_by' => 7,
-                    'stage_key' => 'authz:2',
+                    'authz_version' => 2,
+                    'stage_key' => null,
                     'items' => null,
                 ],
                 [
@@ -71,7 +72,8 @@ final class LifecycleWorkerTest extends TestCase
                     'kind' => 'plugin_install',
                     'target_code' => 'sand-ai',
                     'requested_by' => 7,
-                    'stage_key' => 'authz:2',
+                    'authz_version' => 2,
+                    'stage_key' => null,
                     'items' => null,
                 ],
                 [

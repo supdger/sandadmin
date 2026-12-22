@@ -97,7 +97,7 @@ final class PackageOpsDialectTest extends TestCase
         SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
     }
 
-    public function testInstallPostgresqlEnqueuesWithZeroPurgeAndAuthzStageKey(): void
+    public function testInstallPostgresqlEnqueuesWithZeroPurgeAndAuthzVersion(): void
     {
         $connection = $this->mockConnection(false);
         $connection->expects($this->exactly(2))
@@ -127,7 +127,7 @@ final class PackageOpsDialectTest extends TestCase
         self::assertSame('queued', $data['state'] ?? null);
         self::assertIsArray($executed);
         self::assertSame(0, $executed['params']['purge'] ?? null);
-        self::assertSame('authz:2', $executed['params']['stage_key'] ?? null);
+        self::assertSame(2, $executed['params']['authz_version'] ?? null);
         self::assertStringContainsString('CAST(:items AS', $executed['sql']);
         self::assertStringEndsWith('"public_id"', $executed['sql']);
     }

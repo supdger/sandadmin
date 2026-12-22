@@ -332,14 +332,14 @@ final class PackageExecutor
         $current = $this->registry->installedVersion($app);
         $problems = $this->gateProblems($kind, $manifest, $current, $pluginPath);
         if ($problems !== []) {
-            return $this->fail($app, $manifest->version, 'gate', $problems, $shaOk);
+            return $this->fail($app, $manifest->version, 'gate', $problems, $shaOk, null, $signature['verified']);
         }
 
         $journal = $this->journal();
         try {
             $id = $journal->begin($kind, $app, 'keep', $pluginPath);
         } catch (\Throwable $error) {
-            return $this->fail($app, $manifest->version, 'journal', ['操作中断：' . $error->getMessage()], $shaOk);
+            return $this->fail($app, $manifest->version, 'journal', ['操作中断：' . $error->getMessage()], $shaOk, null, $signature['verified']);
         }
         $staged = $this->workDir . '/staged-' . $id;
         $backup = $this->workDir . '/backup-' . $app . '-' . $id;
@@ -381,7 +381,7 @@ final class PackageExecutor
             $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
             $this->undoPlace($id, $app, $pluginPath, $registered, $current, $problems);
 
-            return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
+            return $this->fail($app, $manifest->version, $stage, $problems, $shaOk, null, $signature['verified']);
         }
     }
 
@@ -529,8 +529,8 @@ final class PackageExecutor
      * @param list<string> $problems
      * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
      */
-    private function fail(?string $app, ?string $version, string $stage, array $problems, bool $shaOk, ?string $errorCode = null): array
+    private function fail(?string $app, ?string $version, string $stage, array $problems, bool $shaOk, ?string $errorCode = null, bool $signatureVerified = false): array
     {
-        return $this->report('failed', $app, $version, $stage, $problems, false, false, false, $errorCode);
+        return $this->report('failed', $app, $version, $stage, $problems, $shaOk, $signatureVerified, false, $errorCode);
     }
 }
