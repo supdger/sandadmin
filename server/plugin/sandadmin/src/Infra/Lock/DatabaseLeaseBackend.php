@@ -55,7 +55,7 @@ final class DatabaseLeaseBackend implements LeaseBackendInterface
         $this->conn->beginTransaction();
         try {
             $this->leaseLock->guard($lease, $this->conn);
-            $result = $work($this->conn);
+            $result = $work->__invoke($this->conn);
             $this->leaseLock->guard($lease, $this->conn);
         } catch (\Throwable $error) {
             $this->rollbackQuietly();

@@ -205,7 +205,7 @@ final class LifecycleCoordinator
         try {
             $migrationGate->acquire();
             $migrationGate->assertOwnership();
-            $this->assertLeaseAndOpenIntent($grant, 'L3 获取后（' . $dialect->value . '）');
+            $this->assertOpenIntent($grant, 'L3 获取后（' . $dialect->value . '）');
 
             $work = \Closure::fromCallable($operation);
             $result = $grant->renewer->runProtected(static function () use ($migrationGate, $work): mixed {
@@ -215,11 +215,11 @@ final class LifecycleCoordinator
                 return $output;
             });
 
-            $this->assertLeaseAndOpenIntent($grant, 'DDL 返回后（' . $dialect->value . '）');
+            $this->assertOpenIntent($grant, 'DDL 返回后（' . $dialect->value . '）');
 
             return $result;
         } catch (LockUnavailable $error) {
-            $this->markLostWhenFenceBroken($grant, $error);
+            $this->markFenceLoss($grant, $error);
             throw $error;
         } finally {
             try {
@@ -301,7 +301,7 @@ final class LifecycleCoordinator
         try {
             $releaseLock->activate($grant->lease(), $candidateDir, $expectedReleaseId, $targetReleaseId);
         } catch (LockUnavailable $error) {
-            $this->markLostWhenFenceBroken($grant, $error);
+            $this->markFenceLoss($grant, $error);
             throw $error;
         } finally {
             $this->orderGuard->leave(LockLevel::L4ReleaseSwitch, $targetReleaseId);
@@ -325,7 +325,7 @@ final class LifecycleCoordinator
                 },
             );
         } catch (LockUnavailable $error) {
-            $this->markLostWhenFenceBroken($grant, $error);
+            $this->markFenceLoss($grant, $error);
             throw $error;
         } finally {
             $this->releaseGrant($grant);
@@ -339,7 +339,7 @@ final class LifecycleCoordinator
     }
 
     /** 在租约行锁持有期间复核开放迁移意图；供 L3 前后 fail-closed 使用。 */
-    private function assertLeaseAndOpenIntent(ExecutionGrant $grant, string $phase): void
+    private function assertOpenIntent(ExecutionGrant $grant, string $phase): void
     {
         $lease = $grant->renewer->assertAlive();
         try {
@@ -354,7 +354,7 @@ final class LifecycleCoordinator
         }
     }
 
-    private function markLostWhenFenceBroken(ExecutionGrant $grant, LockUnavailable $error): void
+    private function markFenceLoss(ExecutionGrant $grant, LockUnavailable $error): void
     {
         if (in_array($error->reason(), ['expired', 'fence_mismatch', 'session_mismatch', 'stale_fence'], true)) {
             $grant->renewer->markLost($error->reason());

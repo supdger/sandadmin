@@ -13,7 +13,7 @@ use Doctrine\DBAL\Connection;
  * sand_system_plugin 权威 L4 发布切换存储。
  * 版本 CAS、lifecycle fence 上限与插件行更新在同一个租约保护事务连接内完成。
  */
-final class DatabaseReleaseSwitchStore implements ReleaseSwitchStoreInterface
+final class DatabaseReleaseStore implements ReleaseSwitchStoreInterface
 {
     private readonly LockDialect $dialect;
 
@@ -75,7 +75,7 @@ final class DatabaseReleaseSwitchStore implements ReleaseSwitchStoreInterface
             );
         }
 
-        $updated = $transaction->executeStatement(
+        $affectedRows = $transaction->executeStatement(
             'UPDATE sand_system_plugin SET active_release_id = :target_release_id, pending_release_id = NULL,'
             . ' state_version = state_version + 1, update_time = ' . $this->dialect->nowExpression()
             . ' WHERE code = :target_code'
@@ -91,7 +91,7 @@ final class DatabaseReleaseSwitchStore implements ReleaseSwitchStoreInterface
                 'fence_token' => $fenceToken,
             ],
         );
-        if ($updated !== 1) {
+        if ($affectedRows !== 1) {
             throw new LockUnavailable('release_conflict', '发布版本/fence 原子条件更新未命中，事务已回滚');
         }
     }

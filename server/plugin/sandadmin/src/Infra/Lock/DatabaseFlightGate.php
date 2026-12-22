@@ -14,7 +14,7 @@ use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
  * sand_system_lifecycle_request 权威单飞门禁。
  * 幂等命中只回读原申请；首次登记、并发冲突、fence 绑定与终态提交都由数据库唯一约束和条件写裁决。
  */
-final class DatabaseSingleFlightGate implements SingleFlightGateInterface
+final class DatabaseFlightGate implements SingleFlightGateInterface
 {
     private readonly LockDialect $dialect;
 
@@ -90,7 +90,7 @@ final class DatabaseSingleFlightGate implements SingleFlightGateInterface
             throw new LockUnavailable('transaction_inactive', 'fence 绑定必须位于租约授予事务内');
         }
         $now = $this->dialect->nowExpression();
-        $updated = $conn->executeStatement(
+        $affectedRows = $conn->executeStatement(
             'UPDATE sand_system_lifecycle_request SET state = :running_state, executor_id = :executor_id,'
             . ' fence_token = :fence_token, attempt_no = attempt_no + 1,'
             . ' start_time = COALESCE(start_time, ' . $now . '), heartbeat_time = ' . $now
@@ -107,7 +107,7 @@ final class DatabaseSingleFlightGate implements SingleFlightGateInterface
                 'target_code' => $ticket->targetCode,
             ],
         );
-        if ($updated !== 1) {
+        if ($affectedRows !== 1) {
             throw new LockUnavailable(
                 'fence_mismatch',
                 '申请单、目标或 fence 条件不匹配，执行租约绑定已随授予事务回滚：' . $ticket->requestId,
@@ -165,7 +165,7 @@ final class DatabaseSingleFlightGate implements SingleFlightGateInterface
         }
         $now = $this->dialect->nowExpression();
         $progressSql = $targetState === 'succeeded' ? '100' : 'progress';
-        $updated = $conn->executeStatement(
+        $affectedRows = $conn->executeStatement(
             'UPDATE sand_system_lifecycle_request SET state = :target_state, progress = ' . $progressSql
             . ', finish_time = ' . $now
             . ' WHERE request_id = :request_id AND request_hash = :request_hash'
@@ -178,7 +178,7 @@ final class DatabaseSingleFlightGate implements SingleFlightGateInterface
                 'running_state' => 'running',
             ],
         );
-        if ($updated !== 1) {
+        if ($affectedRows !== 1) {
             throw new LockUnavailable('fence_mismatch', '终态提交的申请单/fence 条件不匹配，事务已回滚');
         }
     }

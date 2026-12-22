@@ -13,8 +13,8 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Lock\DatabaseLeaseBackend;
 use Sandadmin\Infra\Lock\DatabaseLeaseLock;
-use Sandadmin\Infra\Lock\DatabaseReleaseSwitchStore;
-use Sandadmin\Infra\Lock\DatabaseSingleFlightGate;
+use Sandadmin\Infra\Lock\DatabaseReleaseStore;
+use Sandadmin\Infra\Lock\DatabaseFlightGate;
 use Sandadmin\Infra\Lock\ExecutionGrant;
 use Sandadmin\Infra\Lock\ExecutorLiveness;
 use Sandadmin\Infra\Lock\ExecutorProbe;
@@ -118,7 +118,7 @@ final class LifecycleConcurrencyIntegrationTest extends TestCase
         return new LifecycleCoordinator(
             $this->backend($conn, $ownerId),
             $this->registry(),
-            new DatabaseSingleFlightGate($conn),
+            new DatabaseFlightGate($conn),
             $policy ?? LifecycleLeasePolicy::defaults(),
             new ExecutorLiveness(),
             new LockOrderGuard(),
@@ -437,7 +437,7 @@ final class LifecycleConcurrencyIntegrationTest extends TestCase
         $coordB = $this->coordinator($connB, $ownerB);
         $grantA = $this->beginPluginGrant($coordA, 'release-req-1');
 
-        $storeA = new DatabaseReleaseSwitchStore($connA, self::TARGET_CODE);
+        $storeA = new DatabaseReleaseStore($connA, self::TARGET_CODE);
         $releaseLockA = new ReleaseSwitchLock($storeA, $backendA, 'pub-a', '/srv/assembly/public');
         $coordA->activateRelease($grantA, $releaseLockA, '/srv/assembly/releases/rel-1', null, 'rel-1');
         $afterFirst = $this->pluginRow();

@@ -145,7 +145,7 @@ final class DatabaseLeaseLock
             $lease = DatabaseLease::create($resource, $this->ownerId, $token, $fence, $ttlMs, ($this->clock)(), $generation);
             if ($beforeCommit !== null) {
                 $binding = \Closure::fromCallable($beforeCommit);
-                $binding($lease, $this->conn);
+                $binding->__invoke($lease, $this->conn);
             }
         } catch (LockUnavailable $unavailable) {
             $this->rollbackQuietly();

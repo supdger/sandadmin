@@ -9,7 +9,7 @@ use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Lock\DatabaseLeaseBackend;
 use Sandadmin\Infra\Lock\DatabaseLeaseLock;
-use Sandadmin\Infra\Lock\DatabaseSingleFlightGate;
+use Sandadmin\Infra\Lock\DatabaseFlightGate;
 use Sandadmin\Infra\Lock\ExecutorLiveness;
 use Sandadmin\Infra\Lock\LifecycleCoordinator;
 use Sandadmin\Infra\Lock\LifecycleLeasePolicy;
@@ -36,7 +36,7 @@ $backend = new DatabaseLeaseBackend($conn, $leaseLock);
 $coordinator = new LifecycleCoordinator(
     $backend,
     $registry,
-    new DatabaseSingleFlightGate($conn),
+    new DatabaseFlightGate($conn),
     LifecycleLeasePolicy::defaults(),
     new ExecutorLiveness(),
     new LockOrderGuard(),
