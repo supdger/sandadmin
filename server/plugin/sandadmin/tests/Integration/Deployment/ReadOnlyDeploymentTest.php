@@ -38,9 +38,8 @@ final class ReadOnlyDeploymentTest extends TestCase
     private function assertReadOnlyDeployment(string $scheme): void
     {
         $url = getenv('SAND_TEST_DB_URL');
-        if (!is_string($url) || !str_starts_with(strtolower($url), $scheme . '://')) {
-            self::markTestSkipped('需要 SAND_TEST_DB_URL 指向 ' . $scheme);
-        }
+        self::assertIsString($url, '只读部署矩阵必须显式提供 SAND_TEST_DB_URL，禁止按跳过口径放行');
+        self::assertTrue(str_starts_with(strtolower($url), $scheme . '://'), 'SAND_TEST_DB_URL 必须指向当前矩阵方言 ' . $scheme);
         $parts = parse_url($url);
         self::assertIsArray($parts);
         $database = ltrim((string) ($parts['path'] ?? ''), '/');

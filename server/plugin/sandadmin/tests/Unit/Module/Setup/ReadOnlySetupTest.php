@@ -273,7 +273,7 @@ final class ReadOnlySetupTest extends TestCase
 
     public function testInstallationStateProbeTreatsEmptyDatabaseAsUninstalledAndCompletionAsInstalled(): void
     {
-        $pdo = new RuntimeSetupFakePdo('pgsql', '16.4');
+        $pdo = new SetupFakePdo('pgsql', '16.4');
         self::assertFalse(SetupCoordinator::installationCompleted($pdo));
         $pdo->exec('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY, is_super INTEGER, delete_time INTEGER NULL)');
         self::assertFalse(SetupCoordinator::installationCompleted($pdo));
@@ -299,7 +299,7 @@ final class ReadOnlySetupTest extends TestCase
 
     private function fakePdo(string $driver, string $version): PDO
     {
-        return new RuntimeSetupFakePdo($driver, $version);
+        return new SetupFakePdo($driver, $version);
     }
 
     private function fakeLockPdo(string $driver, bool $acquired): PDO
@@ -351,7 +351,7 @@ final class ReadOnlySetupTest extends TestCase
 }
 
 /** SQLite 承担本地语句执行；锁 SQL 与版本查询按目标驱动替身改写。 */
-final class RuntimeSetupFakePdo extends PDO
+final class SetupFakePdo extends PDO
 {
     public function __construct(private readonly string $driver, private readonly string $version)
     {
@@ -369,15 +369,15 @@ final class RuntimeSetupFakePdo extends PDO
 
     public function query(string $query, ?int $fetchMode = null, mixed ...$fetchModeArgs): PDOStatement|false
     {
-        $actual = $query;
+        $executableQuery = $query;
         if ($query === 'SELECT VERSION()' || str_contains($query, "current_setting('server_version')")) {
-            $actual = "SELECT '" . str_replace("'", "''", $this->version) . "'";
+            $executableQuery = "SELECT '" . str_replace("'", "''", $this->version) . "'";
         }
         if ($fetchMode === null) {
-            return parent::query($actual);
+            return parent::query($executableQuery);
         }
 
-        return parent::query($actual, $fetchMode, ...$fetchModeArgs);
+        return parent::query($executableQuery, $fetchMode, ...$fetchModeArgs);
     }
 
     /** @param array<array-key, mixed> $options */
