@@ -71,18 +71,33 @@ if [ -z "$OUTPUT" ]; then
   OUTPUT="$ROOT/server/runtime/perf/$(date -u +%Y%m%dT%H%M%SZ)-chaos"
 fi
 mkdir -p "$OUTPUT"
-rm -f "$OUTPUT/chaos-result.json" "$OUTPUT/report.json" "$OUTPUT/report.md"
+STAGE=$(mktemp -d /tmp/sand-perf-chaos-run.XXXXXX)
+cleanup_run() { rm -rf "$STAGE"; }
+trap cleanup_run EXIT
+if [ -f "$OUTPUT/benchmark-result.json" ]; then
+  cp "$OUTPUT/benchmark-result.json" "$STAGE/benchmark-result.json"
+fi
 CHAOS_STATUS=0
-php "$ROOT/tools/perf/chaos-orchestrator.php" --output="$OUTPUT" "${ARGS[@]}" || CHAOS_STATUS=$?
+php "$ROOT/tools/perf/chaos-orchestrator.php" --output="$STAGE" "${ARGS[@]}" >/dev/null || CHAOS_STATUS=$?
 REPORT_STATUS=0
-if [ -s "$OUTPUT/chaos-result.json" ]; then
-  php "$ROOT/tools/perf/generate-report.php" --input="$OUTPUT" --db-type="$DB_TYPE" || REPORT_STATUS=$?
+if [ -s "$STAGE/chaos-result.json" ]; then
+  php "$ROOT/tools/perf/generate-report.php" --input="$STAGE" --db-type="$DB_TYPE" >/dev/null || REPORT_STATUS=$?
+fi
+if [ -s "$STAGE/chaos-result.json" ] && [ -s "$STAGE/report.json" ] && [ -s "$STAGE/report.md" ]; then
+  cp "$STAGE/chaos-result.json" "$OUTPUT/chaos-result.json"
+  cp "$STAGE/report.json" "$OUTPUT/report.json"
+  cp "$STAGE/report.md" "$OUTPUT/report.md"
+  php -r '$report = json_decode((string) file_get_contents($argv[1]), true); echo json_encode(["json" => $argv[2], "markdown" => $argv[3], "pass" => is_array($report) && (($report["gate"]["pass"] ?? false) === true)], JSON_UNESCAPED_SLASHES), "\n";' "$STAGE/report.json" "$OUTPUT/report.json" "$OUTPUT/report.md"
 fi
 if [ "$CHAOS_STATUS" -ne 0 ]; then
   exit "$CHAOS_STATUS"
 fi
-if [ ! -s "$OUTPUT/chaos-result.json" ]; then
-  echo "故障演练原始结果缺失，拒绝保留旧报告" >&2
+if [ ! -s "$STAGE/chaos-result.json" ]; then
+  echo "故障演练原始结果缺失，保留既有审计产物" >&2
+  exit 1
+fi
+if [ ! -s "$STAGE/report.json" ] || [ ! -s "$STAGE/report.md" ]; then
+  echo "故障演练报告生成不完整，保留既有审计产物" >&2
   exit 1
 fi
 exit "$REPORT_STATUS"

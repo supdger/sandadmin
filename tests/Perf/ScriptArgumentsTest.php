@@ -112,6 +112,30 @@ final class ScriptArgumentsTest extends TestCase
         self::assertStringContainsString('15|17', $badVersion['output']);
     }
 
+    public function testInvalidRerunPreservesExistingAuditArtifacts(): void
+    {
+        $root = perfRepoRoot();
+        $output = sys_get_temp_dir() . '/sand-perf-audit-' . bin2hex(random_bytes(4));
+        mkdir($output, 0775, true);
+        try {
+            file_put_contents($output . '/benchmark-result.json', 'previous-benchmark');
+            file_put_contents($output . '/chaos-result.json', 'previous-chaos');
+            file_put_contents($output . '/report.json', 'previous-report');
+
+            $benchmark = perfRunCommand(['bash', $root . '/tools/perf/run-benchmark.sh', '--output=' . $output, '--quick', '--full']);
+            self::assertSame(2, $benchmark['code']);
+            self::assertSame('previous-benchmark', file_get_contents($output . '/benchmark-result.json'));
+            self::assertSame('previous-report', file_get_contents($output . '/report.json'));
+
+            $chaos = perfRunCommand(['bash', $root . '/tools/perf/run-chaos.sh', '--output=' . $output, '--quick', '--full']);
+            self::assertSame(2, $chaos['code']);
+            self::assertSame('previous-chaos', file_get_contents($output . '/chaos-result.json'));
+            self::assertSame('previous-report', file_get_contents($output . '/report.json'));
+        } finally {
+            perfRemoveTree($output);
+        }
+    }
+
     public function testGenerateReportCliDryRunAndEmptyInputValidation(): void
     {
         $root = perfRepoRoot();
