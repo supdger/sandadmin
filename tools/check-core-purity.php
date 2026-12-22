@@ -181,7 +181,11 @@ function purityScanAiResidue(string $root, array $files, array &$violations): in
             if (preg_match('/\b(?:menu|name|key|label|path)\b[^\n]*["\']ai["\']/i', $line) === 1) {
                 purityAdd($violations, 'AI_MENU_RESIDUE', 'frontend_menu_purity', '默认菜单或前端导航仍保留 AI 菜单项', $rel, $lineNumber);
             }
-            if (str_starts_with($rel, 'admin-web/src/') && str_contains($line, '/plugin/')) {
+            $pluginDeadlinkExempt = str_starts_with($rel, 'admin-web/src/plugins/') || str_starts_with($rel, 'admin-web/src/' . 'mocks/');
+            $frontendTestFile = preg_match('/\.(?:test|spec)\.[tj]sx?$/', basename($rel)) === 1;
+            $commentLine = preg_match('/^\s*(?:\/\/|\*|\/\*)/', $line) === 1;
+            $concretePluginPath = preg_match('#["\'`]/plugin/(?!:pluginCode)[a-z0-9][a-z0-9-]*(?:[/"\'`]|$)#', $line) === 1;
+            if (str_starts_with($rel, 'admin-web/src/') && !$pluginDeadlinkExempt && !$frontendTestFile && !$commentLine && $concretePluginPath) {
                 purityAdd($violations, 'FRONTEND_PLUGIN_DEADLINK', 'frontend_menu_purity', '宿主前端硬编码插件页面路径，零插件安装会产生死链', $rel, $lineNumber);
             }
         }

@@ -67,6 +67,10 @@ function purityTestCleanCore(string $root): void
     purityTestWrite($root . '/server/plugin/sandadmin/config/route.php', "<?php\n\nreturn [];\n");
     purityTestWrite($root . '/server/config/app.php', "<?php\n\nreturn ['debug' => false];\n");
     purityTestWrite($root . '/admin-web/src/router/index.ts', "export const routes = [{ path: '/', name: 'home' }];\n");
+    purityTestWrite(
+        $root . '/admin-web/src/routes/modules/plugin.tsx',
+        "import { PluginHostPage } from '@/pages/plugin/PluginHostPage';\nexport const routes = [{ path: '/plugin/:pluginCode/*', element: PluginHostPage }];\n",
+    );
     purityTestWrite($root . '/server/plugin/sandadmin/database/migrations/0001_baseline_1_0_0.sql', "CREATE TABLE sand_system_user (id bigint PRIMARY KEY);\n");
     purityTestWrite($root . '/server/plugin/sandadmin/database/migrations/mysql/0001_baseline_1_0_0.sql', "CREATE TABLE sand_system_user (id bigint PRIMARY KEY);\n");
     purityTestWrite(
