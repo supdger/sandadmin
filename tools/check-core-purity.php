@@ -37,6 +37,222 @@ const FROZEN_AI_MIGRATIONS = [
     '0040_add_ai_knowledge_chunk_org_collection_index.sql',
 ];
 
+/** D01 冻结迁移的权威 sha256；独立硬编码，避免重生成 schema-contract 后把改写误当新基线。 */
+const FROZEN_AI_MIGRATION_SHA256 = [
+    'PostgreSQL' => [
+        '0015' => [
+            'up' => '7b519b34c8019adf00d2ad7c59ddd45cec9dd85193d0279558ecd48046a26434',
+            'down' => '3836dd6b2f369ac354d53df5dcd401a9b843cca7adddbc138873d36f647c641b',
+        ],
+        '0016' => [
+            'up' => '6ef3c77f4811e1b1c7b0bc28795417d6294ea9895af6dc1f8d04c69b998f32d1',
+            'down' => '787a3090a06942878c45bedbf14eb21d488a544df0521709417c81993f9d0092',
+        ],
+        '0017' => [
+            'up' => '5d6a6668e0c318b787be5010722dd79640a660676ae0d07e5edfac134a70230e',
+            'down' => '3b1ba5a9ad2034df24d29c1eae313fd8221b8e31a67d2a2494700e5b144ee111',
+        ],
+        '0018' => [
+            'up' => '5e806cc0aba8b6aead4fe2490d6defa486dc18e2f1f77570e2cbf7a0f27f8bcf',
+            'down' => 'ed9e620eb1287b8f8dbf4e55565cb550714db5f41f71d50df7086675dfc7a6be',
+        ],
+        '0019' => [
+            'up' => '4ab156137bdf3db467dec698d5fc5ece30ae6d593bb8e4a5869be6730245b1b0',
+            'down' => 'b36243ba47998bbd2b5fb028e077d0dcc5edd16c28915c5480bcccc62f5c1867',
+        ],
+        '0020' => [
+            'up' => '2421c7473c42b123055a658ad2afaca8c4c6ad3f440cae8906492a6389de6d36',
+            'down' => '7bf4c3ac9accdc32f0ce5ffab3ee396035a086472aa96e34d9ac1e59a99b7126',
+        ],
+        '0021' => [
+            'up' => 'cee4c2073d8a6268e88b30d754d71a7f129d3871bfa6f73a8edac75d5219be23',
+            'down' => 'ef118b119c0df7a488acca07d6ab520fbcbc57ce1457c18f466834768a5b220a',
+        ],
+        '0022' => [
+            'up' => '5c26a52126036900575e02302e5394aff732875244ff80a755c7896190d9d1a8',
+            'down' => '11d309669c9651a47a01ebba2dddc44c42817714b0e0a2f27a505f2f528fbab5',
+        ],
+        '0023' => [
+            'up' => '70c4b55103d0d379011a0c3469e3eea15ba3f67cea977230e0a7a691a622e347',
+            'down' => '1625e8362a7a50e506ba4487f82280d4f1df3ee92db18872df0395621c2a844b',
+        ],
+        '0024' => [
+            'up' => '7dc43b3aeb2055f43c39b661dbbaf963c8e0218d10e7cac682ab76f7d3f87520',
+            'down' => 'dd694ebaa618305c5dc0f7c121939060ed7538db89d65dd5437f2aca97555b3a',
+        ],
+        '0025' => [
+            'up' => 'c5679794d65081b225054ecb3fe8f8b2224f3a5456e710e0c091a61727e9a3e8',
+            'down' => '100ad4c1840fe27513836cf8670a6f417fdb5f564d91eba9fc219c4efd53bb4c',
+        ],
+        '0026' => [
+            'up' => 'a04f857bf6ecee5c77405ed0a102ec2dba7757735d9ca906e6283befe914b6c5',
+            'down' => '8863aa6e6fda817d4541262f8cb5ea951caf4e795439fc7c93e81cb17ce21fc8',
+        ],
+        '0027' => [
+            'up' => '73ee56e35437c29a068b1cb2803d0c8b94eaebf87712d655f0eb46a572a8f555',
+            'down' => 'a216b61c3807a3deddc1145a6c272915f01e33b47f71428a8b7dfd4db359615d',
+        ],
+        '0028' => [
+            'up' => 'c3bad69c6f93ed0093e08c912f1718961a89a33735d917d6c1f73c050ae97eff',
+            'down' => 'b9050f38810fd01accb43f86375423d483c039be4796ac213bb766f3a4908d98',
+        ],
+        '0029' => [
+            'up' => 'e4a4dfdbd1686d94cf2c218ed575160f972ce2f10e03322092129d15f503b61e',
+            'down' => 'b3fe2c14865c3cc2beadd79935d8a7faa10b1e08bbb07e66ddbdae40b85fe253',
+        ],
+        '0030' => [
+            'up' => '5987ed5dc0ccf5cd06d28de367576ce53dc30dcd3cfd7a5d0028e1aeeca02db1',
+            'down' => 'd40c4b685684ecde8a848bfb36c37818d236646619fe0e7da137a2567c757979',
+        ],
+        '0031' => [
+            'up' => 'c4cf6ca91745d774cdf53ab24af58badc593c24ce500093a26e47ff3163c5f86',
+            'down' => '14f13fd4a25b5c8499efdd3db84bbb019fbf7fa36d30b8c2ff9cbe3f5b5c1043',
+        ],
+        '0032' => [
+            'up' => '917dab9c2f38804a8cd66c085965a22917b4e6deaac229fa95e6b288f70f9ff9',
+            'down' => '673385fa795db912a20c1167162538b332833f48e74e97e260094fb6ad3000c7',
+        ],
+        '0033' => [
+            'up' => '4516faab65123f2c4c9919c0b2efedfcda9c3e0ae7d55e7b0794c09e490a34e5',
+            'down' => '08d9a94dbaf9d0b35c151917efdf44c14997624886d2d356197e7ad17bd490a4',
+        ],
+        '0034' => [
+            'up' => '0af4747a5afd2f86bcbaadaa487042c778c5952f311113138102a97eaf348308',
+            'down' => '00bd8811422ef0bf6b4d955a06e66a5074a34bc4c1a32056f81f7cca1f350449',
+        ],
+        '0035' => [
+            'up' => '81d24f78858cec270cb52981f4566ef59573d120fc22d62a0d1ba1c3d8bb09d2',
+            'down' => 'a23c81f762c88e5f3563b0814c4a8bcac4a9486e0cb1d61833357418d7ec3b54',
+        ],
+        '0036' => [
+            'up' => 'd63e8e2cc29230ca7e91843e4c7632d73a6267bc636b7c36cef790041df3f78c',
+            'down' => 'ef445825ef724d98154c684bd65cd26f474196e0b7df1c18a70dde00d70a796b',
+        ],
+        '0037' => [
+            'up' => '3a2d117b864f6a1a6e2abd8447430f0b0f48b936ebc11923454d957de7af0c77',
+            'down' => 'b55d6f896db0b0217a73c9dd7e5b369ef4e421306ce1753334f4d941edc35171',
+        ],
+        '0038' => [
+            'up' => '99aec17c1d7bc01ac2fa258ec2acb0268ce27324af0856c6fac3e4b2e60694f9',
+            'down' => '9516cce587f63be752c21e7ef52df2af97d50d14156a69fccf53fc79a8a8877c',
+        ],
+        '0039' => [
+            'up' => '977fbd39a8d02c6cf437b36b1a9b6f0fdb78889c63cdc1b001b5584c2e6fab08',
+            'down' => '5d3a3f6907e7a0be88ff0929a177f10ba23a33f8ca59d4a595b892087402c569',
+        ],
+        '0040' => [
+            'up' => '59dd54ed618cd1b1fb130b1533f348c7152280781a265ab0e92c4cef096de5d6',
+            'down' => '287ea8713eaf3f04a92b3d49c5e95b973578f7a51523f7f4722a37998bccf8ea',
+        ],
+    ],
+    'MySQL' => [
+        '0015' => [
+            'up' => '308eb9801bba3f19c63ef90c808a48bbd81ae6644be8160f1265795aab609b36',
+            'down' => 'd297b21c5fc5d17ab31f79b82b62f3f15d4cf679e12b800e770ee7892f407c81',
+        ],
+        '0016' => [
+            'up' => '0b62ad74bcc28b2d239c1354bb926f7f3de1a6fa9030527ed8a31d76ddf7dde8',
+            'down' => '21f7c9c511ecceb030d9f2132ac6f6625fd6c13122e41ff8d02bc9e6c914dfe8',
+        ],
+        '0017' => [
+            'up' => 'bf97a1de102c2fd7011968a032ab6e1fc31433dafd7700ef885303514800d4d9',
+            'down' => '9404d032f56915539d5ad54c7ad901a0bcfa2f96e44bafbbf3e8e2b4b1d6d468',
+        ],
+        '0018' => [
+            'up' => 'f47dbcb4c2c2f448b191ce0f758d0e694185f336d6915c537bfcada6cad9132d',
+            'down' => '83ddbd7f7b2ef5d6b4ec21359b1e87590c4485514d8ee714ca625432c6086da2',
+        ],
+        '0019' => [
+            'up' => '5827cabfb4a8e4be9a1cdf96ead3010e9765492d36804bf0dde5f90420bb71fa',
+            'down' => 'fb299fd565a7f58ac9063cbd6475dc7de8baff577120f907e66a21be89b898e1',
+        ],
+        '0020' => [
+            'up' => '3eec01bab030424690a75da93e11c1cb9d6c2e8bc1f0bcbb27f664a0504db8eb',
+            'down' => '31f1ecca68c1ce66015bf5e92027ac3dc7bfa4ac580416111b6405098f65ac05',
+        ],
+        '0021' => [
+            'up' => '8506dffc81d2debb64d68bebffafd588fa7244dceb82a7c863ee7f804d7f5d91',
+            'down' => 'a9c9bfa109855eab2910be607dadccb635fbc1d1b1dea885c1996d81ae084942',
+        ],
+        '0022' => [
+            'up' => '771755eb57bc021af56097892834a883165eeb0ac6dd323f6023fbbaa93c5629',
+            'down' => 'bb0c78c988be67890be9c2368ba93a8564c306cbe46937834867bdecb08c150e',
+        ],
+        '0023' => [
+            'up' => 'd9f5fac780e16b3a4e4737e19b24cf1be5eaa16f2a0bca25eda0f0876fe71af4',
+            'down' => '7ffac1f5bf3205db88bcd1f741adee8be6afc9c0b9c7449dbc26a91167b47aea',
+        ],
+        '0024' => [
+            'up' => 'a9951acf8045f0a068fde40dfd14af3bcc4840c9185c7b5e58ae3a44d841fd9f',
+            'down' => 'b515102f2e4f335cacd56f85ea9f7d1dec96bc8909dfe6f8be868843c3e56133',
+        ],
+        '0025' => [
+            'up' => 'e1c1c9ee5b98c42766cae9fd43e3c5145dd856021f828c80f127d9c806d01a9d',
+            'down' => '900930a812656e9065bf6db8d539774d82f495b8a219536ad00a7d6a18dd8c76',
+        ],
+        '0026' => [
+            'up' => 'd5a0cd580130ef68a62a91342060df1f6acbd164fda1f3214dbb5921986be84f',
+            'down' => 'cb29cfe8e1dcbda0e1ed57c7fb3308fcf2b69b35583f30dbdb01a75db5e7be95',
+        ],
+        '0027' => [
+            'up' => 'a617f1529407798dc8dda77062cfb3a3bd172674d02206d39df9d5470af4a288',
+            'down' => '3671766fbcf1842f8ab473aadb06441997201def319c957954b645e9c89fd355',
+        ],
+        '0028' => [
+            'up' => 'ec61f910fd58213b4c082e0f291bd8b9e501c544752c67848cbe0be9b50ef896',
+            'down' => '9a6318e3538f4c896ba65a1edab60726f05361844adc1d591cb2bfeb26086b7b',
+        ],
+        '0029' => [
+            'up' => '6b052836803c0432719acaa2c4aa7dcd52b4ec38b5aaeaf40f16be146a678006',
+            'down' => '6fc731c0f44950f11115c5600f3f530331e18e14c52fe523fe444622828e7172',
+        ],
+        '0030' => [
+            'up' => '0ba869e80f1c450cfbe9ac48d19a9efe7246b7e64d4eb88e4c5f04c60ef7135d',
+            'down' => '7ef950e4b2050f5a9fe02eee3922b96867162f92ba590ad1197e162462ca30e4',
+        ],
+        '0031' => [
+            'up' => '295009eb8e24ef4a03903bdd66202755770f368d70f2545a1f4a26aae0dbc94e',
+            'down' => '9903866f1fd1082f66c57f2f0a4915577b6c8967506958f85717c77bf46fe93b',
+        ],
+        '0032' => [
+            'up' => 'cd8d6779bb88fe5bb8e5708c44d25606320d7434512d56778dc3a94772eb808d',
+            'down' => '7764ed6a174a3586f9c9534313c6cc390821cfd7f4d4ef4199c686c020210567',
+        ],
+        '0033' => [
+            'up' => 'f93f81a133c9402a116dcd166dccba101803ed6f3620047463b93c6c6853e504',
+            'down' => 'f76827aa10b4b9f6d35cb52e46e4bc221612b3a98ebd22360e1a542ea4c200f3',
+        ],
+        '0034' => [
+            'up' => '18d01c2218a9ddec63a6c34d5ac1ee6afffd45d692a0d719f93c62375f75c004',
+            'down' => '624af58f13f53ad7729136a7ca6bd4d18daeb39a9ab1e62ea098e65a9675761f',
+        ],
+        '0035' => [
+            'up' => '044aed8bde75b9f0bd73879a50df121983e7aa8135e21dfcef27184043c73d29',
+            'down' => '9834a46733be4ab5d216efade1732b00aef0c8d4f970a94181f223e84a9a2842',
+        ],
+        '0036' => [
+            'up' => '53975438aee9f395d3f52c66a017953988058aebe93264856adcfae727c48c6c',
+            'down' => '7ebb6a53bfae7b0887ae79b1699e1abacaea907e4afe90274d99d96bcd363184',
+        ],
+        '0037' => [
+            'up' => '3e87cc6ce7ff3008001bfa55872fdd76d7f99a9b094729e64ec37cc63d4a69f5',
+            'down' => '7ce6e729ec61a431c1de1e122ea53ea0a1891a819243a06922a2a1e34e774ef0',
+        ],
+        '0038' => [
+            'up' => 'd5240d7ac4cf2e74bce368d048e6c6b9fb83443828cbc4635fd8aa03e1024d58',
+            'down' => '9f70f83596ca785fef942e29b7226070bdd5288e77f903c3b76a72b5cb093996',
+        ],
+        '0039' => [
+            'up' => 'fc8d23172eef4d6e867245a83a38f3d5ec9c8635924b525081d493a0d7e8b834',
+            'down' => 'cf1fb4fb920eeab9db9e7a0102870cfefa520c84d72dcd56b09cebc7dcd43f38',
+        ],
+        '0040' => [
+            'up' => 'dad7993d85fa9059ea5f645ce4b9447e01254a9ba27531973339c08ccaa9ca6a',
+            'down' => 'f5a9bf3bd1ce8c992c697bff99bb98214f14b1f511c08f09fdc45165d4a542cd',
+        ],
+    ],
+];
+
 const TEXT_EXTENSIONS = [
     'php', 'phtml', 'ts', 'tsx', 'js', 'jsx', 'vue', 'json', 'yaml', 'yml', 'xml', 'sql', 'md', 'txt', 'env', 'ini', 'css', 'html',
 ];
@@ -262,35 +478,6 @@ function purityScanMigrationDir(string $root, array $files, string $dir, string 
     return $byNumber;
 }
 
-/** @return array<string,array{up:?string,down:?string}> 迁移号到冻结 sha256 */
-function purityFrozenHashMap(string $contractFile): array
-{
-    if (!is_file($contractFile)) {
-        return [];
-    }
-    $decoded = json_decode((string) file_get_contents($contractFile), true);
-    if (!is_array($decoded)) {
-        return [];
-    }
-    $files = $decoded['namespaces']['host']['files'] ?? [];
-    if (!is_array($files)) {
-        return [];
-    }
-    $result = [];
-    foreach ($files as $number => $entry) {
-        if (!is_string($number) || !is_array($entry)) {
-            continue;
-        }
-        $up = $entry['up']['sha256'] ?? null;
-        $down = $entry['down']['sha256'] ?? null;
-        $result[$number] = [
-            'up' => is_string($up) ? strtolower($up) : null,
-            'down' => is_string($down) ? strtolower($down) : null,
-        ];
-    }
-    return $result;
-}
-
 /** @return array<string,string> 冻结迁移号到规范 up 文件名 */
 function purityFrozenNameMap(): array
 {
@@ -303,14 +490,13 @@ function purityFrozenNameMap(): array
 }
 
 /**
- * 冻结迁移不仅文件名不能复用，字节内容也不许复写；按 schema-contract 内冻结摘要核验。
+ * 冻结迁移不仅文件名不能复用，字节内容也不许复写；按门禁内硬编码的 D01 权威摘要核验。
  *
  * @param list<string> $files
  * @param list<array<string,mixed>> $violations
  */
-function purityCheckFrozenHashes(string $root, array $files, string $dir, string $dialect, string $contractFile, array &$violations): void
+function purityCheckFrozenHashes(string $root, array $files, string $dir, string $dialect, array &$violations): void
 {
-    $hashMap = purityFrozenHashMap($contractFile);
     $upNames = purityFrozenNameMap();
     foreach ($files as $rel) {
         if (!str_starts_with($rel, $dir . '/')) {
@@ -335,9 +521,9 @@ function purityCheckFrozenHashes(string $root, array $files, string $dir, string
         if ($base !== $expectedName) {
             continue; // 非冻结文件名已由 DB_FROZEN_RANGE_REUSED 报告
         }
-        $expectedHash = $hashMap[$number][$kind] ?? null;
+        $expectedHash = FROZEN_AI_MIGRATION_SHA256[$dialect][$number][$kind] ?? null;
         if (!is_string($expectedHash) || $expectedHash === '') {
-            purityAdd($violations, 'DB_FROZEN_HASH_UNVERIFIABLE', 'database_object_inventory', "{$dialect} 冻结迁移 {$base} 在 schema-contract 中缺摘要，无法证明未复写", $rel);
+            purityAdd($violations, 'DB_FROZEN_HASH_UNVERIFIABLE', 'database_object_inventory', "{$dialect} 冻结迁移 {$base} 缺少门禁内置 D01 权威摘要", $rel);
             continue;
         }
         $fileHash = hash_file('sha256', $root . '/' . $rel);
@@ -403,8 +589,8 @@ function purityScanDatabase(string $root, array $files, ?string $schemaDump, arr
 
     $pgContract = $root . '/' . $base . '/schema-contract.json';
     $mysqlContract = $root . '/' . $base . '/mysql/schema-contract.json';
-    purityCheckFrozenHashes($root, $files, $base, 'PostgreSQL', $pgContract, $violations);
-    purityCheckFrozenHashes($root, $files, $base . '/mysql', 'MySQL', $mysqlContract, $violations);
+    purityCheckFrozenHashes($root, $files, $base, 'PostgreSQL', $violations);
+    purityCheckFrozenHashes($root, $files, $base . '/mysql', 'MySQL', $violations);
     $pgTables = purityManagedCoreTables($pgContract, 'database_object_inventory', $violations);
     $mysqlTables = purityManagedCoreTables($mysqlContract, 'database_object_inventory', $violations);
     foreach (['pgsql' => $pgTables, 'mysql' => $mysqlTables] as $driver => $tables) {

@@ -378,7 +378,7 @@ try {
                             'managed_objects' => ['table:public.sand_system_user'],
                             'files' => [
                                 '0015' => [
-                                    'up' => ['name' => '0015_create_ai_usage.sql', 'sha256' => str_repeat('0', 64)],
+                                    'up' => ['name' => '0015_create_ai_usage.sql', 'sha256' => hash('sha256', $sql)],
                                     'down' => ['name' => '0015_create_ai_usage.down.sql', 'sha256' => str_repeat('0', 64)],
                                 ],
                             ],
