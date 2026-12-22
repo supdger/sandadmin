@@ -162,10 +162,13 @@ for file,db_service,db_image in [
     env=services.get('server',{}).get('environment') or {}
     if str(env.get('SANDADMIN_SERVER_PORT')) != '8791':
         errors.append(f'{file} server 端口不是 8791')
-    web_internal=((services.get('web',{}).get('networks') or {}).get('internal') or {})
-    proxy_ip=web_internal.get('ipv4_address')
-    if not proxy_ip or env.get('SAND_TRUSTED_PROXIES') != proxy_ip + '/32':
-        errors.append(f'{file} server 未精确信任 web 反代地址')
+    web_networks=services.get('web',{}).get('networks') or {}
+    web_internal=web_networks.get('internal') if isinstance(web_networks,dict) else {}
+    if isinstance(web_internal,dict) and web_internal.get('ipv4_address'):
+        errors.append(f'{file} web 不应固定内网地址，避免与宿主机网段冲突')
+    expected_proxy='${SAND_TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}'
+    if env.get('SAND_TRUSTED_PROXIES') != expected_proxy:
+        errors.append(f'{file} server 未按 Compose 私网代理链配置可信代理')
     if env.get('DB_TLS_MODE') != 'disable' or env.get('DB_INSECURE_TRANSPORT_REF') != 'docker-compose-private-network':
         errors.append(f'{file} server 缺少 Compose 私网数据库传输例外')
     for name in ['server',db_service,'redis-cache','redis-session']:
