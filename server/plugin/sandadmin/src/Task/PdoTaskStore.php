@@ -234,11 +234,15 @@ final class PdoTaskStore implements TaskStore
         $cases = [];
         $index = 0;
         foreach ($this->pluginBindings as $type => $pluginCode) {
-            $typeName = 'bound_type_' . $index;
+            // PDO/MySQL 原生预处理不允许同一个命名占位符在 SQL 里出现两次；
+            // IN 清单与 CASE 分支分别使用独立占位符，PostgreSQL 语义不变。
+            $inTypeName = 'bound_in_type_' . $index;
+            $caseTypeName = 'bound_case_type_' . $index;
             $pluginName = 'bound_plugin_' . $index;
-            $typeNames[] = ':' . $typeName;
-            $cases[] = 'WHEN :' . $typeName . ' THEN :' . $pluginName;
-            $params[$typeName] = $type;
+            $typeNames[] = ':' . $inTypeName;
+            $cases[] = 'WHEN :' . $caseTypeName . ' THEN :' . $pluginName;
+            $params[$inTypeName] = $type;
+            $params[$caseTypeName] = $type;
             $params[$pluginName] = $pluginCode;
             $index++;
         }
