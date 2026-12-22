@@ -112,7 +112,7 @@ final class ScriptArgumentsTest extends TestCase
         self::assertStringContainsString('15|17', $badVersion['output']);
     }
 
-    public function testInvalidRerunPreservesExistingAuditArtifacts(): void
+    public function testInvalidRerunArchivesExistingAuditArtifacts(): void
     {
         $root = perfRepoRoot();
         $output = sys_get_temp_dir() . '/sand-perf-audit-' . bin2hex(random_bytes(4));
@@ -124,13 +124,18 @@ final class ScriptArgumentsTest extends TestCase
 
             $benchmark = perfRunCommand(['bash', $root . '/tools/perf/run-benchmark.sh', '--output=' . $output, '--quick', '--full']);
             self::assertSame(2, $benchmark['code']);
-            self::assertSame('previous-benchmark', file_get_contents($output . '/benchmark-result.json'));
-            self::assertSame('previous-report', file_get_contents($output . '/report.json'));
+            self::assertFileDoesNotExist($output . '/benchmark-result.json');
+            self::assertFileDoesNotExist($output . '/report.json');
+            $benchmarkArchives = glob($output . '/rejected-*/previous/benchmark-result.json') ?: [];
+            self::assertCount(1, $benchmarkArchives);
+            self::assertSame('previous-benchmark', file_get_contents($benchmarkArchives[0]));
 
             $chaos = perfRunCommand(['bash', $root . '/tools/perf/run-chaos.sh', '--output=' . $output, '--quick', '--full']);
             self::assertSame(2, $chaos['code']);
-            self::assertSame('previous-chaos', file_get_contents($output . '/chaos-result.json'));
-            self::assertSame('previous-report', file_get_contents($output . '/report.json'));
+            self::assertFileDoesNotExist($output . '/chaos-result.json');
+            $chaosArchives = glob($output . '/rejected-*/previous/chaos-result.json') ?: [];
+            self::assertCount(1, $chaosArchives);
+            self::assertSame('previous-chaos', file_get_contents($chaosArchives[0]));
         } finally {
             perfRemoveTree($output);
         }

@@ -73,6 +73,28 @@ mkdir -p "$OUTPUT"
 STAGE=$(mktemp -d /tmp/sand-perf-bench-run.XXXXXX)
 cleanup_run() { rm -rf "$STAGE"; }
 trap cleanup_run EXIT
+archive_incomplete_run() {
+  local file needed=0
+  for file in benchmark-result.json report.json report.md; do
+    if [ -f "$STAGE/$file" ] || [ -f "$OUTPUT/$file" ]; then
+      needed=1
+    fi
+  done
+  if [ "$needed" = 0 ]; then
+    return 0
+  fi
+  local archive="$OUTPUT/rejected-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  mkdir -p "$archive/previous" "$archive/current" || return 1
+  for file in benchmark-result.json report.json report.md; do
+    if [ -f "$STAGE/$file" ]; then
+      cp "$STAGE/$file" "$archive/current/$file" || return 1
+    fi
+    if [ -f "$OUTPUT/$file" ]; then
+      mv "$OUTPUT/$file" "$archive/previous/$file" || return 1
+    fi
+  done
+  echo "本次运行未产出完整结果，既有审计产物已归档到 $archive" >&2
+}
 if [ -f "$OUTPUT/chaos-result.json" ]; then
   cp "$OUTPUT/chaos-result.json" "$STAGE/chaos-result.json"
 fi
@@ -88,15 +110,15 @@ if [ -s "$STAGE/benchmark-result.json" ] && [ -s "$STAGE/report.json" ] && [ -s 
   cp "$STAGE/report.md" "$OUTPUT/report.md"
   php -r '$report = json_decode((string) file_get_contents($argv[1]), true); echo json_encode(["json" => $argv[2], "markdown" => $argv[3], "pass" => is_array($report) && (($report["gate"]["pass"] ?? false) === true)], JSON_UNESCAPED_SLASHES), "\n";' "$STAGE/report.json" "$OUTPUT/report.json" "$OUTPUT/report.md"
 fi
+if [ ! -s "$STAGE/benchmark-result.json" ] || [ ! -s "$STAGE/report.json" ] || [ ! -s "$STAGE/report.md" ]; then
+  archive_incomplete_run || echo "审计产物归档失败" >&2
+  if [ "$BENCH_STATUS" -ne 0 ]; then
+    exit "$BENCH_STATUS"
+  fi
+  echo "压测结果或报告不完整，未替换正式审计产物" >&2
+  exit 1
+fi
 if [ "$BENCH_STATUS" -ne 0 ]; then
   exit "$BENCH_STATUS"
-fi
-if [ ! -s "$STAGE/benchmark-result.json" ]; then
-  echo "压测原始结果缺失，保留既有审计产物" >&2
-  exit 1
-fi
-if [ ! -s "$STAGE/report.json" ] || [ ! -s "$STAGE/report.md" ]; then
-  echo "压测报告生成不完整，保留既有审计产物" >&2
-  exit 1
 fi
 exit "$REPORT_STATUS"
