@@ -86,6 +86,8 @@ final class PluginPackageManifestTest extends TestCase
     {
         $parsed = PluginPackageManifest::parse($this->manifest([
             'app' => 'sand-ai',
+            'namespace' => 'plugin\\sandai\\src\\',
+            'table_prefix' => 'sand_ai_',
             'databases' => ['pgsql'],
             'database_requirements' => [
                 'pgsql' => [
@@ -151,6 +153,7 @@ final class PluginPackageManifestTest extends TestCase
 
         $reservedPrefix = PluginPackageManifest::parse($this->manifest([
             'app' => 'sand-probe',
+            'namespace' => 'plugin\\sandprobe\\src\\',
             'table_prefix' => 'sand_system_',
         ]));
         self::assertNull($reservedPrefix['manifest']);
@@ -161,6 +164,8 @@ final class PluginPackageManifestTest extends TestCase
     {
         $valid = PluginPackageManifest::parse($this->manifest([
             'app' => 'sand-probe',
+            'namespace' => 'plugin\\sandprobe\\src\\',
+            'table_prefix' => 'sand_probe_',
             'databases' => ['pgsql', 'mysql'],
             'migrations' => [
                 'namespace' => 'sand-probe',

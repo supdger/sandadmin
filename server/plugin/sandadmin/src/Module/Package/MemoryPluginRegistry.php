@@ -87,6 +87,15 @@ final class MemoryPluginRegistry implements PluginRegistry
         return $versions;
     }
 
+    /** @return list<string> */
+    public function occupiedApps(): array
+    {
+        $apps = array_keys($this->rows);
+        sort($apps, SORT_STRING);
+
+        return $apps;
+    }
+
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
         $this->rows[$app] = ['version' => $version, 'state' => 'installed'];

@@ -32,6 +32,12 @@ final class DeferredPluginRegistry implements PluginRegistry
         return $this->hostLedger()->installedVersions();
     }
 
+    /** @return list<string> */
+    public function occupiedApps(): array
+    {
+        return $this->hostLedger()->occupiedApps();
+    }
+
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
         $this->hostLedger()->recordInstall($app, $name, $version, $manifestSha256);

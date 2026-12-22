@@ -75,6 +75,38 @@ final class PluginCompatibilityTest extends TestCase
         self::assertSame(ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE, $oldMysql['error_code']);
     }
 
+    public function testUnknownDatabaseVersionFailsClosed(): void
+    {
+        $manifest = $this->parse([
+            'app' => 'sand-probe',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'databases' => ['pgsql', 'mysql'],
+        ]);
+
+        foreach ([null, '', 'unknown'] as $version) {
+            $result = PluginCompatibility::evaluate($manifest, 'pgsql', $version);
+
+            self::assertFalse($result['ok']);
+            self::assertSame(ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE, $result['error_code']);
+            self::assertStringContainsString('无法读取', implode("\n", $result['problems']));
+        }
+    }
+
+    public function testSingleLowerBoundDependencyRangeAccepted(): void
+    {
+        $manifest = $this->parse([
+            'app' => 'sand-workflow',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'databases' => ['pgsql'],
+            'requires' => ['sand-iam' => '1.0.0'],
+        ]);
+
+        self::assertTrue(PluginCompatibility::checkDependencies($manifest, ['sand-iam' => '1.9.9'])['ok']);
+        self::assertFalse(PluginCompatibility::checkDependencies($manifest, ['sand-iam' => '0.9.9'])['ok']);
+    }
+
     public function testRequiredExtensionMissingBlocksAndPresentPasses(): void
     {
         $manifest = $this->parse([

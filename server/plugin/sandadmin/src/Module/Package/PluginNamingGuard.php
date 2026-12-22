@@ -75,18 +75,54 @@ final class PluginNamingGuard
     }
 
     /**
-     * 宿主统一计算的业务表前缀：
-     * 已带 sand- 前缀（如 sand-ai）-> sand_ai_；
-     * 不带 sand- 前缀（如 foo-bar）-> sand_foo_bar_。
+     * 宿主统一计算的业务表前缀，必须与 N02 MigrationOwnershipScope::derivePluginTablePrefix
+     * 对同一插件名导出完全一致：只把连字符转下划线并补结尾下划线（sand-ai -> sand_ai_）。
      */
     public static function expectedTablePrefix(string $app): string
     {
-        $stem = self::stemForApp($app);
-        if (str_starts_with($stem, 'sand_')) {
-            return $stem . '_';
+        return self::stemForApp($app) . '_';
+    }
+
+    /** 对象名是否落在该插件的宿主推导前缀内；空前缀名与宿主保留前缀一律不许。 */
+    public static function allowsTableName(string $app, string $tableName): bool
+    {
+        $lower = strtolower($tableName);
+        foreach (self::RESERVED_TABLE_PREFIXES as $reservedPrefix) {
+            if (str_starts_with($lower, $reservedPrefix)) {
+                return false;
+            }
+        }
+        $prefix = self::expectedTablePrefix($app);
+
+        return str_starts_with($lower, $prefix) && strlen($lower) > strlen($prefix);
+    }
+
+    /**
+     * 按结构清单登记核对对象归属，语义对齐 N02 MigrationOwnershipScope::ownsRegisteredObject。
+     * 空登记不等于放行。
+     *
+     * @param list<string> $ownedObjects table:/sequence:/index:schema.name 形式的登记键
+     */
+    public static function ownsRegisteredObject(string $app, string $objectType, string $objectName, array $ownedObjects): bool
+    {
+        $objectType = strtolower($objectType);
+        $objectName = strtolower($objectName);
+        foreach ($ownedObjects as $key) {
+            $lowerKey = strtolower($key);
+            if (!str_starts_with($lowerKey, $objectType . ':')) {
+                continue;
+            }
+            $registeredName = substr($lowerKey, strlen($objectType) + 1);
+            $dot = strrpos($registeredName, '.');
+            if ($dot !== false) {
+                $registeredName = substr($registeredName, $dot + 1);
+            }
+            if (hash_equals($registeredName, $objectName)) {
+                return true;
+            }
         }
 
-        return 'sand_' . $stem . '_';
+        return false;
     }
 
     /** 期望的 D02 标准 PHP 命名空间前缀（如 sand-ai -> plugin\sandai\src\）。 */

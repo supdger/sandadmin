@@ -101,22 +101,29 @@ final class PluginCompatibility
         $requirement = $manifest->requirementFor($normalizedDriver)
             ?? PluginDatabaseRequirement::defaultFor($normalizedDriver);
 
-        if ($serverVersion !== null && trim($serverVersion) !== '') {
-            if (PluginDatabaseRequirement::compareVersions($serverVersion, $requirement->minVersion) < 0) {
-                return [
-                    'ok' => false,
-                    'problems' => [
-                        PackageText::message('compat_db_version_too_old', [
-                            'driver' => $normalizedDriver,
-                            'actual' => $serverVersion,
-                            'required' => $requirement->minVersion,
-                        ]),
-                    ],
-                    'warnings' => [],
-                    'missing_optional_extensions' => [],
-                    'error_code' => ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE,
-                ];
-            }
+        if ($serverVersion === null || trim($serverVersion) === '' || preg_match('/^\d+(?:\.\d+){0,2}/', trim($serverVersion)) !== 1) {
+            return [
+                'ok' => false,
+                'problems' => [PackageText::message('compat_db_version_unknown', ['driver' => $normalizedDriver])],
+                'warnings' => [],
+                'missing_optional_extensions' => [],
+                'error_code' => ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE,
+            ];
+        }
+        if (PluginDatabaseRequirement::compareVersions($serverVersion, $requirement->minVersion) < 0) {
+            return [
+                'ok' => false,
+                'problems' => [
+                    PackageText::message('compat_db_version_too_old', [
+                        'driver' => $normalizedDriver,
+                        'actual' => $serverVersion,
+                        'required' => $requirement->minVersion,
+                    ]),
+                ],
+                'warnings' => [],
+                'missing_optional_extensions' => [],
+                'error_code' => ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE,
+            ];
         }
 
         $available = [];

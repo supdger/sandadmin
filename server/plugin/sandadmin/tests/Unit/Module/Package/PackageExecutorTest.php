@@ -9,6 +9,7 @@ namespace Sandadmin\Tests\Unit\Module\Package;
 
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Package\PackageExecutor;
+use Sandadmin\Module\Package\PluginDatabaseFacts;
 use Sandadmin\Tests\Support\FakePluginRegistry;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
@@ -165,11 +166,31 @@ final class PackageExecutorTest extends TestCase
     public function testInstallPassesWithSatisfiedRequire(): void
     {
         $this->registry->recordInstall('sand-iam', 'sand-iam', '0.8.4', 'x');
+        if (!mkdir($this->pluginPath('sand-iam'), 0755, true) && !is_dir($this->pluginPath('sand-iam'))) {
+            self::fail('无法创建依赖插件目录');
+        }
+        file_put_contents($this->pluginPath('sand-iam') . '/manifest.json', PackageKit::fixtureManifest('sand-hello', [
+            'app' => 'sand-iam',
+            'namespace' => 'plugin\\sandiam\\src\\',
+            'table_prefix' => 'sand_iam_',
+        ]));
         $zip = $this->zip('requires-ok', ['requires' => ['sand-iam' => '0.8.0,0.9.9']]);
 
         $result = $this->executor()->install($zip, null, allowUnsigned: true);
 
         self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+    }
+
+    public function testInstallFailsClosedWhenInstalledDependencyManifestUnreadable(): void
+    {
+        // 账本说 sand-iam 已装但磁盘清单缺失：反向依赖事实不明，任何新包准入都拒绝。
+        $this->registry->recordInstall('sand-iam', 'sand-iam', '0.8.4', 'x');
+
+        $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertStringContainsString('依赖不明', implode("\n", $result['problems']));
     }
 
     public function testInstallRejectsBannedEntries(): void
@@ -233,12 +254,29 @@ final class PackageExecutorTest extends TestCase
 
     public function testContractConflictRollsBackFilesAndRegistry(): void
     {
-        $manifest = PackageKit::fixtureManifest('sand-hello', ['app' => 'sand-bad']);
+        $manifest = PackageKit::fixtureManifest('sand-hello', [
+            'app' => 'sand-bad',
+            'namespace' => 'plugin\\sandbad\\src\\',
+            'table_prefix' => 'sand_bad_',
+        ]);
         $file = $this->dir . '/bad.zip';
         PackageKit::makeZip($file, [
             'manifest.json' => $manifest,
+            'composer.lock' => json_encode([
+                'content-hash' => str_repeat('a', 32),
+                'packages' => [],
+                'packages-dev' => [],
+            ], JSON_THROW_ON_ERROR),
+            'sbom.cdx.json' => json_encode([
+                'bomFormat' => 'CycloneDX',
+                'specVersion' => '1.5',
+                'version' => 1,
+                'metadata' => ['component' => ['name' => 'sand-bad']],
+                'components' => [],
+            ], JSON_THROW_ON_ERROR),
+            'LICENSE' => "MIT License\n",
             'plugin/sand-bad/contract/openapi.yaml' => self::CONFLICT_YAML,
-            'plugin/sand-bad/app/thing.php' => '<?php',
+            'plugin/sand-bad/src/thing.php' => "<?php\nnamespace plugin\\sandbad\\src;\n",
         ]);
 
         $result = $this->executor()->install($file, null, allowUnsigned: true);
@@ -470,6 +508,27 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
     }
 
+    public function testSameSignedPackagePassesPgAndMysqlAdmission(): void
+    {
+        // 同一个已签名 zip 不重打包、不改字节，先后走 PG 与 MySQL 两套真实门禁事实；
+        // 第一次装完清掉文件并换空账本，只验证准入路径，不模拟同实例重复安装。
+        $signed = $this->signedZip('hello-dual-signed');
+
+        $pgResult = $this->executor('pgsql')->install($signed['zip'], null, $signed['signature']);
+
+        self::assertSame('ok', $pgResult['result'], implode("\n", $pgResult['problems']));
+        self::assertTrue($pgResult['signature_verified']);
+
+        FileKit::removeTree($this->pluginPath('sand-hello'));
+        $this->registry = new FakePluginRegistry();
+
+        $mysqlResult = $this->executor('mysql')->install($signed['zip'], null, $signed['signature']);
+
+        self::assertSame('ok', $mysqlResult['result'], implode("\n", $mysqlResult['problems']));
+        self::assertTrue($mysqlResult['signature_verified']);
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+    }
+
     public function testInstallRejectsTamperedPackage(): void
     {
         $signed = $this->signedZip('hello-tampered');
@@ -563,7 +622,7 @@ final class PackageExecutorTest extends TestCase
         if (!is_dir($this->pluginPath('sand-hello')) && !mkdir($this->pluginPath('sand-hello'), 0755, true)) {
             self::fail('无法创建插件目录');
         }
-        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->manifestPath());
+        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, PluginDatabaseFacts::of('pgsql', '15.8'), $this->manifestPath());
 
         $result = $executor->uninstall('sand-hello', 'keep');
 
@@ -576,7 +635,7 @@ final class PackageExecutorTest extends TestCase
         $workDir = $this->dir . '/work-file';
         file_put_contents($workDir, 'x');
         $registry = new FakePluginRegistry();
-        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->manifestPath());
+        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, PluginDatabaseFacts::of('pgsql', '15.8'), $this->manifestPath());
 
         $result = $executor->install($this->zip('hello'), null, allowUnsigned: true);
 
@@ -832,7 +891,7 @@ final class PackageExecutorTest extends TestCase
             $this->repoDir,
             $this->repoDir . '/server/plugin',
             $this->dir . '/work',
-            $dbDriver,
+            PluginDatabaseFacts::of($dbDriver, $dbDriver === 'mysql' ? '8.4.3' : '15.8'),
             $this->manifestPath(),
         );
     }
