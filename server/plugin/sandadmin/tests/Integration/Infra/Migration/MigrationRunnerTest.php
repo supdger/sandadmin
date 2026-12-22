@@ -347,7 +347,7 @@ final class MigrationRunnerTest extends TestCase
         file_put_contents(
             $migrationDir . '/0001_broken_table.sql',
             "-- 迁移版本（release_version）：9.9.9；兼容标记：breaking\n"
-            . "CREATE TABLE bad_broken syntax error;\n",
+            . "CREATE TABLE bad_broken (id int PRIMARY KEY);\nCREATE TABLE bad_broken syntax error;\n",
         );
         file_put_contents(
             $migrationDir . '/0001_broken_table.down.sql',
