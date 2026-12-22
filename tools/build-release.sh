@@ -262,7 +262,7 @@ TMP_RELEASE_DIR="$DIST/.release-$PKG.$$"
 rm -rf "$TMP_RELEASE_DIR"
 mkdir -p "$TMP_RELEASE_DIR"
 # 临时归档沿用正式 basename，provenance subject 与最终制品同名；
-# 先完成门禁与元数据，再同文件系统原子替换，拒绝的重建不覆盖旧回退包。
+# 门禁与元数据都先在临时发布目录完成，正式替换失败时旧回退包与旧元数据保持配对。
 TMP_OUT="$TMP_RELEASE_DIR/$PKG.tar.gz"
 COPYFILE_DISABLE=1 tar -czf "$TMP_OUT" -C "$WORK" "$PKG"
 php "$ROOT/tools/check-release-artifact.php" \
@@ -270,8 +270,34 @@ php "$ROOT/tools/check-release-artifact.php" \
     --strip-manifest="$ROOT/tools/dev-only-paths.txt"
 # subjects 含 tar.gz 与 sbom 的 sha256，须在 $WORK 清理前生成
 # （SBOM 读剥离副本内的 lockfile，口径与制品内容一致）
-php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION" --artifact "$TMP_OUT"
+php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$TMP_RELEASE_DIR" --version "$VERSION" --artifact "$TMP_OUT"
+
+rollback_release_publish() {
+    local name
+    for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json"; do
+        if [ -f "$TMP_RELEASE_DIR/old/$name" ]; then
+            mv -f "$TMP_RELEASE_DIR/old/$name" "$DIST/$name"
+        else
+            rm -f "$DIST/$name"
+        fi
+    done
+}
+
+mkdir -p "$TMP_RELEASE_DIR/old"
+for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json"; do
+    if [ -f "$DIST/$name" ]; then
+        ln "$DIST/$name" "$TMP_RELEASE_DIR/old/$name"
+    fi
+done
 mv -f "$TMP_OUT" "$OUT"
+if ! mv -f "$TMP_RELEASE_DIR/$PKG.sbom.json" "$DIST/$PKG.sbom.json"; then
+    rollback_release_publish
+    exit 1
+fi
+if ! mv -f "$TMP_RELEASE_DIR/$PKG.provenance.json" "$DIST/$PKG.provenance.json"; then
+    rollback_release_publish
+    exit 1
+fi
 rm -rf "$TMP_RELEASE_DIR"
 TMP_RELEASE_DIR=""
 rm -rf "$WORK"
