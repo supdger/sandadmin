@@ -34,7 +34,7 @@ foreach ($argv as $argument) {
 }
 
 $options = getopt('', [
-    'base-url::', 'output:', 'db-type::', 'db-version::', 'quick', 'full', 'duration::', 'concurrency::', 'rounds::',
+    'base-url::', 'output:', 'db-type::', 'db-version::', 'quick', 'full', 'duration::', 'concurrency::', 'rounds::', 'login-rate::',
     'username::', 'server-root::', 'threshold::',
     'skip-login', 'dry-run', 'help',
 ]);
@@ -52,6 +52,7 @@ if (isset($options['help'])) {
   --duration=秒           单场景时长；覆盖快档/全档默认
   --concurrency=数        并发 worker 数
   --rounds=数             内存泄漏检测轮次
+  --login-rate=次/秒      登录事务全局限速，默认 0.12；匹配默认验证码/登录安全限速
   --server-root=目录      Webman server 目录，默认仓库 server/
   --threshold=场景.键=值  覆盖阈值，可重复；键用 min_/max_/equals_ 前缀
 
@@ -82,6 +83,7 @@ $mode = $full ? 'full' : 'quick';
 $duration = positiveInt($options, 'duration', $full ? 30 : 2, 1, 3600);
 $concurrency = positiveInt($options, 'concurrency', $full ? 8 : 2, 1, 128);
 $rounds = positiveInt($options, 'rounds', $full ? 10 : 3, 2, 200);
+$loginRate = boundedFloat($options, 'login-rate', 0.12, 0.01, 10.0);
 $output = (string) ($options['output'] ?? '');
 if ($output === '') {
     fwrite(STDERR, "缺少 --output=目录\n");
@@ -204,7 +206,7 @@ try {
                 'latency_ms' => $latency,
                 'error' => $error,
             ]];
-        }, 0);
+        }, 0, $loginRate);
     }
 
     $readEndpoints = authReadEndpoints();
@@ -227,6 +229,7 @@ try {
             'duration_seconds' => $duration,
             'concurrency' => $concurrency,
             'memory_rounds' => $rounds,
+            'login_rate_per_second' => $loginRate,
             'skip_login' => $skipLogin,
         ],
         'thresholds' => $thresholds,
@@ -258,6 +261,20 @@ function positiveInt(array $options, string $key, int $default, int $min, int $m
     $value = (int) ($options[$key] ?? $default);
     if ($value < $min || $value > $max) {
         fwrite(STDERR, "--{$key} 必须在 {$min}-{$max} 之间\n");
+        exit(2);
+    }
+    return $value;
+}
+
+
+/** @param array<string,mixed> $options */
+function boundedFloat(array $options, string $key, float $default, float $min, float $max): float
+{
+    $raw = $options[$key] ?? $default;
+    $value = is_numeric($raw) ? (float) $raw : 0.0;
+    if ($value < $min || $value > $max) {
+        fwrite(STDERR, "--{$key} 必须在 {$min}-{$max} 之间
+");
         exit(2);
     }
     return $value;

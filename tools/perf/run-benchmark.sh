@@ -26,7 +26,7 @@ usage() {
   --base-url=URL          默认 http://127.0.0.1:8791
   --db-type=pgsql|mysql84 数据库类型标注
   --db-version=15|17|8.4   数据库版本标注
-  --duration=秒 --concurrency=数 --rounds=数
+  --duration=秒 --concurrency=数 --rounds=数 --login-rate=次/秒
   --threshold=场景.键=值  覆盖门禁阈值，可重复
   --self-test             用 dry-run 夹具验证脚本链路与报告格式，临时产物自动清理
   --help                  显示帮助
@@ -42,7 +42,7 @@ for arg in "$@"; do
     --self-test) SELF_TEST=1 ;;
     --output=*) OUTPUT=${arg#--output=} ;;
     --db-type=*) DB_TYPE=${arg#--db-type=}; ARGS+=("$arg") ;;
-    --base-url=*|--db-version=*|--duration=*|--concurrency=*|--rounds=*|--username=*|--server-root=*|--threshold=*|--quick|--full|--skip-login|--dry-run)
+    --base-url=*|--db-version=*|--duration=*|--concurrency=*|--rounds=*|--login-rate=*|--username=*|--server-root=*|--threshold=*|--quick|--full|--skip-login|--dry-run)
       ARGS+=("$arg") ;;
     *)
       echo "未知或不支持的参数：$arg" >&2

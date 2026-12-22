@@ -13,7 +13,7 @@ final class ReportGenerator
     /** @var array<string,array<string,int|float>> */
     public const DEFAULT_TARGETS = [
         'health_light' => ['min_qps' => 100, 'max_p99_ms' => 50, 'max_error_rate' => 0],
-        'auth_login' => ['min_qps' => 1, 'max_p99_ms' => 2000, 'max_error_rate' => 0],
+        'auth_login' => ['min_qps' => 0.05, 'max_p99_ms' => 2000, 'max_error_rate' => 0],
         'auth_reads' => ['min_qps' => 50, 'max_p99_ms' => 150, 'max_error_rate' => 0],
         'smooth_reload' => ['max_error_rate' => 0, 'max_transport_errors' => 0, 'max_server_errors' => 0, 'equals_workers_replaced' => 1],
         'memory_resident' => ['max_memory_slope_kib_per_round' => 64, 'max_error_rate' => 0],

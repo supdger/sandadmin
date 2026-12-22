@@ -54,4 +54,23 @@ final class LoadRunnerTest extends TestCase
         self::assertSame(0, $result['errors']);
         self::assertSame([], array_values(array_diff($after, $before)));
     }
+    public function testRunCanThrottleGlobalIterationsAcrossWorkers(): void
+    {
+        $before = glob(sys_get_temp_dir() . '/sand-perf-throttle-*') ?: [];
+        $result = LoadRunner::run('unit_throttle', 2, 1, static function (): array {
+            return [[
+                'operation' => 'throttled',
+                'ok' => true,
+                'status' => 200,
+                'latency_ms' => 1.0,
+                'error' => '',
+            ]];
+        }, 0, 2.0);
+        $after = glob(sys_get_temp_dir() . '/sand-perf-throttle-*') ?: [];
+
+        self::assertSame([], $result['worker_errors']);
+        self::assertGreaterThan(0, $result['requests']);
+        self::assertLessThanOrEqual(4, $result['requests']);
+        self::assertSame([], array_values(array_diff($after, $before)));
+    }
 }
