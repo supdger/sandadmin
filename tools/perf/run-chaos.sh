@@ -74,6 +74,9 @@ mkdir -p "$OUTPUT"
 STAGE=$(mktemp -d /tmp/sand-perf-chaos-run.XXXXXX)
 cleanup_run() { rm -rf "$STAGE"; }
 trap cleanup_run EXIT
+valid_json_file() {
+  php -r '$decoded = json_decode((string) file_get_contents($argv[1]), true); exit(is_array($decoded) ? 0 : 1);' "$1" >/dev/null 2>&1
+}
 archive_incomplete_run() {
   local file needed=0
   for file in chaos-result.json report.json report.md; do
@@ -97,7 +100,11 @@ archive_incomplete_run() {
   echo "本次运行未产出完整结果，既有审计产物已归档到 $archive" >&2
 }
 if [ -f "$OUTPUT/benchmark-result.json" ]; then
-  cp "$OUTPUT/benchmark-result.json" "$STAGE/benchmark-result.json"
+  if valid_json_file "$OUTPUT/benchmark-result.json"; then
+    cp "$OUTPUT/benchmark-result.json" "$STAGE/benchmark-result.json"
+  else
+    echo "既有 benchmark 原始结果不是合法 JSON，本次报告不合并它" >&2
+  fi
 fi
 CHAOS_STATUS=0
 php "$ROOT/tools/perf/chaos-orchestrator.php" --output="$STAGE" "${ARGS[@]}" >/dev/null || CHAOS_STATUS=$?

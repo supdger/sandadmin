@@ -141,6 +141,26 @@ final class ScriptArgumentsTest extends TestCase
         }
     }
 
+    public function testMalformedCounterpartDoesNotDiscardNewMeasurement(): void
+    {
+        $root = perfRepoRoot();
+        $output = sys_get_temp_dir() . '/sand-perf-corrupt-' . bin2hex(random_bytes(4));
+        mkdir($output, 0775, true);
+        try {
+            file_put_contents($output . '/chaos-result.json', 'not-json');
+            $benchmark = perfRunCommand(['bash', $root . '/tools/perf/run-benchmark.sh', '--output=' . $output, '--dry-run', '--quick']);
+            self::assertSame(0, $benchmark['code'], $benchmark['output']);
+            self::assertStringContainsString('不合并', $benchmark['output']);
+            self::assertFileExists($output . '/benchmark-result.json');
+            self::assertFileExists($output . '/report.json');
+            $report = json_decode((string) file_get_contents($output . '/report.json'), true);
+            self::assertIsArray($report);
+            self::assertSame([], $report['chaos']['drills'] ?? null);
+        } finally {
+            perfRemoveTree($output);
+        }
+    }
+
     public function testGenerateReportCliDryRunAndEmptyInputValidation(): void
     {
         $root = perfRepoRoot();
