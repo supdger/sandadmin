@@ -22,6 +22,9 @@ final class MigrationCatalog
     /** @var array<string, list<RetiredVersionRange>> 命名空间 => 已审定退役区间 */
     private array $retiredRanges = [];
 
+    /** @var array<string, list<MigrationFile>> 命名空间 => 经 checksum 核验但不进入活动序列的冻结历史文件 */
+    private array $retiredFiles = [];
+
     /**
      * @param array<string, string> $sources 命名空间 => 迁移目录
      * @param array<string, list<RetiredVersionRange>> $retiredRangeMap 仅宿主允许声明的退役区间
@@ -65,6 +68,8 @@ final class MigrationCatalog
                 }
             }
             ksort($upNames, SORT_STRING);
+            $presentUpNames = $upNames;
+            $presentDownNames = $downNames;
             $seen = [];
             $namespaceFiles = [];
             foreach (array_keys($upNames) as $name) {
@@ -78,12 +83,41 @@ final class MigrationCatalog
                 if ($file->hasDown()) {
                     unset($downNames[$file->downName]);
                 }
+                $retiredRange = null;
+                foreach ($retired as $range) {
+                    if ($range->contains((int) $file->version)) {
+                        $retiredRange = $range;
+                        break;
+                    }
+                }
+                if ($retiredRange instanceof RetiredVersionRange) {
+                    if (!$retiredRange->isVerifiedFrozenFile($file)) {
+                        throw new \InvalidArgumentException(
+                            "命名空间 {$namespace} 禁止包含已退役编号区间 {$retiredRange->label()} 内未通过可信清单 checksum 核验的迁移文件：{$file->name}"
+                        );
+                    }
+                    $catalog->retiredFiles[$namespace][] = $file;
+                    continue;
+                }
                 $namespaceFiles[] = $file;
                 $catalog->files[] = $file;
             }
             if ($downNames !== []) {
                 throw new \InvalidArgumentException(
                     '存在没有对应升级文件的回退文件：' . implode(', ', array_keys($downNames))
+                );
+            }
+            $missingFrozen = [];
+            foreach ($retired as $range) {
+                foreach ($range->expectedFrozenFileNames() as $frozenName) {
+                    if (!isset($presentUpNames[$frozenName]) && !isset($presentDownNames[$frozenName])) {
+                        $missingFrozen[] = $frozenName;
+                    }
+                }
+            }
+            if ($missingFrozen !== []) {
+                throw new \InvalidArgumentException(
+                    '可信退役清单登记的冻结历史文件缺失：' . implode(', ', $missingFrozen)
                 );
             }
             self::assertVersionRules($namespace, $namespaceFiles, $retired);
@@ -113,6 +147,21 @@ final class MigrationCatalog
     public function retiredRangesForNamespace(string $namespace): array
     {
         return $this->retiredRanges[$namespace] ?? [];
+    }
+
+    /** @return list<MigrationFile> 冻结历史文件只用于接管核验，绝不进入普通迁移计划 */
+    public function retiredFilesForNamespace(string $namespace): array
+    {
+        return $this->retiredFiles[$namespace] ?? [];
+    }
+
+    /** @return list<MigrationFile> 活动文件与冻结历史文件合并后的版本顺序，仅用于旧账本接管核验 */
+    public function historicalFilesForNamespace(string $namespace): array
+    {
+        $files = array_merge($this->forNamespace($namespace), $this->retiredFilesForNamespace($namespace));
+        usort($files, static fn (MigrationFile $a, MigrationFile $b): int => strcmp($a->version, $b->version));
+
+        return $files;
     }
 
     public function isRetiredVersion(string $namespace, string $version): bool

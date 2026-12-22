@@ -176,9 +176,9 @@ final class LedgerConsistency
                 continue;
             }
             foreach ($retiredRanges as $range) {
-                if ($range->containsVersion($row->version)) {
+                if ($range->containsVersion($row->version) && !$range->isVerifiedRetiredRow($row->filename, $row->checksum)) {
                     $diagnostics[] = "账本 {$row->namespace}/{$row->version}（{$row->filename}）"
-                        . "落在宿主退役编号区间 {$range->label()} 内：需先通过历史接管工具完成核验与移交，禁止复用编号";
+                        . "落在宿主退役编号区间 {$range->label()} 内且未通过可信退役清单核验：需先完成历史接管，禁止复用编号";
                     break;
                 }
             }

@@ -19,6 +19,8 @@ use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationTarget;
+use Sandadmin\Infra\Migration\RetiredMigrationManifest;
+use Sandadmin\Infra\Migration\SqlStatementSplitter;
 
 /**
  * 施工包 N02 同库多命名空间真实双库（PostgreSQL 15/17 与 MySQL 8.4）集成验证：
@@ -31,6 +33,7 @@ final class MultiNamespaceMigrationTest extends TestCase
     private static ?MigrationDialect $dialect = null;
 
     private ?Connection $conn = null;
+    private int $registryObjectId = 1;
     private string|false $appEnvBackup = false;
     /** @var list<string> */
     private array $tempDirs = [];
@@ -91,7 +94,8 @@ final class MultiNamespaceMigrationTest extends TestCase
         $hostDir = $this->buildFixtureDir($conn, $dialect, 'host', [
             '0001' => [
                 'name' => '0001_create_host_a.sql',
-                'up' => $this->createTableSql($dialect, 'sand_system_n02_a'),
+                'up' => $this->createTableSql($dialect, 'sand_system_n02_a')
+                    . "\n" . $this->pluginObjectRegistryTableSql($dialect),
                 'down' => null,
             ],
             '0002' => [
@@ -136,9 +140,11 @@ final class MultiNamespaceMigrationTest extends TestCase
         );
         $r1 = $hostRunner->upgrade('0001');
         self::assertCount(1, $r1['executed']);
+        $this->registerPluginObjects($identity, $schemaName, 'sand-alpha', 'sand_alpha_mig', ['sand_alpha_one', 'sand_alpha_two']);
+        $this->registerPluginObjects($identity, $schemaName, 'sand-beta', 'sand_beta_mig', ['sand_beta_one']);
 
         // 2. 安装插件 A（仅到 0001）
-        $alphaTarget = MigrationTarget::forPlugin('default', $dialect, $identity, 'sand-alpha', $alphaDir, $schemaName);
+        $alphaTarget = MigrationTarget::forPlugin('sand_alpha_mig', $dialect, $identity, 'sand-alpha', $alphaDir, $schemaName, null, null, $targetProbe['server_id'], $targetProbe['role']);
         $alphaRunner = MigrationRunner::forTarget(
             $conn,
             $alphaTarget,
@@ -150,7 +156,7 @@ final class MultiNamespaceMigrationTest extends TestCase
         self::assertCount(1, $r2['executed']);
 
         // 3. 安装插件 B
-        $betaTarget = MigrationTarget::forPlugin('default', $dialect, $identity, 'sand-beta', $betaDir, $schemaName);
+        $betaTarget = MigrationTarget::forPlugin('sand_beta_mig', $dialect, $identity, 'sand-beta', $betaDir, $schemaName, null, null, $targetProbe['server_id'], $targetProbe['role']);
         $betaRunner = MigrationRunner::forTarget(
             $conn,
             $betaTarget,
@@ -184,6 +190,153 @@ final class MultiNamespaceMigrationTest extends TestCase
         // 8. 禁止跨命名空间操作
         $this->expectException(MigrationConsistencyException::class);
         $alphaRunner->upgrade(null, 'host');
+    }
+
+    public function testD01FreshInstallSkipsFrozenAiRangeAndContinuesAt0041(): void
+    {
+        $conn = $this->conn;
+        $dialect = self::$dialect;
+        self::assertInstanceOf(Connection::class, $conn);
+        self::assertInstanceOf(MigrationDialect::class, $dialect);
+        $targetProbe = MigrationDownPolicy::probeTarget($conn, $dialect);
+        $identity = $targetProbe['server_id'] . '/' . $targetProbe['database'];
+
+        $hostDir = $this->buildFixtureDir($conn, $dialect, 'host', $this->d01HostSpecs($dialect));
+        $this->writeD01FrozenAiFilesAndManifest($hostDir);
+        $catalog = MigrationCatalog::load(
+            ['host' => $hostDir],
+            ['host' => RetiredMigrationManifest::loadForDirectory($hostDir, $dialect)->ranges()],
+        );
+        self::assertCount(26, $catalog->retiredFilesForNamespace('host'));
+        $target = MigrationTarget::forHost('default', $dialect, $identity, $hostDir, $targetProbe['schema']);
+        $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-fresh'), 'phpunit');
+
+        $report = $runner->upgrade();
+        $versions = array_column($report['executed'], 'version');
+        self::assertCount(15, $versions);
+        self::assertContains('0041', $versions);
+        self::assertNotContains('0015', $versions);
+        self::assertFalse($this->tableExists('sand_ai_legacy_d01'));
+        self::assertTrue($this->tableExists('sand_system_plugin_object'));
+    }
+
+    public function testD01LegacyAdoptionPreservesRowsAndContinuesAt0041(): void
+    {
+        $conn = $this->conn;
+        $dialect = self::$dialect;
+        self::assertInstanceOf(Connection::class, $conn);
+        self::assertInstanceOf(MigrationDialect::class, $dialect);
+        $targetProbe = MigrationDownPolicy::probeTarget($conn, $dialect);
+        $identity = $targetProbe['server_id'] . '/' . $targetProbe['database'];
+
+        $hostDir = $this->buildFixtureDir($conn, $dialect, 'host', $this->d01HostSpecs($dialect));
+        $this->writeD01FrozenAiFilesAndManifest($hostDir);
+        $catalog = MigrationCatalog::load(
+            ['host' => $hostDir],
+            ['host' => RetiredMigrationManifest::loadForDirectory($hostDir, $dialect)->ranges()],
+        );
+        $checksums = [];
+        $legacyStoredVersions = [];
+        foreach ($catalog->historicalFilesForNamespace('host') as $file) {
+            if ((int) $file->version > 40) {
+                continue;
+            }
+            foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+                $conn->executeStatement($statement);
+            }
+            $checksums[$file->version] = $file->checksum;
+            $legacyStoredVersions[$file->version] = $file->version === '0015' ? $file->name : $file->version;
+        }
+        self::assertCount(40, $checksums);
+        $this->createLegacyLedger($dialect);
+        foreach ($checksums as $version => $checksum) {
+            $conn->executeStatement(
+                'INSERT INTO sand_system_schema_migration (version, checksum, release_version, execution_ms)'
+                . ' VALUES (:version, :checksum, :release_version, :execution_ms)',
+                [
+                    'version' => $legacyStoredVersions[$version],
+                    'checksum' => $checksum,
+                    'release_version' => '1.0.0',
+                    'execution_ms' => 7,
+                ],
+            );
+        }
+
+        $target = MigrationTarget::forHost('default', $dialect, $identity, $hostDir, $targetProbe['schema']);
+        $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-adopt'), 'phpunit');
+        $runner->adoptLegacyBaseline('d01-adopt-recovery', 'd01-adopt-evidence');
+
+        $rows = $conn->fetchAllAssociative(
+            'SELECT version, filename, checksum, direction, status, release_version, applied_by, execution_ms'
+            . ' FROM sand_system_schema_migration ORDER BY version ASC'
+        );
+        self::assertCount(40, $rows);
+        foreach ($rows as $row) {
+            $version = $row['version'] ?? null;
+            if (!is_string($version) || !isset($checksums[$version])) {
+                self::fail('接管后的账本版本读出非法');
+            }
+            self::assertSame($checksums[$version], $row['checksum']);
+            self::assertSame('up', $row['direction']);
+            self::assertSame('applied', $row['status']);
+            self::assertSame('1.0.0', $row['release_version']);
+            self::assertSame('legacy', $row['applied_by']);
+            $executionMs = $row['execution_ms'] ?? null;
+            if (!is_int($executionMs) && !(is_string($executionMs) && ctype_digit($executionMs))) {
+                self::fail('接管后的账本执行耗时读出非法');
+            }
+            self::assertSame(7, (int) $executionMs);
+        }
+
+        $continued = $runner->upgrade();
+        self::assertSame(['0041'], array_column($continued['executed'], 'version'));
+        self::assertTrue($this->tableExists('sand_ai_legacy_d01'));
+        self::assertTrue($this->tableExists('sand_ai_legacy_d01_40'));
+        self::assertTrue($this->tableExists('sand_system_plugin_object'));
+    }
+
+    /** @param list<string> $tables */
+    private function registerPluginObjects(string $identity, string $schemaName, string $pluginCode, string $connectionName, array $tables): void
+    {
+        $conn = $this->conn;
+        self::assertInstanceOf(Connection::class, $conn);
+        foreach ($tables as $table) {
+            $conn->executeStatement(
+                'INSERT INTO sand_system_plugin_object'
+                . ' (id, plugin_code, connection_name, database_identity, schema_name, object_type, object_name, migration_namespace, ownership_state)'
+                . ' VALUES (:id, :plugin_code, :connection_name, :database_identity, :schema_name, :object_type, :object_name, :migration_namespace, :ownership_state)',
+                [
+                    'id' => $this->registryObjectId++,
+                    'plugin_code' => $pluginCode,
+                    'connection_name' => $connectionName,
+                    'database_identity' => $identity,
+                    'schema_name' => $schemaName,
+                    'object_type' => 'table',
+                    'object_name' => $table,
+                    'migration_namespace' => $pluginCode,
+                    'ownership_state' => 'active',
+                ],
+            );
+        }
+    }
+
+    private function pluginObjectRegistryTableSql(MigrationDialect $dialect): string
+    {
+        if ($dialect === MigrationDialect::Postgres) {
+            return 'CREATE TABLE sand_system_plugin_object ('
+                . 'id integer PRIMARY KEY, plugin_code varchar(64) NOT NULL, connection_name varchar(64) NOT NULL,'
+                . ' database_identity varchar(128) NOT NULL, schema_name varchar(64) NOT NULL,'
+                . ' object_type varchar(24) NOT NULL, object_name varchar(128) NOT NULL,'
+                . ' migration_namespace varchar(64) NOT NULL, ownership_state varchar(16) NOT NULL'
+                . ');';
+        }
+
+        return 'CREATE TABLE sand_system_plugin_object ('
+            . 'id int unsigned NOT NULL PRIMARY KEY, plugin_code varchar(64) NOT NULL, connection_name varchar(64) NOT NULL,'
+            . ' database_identity varchar(128) NOT NULL, schema_name varchar(64) NOT NULL,'
+            . ' object_type varchar(24) NOT NULL, object_name varchar(128) NOT NULL,'
+            . ' migration_namespace varchar(64) NOT NULL, ownership_state varchar(16) NOT NULL'
+            . ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;';
     }
 
     private function createTableSql(MigrationDialect $dialect, string $table): string
@@ -237,7 +390,9 @@ final class MultiNamespaceMigrationTest extends TestCase
                 'down' => $downEntry,
             ];
 
-            $conn->executeStatement($spec['up']);
+            foreach (SqlStatementSplitter::split($spec['up']) as $statement) {
+                $conn->executeStatement($statement);
+            }
             $probed = MigrationSchema::probeObjects($conn, $dialect);
             foreach (array_keys($probed) as $key) {
                 if ($scope->allowsObjectKey($key) && !in_array($key, $managedKeys, true)) {
@@ -268,6 +423,240 @@ final class MultiNamespaceMigrationTest extends TestCase
         file_put_contents($dir . '/schema-contract.json', MigrationSchema::encodeCanonical($doc));
 
         return $dir;
+    }
+
+    /**
+     * D01 测试迁移：0001–0014 宿主基础、0041 续编宿主对象；0015–0040 只作为冻结历史文件存在。
+     *
+     * @return array<string, array{name: string, up: string, down: string|null}>
+     */
+    private function d01HostSpecs(MigrationDialect $dialect): array
+    {
+        $specs = [];
+        for ($version = 1; $version <= 14; ++$version) {
+            $ver = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
+            $table = 'sand_system_d01_t' . $version;
+            $specs[$ver] = [
+                'name' => $ver . '_create_d01_t' . $version . '.sql',
+                'up' => $this->createTableSql($dialect, $table),
+                'down' => $version <= 3 ? null : 'DROP TABLE ' . $table . ';',
+            ];
+        }
+        $specs['0041'] = [
+            'name' => '0041_create_plugin_object.sql',
+            'up' => '-- 迁移版本（release_version）：1.0.0\n' . $this->pluginObjectRegistryTableSql($dialect),
+            'down' => 'DROP TABLE sand_system_plugin_object;',
+        ];
+
+        return $specs;
+    }
+
+    private function writeD01FrozenAiFilesAndManifest(string $dir): void
+    {
+        $upPath = $dir . '/0015_create_ai_legacy.sql';
+        $downPath = $dir . '/0015_create_ai_legacy.down.sql';
+        if (!is_file($upPath)) {
+            $dialect = self::$dialect;
+            self::assertInstanceOf(MigrationDialect::class, $dialect);
+            file_put_contents($upPath, $this->createTableSql($dialect, 'sand_ai_legacy_d01'));
+        }
+        if (!is_file($downPath)) {
+            file_put_contents($downPath, 'DROP TABLE sand_ai_legacy_d01;');
+        }
+        $frozen = [
+            '0015_create_ai_legacy.sql' => hash_file('sha256', $upPath),
+            '0015_create_ai_legacy.down.sql' => hash_file('sha256', $downPath),
+        ];
+        for ($version = 16; $version <= 40; ++$version) {
+            $ver = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
+            $table = 'sand_ai_legacy_d01_' . $version;
+            $frozenUpPath = $dir . "/{$ver}_create_ai_legacy.sql";
+            $frozenDownPath = $dir . "/{$ver}_create_ai_legacy.down.sql";
+            $dialect = self::$dialect;
+            self::assertInstanceOf(MigrationDialect::class, $dialect);
+            file_put_contents($frozenUpPath, $this->createTableSql($dialect, $table));
+            file_put_contents($frozenDownPath, 'DROP TABLE ' . $table . ';');
+            $frozen["{$ver}_create_ai_legacy.sql"] = hash_file('sha256', $frozenUpPath);
+            $frozen["{$ver}_create_ai_legacy.down.sql"] = hash_file('sha256', $frozenDownPath);
+        }
+        $manifest = [
+            'schema_version' => 1,
+            'decision' => 'D01',
+            'namespace' => 'host',
+            'retired_ranges' => [[
+                'from' => '0015',
+                'to' => '0040',
+                'reason' => 'integration D01',
+                'next_host_version' => '0041',
+            ]],
+            'frozen_files' => [
+                'pgsql' => $frozen,
+                'mysql' => $frozen,
+            ],
+        ];
+        file_put_contents($dir . '/retired-host-migrations.json', json_encode($manifest, JSON_PRETTY_PRINT));
+        $this->addD01FrozenSchemaContractEntry($dir);
+    }
+
+    /** 冻结历史不进入活动序列，但必须保留 0015–0040 审定快照供旧库接管前核验。 */
+    private function addD01FrozenSchemaContractEntry(string $dir): void
+    {
+        $conn = $this->conn;
+        $dialect = self::$dialect;
+        self::assertInstanceOf(Connection::class, $conn);
+        self::assertInstanceOf(MigrationDialect::class, $dialect);
+        $contractPath = $dir . '/schema-contract.json';
+        $raw = file_get_contents($contractPath);
+        self::assertIsString($raw);
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            self::fail('D01 测试结构清单不是合法 JSON');
+        }
+        $doc = [];
+        foreach ($decoded as $key => $value) {
+            if (!is_string($key)) {
+                self::fail('D01 测试结构清单根键非法');
+            }
+            $doc[$key] = $value;
+        }
+        $namespaces = $doc['namespaces'] ?? null;
+        if (!is_array($namespaces)) {
+            self::fail('D01 测试结构清单缺少 namespaces');
+        }
+        $host = $namespaces['host'] ?? null;
+        if (!is_array($host)) {
+            self::fail('D01 测试结构清单缺少 host');
+        }
+        $versions = $host['versions'] ?? null;
+        $files = $host['files'] ?? null;
+        $downTerminal = $host['down_terminal'] ?? null;
+        $managedObjects = $host['managed_objects'] ?? null;
+        if (!is_array($versions) || !is_array($files) || !is_array($downTerminal) || !is_array($managedObjects)) {
+            self::fail('D01 测试结构清单 host 分节非法');
+        }
+        $baseVersion = $versions['0014'] ?? null;
+        if (!is_array($baseVersion)) {
+            self::fail('D01 测试结构清单缺少 0014');
+        }
+        $baseObjects = $baseVersion['objects'] ?? null;
+        if (!is_array($baseObjects)) {
+            self::fail('D01 测试结构清单 0014 objects 非法');
+        }
+
+        $cumulativeObjects = $baseObjects;
+        $retiredObjects = [];
+        $previous = '0014';
+        for ($version = 15; $version <= 40; ++$version) {
+            $ver = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
+            $upPath = $dir . "/{$ver}_create_ai_legacy.sql";
+            $downPath = $dir . "/{$ver}_create_ai_legacy.down.sql";
+            $upSql = file_get_contents($upPath);
+            $downSql = file_get_contents($downPath);
+            self::assertIsString($upSql);
+            self::assertIsString($downSql);
+            foreach (SqlStatementSplitter::split($upSql) as $statement) {
+                $conn->executeStatement($statement);
+            }
+            $table = $version === 15 ? 'sand_ai_legacy_d01' : 'sand_ai_legacy_d01_' . $version;
+            $probed = MigrationSchema::probeObjects($conn, $dialect);
+            $introducedObjects = [];
+            foreach ($probed as $key => $object) {
+                if (str_ends_with($key, '.' . $table)) {
+                    $introducedObjects[$key] = $object;
+                }
+            }
+            self::assertNotSame([], $introducedObjects);
+            $conn->executeStatement('DROP TABLE ' . $table);
+
+            $cumulativeObjects = array_merge($cumulativeObjects, $introducedObjects);
+            $retiredObjects = array_merge($retiredObjects, $introducedObjects);
+            $versions[$ver] = ['complete' => true, 'objects' => $cumulativeObjects];
+            $files[$ver] = [
+                'up' => [
+                    'name' => basename($upPath),
+                    'sha256' => hash_file('sha256', $upPath),
+                    'steps' => MigrationSchema::stepsForSql($upSql, $ver, 'up', $dialect, 'host'),
+                ],
+                'down' => [
+                    'name' => basename($downPath),
+                    'sha256' => hash_file('sha256', $downPath),
+                    'steps' => MigrationSchema::stepsForSql($downSql, $ver, 'down', $dialect, 'host'),
+                ],
+            ];
+            $downTerminal[$ver] = $previous;
+            foreach (array_keys($introducedObjects) as $objectKey) {
+                if (!in_array($objectKey, $managedObjects, true)) {
+                    $managedObjects[] = $objectKey;
+                }
+            }
+            $previous = $ver;
+        }
+
+        $continuedVersion = $versions['0041'] ?? null;
+        if (!is_array($continuedVersion)) {
+            self::fail('D01 测试结构清单缺少 0041');
+        }
+        $continuedObjects = $continuedVersion['objects'] ?? null;
+        if (!is_array($continuedObjects)) {
+            self::fail('D01 测试结构清单 0041 objects 非法');
+        }
+        $continuedVersion['objects'] = array_merge($continuedObjects, $retiredObjects);
+        $versions['0041'] = $continuedVersion;
+        $host['versions'] = $versions;
+        $host['files'] = $files;
+        $host['down_terminal'] = $downTerminal;
+        $host['managed_objects'] = $managedObjects;
+        $namespaces['host'] = $host;
+        $doc['namespaces'] = $namespaces;
+        file_put_contents($contractPath, MigrationSchema::encodeCanonical($doc));
+    }
+
+    private function createLegacyLedger(MigrationDialect $dialect): void
+    {
+        $conn = $this->conn;
+        self::assertInstanceOf(Connection::class, $conn);
+        if ($dialect === MigrationDialect::Postgres) {
+            $conn->executeStatement(<<<'SQL'
+                CREATE TABLE sand_system_schema_migration (
+                    version varchar(128) PRIMARY KEY,
+                    checksum char(64) NOT NULL,
+                    release_version varchar(32) NOT NULL,
+                    applied_time timestamptz(0) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                    execution_ms integer NOT NULL DEFAULT 0,
+                    CONSTRAINT ck_sand_system_schema_migration_checksum CHECK (checksum ~ '^[0-9a-f]{64}$'),
+                    CONSTRAINT ck_sand_system_schema_migration_execution_ms CHECK (execution_ms >= 0)
+                )
+                SQL);
+
+            return;
+        }
+        $conn->executeStatement(<<<'SQL'
+            CREATE TABLE sand_system_schema_migration (
+                version varchar(128) NOT NULL PRIMARY KEY,
+                checksum char(64) NOT NULL,
+                release_version varchar(32) NOT NULL,
+                applied_time datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                execution_ms int NOT NULL DEFAULT 0,
+                CONSTRAINT ck_sand_system_schema_migration_checksum CHECK (checksum REGEXP '^[0-9a-f]{64}$'),
+                CONSTRAINT ck_sand_system_schema_migration_execution_ms CHECK (execution_ms >= 0)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+            SQL);
+    }
+
+    private function tableExists(string $table): bool
+    {
+        $conn = $this->conn;
+        self::assertInstanceOf(Connection::class, $conn);
+        if (self::$dialect === MigrationDialect::Mysql) {
+            $count = $conn->fetchOne(
+                'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = :table',
+                ['table' => $table],
+            );
+
+            return $count === 1 || $count === '1';
+        }
+
+        return is_string($conn->fetchOne('SELECT to_regclass(:table)', ['table' => $table]));
     }
 
     private function resetTestObjects(): void

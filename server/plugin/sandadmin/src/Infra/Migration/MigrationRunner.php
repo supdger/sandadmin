@@ -146,10 +146,12 @@ final class MigrationRunner
             $schema = $this->requireVerifiedSchema($targetNamespace);
             $target = $this->protectedTarget();
             $reference = $this->recoveryPoint->describe();
-            $ownershipScope = $this->ownershipScopeFor($targetNamespace);
+            $ownershipScope = $this->ownershipScopeFor($targetNamespace)
+                ->withOwnedObjects($schema->ownershipObjectKeys($targetNamespace));
             if ($ownershipScope->isPlugin()) {
+                $targetVerifier = $this->pluginRuntimeTargetVerifier($ownershipScope);
                 foreach ($pending as $file) {
-                    PluginMigrationSqlValidator::assertAllowed($file->sql(), $ownershipScope, $this->dialect());
+                    PluginMigrationSqlValidator::assertAllowed($file->sql(), $ownershipScope, $this->dialect(), $targetVerifier);
                 }
             }
             // 只核验当前批次入口边界；后续版本的前态由前一份迁移结案后的终态自然形成，
@@ -219,7 +221,11 @@ final class MigrationRunner
             foreach ($files as $file) {
                 $fileByVersion[$file->version] = $file;
             }
-            if (!isset($fileByVersion[$to])) {
+            $emptyBoundary = $to === '0000' && $targetNamespace !== 'host';
+            if ($to === '0000' && $targetNamespace === 'host') {
+                throw new MigrationException('host 禁止以 0000 作为回退边界');
+            }
+            if (!$emptyBoundary && !isset($fileByVersion[$to])) {
                 throw new MigrationException("目标版本 {$to} 在命名空间 {$targetNamespace} 里不存在");
             }
             $appliedVersions = [];
@@ -228,7 +234,7 @@ final class MigrationRunner
                     $appliedVersions[] = $row->version;
                 }
             }
-            if (!in_array($to, $appliedVersions, true)) {
+            if (!$emptyBoundary && !in_array($to, $appliedVersions, true)) {
                 throw new MigrationException("目标版本 {$to} 未处于 applied 状态，无法作为回退边界");
             }
             $planVersions = array_values(array_filter(
@@ -250,10 +256,12 @@ final class MigrationRunner
             $schema = $this->requireVerifiedSchema($targetNamespace);
             $target = $this->protectedTarget();
             $reference = $this->recoveryPoint->describe();
-            $ownershipScope = $this->ownershipScopeFor($targetNamespace);
+            $ownershipScope = $this->ownershipScopeFor($targetNamespace)
+                ->withOwnedObjects($schema->ownershipObjectKeys($targetNamespace));
             if ($ownershipScope->isPlugin()) {
+                $targetVerifier = $this->pluginRuntimeTargetVerifier($ownershipScope);
                 foreach ($plan as $file) {
-                    PluginMigrationSqlValidator::assertAllowed($file->downSql(), $ownershipScope, $this->dialect());
+                    PluginMigrationSqlValidator::assertAllowed($file->downSql(), $ownershipScope, $this->dialect(), $targetVerifier);
                 }
             }
             $this->assertDownPreflight($plan);
@@ -331,13 +339,8 @@ final class MigrationRunner
                 static fn (MigrationFile $file): bool
                     => !isset($applied[$file->namespace . "\0" . $file->version]),
             ));
+            // 开放意图是库级恢复阻断：即使 rows/pending 按当前命名空间过滤，也绝不隐藏其他命名空间的开放意图。
             $openAttempts = $this->journal->openAttempts();
-            if ($scopedNamespace !== null) {
-                $openAttempts = array_values(array_filter(
-                    $openAttempts,
-                    static fn (MigrationAttempt $attempt): bool => $attempt->namespace === $scopedNamespace,
-                ));
-            }
             $target = null;
             try {
                 $target = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
@@ -550,24 +553,78 @@ final class MigrationRunner
             $shape = $this->ledger->shape();
             $isAdoptableShape = $shape === MigrationLedger::SHAPE_LEGACY
                 || in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true);
-            if (!$isAdoptableShape || $this->ledger->rowCount() !== 0) {
-                throw new MigrationConsistencyException('只有空旧形或空新形账本且完整 0001 结构可显式接管');
+            if (!$isAdoptableShape) {
+                throw new MigrationConsistencyException('只有旧形或新形账本可显式接管');
             }
-            $file = $this->catalog->forNamespace('host')[0] ?? null;
-            if (!$file instanceof MigrationFile || $file->version !== '0001') {
-                throw new MigrationConsistencyException('迁移目录缺少 host/0001 基线文件');
+            $legacyRows = $shape === MigrationLedger::SHAPE_LEGACY ? $this->ledger->legacyRows() : [];
+            if ($shape !== MigrationLedger::SHAPE_LEGACY && $this->ledger->rowCount() !== 0) {
+                throw new MigrationConsistencyException('非空新形账本不能重复接管');
+            }
+            $hasLegacyRows = $legacyRows !== [];
+            $adoptionFiles = [];
+            $filenameByVersion = [];
+            if (!$hasLegacyRows) {
+                if ($this->ledger->rowCount() !== 0) {
+                    throw new MigrationConsistencyException('旧账本历史行不可读，禁止接管');
+                }
+                $file = $this->catalog->forNamespace('host')[0] ?? null;
+                if (!$file instanceof MigrationFile || $file->version !== '0001') {
+                    throw new MigrationConsistencyException('迁移目录缺少 host/0001 基线文件');
+                }
+                $adoptionFiles = [$file];
+                $terminalVersion = '0001';
+            } else {
+                $historicalFiles = $this->catalog->historicalFilesForNamespace('host');
+                $filesByVersion = [];
+                foreach ($historicalFiles as $historyFile) {
+                    $filesByVersion[$historyFile->version] = $historyFile;
+                }
+                $actualVersions = [];
+                foreach ($legacyRows as $legacyRow) {
+                    $rawVersion = $legacyRow['version'];
+                    $version = preg_match('/^(\d{4})/', $rawVersion, $versionMatch) === 1
+                        ? $versionMatch[1]
+                        : '';
+                    $file = $version !== '' ? ($filesByVersion[$version] ?? null) : null;
+                    if (!$file instanceof MigrationFile) {
+                        throw new MigrationConsistencyException("旧账本版本 {$rawVersion} 无法对照可信迁移文件，禁止接管");
+                    }
+                    $logicalName = substr($file->name, 0, -4);
+                    if (!in_array($rawVersion, [$version, $file->name, $logicalName], true)) {
+                        throw new MigrationConsistencyException("旧账本版本 {$rawVersion} 与可信迁移文件名不符，禁止接管");
+                    }
+                    if (in_array($version, $actualVersions, true)) {
+                        throw new MigrationConsistencyException("旧账本版本 {$version} 重复，禁止接管");
+                    }
+                    if (!hash_equals(strtolower($legacyRow['checksum']), $file->checksum)) {
+                        throw new MigrationConsistencyException("旧账本 {$version} checksum 与原始迁移文件不符，禁止接管");
+                    }
+                    $filenameByVersion[$rawVersion] = ['version' => $version, 'filename' => $file->name];
+                    $actualVersions[] = $version;
+                }
+                sort($actualVersions, SORT_STRING);
+                $expectedVersions = array_map(
+                    static fn (MigrationFile $historyFile): string => $historyFile->version,
+                    array_slice($historicalFiles, 0, count($actualVersions)),
+                );
+                if ($actualVersions !== $expectedVersions || $actualVersions[0] !== '0001') {
+                    throw new MigrationConsistencyException('旧账本历史必须是从 0001 连续无缺口的前缀，禁止接管');
+                }
+                $adoptionFiles = array_slice($historicalFiles, 0, count($actualVersions));
+                $file = $adoptionFiles[count($adoptionFiles) - 1];
+                $terminalVersion = $file->version;
             }
             $schema = $this->requireVerifiedSchema('host');
             $target = $this->protectedTarget();
-            $this->assertStructureAt('host', '0001');
+            $this->assertStructureAt('host', $terminalVersion);
             $batchId = bin2hex(random_bytes(16));
-            $planHash = $this->planHash('up', [$file], $schema, $target);
+            $planHash = $this->planHash('up', $adoptionFiles, $schema, $target);
             $this->assertProtectedSession();
             $this->journal->bootstrap();
             $attempt = MigrationAttempt::prepared(
                 $batchId,
                 'host',
-                '0001',
+                $terminalVersion,
                 'up',
                 'adopt_baseline',
                 $file->name,
@@ -578,7 +635,7 @@ final class MigrationRunner
                 $planHash,
                 $recoveryReference,
                 $this->actor,
-                1,
+                count($adoptionFiles),
                 $this->dialect(),
             );
             $this->journal->insertPrepared($attempt);
@@ -589,7 +646,11 @@ final class MigrationRunner
                 // MySQL 单条 ALTER 原子完成账本转换；中断后重新接管时形状可能已是新形，
                 // 只有旧形才补 ALTER，随后统一复核形状再进入同一个 DML 结案事务。
                 if ($this->ledger->shape() === MigrationLedger::SHAPE_LEGACY) {
-                    $this->ledger->upgradeLegacyShape();
+                    if ($hasLegacyRows) {
+                        $this->ledger->upgradeLegacyShapePreservingRows($filenameByVersion);
+                    } else {
+                        $this->ledger->upgradeLegacyShape();
+                    }
                 }
                 if (!in_array($this->ledger->shape(), [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
                     throw new MigrationConsistencyException('MySQL 基线接管 ALTER 后账本形状核验失败，保留开放意图');
@@ -600,9 +661,15 @@ final class MigrationRunner
             try {
                 if ($this->dialect() === MigrationDialect::Postgres
                     && $this->ledger->shape() === MigrationLedger::SHAPE_LEGACY) {
-                    $this->ledger->upgradeLegacyShape();
+                    if ($hasLegacyRows) {
+                        $this->ledger->upgradeLegacyShapePreservingRows($filenameByVersion);
+                    } else {
+                        $this->ledger->upgradeLegacyShape();
+                    }
                 }
-                $this->ledger->record($file, 'up', 'applied', $file->name, $file->checksum, $this->actor, $this->elapsedMs($start));
+                if (!$hasLegacyRows) {
+                    $this->ledger->record($file, 'up', 'applied', $file->name, $file->checksum, $this->actor, $this->elapsedMs($start));
+                }
                 $this->journal->closeInTransaction(
                     $attempt,
                     MigrationAttempt::STATE_EXECUTING,
@@ -794,6 +861,16 @@ final class MigrationRunner
         $stepCount = $this->stepCount($file, $direction);
         $filename = $direction === 'up' ? $file->name : (string) $file->downName;
         $checksum = $direction === 'up' ? $file->checksum : $file->downChecksum();
+        if ($file->namespace !== 'host') {
+            $ownershipScope = $this->ownershipScopeFor($file->namespace)
+                ->withOwnedObjects($schema->ownershipObjectKeys($file->namespace));
+            PluginMigrationSqlValidator::assertAllowed(
+                $direction === 'up' ? $file->sql() : $file->downSql(),
+                $ownershipScope,
+                $this->dialect(),
+                $this->pluginRuntimeTargetVerifier($ownershipScope),
+            );
+        }
         $attempt = MigrationAttempt::prepared(
             $batchId,
             $file->namespace,
@@ -844,7 +921,9 @@ final class MigrationRunner
                     $this->onTableLocked->__invoke($file->version, $protectedTable);
                 }
             }
+            $foreignBefore = $this->foreignObjectSnapshot($file);
             $this->execNative($sql);
+            $this->assertForeignObjectsUnchanged($file, $foreignBefore);
             $this->ledger->ensureTable();
             $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->namespace, $file->version);
             $this->assertStructureAt($file->namespace, $terminalVersion);
@@ -911,6 +990,7 @@ final class MigrationRunner
                         $this->onTableLocked->__invoke($file->version, $protectedTable);
                     }
                 }
+                $foreignBefore = $this->foreignObjectSnapshot($file);
                 foreach (SqlStatementSplitter::split($sql) as $statement) {
                     if ($this->isMysqlDataStatement($file, $statement)) {
                         $this->conn->beginTransaction();
@@ -947,6 +1027,7 @@ final class MigrationRunner
                     }
                 }
             }
+            $this->assertForeignObjectsUnchanged($file, $foreignBefore);
             $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->namespace, $file->version);
             if ($isBaseline) {
                 // 0001 先核验全部业务终态，再把空旧账本转换成定稿形；MySQL 的转换是
@@ -1270,6 +1351,38 @@ final class MigrationRunner
             $schema->managedObjectKeys($namespace),
             $ownershipScope,
         );
+        foreach (array_keys($expected) as $expectedKey) {
+            if (array_key_exists($expectedKey, $actualAll)) {
+                $actual[$expectedKey] = $actualAll[$expectedKey];
+            }
+        }
+        $retiredIntroductions = $schema->retiredObjectIntroductions(
+            $namespace,
+            $this->catalog->retiredRangesForNamespace($namespace),
+        );
+        if ($retiredIntroductions !== [] && !$this->catalog->isRetiredVersion($namespace, $version)) {
+            $appliedRetiredVersions = [];
+            if (in_array($this->ledger->shape(), [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
+                foreach ($this->ledger->rows() as $row) {
+                    if ($row->namespace === $namespace && $row->direction === 'up' && $row->status === 'applied') {
+                        $appliedRetiredVersions[$row->version] = true;
+                    }
+                }
+            }
+            foreach ($retiredIntroductions as $objectKey => $introduction) {
+                $wasAdopted = isset($appliedRetiredVersions[$introduction['version']]);
+                $isContinuationBoundary = strcmp($version, $introduction['retired_end']) > 0;
+                if ($isContinuationBoundary && $wasAdopted) {
+                    continue;
+                }
+                unset($expected[$objectKey]);
+                if ($wasAdopted) {
+                    unset($actual[$objectKey]);
+                }
+            }
+        }
+        ksort($expected, SORT_STRING);
+        ksort($actual, SORT_STRING);
         $differences = MigrationSchema::diff($expected, $actual);
         if ($differences !== []) {
             $paths = array_map(
@@ -1696,7 +1809,84 @@ final class MigrationRunner
     {
         $this->assertNoOuterTransaction();
         $this->lock->assertOwnership();
-        $this->protectedTarget = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+        $observed = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+        $this->assertTargetBinding($observed);
+        $this->protectedTarget = $observed;
+    }
+
+    /**
+     * 持锁后立即对照权威 MigrationTarget 逐项核验物理目标；核验发生在任何业务 SQL 前。
+     *
+     * @param array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string} $observed
+     */
+    private function assertTargetBinding(array $observed): void
+    {
+        if (!$this->target instanceof MigrationTarget) {
+            return;
+        }
+        $target = $this->target;
+        if ($target->driver !== $this->dialect() || $observed['dialect'] !== $target->driver->value) {
+            throw new MigrationConsistencyException('迁移连接驱动类型与登记目标不一致，禁止执行');
+        }
+        $expectedDatabase = self::databaseNameFromIdentity($target->databaseIdentity);
+        if (!hash_equals($expectedDatabase, $observed['database'])) {
+            throw new MigrationConsistencyException('迁移物理库名与登记目标不一致，禁止执行');
+        }
+        if (!hash_equals($target->schemaName, $observed['schema'])) {
+            throw new MigrationConsistencyException('迁移 schema 与登记目标不一致，禁止执行');
+        }
+        if ($target->ownershipScope->isPlugin()
+            && (!is_string($target->expectedServerId) || trim($target->expectedServerId) === ''
+                || !is_string($target->expectedRole) || trim($target->expectedRole) === '')) {
+            throw new MigrationConsistencyException('插件迁移目标缺少登记的服务端物理身份或受限迁移账号，禁止执行');
+        }
+        if (is_string($target->expectedServerId) && trim($target->expectedServerId) !== ''
+            && !hash_equals(trim($target->expectedServerId), $observed['server_id'])) {
+            throw new MigrationConsistencyException('迁移服务端物理身份与登记目标不一致，禁止执行');
+        }
+        if (is_string($target->expectedRole) && trim($target->expectedRole) !== ''
+            && !self::targetRoleMatches($this->dialect(), $observed['role'], trim($target->expectedRole))) {
+            throw new MigrationConsistencyException('迁移连接账号与登记目标不一致，禁止执行');
+        }
+        $catalogDir = $this->catalog->directoryForNamespace($target->namespace);
+        $targetDir = realpath($target->migrationDirectory);
+        $registeredDir = is_string($catalogDir) ? realpath($catalogDir) : false;
+        if (!is_string($targetDir) || !is_string($registeredDir) || !hash_equals($targetDir, $registeredDir)) {
+            throw new MigrationConsistencyException('迁移目录与登记目标不一致，禁止执行');
+        }
+    }
+
+    private static function databaseNameFromIdentity(string $identity): string
+    {
+        $withoutQuery = preg_replace('/\?.*$/', '', trim($identity)) ?? trim($identity);
+        $parts = parse_url($withoutQuery);
+        if (is_array($parts) && isset($parts['scheme'], $parts['host'])) {
+            $segments = array_values(array_filter(
+                explode('/', trim((string) ($parts['path'] ?? ''), '/')),
+                static fn (string $segment): bool => $segment !== '',
+            ));
+            if (($segments[0] ?? '') !== '') {
+                return rawurldecode((string) $segments[0]);
+            }
+        }
+        $trimmed = trim($withoutQuery, '/');
+        $segments = $trimmed === '' ? [] : explode('/', $trimmed);
+        $database = end($segments);
+
+        return is_string($database) ? rawurldecode($database) : '';
+    }
+
+    private static function targetRoleMatches(MigrationDialect $dialect, string $observedRole, string $expectedRole): bool
+    {
+        if ($dialect === MigrationDialect::Postgres) {
+            return hash_equals($expectedRole, $observedRole);
+        }
+        if (hash_equals($expectedRole, $observedRole)) {
+            return true;
+        }
+        $at = strrpos($observedRole, '@');
+
+        return $at !== false && $at > 0 && hash_equals($expectedRole, substr($observedRole, 0, $at));
     }
 
     /** @return array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string} */
@@ -1832,6 +2022,147 @@ final class MigrationRunner
         throw new MigrationException('迁移执行器要求 pdo_pgsql、pdo_mysql 或 pgsql 连接');
     }
 
+    /** 执行前把 SQL 目标逐项对照宿主对象所有权登记，登记基础设施存在时 fail-closed。 */
+    private function pluginRuntimeTargetVerifier(MigrationOwnershipScope $scope): PluginMigrationTargetVerifier
+    {
+        $target = $this->target;
+        if (!$target instanceof MigrationTarget || $target->namespace !== $scope->namespace) {
+            throw new MigrationConsistencyException('插件迁移缺少独立登记的权威 MigrationTarget，禁止回落默认连接执行');
+        }
+
+        return new class(
+            $this->tableExists('sand_system_plugin_object'),
+            $this->protectedTarget()['schema'],
+            $target,
+            $scope,
+            $this,
+        ) implements PluginMigrationTargetVerifier {
+            public function __construct(
+                private readonly bool $registryAvailable,
+                private readonly string $schemaName,
+                private readonly MigrationTarget $target,
+                private readonly MigrationOwnershipScope $scope,
+                private readonly MigrationRunner $runner,
+            ) {
+            }
+
+            public function assertTarget(string $objectType, string $objectName, string $context): void
+            {
+                if (!$this->registryAvailable) {
+                    throw new MigrationConsistencyException('宿主对象所有权登记表缺失，禁止执行插件迁移');
+                }
+                $ownershipState = $this->runner->pluginObjectOwnershipState($this->target, $this->schemaName, $objectType, $objectName);
+                if ($ownershipState === 'foreign'
+                    || ($ownershipState !== 'self' && $this->runner->pluginObjectExists($objectType, $objectName))) {
+                    throw new MigrationConsistencyException(
+                        "插件 {$this->scope->namespace} 的 {$context} 目标 {$objectType} {$objectName} 未经宿主对象所有权登记，禁止执行"
+                    );
+                }
+            }
+        };
+    }
+
+    /** @return 'self'|'foreign'|'none' */
+    public function pluginObjectOwnershipState(MigrationTarget $target, string $schemaName, string $objectType, string $objectName): string
+    {
+        $row = $this->conn->fetchAssociative(
+            'SELECT plugin_code, migration_namespace FROM sand_system_plugin_object'
+            . ' WHERE database_identity = :database_identity'
+            . ' AND schema_name = :schema AND object_type = :type AND object_name = :name'
+            . " AND ownership_state IN ('active', 'retained')",
+            [
+                'database_identity' => $target->databaseIdentity,
+                'schema' => $schemaName,
+                'type' => strtolower($objectType),
+                'name' => strtolower($objectName),
+            ],
+        );
+        if (!is_array($row)) {
+            return 'none';
+        }
+
+        $pluginCode = $row['plugin_code'] ?? null;
+        $migrationNamespace = $row['migration_namespace'] ?? null;
+
+        $ownedByPlugin = (is_string($pluginCode) && hash_equals($pluginCode, $target->namespace))
+            || (is_string($migrationNamespace) && hash_equals($migrationNamespace, $target->namespace));
+
+        return $ownedByPlugin ? 'self' : 'foreign';
+    }
+
+    public function pluginObjectExists(string $objectType, string $objectName): bool
+    {
+        if ($objectType === 'table') {
+            return $this->tableExists($objectName);
+        }
+        if ($objectType !== 'index') {
+            return false;
+        }
+        if ($this->dialect() === MigrationDialect::Mysql) {
+            $count = $this->conn->fetchOne(
+                'SELECT COUNT(*) FROM information_schema.statistics'
+                . ' WHERE table_schema = DATABASE() AND index_name = :name',
+                ['name' => $objectName],
+            );
+
+            return is_int($count) || (is_string($count) && ctype_digit($count)) ? (int) $count > 0 : false;
+        }
+
+        return is_string($this->conn->fetchOne('SELECT to_regclass(:name)', ['name' => $objectName]));
+    }
+
+    /**
+     * 插件迁移执行前冻结所有非本插件对象。即使静态 SQL 解析出现盲区，
+     * 宿主或其他插件表、索引、约束、序列的任何变化都会让执行失败。
+     *
+     * @return array<string, mixed>|null null 表示宿主迁移无需快照
+     */
+    private function foreignObjectSnapshot(MigrationFile $file): ?array
+    {
+        if ($file->namespace === 'host') {
+            return null;
+        }
+        $scope = $this->ownershipScopeFor($file->namespace);
+        $schema = $this->loadSchemaForNamespace($file->namespace);
+        if ($schema instanceof MigrationSchema) {
+            $scope = $scope->withOwnedObjects($schema->ownershipObjectKeys($file->namespace));
+        }
+        $objects = MigrationSchema::probeObjects($this->conn, $this->dialect(), $this->targetSchemaName());
+        $foreign = [];
+        foreach ($objects as $key => $object) {
+            if (str_starts_with($key, 'table:')) {
+                $table = preg_replace('/^table:[^.]+\./', '', $key) ?? '';
+                if ($scope->allowsTableName($table) && $scope->ownsRegisteredObject('table', $table)) {
+                    continue;
+                }
+            } elseif (str_starts_with($key, 'sequence:')) {
+                $owner = is_array($object) ? ($object['owned_by_table'] ?? null) : null;
+                if (is_string($owner)
+                    && $scope->allowsTableName($owner)
+                    && $scope->ownsRegisteredObject('table', $owner)) {
+                    continue;
+                }
+            }
+            $foreign[$key] = $object;
+        }
+
+        return $foreign;
+    }
+
+    /** @param array<string, mixed>|null $before */
+    private function assertForeignObjectsUnchanged(MigrationFile $file, ?array $before): void
+    {
+        if ($file->namespace === 'host' || $before === null) {
+            return;
+        }
+        $after = $this->foreignObjectSnapshot($file);
+        if (!is_array($after) || self::hashCanonical($after) !== self::hashCanonical($before)) {
+            throw new MigrationConsistencyException(
+                "插件 {$file->namespace} 迁移试图变更宿主或其他插件对象，执行结果拒绝结案"
+            );
+        }
+    }
+
     private function tableExists(string $table): bool
     {
         if ($this->dialect() === MigrationDialect::Mysql) {
@@ -1926,6 +2257,9 @@ final class MigrationRunner
         if ($this->target !== null && $this->target->namespace === $namespace) {
             return $this->target;
         }
+        if ($namespace !== 'host') {
+            throw new MigrationConsistencyException('插件迁移缺少独立登记的权威 MigrationTarget，禁止回落默认连接执行');
+        }
         $dir = $this->catalog->directoryForNamespace($namespace) ?? '';
         if ($dir === '') {
             $files = $this->catalog->forNamespace($namespace);
@@ -1933,9 +2267,7 @@ final class MigrationRunner
         }
         $identity = $probedTarget['server_id'] . '/' . $probedTarget['database'];
 
-        return $namespace === 'host'
-            ? MigrationTarget::forHost('default', $this->dialect(), $identity, $dir, $probedTarget['schema'])
-            : MigrationTarget::forPlugin('default', $this->dialect(), $identity, $namespace, $dir, $probedTarget['schema']);
+        return MigrationTarget::forHost('default', $this->dialect(), $identity, $dir, $probedTarget['schema']);
     }
 
     private function hasBatchPredecessor(MigrationAttempt $attempt): bool

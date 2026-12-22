@@ -120,14 +120,17 @@ final class MigrationSchema
             $managedObjects = $namespace['managed_objects'] ?? null;
             if (!is_array($managedObjects) || $managedObjects === []) {
                 $problems[] = "结构清单缺少 {$file->namespace} 的受管对象清单";
-            } elseif ($scope->isPlugin() && !isset($checkedOwnership[$file->namespace])) {
-                $checkedOwnership[$file->namespace] = true;
-                foreach ($managedObjects as $key) {
-                    if (!is_string($key) || self::isControlObjectKey($key)) {
-                        continue;
-                    }
-                    if (!$scope->allowsObjectKey($key)) {
-                        $problems[] = "插件结构清单 {$file->namespace} 越界声明非所属对象：{$key}";
+            } elseif ($scope->isPlugin()) {
+                $scope = $scope->withOwnedObjects($this->ownershipObjectKeys($file->namespace));
+                if (!isset($checkedOwnership[$file->namespace])) {
+                    $checkedOwnership[$file->namespace] = true;
+                    foreach ($managedObjects as $key) {
+                        if (!is_string($key) || self::isControlObjectKey($key)) {
+                            continue;
+                        }
+                        if (!$scope->allowsObjectKey($key)) {
+                            $problems[] = "插件结构清单 {$file->namespace} 越界声明非所属对象：{$key}";
+                        }
                     }
                 }
             }
@@ -178,7 +181,16 @@ final class MigrationSchema
                 }
                 $downTerminal = $namespace['down_terminal'] ?? null;
                 $expectedPrev = $catalog->previousVersion($file->namespace, $file->version);
-                if (!is_array($downTerminal) || ($downTerminal[$file->version] ?? null) !== $expectedPrev) {
+                $acceptedPrev = [$expectedPrev => true];
+                foreach ($catalog->retiredRangesForNamespace($file->namespace) as $retiredRange) {
+                    $retiredEnd = str_pad((string) $retiredRange->to, 4, '0', STR_PAD_LEFT);
+                    if ((int) $file->version > $retiredRange->to && (int) $expectedPrev < $retiredRange->to) {
+                        // N01 清单按原始历史序列记录 0041→0040；执行器在 D01 后按活动序列回到 0014。
+                        $acceptedPrev[$retiredEnd] = true;
+                    }
+                }
+                $recordedPrev = is_array($downTerminal) ? ($downTerminal[$file->version] ?? null) : null;
+                if (!is_string($recordedPrev) || !isset($acceptedPrev[$recordedPrev])) {
                     $problems[] = "结构清单缺少 {$file->namespace}/{$file->version} 的期望 down 终态";
                 }
             } elseif ($down !== null) {
@@ -256,6 +268,100 @@ final class MigrationSchema
         }
 
         return array_values(array_unique($keys));
+    }
+
+    /**
+     * 插件对象所有权登记：受管表/序列加上各审定版本快照里真实出现过的索引。
+     * 索引随表嵌套探测，不落独立顶层键；这里按类型显式展开供 SQL 执行前核验。
+     *
+     * @return list<string>
+     */
+    public function ownershipObjectKeys(string $namespace): array
+    {
+        $keys = $this->managedObjectKeys($namespace);
+        $namespaces = $this->document['namespaces'] ?? null;
+        $entry = is_array($namespaces) ? ($namespaces[$namespace] ?? null) : null;
+        $versions = is_array($entry) ? ($entry['versions'] ?? null) : null;
+        if (!is_array($versions)) {
+            return $keys;
+        }
+        foreach ($versions as $versionEntry) {
+            if (!is_array($versionEntry) || !isset($versionEntry['objects']) || !is_array($versionEntry['objects'])) {
+                continue;
+            }
+            foreach ($versionEntry['objects'] as $objectKey => $object) {
+                if (!is_string($objectKey) || !str_starts_with($objectKey, 'table:') || !is_array($object)) {
+                    continue;
+                }
+                $indexes = $object['indexes'] ?? null;
+                if (!is_array($indexes)) {
+                    continue;
+                }
+                $schemaPart = substr($objectKey, strlen('table:'));
+                $dot = strrpos($schemaPart, '.');
+                $schema = $dot === false ? $schemaPart : substr($schemaPart, 0, $dot);
+                foreach (array_keys($indexes) as $indexName) {
+                    if (is_string($indexName) && $indexName !== '') {
+                        $keys[] = 'index:' . $schema . '.' . strtolower($indexName);
+                    }
+                }
+            }
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * 找出首次出现版本落在退役区间内的对象。 active 续编边界不能无条件要求这些
+     * 历史对象存在：全新安装没有它们，接管库只保留已记账退役版本引入的部分。
+     *
+     * @param list<RetiredVersionRange> $retiredRanges
+     * @return array<string, array{version: string, retired_end: string}> 对象键 => 首次出现版本与所属退役区间终点
+     */
+    public function retiredObjectIntroductions(string $namespace, array $retiredRanges): array
+    {
+        if ($retiredRanges === []) {
+            return [];
+        }
+        $namespaces = $this->document['namespaces'] ?? null;
+        $entry = is_array($namespaces) ? ($namespaces[$namespace] ?? null) : null;
+        $versions = is_array($entry) ? ($entry['versions'] ?? null) : null;
+        if (!is_array($versions)) {
+            return [];
+        }
+        $versionNames = [];
+        foreach (array_keys($versions) as $version) {
+            if (is_string($version) && preg_match('/^\d{4}$/', $version) === 1) {
+                $versionNames[] = $version;
+            }
+        }
+        sort($versionNames, SORT_STRING);
+        $seen = [];
+        $introductions = [];
+        foreach ($versionNames as $version) {
+            $versionEntry = $versions[$version] ?? null;
+            $objects = is_array($versionEntry) ? ($versionEntry['objects'] ?? null) : null;
+            if (!is_array($objects)) {
+                continue;
+            }
+            foreach (array_keys($objects) as $objectKey) {
+                if (!is_string($objectKey) || isset($seen[$objectKey])) {
+                    continue;
+                }
+                $seen[$objectKey] = true;
+                foreach ($retiredRanges as $range) {
+                    if ($range->containsVersion($version)) {
+                        $introductions[$objectKey] = [
+                            'version' => $version,
+                            'retired_end' => str_pad((string) $range->to, 4, '0', STR_PAD_LEFT),
+                        ];
+                        break;
+                    }
+                }
+            }
+        }
+
+        return $introductions;
     }
 
     /**

@@ -16,15 +16,24 @@ final readonly class RetiredVersionRange
     public const HOST_AI_SPLIT_FROM = 15;
     public const HOST_AI_SPLIT_TO = 40;
 
+    /**
+     * @param array<string, string> $frozenFileHashes 可信退役清单登记的原始文件名 => sha256
+     */
     public function __construct(
         public int $from,
         public int $to,
         public string $reason = '',
+        public array $frozenFileHashes = [],
     ) {
         if ($this->from < 1 || $this->to < $this->from || $this->to > 9999) {
             throw new \InvalidArgumentException(
                 "退役编号区间非法：{$this->from}-{$this->to}"
             );
+        }
+        foreach ($this->frozenFileHashes as $hash) {
+            if (preg_match('/^[a-f0-9]{64}$/', $hash) !== 1) {
+                throw new \InvalidArgumentException('退役编号区间的冻结文件 checksum 登记非法');
+            }
         }
     }
 
@@ -49,6 +58,38 @@ final readonly class RetiredVersionRange
         }
 
         return $this->contains((int) $version);
+    }
+
+    /** @return list<string> 可信清单登记的冻结文件名全集 */
+    public function expectedFrozenFileNames(): array
+    {
+        return array_keys($this->frozenFileHashes);
+    }
+
+    /** 已接管账本行是否仍完整携带可信退役清单登记的原始文件名与 checksum。 */
+    public function isVerifiedRetiredRow(string $filename, string $checksum): bool
+    {
+        $expected = $this->frozenFileHashes[$filename] ?? null;
+
+        return is_string($expected) && hash_equals($expected, strtolower($checksum));
+    }
+
+    /** 冻结迁移文件及 down 文件是否逐字节命中可信退役清单。 */
+    public function isVerifiedFrozenFile(MigrationFile $file): bool
+    {
+        if ($this->frozenFileHashes === []) {
+            return false;
+        }
+        $upHash = $this->frozenFileHashes[$file->name] ?? null;
+        if (!is_string($upHash) || !hash_equals($upHash, $file->checksum)) {
+            return false;
+        }
+        if (!$file->hasDown()) {
+            return false;
+        }
+        $downHash = $this->frozenFileHashes[(string) $file->downName] ?? null;
+
+        return is_string($downHash) && hash_equals($downHash, $file->downChecksum());
     }
 
     public function label(): string

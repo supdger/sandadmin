@@ -32,6 +32,7 @@ use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationConnectionProvider;
 use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationFailureContract;
 use Sandadmin\Infra\Migration\MigrationFile;
 use Sandadmin\Infra\Migration\MigrationOwnershipScope;
@@ -40,6 +41,7 @@ use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationTarget;
 use Sandadmin\Infra\Migration\PluginMigrationSqlValidator;
+use Sandadmin\Infra\Migration\RetiredMigrationManifest;
 use Sandadmin\Infra\Migration\RetiredVersionRange;
 
 /**
@@ -97,7 +99,7 @@ final class MultiNamespaceMigratorTest extends TestCase
         file_put_contents($pluginDir . '/0001_create_item.down.sql', 'DROP TABLE sand_alpha_item;');
 
         $catalog = MigrationCatalog::load(['host' => $hostDir, 'sand-alpha' => $pluginDir]);
-        $target = MigrationTarget::forPlugin('default', MigrationDialect::Postgres, 'pg:1/app', 'sand-alpha', $pluginDir);
+        $target = MigrationTarget::forPlugin('sand_alpha_mig', MigrationDialect::Postgres, 'pg:1/app', 'sand-alpha', $pluginDir);
 
         $this->expectException(MigrationConsistencyException::class);
         $this->expectExceptionMessage('禁止跨命名空间执行');
@@ -161,6 +163,167 @@ final class MultiNamespaceMigratorTest extends TestCase
         );
     }
 
+    public function testTrustedRetiredManifestSkipsFrozenFilesAndRejectsCorruption(): void
+    {
+        $dir = $this->makeTempDir();
+        for ($v = 1; $v <= 14; ++$v) {
+            $ver = str_pad((string) $v, 4, '0', STR_PAD_LEFT);
+            file_put_contents($dir . "/{$ver}_step_{$ver}.sql", "CREATE TABLE sand_system_t{$v} (id int PRIMARY KEY);");
+            if ($v > 3) {
+                file_put_contents($dir . "/{$ver}_step_{$ver}.down.sql", "DROP TABLE sand_system_t{$v};");
+            }
+        }
+        file_put_contents($dir . '/0041_add_plugin_object.sql', 'CREATE TABLE sand_system_plugin_object (id int PRIMARY KEY);');
+        file_put_contents($dir . '/0041_add_plugin_object.down.sql', 'DROP TABLE sand_system_plugin_object;');
+        $frozenUp = 'CREATE TABLE sand_ai_legacy (id int PRIMARY KEY);';
+        $frozenDown = 'DROP TABLE sand_ai_legacy;';
+        $frozenFiles = [];
+        for ($v = 15; $v <= 40; ++$v) {
+            $ver = str_pad((string) $v, 4, '0', STR_PAD_LEFT);
+            $up = "CREATE TABLE sand_ai_legacy_{$v} (id int PRIMARY KEY);";
+            $down = "DROP TABLE sand_ai_legacy_{$v};";
+            if ($v === 15) {
+                $up = $frozenUp;
+                $down = $frozenDown;
+            }
+            file_put_contents($dir . "/{$ver}_legacy_ai.sql", $up);
+            file_put_contents($dir . "/{$ver}_legacy_ai.down.sql", $down);
+            $frozenFiles["{$ver}_legacy_ai.sql"] = hash('sha256', $up);
+            $frozenFiles["{$ver}_legacy_ai.down.sql"] = hash('sha256', $down);
+        }
+        $manifest = [
+            'schema_version' => 1,
+            'decision' => 'D01',
+            'namespace' => 'host',
+            'retired_ranges' => [[
+                'from' => '0015',
+                'to' => '0040',
+                'reason' => 'test',
+                'next_host_version' => '0041',
+            ]],
+            'frozen_files' => [
+                'pgsql' => $frozenFiles,
+                'mysql' => $frozenFiles,
+            ],
+        ];
+        file_put_contents($dir . '/retired-host-migrations.json', json_encode($manifest, JSON_PRETTY_PRINT));
+
+        self::assertTrue(RetiredMigrationManifest::directoryNeedsManifest($dir));
+        $mysqlDir = $dir . '/mysql';
+        mkdir($mysqlDir);
+        self::assertSame(
+            $dir . '/retired-host-migrations.json',
+            RetiredMigrationManifest::pathForDirectory($mysqlDir),
+        );
+        $mysqlTrusted = RetiredMigrationManifest::loadForDirectory($mysqlDir, MigrationDialect::Mysql);
+        self::assertCount(1, $mysqlTrusted->ranges());
+        $trusted = RetiredMigrationManifest::loadForDirectory($dir, MigrationDialect::Postgres);
+        $catalog = MigrationCatalog::load(['host' => $dir], ['host' => $trusted->ranges()]);
+        self::assertCount(15, $catalog->forNamespace('host'));
+        self::assertSame('0041', $catalog->forNamespace('host')[14]->version);
+        self::assertCount(26, $catalog->retiredFilesForNamespace('host'));
+        self::assertSame('0015', $catalog->retiredFilesForNamespace('host')[0]->version);
+
+        $cliConn = new MemoryMigrationConnection();
+        $splitCliCode = MigrationCommand::execute(
+            ['migrate.php', 'status', '--migrations=' . $dir, '--dsn=pgsql://u:p@127.0.0.1:5432/app'],
+            dirname(__DIR__, 4),
+            new class ($cliConn) implements MigrationConnectionProvider {
+                public function __construct(private readonly Connection $conn)
+                {
+                }
+
+                public function connect(string $dsn): Connection
+                {
+                    return $this->conn;
+                }
+            },
+            ['APP_ENV' => 'test'],
+        );
+        self::assertSame(0, $splitCliCode);
+
+        unlink($dir . '/0016_legacy_ai.sql');
+        unlink($dir . '/0016_legacy_ai.down.sql');
+        try {
+            MigrationCatalog::load(['host' => $dir], ['host' => $trusted->ranges()]);
+            self::fail('可信清单登记的历史迁移文件缺失必须被拒绝');
+        } catch (\InvalidArgumentException $error) {
+            self::assertStringContainsString('冻结历史文件缺失', $error->getMessage());
+        }
+        file_put_contents($dir . '/0016_legacy_ai.sql', 'CREATE TABLE sand_ai_legacy_16 (id int PRIMARY KEY);');
+        file_put_contents($dir . '/0016_legacy_ai.down.sql', 'DROP TABLE sand_ai_legacy_16;');
+
+        file_put_contents($dir . '/0015_legacy_ai.sql', $frozenUp . '-- corrupted');
+        try {
+            MigrationCatalog::load(['host' => $dir], ['host' => $trusted->ranges()]);
+            self::fail('冻结历史文件 checksum 损坏必须被拒绝');
+        } catch (\InvalidArgumentException $error) {
+            self::assertStringContainsString('checksum 核验', $error->getMessage());
+        }
+
+        $corruptDir = $this->makeTempDir();
+        file_put_contents($corruptDir . '/retired-host-migrations.json', '{"schema_version":1');
+        try {
+            RetiredMigrationManifest::loadForDirectory($corruptDir, MigrationDialect::Postgres);
+            self::fail('可信退役清单 JSON 损坏必须失败');
+        } catch (\InvalidArgumentException $error) {
+            self::assertStringContainsString('JSON 损坏', $error->getMessage());
+        }
+
+        $missingDir = $this->makeTempDir();
+        file_put_contents($missingDir . '/0041_next.sql', 'CREATE TABLE sand_system_next (id int PRIMARY KEY);');
+        file_put_contents($missingDir . '/0041_next.down.sql', 'DROP TABLE sand_system_next;');
+        $conn = new MemoryMigrationConnection();
+        $cliCode = MigrationCommand::execute(
+            ['migrate.php', 'status', '--migrations=' . $missingDir, '--dsn=pgsql://u:p@127.0.0.1:5432/app'],
+            dirname(__DIR__, 4),
+            new class ($conn) implements MigrationConnectionProvider {
+                public function __construct(private readonly Connection $conn)
+                {
+                }
+
+                public function connect(string $dsn): Connection
+                {
+                    return $this->conn;
+                }
+            },
+            ['APP_ENV' => 'test'],
+        );
+        self::assertSame(2, $cliCode);
+        try {
+            RetiredMigrationManifest::loadForDirectory($missingDir, MigrationDialect::Postgres);
+            self::fail('0041+ 目录缺失可信退役清单必须失败');
+        } catch (\InvalidArgumentException $error) {
+            self::assertStringContainsString('可信退役清单缺失', $error->getMessage());
+        }
+
+        $unsplitDir = $this->makeTempDir();
+        for ($version = 1; $version <= 40; ++$version) {
+            $ver = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
+            file_put_contents($unsplitDir . "/{$ver}_legacy.sql", "CREATE TABLE sand_legacy_t{$version} (id int PRIMARY KEY);");
+            if ($version > 3) {
+                file_put_contents($unsplitDir . "/{$ver}_legacy.down.sql", "DROP TABLE sand_legacy_t{$version};");
+            }
+        }
+        $unsplitConn = new MemoryMigrationConnection();
+        $unsplitCliCode = MigrationCommand::execute(
+            ['migrate.php', 'status', '--migrations=' . $unsplitDir, '--dsn=pgsql://u:p@127.0.0.1:5432/app'],
+            dirname(__DIR__, 4),
+            new class ($unsplitConn) implements MigrationConnectionProvider {
+                public function __construct(private readonly Connection $conn)
+                {
+                }
+
+                public function connect(string $dsn): Connection
+                {
+                    return $this->conn;
+                }
+            },
+            ['APP_ENV' => 'test'],
+        );
+        self::assertSame(0, $unsplitCliCode);
+    }
+
     public function testLedgerConsistencyIsolatesNamespacesAndDiagnosesUnknownAndRetired(): void
     {
         $hostDir = $this->makeTempDir();
@@ -194,12 +357,17 @@ final class MultiNamespaceMigratorTest extends TestCase
 
     public function testPluginSqlValidatorAllowsScopedDdlAndBlocksForbiddenOperations(): void
     {
-        $scope = MigrationOwnershipScope::forPlugin('sand-ai', 'sand_ai_');
+        $scope = MigrationOwnershipScope::forPlugin('sand-ai', 'sand_ai_', [
+            'table:public.sand_ai_provider',
+            'table:public.sand_ai_conv',
+            'table:public.sand_ai_x',
+            'index:public.ix_sand_ai_conv_provider',
+        ]);
 
         // 合法插件声明式 DDL
         PluginMigrationSqlValidator::assertAllowed(
             "CREATE TABLE sand_ai_provider (id int PRIMARY KEY);\n"
-            . "COMMENT ON TABLE sand_ai_provider IS '供应商';\n"
+            . "COMMENT ON TABLE sand_ai_provider IS 'Jobs processed concurrently; safely';\n"
             . "COMMENT ON COLUMN sand_ai_provider.id IS '主键';",
             $scope,
             MigrationDialect::Postgres,
@@ -235,6 +403,16 @@ final class MultiNamespaceMigratorTest extends TestCase
             'CONCURRENTLY' => 'CREATE INDEX CONCURRENTLY ix_sand_ai_x ON sand_ai_x (id);',
             'DML 写入' => "INSERT INTO sand_ai_provider (id) VALUES (1);",
             '级联删表' => 'DROP TABLE sand_ai_provider CASCADE;',
+            '多对象删表夹带宿主表' => 'DROP TABLE sand_ai_provider, sand_system_user;',
+            '多对象删索引夹带未登记索引' => 'DROP INDEX ix_sand_ai_conv_provider, ix_sand_ai_not_registered;',
+            '索引只靠前缀未登记' => 'DROP INDEX ix_sand_ai_fake_owned_by_other_plugin ON sand_ai_conv;',
+            '语句内注释绕写' => 'CREATE TABLE sand_ai_x /* hidden */ (id int PRIMARY KEY);',
+            'MySQL 可执行注释绕写' => '/*!40101 DROP TABLE sand_system_user */ CREATE TABLE sand_ai_x (id int PRIMARY KEY);',
+            'DROP 尾部伪选项' => 'DROP TABLE sand_ai_x RESTRICT;',
+            'ALTER 接管既有索引' => 'ALTER TABLE sand_ai_x ADD CONSTRAINT pk_sand_ai_x PRIMARY KEY USING INDEX ix_sand_ai_conv_provider;',
+            '多语句夹带越权' => 'CREATE TABLE sand_ai_x (id int PRIMARY KEY); DROP TABLE sand_system_user;',
+            '删除视图' => 'DROP VIEW sand_ai_v;',
+            '删除序列' => 'DROP SEQUENCE sand_ai_seq;',
             '直接 RENAME' => 'ALTER TABLE sand_ai_provider RENAME TO sand_ai_provider_v2;',
             '创建触发器' => 'CREATE TRIGGER trg_sand_ai_x AFTER INSERT ON sand_ai_provider FOR EACH ROW EXECUTE FUNCTION foo();',
         ];
@@ -246,6 +424,32 @@ final class MultiNamespaceMigratorTest extends TestCase
             } catch (MigrationException) {
                 $this->addToAssertionCount(1);
             }
+        }
+    }
+
+    public function testRealHostMigrationTreeShipsTrustedD01Manifest(): void
+    {
+        $baseDir = dirname(__DIR__, 4) . '/database/migrations';
+        foreach ([
+            [MigrationDialect::Postgres, $baseDir],
+            [MigrationDialect::Mysql, $baseDir . '/mysql'],
+        ] as [$dialect, $dir]) {
+            self::assertInstanceOf(MigrationDialect::class, $dialect);
+            $manifest = RetiredMigrationManifest::loadForDirectory($dir, $dialect);
+            $catalog = MigrationCatalog::load(['host' => $dir], ['host' => $manifest->ranges()]);
+            self::assertCount(26, $catalog->retiredFilesForNamespace('host'));
+            foreach ($catalog->forNamespace('host') as $file) {
+                self::assertFalse(
+                    RetiredVersionRange::hostAiSplit()->containsVersion($file->version),
+                    '真实宿主迁移树的活动序列不得包含 D01 冻结编号'
+                );
+            }
+            $schema = MigrationSchema::fromFile($dir . '/schema-contract.json', $dialect);
+            self::assertSame(
+                [],
+                $schema->catalogProblems($catalog, 'host', MigrationOwnershipScope::forHost()),
+                '真实宿主迁移树与结构清单必须在 D01 拆分形态下保持一致'
+            );
         }
     }
 
@@ -499,7 +703,7 @@ final class MultiNamespaceMigratorTest extends TestCase
         }
 
         // 3. 在已有宿主表 sand_system_user 的同库中安装插件 A（0000 边界不把宿主表误判异常）
-        $alphaTarget = MigrationTarget::forPlugin('default', MigrationDialect::Postgres, 'pg-1/app', 'sand-alpha', $alphaDir);
+        $alphaTarget = MigrationTarget::forPlugin('sand_alpha_mig', MigrationDialect::Postgres, 'pg-1/app', 'sand-alpha', $alphaDir, null, null, null, '999888777', 'migrator');
         $alphaRunner = MigrationRunner::forTarget(
             $conn,
             $alphaTarget,
@@ -512,7 +716,7 @@ final class MultiNamespaceMigratorTest extends TestCase
         self::assertSame('sand-alpha', $alphaReport['executed'][0]['namespace']);
 
         // 4. 同库安装插件 B
-        $betaTarget = MigrationTarget::forPlugin('default', MigrationDialect::Postgres, 'pg-1/app', 'sand-beta', $betaDir);
+        $betaTarget = MigrationTarget::forPlugin('sand_beta_mig', MigrationDialect::Postgres, 'pg-1/app', 'sand-beta', $betaDir, null, null, null, '999888777', 'migrator');
         $betaRunner = MigrationRunner::forTarget(
             $conn,
             $betaTarget,
@@ -540,6 +744,216 @@ final class MultiNamespaceMigratorTest extends TestCase
         $diagnosis = $hostOnlyRunner->diagnose();
         self::assertSame(['sand-alpha', 'sand-beta'], $diagnosis['unknown_namespaces']);
         self::assertSame([], $diagnosis['schema_problems']);
+    }
+
+    public function testRunnerRejectsAuthoritativeTargetDriftBeforeBusinessSql(): void
+    {
+        $alphaDir = $this->buildPluginFixture('sand-alpha', 'sand_alpha_item');
+        $catalog = MigrationCatalog::load(['sand-alpha' => $alphaDir]);
+        $cases = [
+            '物理库名漂移' => ['pg-1/other_app', null, '999888777', 'migrator'],
+            'schema 漂移' => ['pg-1/app', 'other_schema', '999888777', 'migrator'],
+            '服务端身份漂移' => ['pg-1/app', null, '111222333', 'migrator'],
+            '连接账号漂移' => ['pg-1/app', null, '999888777', 'root'],
+        ];
+        foreach ($cases as $label => [$identity, $schema, $serverId, $role]) {
+            $conn = new MemoryMigrationConnection();
+            $target = MigrationTarget::forPlugin(
+                'sand_alpha_mig',
+                MigrationDialect::Postgres,
+                $identity,
+                'sand-alpha',
+                $alphaDir,
+                $schema,
+                null,
+                null,
+                $serverId,
+                $role,
+            );
+            $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('rec-drift'), 'phpunit');
+            try {
+                $runner->upgrade('0001');
+                self::fail("目标漂移必须被拦截：{$label}");
+            } catch (MigrationConsistencyException $error) {
+                self::assertStringContainsString('登记目标', $error->getMessage());
+            }
+        }
+
+        $driverConn = new MemoryMigrationConnection();
+        $driverTarget = MigrationTarget::forPlugin(
+            'sand_alpha_mig',
+            MigrationDialect::Mysql,
+            'mysql-1/app',
+            'sand-alpha',
+            $alphaDir,
+            null,
+            null,
+            null,
+            'mysql-server',
+            'migrator',
+        );
+        try {
+            MigrationRunner::forTarget($driverConn, $driverTarget, $catalog, new ManualRecoveryPoint('rec-drift'), 'phpunit')->upgrade('0001');
+            self::fail('驱动类型漂移必须被拦截');
+        } catch (MigrationConsistencyException $error) {
+            self::assertStringContainsString('驱动类型', $error->getMessage());
+        }
+
+        $dirConn = new MemoryMigrationConnection();
+        $otherDir = $this->makeTempDir();
+        $dirTarget = MigrationTarget::forPlugin(
+            'sand_alpha_mig',
+            MigrationDialect::Postgres,
+            'pg-1/app',
+            'sand-alpha',
+            $otherDir,
+            null,
+            null,
+            null,
+            '999888777',
+            'migrator',
+        );
+        try {
+            MigrationRunner::forTarget($dirConn, $dirTarget, $catalog, new ManualRecoveryPoint('rec-drift'), 'phpunit')->upgrade('0001');
+            self::fail('迁移目录漂移必须被拦截');
+        } catch (MigrationConsistencyException $error) {
+            self::assertStringContainsString('迁移目录', $error->getMessage());
+        }
+    }
+
+    public function testRunnerRejectsPluginMigrationWhenOwnershipRegistryMissing(): void
+    {
+        $alphaDir = $this->buildPluginFixture('sand-alpha', 'sand_alpha_item');
+        $conn = new MemoryMigrationConnection();
+        $target = MigrationTarget::forPlugin(
+            'sand_alpha_mig',
+            MigrationDialect::Postgres,
+            'pg-1/app',
+            'sand-alpha',
+            $alphaDir,
+            null,
+            null,
+            null,
+            '999888777',
+            'migrator',
+        );
+        $runner = MigrationRunner::forTarget(
+            $conn,
+            $target,
+            MigrationCatalog::load(['sand-alpha' => $alphaDir]),
+            new ManualRecoveryPoint('rec-no-registry'),
+            'phpunit',
+        );
+
+        try {
+            $runner->upgrade('0001');
+            self::fail('宿主对象所有权登记表缺失时必须拒绝插件迁移');
+        } catch (MigrationConsistencyException $error) {
+            self::assertStringContainsString('宿主对象所有权登记表缺失', $error->getMessage());
+        }
+    }
+
+    public function testRunnerUsesHostObjectOwnershipRegistryWhenPresent(): void
+    {
+        $alphaDir = $this->buildPluginFixture('sand-alpha', 'sand_alpha_item');
+        $catalog = MigrationCatalog::load(['sand-alpha' => $alphaDir]);
+        $makeRunner = function (MemoryMigrationConnection $conn) use ($alphaDir, $catalog): MigrationRunner {
+            $target = MigrationTarget::forPlugin(
+                'sand_alpha_mig',
+                MigrationDialect::Postgres,
+                'pg-1/app',
+                'sand-alpha',
+                $alphaDir,
+                null,
+                null,
+                null,
+                '999888777',
+                'migrator',
+            );
+
+            return MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('rec-owner'), 'phpunit');
+        };
+
+        $deniedConn = new MemoryMigrationConnection();
+        $deniedConn->getNativeConnection()->exec('CREATE TABLE sand_system_plugin_object (id int)');
+        $deniedConn->getNativeConnection()->exec('CREATE TABLE sand_alpha_item (id int)');
+        try {
+            $makeRunner($deniedConn)->upgrade('0001');
+            self::fail('登记表存在时，未登记插件对象必须在业务 SQL 前被拒绝');
+        } catch (MigrationConsistencyException $error) {
+            self::assertStringContainsString('未经宿主对象所有权登记', $error->getMessage());
+        }
+
+        $crossConn = new MemoryMigrationConnection();
+        $crossConn->getNativeConnection()->exec('CREATE TABLE sand_system_plugin_object (id int)');
+        $crossConn->registerPluginObject('sand-beta', 'table', 'sand_alpha_item');
+        try {
+            $makeRunner($crossConn)->upgrade('0001');
+            self::fail('登记到其他插件名下的对象必须被拒绝');
+        } catch (MigrationConsistencyException $error) {
+            self::assertStringContainsString('未经宿主对象所有权登记', $error->getMessage());
+        }
+
+        $allowedConn = new MemoryMigrationConnection();
+        $allowedConn->getNativeConnection()->exec('CREATE TABLE sand_system_plugin_object (id int)');
+        $allowedConn->registerPluginObject('sand-alpha', 'table', 'sand_alpha_item');
+        $report = $makeRunner($allowedConn)->upgrade('0001');
+        self::assertCount(1, $report['executed']);
+    }
+
+    public function testPluginFirstMigrationCanRollBackToEmptyBoundaryInIsolatedTestTarget(): void
+    {
+        $alphaDir = $this->buildPluginFixture('sand-alpha', 'sand_alpha_item');
+        $conn = new MemoryMigrationConnection();
+        $conn->getNativeConnection()->exec('CREATE TABLE sand_system_plugin_object (id int)');
+        $conn->registerPluginObject('sand-alpha', 'table', 'sand_alpha_item');
+        $target = MigrationTarget::forPlugin(
+            'sand_alpha_mig',
+            MigrationDialect::Postgres,
+            'pg-1/app',
+            'sand-alpha',
+            $alphaDir,
+            null,
+            null,
+            null,
+            '999888777',
+            'migrator',
+        );
+        $policy = MigrationDownPolicy::forTargets([[
+            'purpose' => 'isolated_migration_test',
+            'dialect' => 'postgres',
+            'server_id' => '999888777',
+            'database' => 'app',
+            'schema' => 'public',
+            'database_oid' => 16384,
+            'role' => 'migrator',
+        ]]);
+        $runner = MigrationRunner::forTarget(
+            $conn,
+            $target,
+            MigrationCatalog::load(['sand-alpha' => $alphaDir]),
+            new ManualRecoveryPoint('rec-plugin-down'),
+            'phpunit',
+            null,
+            $policy,
+        );
+        $envBackup = getenv('APP_ENV');
+        $superBackup = $_ENV['APP_ENV'] ?? null;
+        putenv('APP_ENV=test');
+        $_ENV['APP_ENV'] = 'test';
+        try {
+            $runner->upgrade('0001');
+            $report = $runner->downgrade('sand-alpha', '0000');
+        } finally {
+            putenv($envBackup === false ? 'APP_ENV' : 'APP_ENV=' . $envBackup);
+            if (is_string($superBackup)) {
+                $_ENV['APP_ENV'] = $superBackup;
+            } else {
+                unset($_ENV['APP_ENV']);
+            }
+        }
+
+        self::assertSame(['0001'], array_column($report['executed'], 'version'));
     }
 
     public function testCommandRejectsAdoptLegacyBaselineForPluginNamespace(): void
@@ -575,8 +989,35 @@ final class MultiNamespaceMigratorTest extends TestCase
         );
 
         self::assertSame(2, $code);
+
+        $schemaOverrideCode = MigrationCommand::execute(
+            [
+                'migrate.php',
+                'status',
+                '--connection=sand_alpha_mig',
+                '--schema=other_schema',
+                '--namespace=sand-alpha',
+            ],
+            dirname(__DIR__, 4),
+            null,
+            ['APP_ENV' => 'test'],
+        );
+        self::assertSame(2, $schemaOverrideCode);
+        $migrationOverrideCode = MigrationCommand::execute(
+            [
+                'migrate.php',
+                'status',
+                '--connection=sand_alpha_mig',
+                '--migrations=' . $pluginDir,
+                '--namespace=sand-alpha',
+            ],
+            dirname(__DIR__, 4),
+            null,
+            ['APP_ENV' => 'test'],
+        );
+        self::assertSame(2, $migrationOverrideCode);
         self::assertSame(
-            '/srv/plugin/sand-ai/database/migrations',
+            '/srv/plugin/sand-ai/migrations',
             MigrationCommand::defaultMigrationsDir('/srv', 'sand-ai'),
         );
         self::assertSame(
@@ -626,7 +1067,8 @@ final class MultiNamespaceMigratorTest extends TestCase
     private function buildHostFixture(): string
     {
         $dir = $this->makeTempDir();
-        $userSql = "-- 迁移版本（release_version）：1.0.0\nCREATE TABLE sand_system_user (id int PRIMARY KEY);";
+        $userSql = "-- 迁移版本（release_version）：1.0.0\nCREATE TABLE sand_system_user (id int PRIMARY KEY);"
+            . "\nCREATE TABLE sand_system_plugin_object (id int PRIMARY KEY);";
         $roleSql = "-- 迁移版本（release_version）：1.0.1\nCREATE TABLE sand_system_role (id int PRIMARY KEY);";
         $roleDownSql = "-- 迁移版本（release_version）：1.0.1\nDROP TABLE sand_system_role;";
         file_put_contents($dir . '/0001_create_user.sql', $userSql);
@@ -640,7 +1082,7 @@ final class MultiNamespaceMigratorTest extends TestCase
             'dialect' => 'postgres',
             'namespaces' => [
                 'host' => [
-                    'managed_objects' => ['table:public.sand_system_user', 'table:public.sand_system_role'],
+                    'managed_objects' => ['table:public.sand_system_user', 'table:public.sand_system_plugin_object', 'table:public.sand_system_role'],
                     'down_terminal' => ['0002' => '0001'],
                     'files' => [
                         '0001' => [
@@ -666,9 +1108,13 @@ final class MultiNamespaceMigratorTest extends TestCase
                     ],
                     'versions' => [
                         '0000' => ['complete' => true, 'objects' => []],
-                        '0001' => ['complete' => true, 'objects' => ['table:public.sand_system_user' => $tableUser]],
+                        '0001' => ['complete' => true, 'objects' => [
+                            'table:public.sand_system_user' => $tableUser,
+                            'table:public.sand_system_plugin_object' => self::stubTableObject(),
+                        ]],
                         '0002' => ['complete' => true, 'objects' => [
                             'table:public.sand_system_user' => $tableUser,
+                            'table:public.sand_system_plugin_object' => self::stubTableObject(),
                             'table:public.sand_system_role' => $tableRole,
                         ]],
                     ],
@@ -781,6 +1227,8 @@ final class MemoryMigrationConnection extends Connection
     private bool $ledgerExists = false;
     private bool $journalExists = false;
     private bool $txActive = false;
+    /** @var list<array{namespace: string, type: string, name: string}> */
+    private array $pluginObjects = [];
     private readonly \PDO $pdo;
 
     /** @param array<string, mixed> $params */
@@ -830,6 +1278,11 @@ final class MemoryMigrationConnection extends Connection
                 return 0;
             }
         };
+    }
+
+    public function registerPluginObject(string $namespace, string $type, string $name): void
+    {
+        $this->pluginObjects[] = ['namespace' => $namespace, 'type' => $type, 'name' => $name];
     }
 
     public function getDatabasePlatform(): AbstractPlatform
@@ -1002,6 +1455,18 @@ final class MemoryMigrationConnection extends Connection
 
     public function fetchOne(string $query, array $params = [], array $types = []): mixed
     {
+        if (str_contains($query, 'FROM sand_system_plugin_object')) {
+            $count = 0;
+            foreach ($this->pluginObjects as $object) {
+                if ($object['namespace'] === ($params['plugin_code'] ?? null)
+                    && $object['type'] === ($params['type'] ?? null)
+                    && $object['name'] === ($params['name'] ?? null)) {
+                    ++$count;
+                }
+            }
+
+            return $count;
+        }
         if (str_contains($query, 'server_version_num')) {
             return '170000';
         }
@@ -1046,6 +1511,19 @@ final class MemoryMigrationConnection extends Connection
 
     public function fetchAssociative(string $query, array $params = [], array $types = []): array|false
     {
+        if (str_contains($query, 'FROM sand_system_plugin_object')) {
+            foreach ($this->pluginObjects as $object) {
+                if ($object['type'] === ($params['type'] ?? null)
+                    && $object['name'] === ($params['name'] ?? null)) {
+                    return [
+                        'plugin_code' => $object['namespace'],
+                        'migration_namespace' => $object['namespace'],
+                    ];
+                }
+            }
+
+            return false;
+        }
         if (str_contains($query, 'current_database()')) {
             return [
                 'database' => 'app',

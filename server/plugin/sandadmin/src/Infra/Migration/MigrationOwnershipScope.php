@@ -128,4 +128,53 @@ final readonly class MigrationOwnershipScope
 
         return $this->allowsTableName($name);
     }
+
+    /**
+     * 返回绑定审定对象登记的新边界；登记只能追加合并，不能静默缩减。
+     *
+     * @param list<string> $ownedObjects
+     */
+    public function withOwnedObjects(array $ownedObjects): self
+    {
+        return new self(
+            ownerType: $this->ownerType,
+            namespace: $this->namespace,
+            allowedTablePrefix: $this->allowedTablePrefix,
+            forbiddenPrefixes: $this->forbiddenPrefixes,
+            ownedObjects: array_values(array_unique(array_merge($this->ownedObjects, $ownedObjects))),
+        );
+    }
+
+    /**
+     * 按审定登记核对规范化对象归属。插件空登记不等于放行：执行层必须先提供结构清单登记。
+     */
+    public function ownsRegisteredObject(string $objectType, string $objectName): bool
+    {
+        if ($this->isHost()) {
+            return true;
+        }
+        $objectType = strtolower($objectType);
+        $objectName = strtolower($objectName);
+        foreach ($this->ownedObjects as $key) {
+            $lowerKey = strtolower($key);
+            if (!str_starts_with($lowerKey, $objectType . ':')) {
+                continue;
+            }
+            $registeredName = substr($lowerKey, strlen($objectType) + 1);
+            $dot = strrpos($registeredName, '.');
+            if ($dot !== false) {
+                $registeredName = substr($registeredName, $dot + 1);
+            }
+            if (hash_equals($registeredName, $objectName)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public function hasOwnershipRegistry(): bool
+    {
+        return $this->isHost() || $this->ownedObjects !== [];
+    }
 }

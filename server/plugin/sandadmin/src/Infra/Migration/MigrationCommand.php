@@ -66,8 +66,13 @@ final class MigrationCommand
             if ($command === 'reconcile' && isset($options['adopt-legacy-baseline']) && $namespace !== 'host') {
                 throw new \InvalidArgumentException('adopt-legacy-baseline 只允许用于 host 命名空间');
             }
+            if ($namespace !== 'host' && !isset($options['connection'])) {
+                throw new \InvalidArgumentException('插件迁移必须使用已登记的独立插件迁移连接，禁止 --dsn 或宿主环境凭据回落');
+            }
             $namedProvider = null;
             $provider = null;
+            $expectedServerId = null;
+            $expectedRole = null;
             if (isset($options['connection'])) {
                 $databaseConfig = require dirname(__DIR__, 5) . '/config/database.php';
                 if (!is_array($databaseConfig)) {
@@ -75,6 +80,8 @@ final class MigrationCommand
                 }
                 $namedProvider = NamedMigrationConnectionProvider::fromDatabaseConfig($databaseConfig);
                 $conn = $namedProvider->forMigration($options['connection'], $namespace);
+                $expectedServerId = $namedProvider->migrationServerId($options['connection']);
+                $expectedRole = $namedProvider->migrationRole($options['connection']);
             } else {
                 $dsn = self::dsn($options, $command, $environment);
                 if ($dsn === null) {
@@ -101,26 +108,25 @@ final class MigrationCommand
                         $schemaName = $namedProvider->migrationSchemaName($options['connection']);
                     }
                 }
-                if ($namedProvider instanceof NamedMigrationConnectionProvider) {
-                    $targetIdentity = $namedProvider->migrationTargetKey($options['connection']);
-                } else {
-                    $probedTarget = MigrationDownPolicy::probeTarget($conn, $dialect);
-                    if ($schemaName === null) {
-                        $schemaName = $probedTarget['schema'];
-                    }
-                    $targetIdentity = $probedTarget['server_id'] . '/' . $probedTarget['database'];
+                $probedTarget = MigrationDownPolicy::probeTarget($conn, $dialect);
+                if ($schemaName === null) {
+                    $schemaName = $probedTarget['schema'];
                 }
-                if ($dialect === MigrationDialect::Postgres && $schemaName !== null
-                    && !MigrationTarget::isValidPgSchema($schemaName)) {
+                $targetIdentity = $probedTarget['server_id'] . '/' . $probedTarget['database'];
+                if ($dialect === MigrationDialect::Postgres && !MigrationTarget::isValidPgSchema($schemaName)) {
                     throw new \InvalidArgumentException("PostgreSQL schema 非法：{$schemaName}");
                 }
                 $dir = self::resolveMigrationsDir($baseDir, $dialect);
-                $catalog = MigrationCatalog::load([$namespace => $dir]);
+                $retiredRangeMap = [];
+                if ($namespace === 'host' && RetiredMigrationManifest::directoryNeedsManifest($dir)) {
+                    $retiredRangeMap['host'] = RetiredMigrationManifest::loadForDirectory($dir, $dialect)->ranges();
+                }
+                $catalog = MigrationCatalog::load([$namespace => $dir], $retiredRangeMap);
                 $actor = self::actor($environment);
                 $connectionName = $options['connection'] ?? 'dsn';
                 $target = $namespace === 'host'
-                    ? MigrationTarget::forHost($connectionName, $dialect, $targetIdentity, $dir, $schemaName)
-                    : MigrationTarget::forPlugin($connectionName, $dialect, $targetIdentity, $namespace, $dir, $schemaName);
+                    ? MigrationTarget::forHost($connectionName, $dialect, $targetIdentity, $dir, $schemaName, null, $expectedServerId, $expectedRole)
+                    : MigrationTarget::forPlugin($connectionName, $dialect, $targetIdentity, $namespace, $dir, $schemaName, null, null, $expectedServerId, $expectedRole);
                 $runner = MigrationRunner::forTarget(
                     $conn,
                     $target,
@@ -149,6 +155,10 @@ final class MigrationCommand
                     }
                     $resolve = ($options['resolve'] ?? '') === 'abort' ? 'abort' : 'finalize';
                     $attemptId = $options['attempt'] ?? '';
+                    if ($dialect === MigrationDialect::Postgres) {
+                        // 方向预检必须读目标 schema 的同一份意图账；否则插件 schema 内的 down 意图会被漏判。
+                        $conn->executeStatement('SET search_path TO ' . $schemaName);
+                    }
                     $attempt = (new MigrationJournal($conn))->find($attemptId);
                     if ($attempt instanceof MigrationAttempt && $attempt->direction === 'down') {
                         // reconcile 只有连上后才能只读识别方向；一旦识别为 down，写路径必须改用
@@ -291,6 +301,15 @@ final class MigrationCommand
         }
         if (isset($options['connection'], $options['dsn'])) {
             throw new \InvalidArgumentException('dsn 与 connection 只能二选一');
+        }
+        if (isset($options['connection'], $options['schema'])) {
+            throw new \InvalidArgumentException('登记迁移连接的 schema 以登记目标为唯一权威，禁止 --schema 覆写');
+        }
+        if (isset($options['connection'], $options['migrations'])) {
+            throw new \InvalidArgumentException('登记迁移连接的迁移目录以命名空间登记路径为唯一权威，禁止 --migrations 覆写');
+        }
+        if (($options['namespace'] ?? 'host') !== 'host' && !isset($options['connection'])) {
+            throw new \InvalidArgumentException('插件迁移必须使用已登记的独立插件迁移连接，禁止宿主凭据回落');
         }
         if (isset($options['connection']) && preg_match('/^[a-z][a-z0-9_]{0,63}$/', $options['connection']) !== 1) {
             throw new \InvalidArgumentException('connection 必须是已登记的小写蛇形连接名');
@@ -460,7 +479,7 @@ final class MigrationCommand
             return rtrim($serverRoot, '/') . '/plugin/sandadmin/database/migrations';
         }
 
-        return rtrim($serverRoot, '/') . '/plugin/' . $namespace . '/database/migrations';
+        return rtrim($serverRoot, '/') . '/plugin/' . $namespace . '/migrations';
     }
 
     /**

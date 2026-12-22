@@ -22,6 +22,8 @@ final readonly class MigrationTarget
         public string $migrationDirectory,
         public string $schemaContractPath,
         public MigrationOwnershipScope $ownershipScope,
+        public ?string $expectedServerId = null,
+        public ?string $expectedRole = null,
     ) {
         if (trim($this->connectionName) === '') {
             throw new \InvalidArgumentException('迁移目标缺少 connectionName');
@@ -55,6 +57,8 @@ final readonly class MigrationTarget
         string $migrationDirectory,
         ?string $schemaName = null,
         ?string $schemaContractPath = null,
+        ?string $expectedServerId = null,
+        ?string $expectedRole = null,
     ): self {
         $resolvedSchema = self::resolveSchema($driver, $databaseIdentity, $schemaName);
         $resolvedContract = $schemaContractPath ?? (rtrim($migrationDirectory, '/') . '/schema-contract.json');
@@ -68,6 +72,8 @@ final readonly class MigrationTarget
             migrationDirectory: $migrationDirectory,
             schemaContractPath: $resolvedContract,
             ownershipScope: MigrationOwnershipScope::forHost(),
+            expectedServerId: $expectedServerId,
+            expectedRole: $expectedRole,
         );
     }
 
@@ -80,7 +86,13 @@ final readonly class MigrationTarget
         ?string $schemaName = null,
         ?string $schemaContractPath = null,
         ?string $declaredTablePrefix = null,
+        ?string $expectedServerId = null,
+        ?string $expectedRole = null,
     ): self {
+        if (in_array(strtolower($connectionName), ['default', 'dsn', 'host', 'main', 'pgsql', 'mysql'], true)
+            || preg_match('/^[a-z][a-z0-9_]{0,63}$/', $connectionName) !== 1) {
+            throw new \InvalidArgumentException('插件迁移必须绑定独立登记的插件迁移连接，禁止使用宿主或临时连接');
+        }
         $resolvedSchema = self::resolveSchema($driver, $databaseIdentity, $schemaName);
         $resolvedContract = $schemaContractPath ?? (rtrim($migrationDirectory, '/') . '/schema-contract.json');
 
@@ -93,6 +105,8 @@ final readonly class MigrationTarget
             migrationDirectory: $migrationDirectory,
             schemaContractPath: $resolvedContract,
             ownershipScope: MigrationOwnershipScope::forPlugin($namespace, $declaredTablePrefix),
+            expectedServerId: $expectedServerId,
+            expectedRole: $expectedRole,
         );
     }
 
