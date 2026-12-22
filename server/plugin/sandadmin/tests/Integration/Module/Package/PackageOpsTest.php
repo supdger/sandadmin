@@ -343,9 +343,9 @@ final class PackageOpsTest extends TestCase
 
         $replayed = $this->installWithSudo('flow', '1.1.0', 'idem-install-1');
         self::assertSame(200, $replayed['status']);
-        $replayedData = $replayed['body']['data'] ?? null;
-        self::assertIsArray($replayedData);
-        self::assertSame($publicId, $replayedData['request_id'] ?? null);
+        $replayedRequest = $replayed['body']['data'] ?? null;
+        self::assertIsArray($replayedRequest);
+        self::assertSame($publicId, $replayedRequest['request_id'] ?? null);
         self::assertSame(1, OrgSql::int(self::$conn->fetchOne('SELECT COUNT(*) FROM sand_system_lifecycle_request')));
     }
 
@@ -525,9 +525,9 @@ final class PackageOpsTest extends TestCase
     {
         $this->opsOn();
         $accepted = $this->installWithSudo('flow', null, 'idem-worker-1');
-        $acceptedData = $accepted['body']['data'] ?? null;
-        self::assertIsArray($acceptedData);
-        $publicId = OrgSql::str($acceptedData['request_id'] ?? null);
+        $acceptedRequest = $accepted['body']['data'] ?? null;
+        self::assertIsArray($acceptedRequest);
+        $publicId = OrgSql::str($acceptedRequest['request_id'] ?? null);
         $handler = new class implements LifecycleHandler {
             /** @var array<string, mixed>|null */
             public ?array $row = null;
@@ -556,9 +556,9 @@ final class PackageOpsTest extends TestCase
     {
         $this->opsOn();
         $accepted = $this->installWithSudo('flow', null, 'idem-worker-2');
-        $acceptedData = $accepted['body']['data'] ?? null;
-        self::assertIsArray($acceptedData);
-        $publicId = OrgSql::str($acceptedData['request_id'] ?? null);
+        $acceptedRequest = $accepted['body']['data'] ?? null;
+        self::assertIsArray($acceptedRequest);
+        $publicId = OrgSql::str($acceptedRequest['request_id'] ?? null);
         self::$conn->executeStatement('UPDATE sand_system_user SET authz_version = 2 WHERE id = ?', [self::$superId]);
         $handler = new class implements LifecycleHandler {
             public bool $called = false;
