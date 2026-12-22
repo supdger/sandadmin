@@ -38,6 +38,7 @@ final class LoadRunnerTest extends TestCase
     {
         $before = glob(sys_get_temp_dir() . '/sand-perf-load-*') ?: [];
         $result = LoadRunner::run('unit_closure', 2, 1, static function (): array {
+            usleep(1000);
             return [[
                 'operation' => 'synthetic',
                 'ok' => true,

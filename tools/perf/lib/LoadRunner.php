@@ -19,7 +19,7 @@ final class LoadRunner
      * @param \Closure(int,int):list<array<string,mixed>> $iteration
      * @return array<string,mixed>
      */
-    public static function run(string $label, int $workers, int $durationSeconds, \Closure $iteration, int $warmupIterations = 1, float $maxIterationsPerSecond = 0.0): array
+    public static function run(string $label, int $workers, int $durationSeconds, \Closure $iteration, int $warmupIterations = 1, float $maxRate = 0.0): array
     {
         if ($workers < 1) {
             throw new \InvalidArgumentException('并发数必须大于 0');
@@ -27,7 +27,7 @@ final class LoadRunner
         if ($durationSeconds < 1) {
             throw new \InvalidArgumentException('压测时长必须大于 0 秒');
         }
-        if ($maxIterationsPerSecond < 0.0) {
+        if ($maxRate < 0.0) {
             throw new \InvalidArgumentException('全局事务速率不能为负数');
         }
         $canFork = function_exists('pcntl_fork') && function_exists('pcntl_waitpid');
@@ -40,7 +40,7 @@ final class LoadRunner
         $files = [];
         $children = [];
         $throttleFile = null;
-        if ($maxIterationsPerSecond > 0.0) {
+        if ($maxRate > 0.0) {
             $throttleFile = tempnam(sys_get_temp_dir(), 'sand-perf-throttle-');
             if (!is_string($throttleFile)) {
                 throw new \RuntimeException('无法创建压测限流文件');
@@ -55,7 +55,7 @@ final class LoadRunner
                 }
                 $files[$worker] = $file;
                 if (!$canFork) {
-                    self::workerLoop($worker, $measureStart, $deadline, $warmupIterations, $iteration, $file, $throttleFile, $maxIterationsPerSecond);
+                    self::workerLoop($worker, $measureStart, $deadline, $warmupIterations, $iteration, $file, $throttleFile, $maxRate);
                     continue;
                 }
                 $pid = pcntl_fork();
@@ -63,7 +63,7 @@ final class LoadRunner
                     throw new \RuntimeException('pcntl_fork 失败');
                 }
                 if ($pid === 0) {
-                    self::workerLoop($worker, $measureStart, $deadline, $warmupIterations, $iteration, $file, $throttleFile, $maxIterationsPerSecond);
+                    self::workerLoop($worker, $measureStart, $deadline, $warmupIterations, $iteration, $file, $throttleFile, $maxRate);
                     exit(0);
                 }
                 $children[] = $pid;
@@ -131,7 +131,7 @@ final class LoadRunner
     }
 
     /** @param \Closure(int,int):list<array<string,mixed>> $iteration */
-    private static function workerLoop(int $worker, float $measureStart, float $deadline, int $warmupIterations, \Closure $iteration, string $file, ?string $throttleFile, float $maxIterationsPerSecond): void
+    private static function workerLoop(int $worker, float $measureStart, float $deadline, int $warmupIterations, \Closure $iteration, string $file, ?string $throttleFile, float $maxRate): void
     {
         for ($warmup = 0; $warmup < $warmupIterations; $warmup++) {
             try {
@@ -150,8 +150,8 @@ final class LoadRunner
         $buffer = '';
         $count = 0;
         while (microtime(true) < $deadline) {
-            if ($throttleFile !== null && $maxIterationsPerSecond > 0.0) {
-                self::waitThrottleTurn($throttleFile, $maxIterationsPerSecond);
+            if ($throttleFile !== null && $maxRate > 0.0) {
+                self::waitThrottleTurn($throttleFile, $maxRate);
             }
             if (microtime(true) >= $deadline) {
                 break;
@@ -194,9 +194,9 @@ final class LoadRunner
     }
 
     /** 用文件锁在多个 fork worker 间分配全局事务槽，等待时间不计入业务请求延迟。 */
-    private static function waitThrottleTurn(string $file, float $maxIterationsPerSecond): void
+    private static function waitThrottleTurn(string $file, float $maxRate): void
     {
-        $interval = 1.0 / $maxIterationsPerSecond;
+        $interval = 1.0 / $maxRate;
         $handle = fopen($file, 'c+');
         if (!is_resource($handle)) {
             return;
