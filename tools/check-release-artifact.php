@@ -109,6 +109,38 @@ function releaseIsTextFile(string $path): bool
     return in_array($extension, RELEASE_TEXT_EXTENSIONS, true);
 }
 
+/**
+ * 读取需要内容扫描的文件；任何不可读、非常规文件或超限都形成违例，绝不静默跳过。
+ *
+ * @param list<array<string,mixed>> $violations
+ */
+function releaseReadScannableFile(string $root, string $rel, array &$violations, string $check): ?string
+{
+    $full = $root . '/' . $rel;
+    if (is_link($full)) {
+        return null; // 软链接由发行边界检查统一判定，内部链接不重复扫描目标
+    }
+    if (!is_file($full)) {
+        releaseAdd($violations, 'RELEASE_FILE_UNREADABLE', $check, '发行包条目不可读或不是普通文件', $rel);
+        return null;
+    }
+    $size = filesize($full);
+    if ($size === false) {
+        releaseAdd($violations, 'RELEASE_FILE_UNREADABLE', $check, '发行包文件大小读取失败', $rel);
+        return null;
+    }
+    if ($size > 5_000_000) {
+        releaseAdd($violations, 'RELEASE_FILE_SCAN_LIMIT_EXCEEDED', $check, '发行包文件超过 5MB 扫描上限，禁止静默跳过', $rel);
+        return null;
+    }
+    $content = file_get_contents($full);
+    if (!is_string($content)) {
+        releaseAdd($violations, 'RELEASE_FILE_UNREADABLE', $check, '发行包文件读取失败', $rel);
+        return null;
+    }
+    return $content;
+}
+
 /** 解包 tar/zip；目录原样返回。返回数组第二项是需要清理的临时目录。 */
 function releaseOpenArtifact(string $artifact): array
 {
@@ -130,7 +162,10 @@ function releaseOpenArtifact(string $artifact): array
             if ($zip->open($artifact) !== true) {
                 throw new RuntimeException("无法打开 zip 包：{$artifact}");
             }
-            $zip->extractTo($scratchDir);
+            if (!$zip->extractTo($scratchDir)) {
+                $zip->close();
+                throw new RuntimeException("zip 包解包失败：{$artifact}");
+            }
             $zip->close();
         } elseif (str_ends_with($lower, '.tar') || str_ends_with($lower, '.tar.gz') || str_ends_with($lower, '.tgz')) {
             $phar = new PharData($artifact);
@@ -158,18 +193,31 @@ function releaseResolveRoot(string $root): string
     return $root;
 }
 
-/** @return array{rm:list<string>,strip:list<string>} */
-function releaseParseStripManifest(string $file): array
+/**
+ * @param list<array<string,mixed>> $violations
+ * @return array{rm:list<string>,strip:list<string>}
+ */
+function releaseParseStripManifest(string $file, array &$violations): array
 {
     $result = ['rm' => [], 'strip' => []];
-    foreach (file($file, FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+    $lines = file($file, FILE_IGNORE_NEW_LINES);
+    if (!is_array($lines) || $lines === []) {
+        releaseAdd($violations, 'RELEASE_STRIP_MANIFEST_INVALID', 'release_manifest', 'strip manifest 不可读或为空', $file);
+        return $result;
+    }
+    foreach ($lines as $index => $line) {
         $line = trim($line);
         if ($line === '' || str_starts_with($line, '#')) {
             continue;
         }
         if (preg_match('/^(rm|strip)\s+(\S+)\s*$/', $line, $match) === 1) {
             $result[$match[1]][] = $match[2];
+            continue;
         }
+        releaseAdd($violations, 'RELEASE_STRIP_MANIFEST_INVALID', 'release_manifest', 'strip manifest 含无法识别的行：' . $line, $file, $index + 1);
+    }
+    if ($result['rm'] === [] && $result['strip'] === []) {
+        releaseAdd($violations, 'RELEASE_STRIP_MANIFEST_INVALID', 'release_manifest', 'strip manifest 没有任何 rm/strip 条目', $file);
     }
     return $result;
 }
@@ -254,14 +302,10 @@ function releaseScanDevMcp(string $root, array $files, array &$violations): int
         if (str_contains($rel, RELEASE_DEV_MCP_PATH) || str_contains($rel, 'config/mcp.php')) {
             releaseAdd($violations, 'RELEASE_DEV_MCP_PATH_RESIDUE', 'dev_crud_mcp_zero', '发行包仍含开发期 MCP 文件或配置', $rel);
         }
-        if (releaseDevScanWhitelisted($rel) || !releaseIsTextFile($rel)) {
+        if (releaseDevScanWhitelisted($rel)) {
             continue;
         }
-        $full = $root . '/' . $rel;
-        if (!is_file($full) || is_link($full) || filesize($full) > 5_000_000) {
-            continue;
-        }
-        $content = file_get_contents($full);
+        $content = releaseReadScannableFile($root, $rel, $violations, 'scan_fail_closed');
         if (!is_string($content)) {
             continue;
         }
@@ -310,11 +354,7 @@ function releaseScanProductionSafety(string $root, array $files, array &$violati
         if (!releaseIsTextFile($rel)) {
             continue;
         }
-        $full = $root . '/' . $rel;
-        if (!is_file($full) || is_link($full) || filesize($full) > 5_000_000) {
-            continue;
-        }
-        $content = file_get_contents($full);
+        $content = releaseReadScannableFile($root, $rel, $violations, 'scan_fail_closed');
         if (!is_string($content)) {
             continue;
         }
@@ -330,18 +370,38 @@ function releaseScanProductionSafety(string $root, array $files, array &$violati
         }
     }
 
-    $composerFile = $root . '/server/composer.json';
-    if (is_file($composerFile)) {
-        $composer = json_decode((string) file_get_contents($composerFile), true);
-        if (is_array($composer) && is_array($composer['require-dev'] ?? null) && $composer['require-dev'] !== []) {
-            releaseAdd($violations, 'RELEASE_DEV_COMPOSER_DEPENDENCY', 'dev_crud_mcp_zero', '发行包 server/composer.json 仍暴露 require-dev 开发测试依赖', 'server/composer.json');
-        }
-    }
-    $lockFile = $root . '/server/composer.lock';
-    if (is_file($lockFile)) {
-        $lock = json_decode((string) file_get_contents($lockFile), true);
-        if (is_array($lock) && is_array($lock['packages-dev'] ?? null) && $lock['packages-dev'] !== []) {
-            releaseAdd($violations, 'RELEASE_DEV_COMPOSER_LOCK_RESIDUE', 'dev_crud_mcp_zero', '发行包 composer.lock 仍含 packages-dev 开发测试依赖', 'server/composer.lock');
+    // composer.json 的 require-dev 与 composer.lock 的 packages-dev 是声明，不是载荷；
+    // --no-dev 发行包里可以保留这些只读声明。门禁只按 vendor/composer/installed.json
+    // 记录的实际安装结果与 vendor/ 真实文件判定开发测试依赖残留。
+    $installedFile = $root . '/server/vendor/composer/installed.json';
+    if (!is_file($installedFile)) {
+        releaseAdd($violations, 'RELEASE_INSTALLED_MANIFEST_MISSING', 'dev_crud_mcp_zero', '发行包缺少 vendor/composer/installed.json，无法证明实际依赖载荷', 'server/vendor/composer/installed.json');
+    } else {
+        $rawInstalled = file_get_contents($installedFile);
+        $installed = is_string($rawInstalled) && trim($rawInstalled) !== '' ? json_decode($rawInstalled, true) : null;
+        if (!is_array($installed) || !is_array($installed['packages'] ?? null) || !array_key_exists('dev', $installed)
+            || (array_key_exists('dev-package-names', $installed) && !is_array($installed['dev-package-names']))) {
+            releaseAdd($violations, 'RELEASE_INSTALLED_MANIFEST_INVALID', 'dev_crud_mcp_zero', 'vendor/composer/installed.json 缺失、非法或缺少 packages/dev 字段', 'server/vendor/composer/installed.json');
+        } else {
+            if ($installed['dev'] !== false) {
+                releaseAdd($violations, 'RELEASE_DEV_COMPOSER_DEPENDENCY', 'dev_crud_mcp_zero', 'vendor/composer/installed.json 标记实际安装了开发依赖', 'server/vendor/composer/installed.json');
+            }
+            $devNames = [];
+            foreach (($installed['dev-package-names'] ?? []) as $devName) {
+                if (is_string($devName) && $devName !== '') {
+                    $devNames[$devName] = true;
+                }
+            }
+            foreach ($installed['packages'] as $package) {
+                if (!is_array($package) || !is_string($package['name'] ?? null)) {
+                    releaseAdd($violations, 'RELEASE_INSTALLED_MANIFEST_INVALID', 'dev_crud_mcp_zero', 'vendor/composer/installed.json packages 含非法条目', 'server/vendor/composer/installed.json');
+                    continue;
+                }
+                $name = $package['name'];
+                if (isset($devNames[$name]) || releaseDevVendorPackage('server/vendor/' . $name . '/installed')) {
+                    releaseAdd($violations, 'RELEASE_DEV_COMPOSER_DEPENDENCY', 'dev_crud_mcp_zero', "实际安装载荷含开发测试依赖 {$name}", 'server/vendor/composer/installed.json');
+                }
+            }
         }
     }
     foreach ($files as $rel) {
@@ -392,6 +452,7 @@ function releaseScanLayout(string $root, array $files, array &$violations): void
         }
         $target = readlink($full);
         if (!is_string($target)) {
+            releaseAdd($violations, 'RELEASE_SYMLINK_UNREADABLE', 'scan_fail_closed', '发行包软链接目标读取失败', $rel);
             continue;
         }
         if (str_starts_with($target, '/')) {
@@ -414,7 +475,7 @@ function releaseScanLayout(string $root, array $files, array &$violations): void
 function releaseScanManifests(string $root, array $files, ?string $stripManifest, ?string $releaseManifest, array &$violations): void
 {
     if ($stripManifest !== null) {
-        $manifest = releaseParseStripManifest($stripManifest);
+        $manifest = releaseParseStripManifest($stripManifest, $violations);
         foreach ($files as $rel) {
             foreach ($manifest['rm'] as $pattern) {
                 if (releaseGlobMatch($pattern, $rel)) {
@@ -433,30 +494,54 @@ function releaseScanManifests(string $root, array $files, ?string $stripManifest
     if ($releaseManifest === null) {
         return;
     }
-    $decoded = json_decode((string) file_get_contents($releaseManifest), true);
+    $rawManifest = file_get_contents($releaseManifest);
+    if (!is_string($rawManifest) || trim($rawManifest) === '') {
+        releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', 'release manifest 不可读或为空', $releaseManifest);
+        return;
+    }
+    $decoded = json_decode($rawManifest, true);
     if (!is_array($decoded)) {
         releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', 'release manifest 不是合法 JSON', $releaseManifest);
         return;
     }
     $required = [];
     $forbidden = [];
+    $hasKnownStructure = false;
     if (array_is_list($decoded)) {
         $required = $decoded;
+        $hasKnownStructure = $decoded !== [];
     } else {
         foreach (['required', 'files', 'include'] as $key) {
-            if (is_array($decoded[$key] ?? null)) {
-                $required = array_merge($required, array_keys($decoded[$key]) === range(0, count($decoded[$key]) - 1) ? $decoded[$key] : array_keys($decoded[$key]));
+            if (!array_key_exists($key, $decoded)) {
+                continue;
             }
+            if (!is_array($decoded[$key])) {
+                releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', "release manifest {$key} 必须是数组", $releaseManifest);
+                continue;
+            }
+            $hasKnownStructure = true;
+            $required = array_merge($required, array_keys($decoded[$key]) === range(0, count($decoded[$key]) - 1) ? $decoded[$key] : array_keys($decoded[$key]));
         }
         foreach (['forbidden', 'exclude', 'strip'] as $key) {
-            if (is_array($decoded[$key] ?? null)) {
-                $forbidden = array_merge($forbidden, array_keys($decoded[$key]) === range(0, count($decoded[$key]) - 1) ? $decoded[$key] : array_keys($decoded[$key]));
+            if (!array_key_exists($key, $decoded)) {
+                continue;
             }
+            if (!is_array($decoded[$key])) {
+                releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', "release manifest {$key} 必须是数组", $releaseManifest);
+                continue;
+            }
+            $hasKnownStructure = true;
+            $forbidden = array_merge($forbidden, array_keys($decoded[$key]) === range(0, count($decoded[$key]) - 1) ? $decoded[$key] : array_keys($decoded[$key]));
         }
+    }
+    if (!$hasKnownStructure) {
+        releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', 'release manifest 缺少 required/files/include/forbidden/exclude/strip 结构', $releaseManifest);
+        return;
     }
     $fileSet = array_fill_keys($files, true);
     foreach ($required as $path) {
         if (!is_string($path)) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', 'release manifest required 条目不是字符串', $releaseManifest);
             continue;
         }
         if (!isset($fileSet[$path]) && !is_dir($root . '/' . $path)) {
@@ -465,6 +550,7 @@ function releaseScanManifests(string $root, array $files, ?string $stripManifest
     }
     foreach ($forbidden as $path) {
         if (!is_string($path)) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', 'release manifest forbidden 条目不是字符串', $releaseManifest);
             continue;
         }
         foreach ($files as $rel) {

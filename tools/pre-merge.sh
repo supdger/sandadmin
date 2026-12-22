@@ -143,6 +143,22 @@ bash tests/pre-merge-db-config-test.sh || fail "pre-merge-db-config-test"
 step "dev-only 引用门禁（tools/dev-only-paths.txt）"
 php tools/check-dev-refs.php || fail "check-dev-refs"
 
+# ---------- 8.2 核心纯净度与发行制品门禁自测 ----------
+step "核心纯净度与发行制品检查器自测（含 strict 阻断夹具）"
+php tests/purity/run.php || fail "tests/purity/run.php"
+
+# N10 SandAI 剥离合入前，当前仓库仍保留 Ai 业务实现；这里用 audit 做机器可读盘点。
+# strict 模式的阻断语义不由本步骤豁免：tests/purity/run.php 每个 strict 夹具都强制验证非零拦截。
+step "核心纯净度盘点（N10 前 audit；strict 阻断由自测门禁验证）"
+PURITY_REPORT=$(mktemp)
+if php tools/check-core-purity.php --mode=audit --json > "$PURITY_REPORT"; then
+  php -r '$f=$argv[1]; $d=json_decode((string) file_get_contents($f), true); if (!is_array($d) || !isset($d["summary"]["violations"])) { fwrite(STDERR, "FAIL core purity audit 报告非法" . PHP_EOL); exit(1); } echo "核心纯净度 audit 违例数：" . $d["summary"]["violations"] . "（N10 剥离后切 strict）" . PHP_EOL;' "$PURITY_REPORT" \
+    || fail "check-core-purity audit 报告"
+else
+  fail "check-core-purity audit"
+fi
+rm -f "$PURITY_REPORT"
+
 # ---------- 9. 双库迁移内容门禁 ----------
 step "双库迁移内容门禁（连续序号、配对、冻结摘要、结构单元、外键同型）"
 php tools/check-db-schema.php || fail "check-db-schema"

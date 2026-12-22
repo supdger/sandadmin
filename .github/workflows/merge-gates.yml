@@ -66,6 +66,29 @@ jobs:
       - name: pre-merge --fast
         run: tools/pre-merge.sh --fast
 
+  # S11 纯净度门禁独立 job：自测必须 strict 拦截；当前仓库在 N10 SandAI
+  # 剥离合入前只以 audit 盘点真实残留，audit 报告形状异常或工具错误仍失败。
+  purity-release-gates:
+    name: purity-release-gates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: "8.4"
+          coverage: none
+
+      - name: Purity checker self-tests
+        run: php tests/purity/run.php
+
+      - name: Core purity audit before N10 removal
+        run: |
+          php tools/check-core-purity.php --mode=audit --json > /tmp/core-purity-audit.json
+          php -r '$d=json_decode((string) file_get_contents("/tmp/core-purity-audit.json"), true); if (!is_array($d) || !isset($d["summary"]["violations"])) { fwrite(STDERR, "core purity audit report invalid" . PHP_EOL); exit(1); } echo "core purity audit violations: " . $d["summary"]["violations"] . PHP_EOL;'
+
   # 测试完整性独立 job 与 pre-merge 内的同一脚本重复是刻意拆分：
   # 分支保护能直接看到“偷懒写法/豁免净增”这一硬门禁，而不是只看到一个快档总失败。
   test-integrity:

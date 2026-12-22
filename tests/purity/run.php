@@ -99,6 +99,7 @@ function purityTestCleanArtifact(string $root): void
         "<?php\n\ngetenv('SAND_DEV_LOGIN');\ngetenv('SAND_MCP_DEV_TOKEN');\n",
     );
     purityTestWrite($root . '/server/vendor/phpstan/phpdoc-parser/Parser.php', "<?php\n");
+    purityTestWrite($root . '/server/vendor/composer/installed.json', "{\"packages\":[],\"dev\":false,\"dev-package-names\":[]}\n");
     purityTestWrite($root . '/server/composer.json', "{\"require\":{\"php\":\">=8.4\"}}\n");
     purityTestWrite($root . '/server/composer.lock', "{\"packages\":[],\"packages-dev\":[]}\n");
 }
@@ -219,9 +220,65 @@ try {
     );
 
     purityTestCase(
+        'strict 缺双库空安装证据被拦截',
+        static function () use ($cleanCore): string {
+            return $cleanCore;
+        },
+        $coreScript,
+        ['--root={target}', '--mode=strict', '--json'],
+        1,
+        false,
+        ['DB_SCHEMA_DUMP_MISSING'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
         '合法生产发行包通过',
         static function () use ($cleanArtifact): string {
             return $cleanArtifact;
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json'],
+        0,
+        true,
+        [],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        'composer.json 只读 require-dev 声明不误判发行载荷',
+        static function (string $base) use ($cleanArtifact): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            purityTestWrite($base . '/artifact/server/composer.json', "{\"require\":{},\"require-dev\":{\"phpunit/phpunit\":\"^11.0\"}}\n");
+            purityTestWrite($base . '/artifact/server/composer.lock', "{\"packages\":[],\"packages-dev\":[{\"name\":\"phpunit/phpunit\"}]}\n");
+            purityTestWrite($base . '/artifact/server/vendor/composer/installed.json', "{\"packages\":[],\"dev\":false,\"dev-package-names\":[\"phpunit/phpunit\"]}\n");
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json'],
+        0,
+        true,
+        [],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        '真实 tar.gz 合规发行包端到端通过',
+        static function (string $base) use ($cleanArtifact): string {
+            mkdir($base . '/payload', 0700, true);
+            purityTestCopyTree($cleanArtifact, $base . '/payload/package');
+            $archive = $base . '/artifact.tar.gz';
+            exec('tar -czf ' . escapeshellarg($archive) . ' -C ' . escapeshellarg($base . '/payload') . ' package 2>/dev/null', $lines, $code);
+            if ($code !== 0 || !is_file($archive)) {
+                throw new RuntimeException('测试 tar.gz 构造失败');
+            }
+            return $archive;
         },
         $releaseScript,
         ['--artifact={target}', '--json'],
@@ -481,7 +538,7 @@ try {
     purityTestCase(
         '空安装 schema dump 与契约不一致被拦截',
         static function (string $base) use ($cleanCore, $scratchRoot): string {
-            purityTestWrite($scratchRoot . '/bad-schema-dump.json', json_encode(['pgsql' => [], 'mysql' => ['sand_system_user']], JSON_UNESCAPED_SLASHES) . "\n");
+            purityTestWrite($scratchRoot . '/bad-schema-dump.json', json_encode(['pgsql' => ['sand_system_wrong'], 'mysql' => ['sand_system_user']], JSON_UNESCAPED_SLASHES) . "\n");
             return $cleanCore;
         },
         $coreScript,
@@ -512,10 +569,12 @@ try {
     );
 
     purityTestCase(
-        '发行包 composer 开发依赖泄露被拦截',
+        '发行包实际安装 composer 开发依赖被拦截',
         static function (string $base) use ($cleanArtifact): string {
             purityTestCopyTree($cleanArtifact, $base . '/artifact');
             purityTestWrite($base . '/artifact/server/composer.json', "{\"require\":{},\"require-dev\":{\"phpunit/phpunit\":\"^11.0\"}}\n");
+            purityTestWrite($base . '/artifact/server/vendor/composer/installed.json', "{\"packages\":[{\"name\":\"phpunit/phpunit\"}],\"dev\":true,\"dev-package-names\":[\"phpunit/phpunit\"]}\n");
+            purityTestWrite($base . '/artifact/server/vendor/phpunit/phpunit/PHPUnit.php', "<?php\n");
             return $base . '/artifact';
         },
         $releaseScript,
@@ -617,6 +676,95 @@ try {
         1,
         false,
         ['RELEASE_MANIFEST_REQUIRED_MISSING', 'RELEASE_MANIFEST_FORBIDDEN_RESIDUE'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        '发行包超扫描上限文件 fail-closed',
+        static function (string $base) use ($cleanArtifact): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            purityTestWrite($base . '/artifact/server/public/oversize.bin', str_repeat('x', 5_000_001));
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json'],
+        1,
+        false,
+        ['RELEASE_FILE_SCAN_LIMIT_EXCEEDED'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        'installed.json 损坏 fail-closed',
+        static function (string $base) use ($cleanArtifact): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            purityTestWrite($base . '/artifact/server/vendor/composer/installed.json', "{bad json
+");
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json'],
+        1,
+        false,
+        ['RELEASE_INSTALLED_MANIFEST_INVALID'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        'strip manifest 损坏 fail-closed',
+        static function (string $base) use ($cleanArtifact, $scratchRoot): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            purityTestWrite($scratchRoot . '/bad-strip-manifest.txt', "not-a-directive server/x
+");
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json', '--strip-manifest=' . $scratchRoot . '/bad-strip-manifest.txt'],
+        1,
+        false,
+        ['RELEASE_STRIP_MANIFEST_INVALID'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        '发行清单缺结构 fail-closed',
+        static function (string $base) use ($cleanArtifact, $scratchRoot): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            purityTestWrite($scratchRoot . '/empty-release-manifest.json', "{}
+");
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json', '--release-manifest=' . $scratchRoot . '/empty-release-manifest.json'],
+        1,
+        false,
+        ['RELEASE_MANIFEST_INVALID'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        'schema-contract 清单结构缺失 fail-closed',
+        static function (string $base) use ($cleanCore): string {
+            purityTestCopyTree($cleanCore, $base . '/root');
+            purityTestWrite($base . '/root/server/plugin/sandadmin/database/migrations/schema-contract.json', "{}
+");
+            return $base . '/root';
+        },
+        $coreScript,
+        ['--root={target}', '--mode=strict', '--json'],
+        1,
+        false,
+        ['DB_SCHEMA_CONTRACT_SHAPE_INVALID', 'DB_SCHEMA_DUMP_MISSING'],
         null,
         $failures,
         $passed,

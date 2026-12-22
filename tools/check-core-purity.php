@@ -361,7 +361,17 @@ function purityScanAiResidue(string $root, array $files, array &$violations): in
             continue;
         }
         $full = $root . '/' . $rel;
-        if (!is_file($full) || filesize($full) > 2_000_000) {
+        if (!is_file($full)) {
+            purityAdd($violations, 'CORE_FILE_UNREADABLE', 'scan_fail_closed', '纯净度扫描目标不可读或不是普通文件', $rel);
+            continue;
+        }
+        $size = filesize($full);
+        if ($size === false) {
+            purityAdd($violations, 'CORE_FILE_UNREADABLE', 'scan_fail_closed', '纯净度扫描目标大小读取失败', $rel);
+            continue;
+        }
+        if ($size > 2_000_000) {
+            purityAdd($violations, 'CORE_FILE_SCAN_LIMIT_EXCEEDED', 'scan_fail_closed', '纯净度扫描目标超过 2MB，严格禁止静默跳过', $rel);
             continue;
         }
         $scanned++;
@@ -370,6 +380,7 @@ function purityScanAiResidue(string $root, array $files, array &$violations): in
         }
         $content = file_get_contents($full);
         if (!is_string($content)) {
+            purityAdd($violations, 'CORE_FILE_UNREADABLE', 'scan_fail_closed', '纯净度扫描目标读取失败', $rel);
             continue;
         }
         $lines = explode("\n", $content);
@@ -448,8 +459,13 @@ function purityScanMigrationDir(string $root, array $files, string $dir, string 
         }
 
         $full = $root . '/' . $rel;
-        $content = is_file($full) ? file_get_contents($full) : false;
+        if (!is_file($full)) {
+            purityAdd($violations, 'DB_MIGRATION_FILE_UNREADABLE', 'scan_fail_closed', '迁移文件不可读或不是普通文件', $rel);
+            continue;
+        }
+        $content = file_get_contents($full);
         if (!is_string($content)) {
+            purityAdd($violations, 'DB_MIGRATION_FILE_UNREADABLE', 'scan_fail_closed', '迁移文件读取失败', $rel);
             continue;
         }
         foreach (explode("\n", $content) as $index => $line) {
@@ -536,22 +552,38 @@ function purityCheckFrozenHashes(string $root, array $files, string $dir, string
 /** @return list<string> 核心表名（仅 table 对象，去掉类型与 schema 前缀） */
 function purityManagedCoreTables(string $file, string $check, array &$violations): array
 {
+    $relFile = str_replace('\\', '/', $file);
     if (!is_file($file)) {
         purityAdd($violations, 'DB_SCHEMA_CONTRACT_MISSING', $check, '缺少迁移 schema-contract.json：' . $file);
         return [];
     }
-    $decoded = json_decode((string) file_get_contents($file), true);
-    if (!is_array($decoded)) {
-        purityAdd($violations, 'DB_SCHEMA_CONTRACT_INVALID', $check, 'schema-contract.json 不是合法 JSON', str_replace('\\', '/', $file));
+    $raw = file_get_contents($file);
+    if (!is_string($raw) || trim($raw) === '') {
+        purityAdd($violations, 'DB_SCHEMA_CONTRACT_INVALID', $check, 'schema-contract.json 不可读或为空', $relFile);
         return [];
     }
-    $objects = $decoded['namespaces']['host']['managed_objects'] ?? [];
+    $decoded = json_decode($raw, true);
+    if (!is_array($decoded)) {
+        purityAdd($violations, 'DB_SCHEMA_CONTRACT_INVALID', $check, 'schema-contract.json 不是合法 JSON', $relFile);
+        return [];
+    }
+    $host = $decoded['namespaces']['host'] ?? null;
+    $objects = is_array($host) ? ($host['managed_objects'] ?? null) : null;
     if (!is_array($objects)) {
+        purityAdd($violations, 'DB_SCHEMA_CONTRACT_SHAPE_INVALID', $check, 'schema-contract.json 缺少 namespaces.host.managed_objects 数组', $relFile);
+        return [];
+    }
+    if ($objects === []) {
+        purityAdd($violations, 'DB_SCHEMA_CONTRACT_EMPTY', $check, 'schema-contract.json 核心对象清单为空', $relFile);
         return [];
     }
     $tables = [];
     foreach ($objects as $object) {
-        if (!is_string($object) || !str_starts_with($object, 'table:')) {
+        if (!is_string($object)) {
+            purityAdd($violations, 'DB_SCHEMA_CONTRACT_SHAPE_INVALID', $check, 'schema-contract.json managed_objects 含非字符串条目', $relFile);
+            continue;
+        }
+        if (!str_starts_with($object, 'table:')) {
             continue;
         }
         $name = substr($object, strlen('table:'));
@@ -562,7 +594,11 @@ function purityManagedCoreTables(string $file, string $check, array &$violations
         }
     }
     sort($tables);
-    return array_values(array_unique($tables));
+    $tables = array_values(array_unique($tables));
+    if ($tables === []) {
+        purityAdd($violations, 'DB_SCHEMA_CONTRACT_EMPTY', $check, 'schema-contract.json 未登记任何核心表对象', $relFile);
+    }
+    return $tables;
 }
 
 /**
@@ -571,7 +607,7 @@ function purityManagedCoreTables(string $file, string $check, array &$violations
  * @param list<string> $files
  * @param list<array<string,mixed>> $violations
  */
-function purityScanDatabase(string $root, array $files, ?string $schemaDump, array &$violations): int
+function purityScanDatabase(string $root, array $files, ?string $schemaDump, bool $requireSchemaDump, array &$violations): int
 {
     $base = 'server/plugin/sandadmin/database/migrations';
     $pg = purityScanMigrationDir($root, $files, $base, 'PostgreSQL', $violations);
@@ -614,8 +650,17 @@ function purityScanDatabase(string $root, array $files, ?string $schemaDump, arr
         );
     }
 
+    if ($requireSchemaDump && $schemaDump === null) {
+        purityAdd($violations, 'DB_SCHEMA_DUMP_MISSING', 'dual_database_empty_install', 'strict 模式必须提供 PG/MySQL 双库空安装证据 --schema-dump', null);
+    }
     if ($schemaDump !== null) {
-        $decoded = json_decode((string) file_get_contents($schemaDump), true);
+        $rawDump = file_get_contents($schemaDump);
+        if (!is_string($rawDump) || trim($rawDump) === '') {
+            purityAdd($violations, 'DB_SCHEMA_DUMP_INVALID', 'dual_database_empty_install', '--schema-dump 不可读或为空', $schemaDump);
+            $decoded = null;
+        } else {
+            $decoded = json_decode($rawDump, true);
+        }
         if (!is_array($decoded)) {
             purityAdd($violations, 'DB_SCHEMA_DUMP_INVALID', 'dual_database_empty_install', '--schema-dump 不是合法 JSON', $schemaDump);
         } else {
@@ -628,6 +673,10 @@ function purityScanDatabase(string $root, array $files, ?string $schemaDump, arr
                 }
                 if (!is_array($dumpTableSource)) {
                     purityAdd($violations, 'DB_SCHEMA_DUMP_DRIVER_MISSING', 'dual_database_empty_install', "schema dump 缺少 {$driver} 表清单", $schemaDump);
+                    continue;
+                }
+                if ($requireSchemaDump && $dumpTableSource === []) {
+                    purityAdd($violations, 'DB_SCHEMA_DUMP_DRIVER_EMPTY', 'dual_database_empty_install', "strict 模式空安装证据缺少 {$driver} 实表清单", $schemaDump);
                     continue;
                 }
                 $installedTables = [];
@@ -787,7 +836,7 @@ $stats = [
     'files_total' => count($files),
     'ai_frontend_files_scanned' => purityScanAiResidue($resolvedRoot, $files, $violations),
 ];
-$stats['migration_files_scanned'] = purityScanDatabase($resolvedRoot, $files, $schemaDump, $violations);
+$stats['migration_files_scanned'] = purityScanDatabase($resolvedRoot, $files, $schemaDump, $mode === 'strict', $violations);
 $stats['generated_vendor_files_scanned'] = purityScanVendorArtifacts($resolvedRoot, $files, $violations);
 $report = purityReport($resolvedRoot, $mode, $violations, $stats);
 
