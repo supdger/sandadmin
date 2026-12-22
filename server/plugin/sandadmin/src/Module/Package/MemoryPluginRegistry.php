@@ -101,13 +101,14 @@ final class MemoryPluginRegistry implements PluginRegistry
 
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
-        $this->rows[$app] = ['version' => $version, 'state' => 'enabled'];
+        $state = $this->rows[$app]['state'] ?? 'uninstalled';
+        $this->rows[$app] = ['version' => $version, 'state' => $state === 'uninstalled' ? 'disabled' : $state];
         $this->save();
     }
 
     public function recordEnable(string $app): void
     {
-        if (isset($this->rows[$app])) {
+        if (($this->rows[$app]['state'] ?? null) === 'disabled') {
             $this->rows[$app]['state'] = 'enabled';
             $this->save();
         }
@@ -115,7 +116,7 @@ final class MemoryPluginRegistry implements PluginRegistry
 
     public function recordDisable(string $app): void
     {
-        if (isset($this->rows[$app])) {
+        if (($this->rows[$app]['state'] ?? null) === 'enabled') {
             $this->rows[$app]['state'] = 'disabled';
             $this->save();
         }
@@ -131,6 +132,27 @@ final class MemoryPluginRegistry implements PluginRegistry
         }
         if (isset($this->rows[$app])) {
             $this->rows[$app]['state'] = 'uninstalled';
+            $this->save();
+        }
+    }
+
+    public function snapshot(string $app): ?PluginSnapshot
+    {
+        $row = $this->rows[$app] ?? null;
+
+        return $row === null ? null : new PluginSnapshot(
+            $app,
+            $row['version'],
+            '',
+            $row['state'],
+            $row['state'] === 'enabled' ? 'enabled' : 'disabled',
+        );
+    }
+
+    public function restore(string $app, PluginSnapshot $snapshot): void
+    {
+        if (isset($this->rows[$app])) {
+            $this->rows[$app] = ['version' => $snapshot->version, 'state' => $snapshot->state];
             $this->save();
         }
     }

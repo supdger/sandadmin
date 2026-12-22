@@ -151,6 +151,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         $registry = self::registry($observer, true);
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $plugins->recordEnable('inventory');
         $fileUsageHandler = static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound): PluginConnectionIdentity {
             self::assertSame(PluginExecutionEntrypoint::File, $identity->entrypoint());
             self::assertSame('inventory', $identity->code());
@@ -418,6 +419,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         $registry = self::registry(new IntegrationSqlObserver(), true);
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $plugins->recordEnable('inventory');
         $catalog = new PluginExecutionCatalog([[
             'method' => 'GET',
             'path' => '/inventory/ping',

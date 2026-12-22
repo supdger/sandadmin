@@ -12,11 +12,11 @@ use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\Plugin\PluginResidue;
 
 /**
- * sand_system_plugin 的 DBAL 账本。SQL 口径与 PackageOps::apply 一致：
- * 行存在就更新否则插入，state 使用七态模型且执行面只认 enabled；
+ * sand_system_plugin 的 DBAL 账本，网页通道与离线包执行器共用。
+ * state 使用七态模型且执行面只认 enabled；安装与升级都不放行执行。
  * host_constraint 记安装时宿主的 kernel_api 版本。
- * 不删数据的卸载同步 suspend 定时任务与扩展位覆盖，安装（含重装
- * 与失败回滚的账本恢复）同步 resume——与网页通道共用同一残留口径。
+ * 不删数据的卸载同步 suspend 定时任务与扩展位覆盖，重装、启用
+ * 与卸载失败后的恢复同步 resume。
  */
 final class DbalPluginRegistry implements PluginRegistry
 {
@@ -68,52 +68,50 @@ final class DbalPluginRegistry implements PluginRegistry
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
         $this->connection->transactional(function (Connection $connection) use ($app, $name, $version, $manifestSha256): void {
-            $kept = $connection->fetchOne('SELECT id FROM sand_system_plugin WHERE code = ?', [$app]);
-            if ($kept === false) {
+            $state = $connection->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', [$app]);
+            $values = ['name' => $name, 'version' => $version, 'sha' => $manifestSha256, 'code' => $app];
+            if ($state === false) {
                 $connection->executeStatement(
                     'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state, desired_state, migration_namespace)'
-                    . ' VALUES (:code, :name, :version, :host, :sha, \'enabled\', \'enabled\', :namespace)',
-                    [
-                        'code' => $app,
-                        'namespace' => $app,
-                        'name' => $name,
-                        'version' => $version,
-                        'host' => KernelApiVersion::CURRENT,
-                        'sha' => $manifestSha256,
-                    ],
+                    . ' VALUES (:code, :name, :version, :host, :sha, \'disabled\', \'disabled\', :namespace)',
+                    $values + ['host' => KernelApiVersion::CURRENT, 'namespace' => $app],
                 );
             } else {
-                // 不删数据的卸载留 uninstalled 行，再装只更新，不插新行
+                // 不删数据的卸载留 uninstalled 行，再装只更新，不插新行；升级不碰启停字段
                 $connection->executeStatement(
                     'UPDATE sand_system_plugin SET name = :name, version = :version, manifest_sha256 = :sha,'
-                    . ' state = \'enabled\', desired_state = \'enabled\', state_version = state_version + 1, migration_namespace = COALESCE(migration_namespace, code),'
-                    . ' uninstall_time = NULL, update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                    [
-                        'name' => $name,
-                        'version' => $version,
-                        'sha' => $manifestSha256,
-                        'code' => $app,
-                    ],
+                    . ($state === 'uninstalled' ? ' state = \'disabled\', desired_state = \'disabled\', uninstall_time = NULL,' : '')
+                    . ' state_version = state_version + 1, migration_namespace = COALESCE(migration_namespace, code),'
+                    . ' update_time = CURRENT_TIMESTAMP WHERE code = :code',
+                    $values,
                 );
             }
-            (new PluginResidue($connection))->resume($app, new \DateTimeImmutable());
+            if ($state === false || $state === 'uninstalled') {
+                (new PluginResidue($connection))->resume($app, new \DateTimeImmutable());
+            }
         });
     }
 
     public function recordEnable(string $app): void
     {
-        $this->connection->executeStatement(
-            'UPDATE sand_system_plugin SET state = \'enabled\', desired_state = \'enabled\','
-            . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = ?',
-            [$app],
-        );
+        $this->connection->transactional(function (Connection $connection) use ($app): void {
+            $changed = $connection->executeStatement(
+                'UPDATE sand_system_plugin SET state = \'enabled\', desired_state = \'enabled\','
+                . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = ? AND state = \'disabled\'',
+                [$app],
+            );
+            if ($changed > 0) {
+                // 旧版回填为 disabled 的插件可能带着卸载残留，放行时一并恢复
+                (new PluginResidue($connection))->resume($app, new \DateTimeImmutable());
+            }
+        });
     }
 
     public function recordDisable(string $app): void
     {
         $this->connection->executeStatement(
             'UPDATE sand_system_plugin SET state = \'disabled\', desired_state = \'disabled\','
-            . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = ?',
+            . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = ? AND state = \'enabled\'',
             [$app],
         );
     }
@@ -133,5 +131,66 @@ final class DbalPluginRegistry implements PluginRegistry
             );
             (new PluginResidue($connection))->suspend($app, new \DateTimeImmutable());
         });
+    }
+
+    public function snapshot(string $app): ?PluginSnapshot
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT name, version, manifest_sha256, state, desired_state, uninstall_time FROM sand_system_plugin WHERE code = ?',
+            [$app],
+        );
+        if ($row === false) {
+            return null;
+        }
+
+        return new PluginSnapshot(
+            self::text($row, 'name'),
+            self::text($row, 'version'),
+            self::text($row, 'manifest_sha256'),
+            self::text($row, 'state'),
+            self::text($row, 'desired_state'),
+            is_string($row['uninstall_time']) ? $row['uninstall_time'] : null,
+        );
+    }
+
+    public function restore(string $app, PluginSnapshot $snapshot): void
+    {
+        $this->connection->transactional(function (Connection $connection) use ($app, $snapshot): void {
+            $state = $connection->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', [$app]);
+            if ($state === false) {
+                return;
+            }
+            $connection->executeStatement(
+                'UPDATE sand_system_plugin SET name = :name, version = :version, manifest_sha256 = :sha,'
+                . ' state = :state, desired_state = :desired_state, uninstall_time = :uninstall_time,'
+                . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = :code',
+                [
+                    'name' => $snapshot->name,
+                    'version' => $snapshot->version,
+                    'sha' => $snapshot->manifestSha256,
+                    'state' => $snapshot->state,
+                    'desired_state' => $snapshot->desiredState,
+                    'uninstall_time' => $snapshot->uninstallTime,
+                    'code' => $app,
+                ],
+            );
+            $residue = new PluginResidue($connection);
+            if ($snapshot->state === 'uninstalled') {
+                $residue->suspend($app, new \DateTimeImmutable());
+            } elseif ($state === 'uninstalled') {
+                $residue->resume($app, new \DateTimeImmutable());
+            }
+        });
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function text(array $row, string $column): string
+    {
+        $value = $row[$column] ?? null;
+        if (!is_string($value)) {
+            throw new \UnexpectedValueException('sand_system_plugin.' . $column . ' must be a string');
+        }
+
+        return $value;
     }
 }

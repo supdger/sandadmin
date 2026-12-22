@@ -73,7 +73,6 @@
       "write_strategy": "database_auto_increment",
       "target_strategy": "database_auto_increment",
       "writers": [
-        "Sandadmin\\Module\\Package\\PackageOps::apply",
         "Sandadmin\\Module\\Package\\DbalPluginRegistry::recordInstall"
       ],
       "cutover_gate": "none"

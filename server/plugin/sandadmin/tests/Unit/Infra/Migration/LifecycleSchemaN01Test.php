@@ -188,11 +188,23 @@ final class LifecycleSchemaN01Test extends TestCase
         self::assertIsString($sql);
         self::assertStringContainsString('UPDATE sand_system_plugin', $sql);
         self::assertStringContainsString("WHERE state = 'installed'", $sql);
-        self::assertStringContainsString("'plugin_install', 'plugin_enable', 'plugin_disable'", $sql);
-        self::assertStringContainsString("= 'plugin_disable' THEN 'disabled'", $sql);
-        self::assertStringContainsString("ELSE 'enabled'", $sql);
-        self::assertStringContainsString('state_version = state_version + 1', $sql);
-        self::assertStringNotContainsString("SET state = 'enabled',", $sql, '禁止再把全部历史记录一刀切为 enabled');
+        self::assertSame($sql, file_get_contents(self::MYSQL_DIR . '/backfill/legacy_plugin_state_to_enabled.sql'), '双库回填必须同文');
+        $statements = \Sandadmin\Infra\Migration\SqlStatementSplitter::split($sql);
+        self::assertCount(2, $statements);
+        self::assertStringContainsString("SET state = 'disabled'", $statements[0], '停用判定必须先于启用兜底');
+        foreach (['s.suspend_time IS NOT NULL', 'e.suspend_time IS NOT NULL', 'm.visible = FALSE', 's.enabled = TRUE'] as $evidence) {
+            self::assertStringContainsString($evidence, $statements[0]);
+        }
+        self::assertStringContainsString("SET state = 'enabled'", $statements[1]);
+        foreach ($statements as $statement) {
+            self::assertStringContainsString("WHERE state = 'installed'", $statement);
+            self::assertStringContainsString('state_version = state_version + 1', $statement);
+            self::assertStringNotContainsString(
+                'sand_system_lifecycle_request',
+                $statement,
+                '旧版申请单没有启停动作，不能当启停证据',
+            );
+        }
     }
 
     private function assertPluginTableContract(mixed $table): void

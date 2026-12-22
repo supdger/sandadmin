@@ -28,12 +28,24 @@ interface PluginRegistry
      */
     public function installedVersions(): array;
 
+    /**
+     * 首装与卸载后重装落到 disabled，由 recordEnable 单独放行；
+     * 已装插件只换版本与清单摘要，状态、期望状态和执行资格不变。
+     */
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void;
 
+    /** 只放行 disabled；其余状态不变。 */
     public function recordEnable(string $app): void;
 
+    /** 只停用 enabled；其余状态不变。 */
     public function recordDisable(string $app): void;
 
     /** purge 为真删行，否则置 uninstalled 保留行（数据处理口径是 keep 的账本对应）。 */
     public function recordUninstall(string $app, bool $purge): void;
+
+    /** 当前账本行；从未登记返回 null。 */
+    public function snapshot(string $app): ?PluginSnapshot;
+
+    /** 动作失败后按快照写回，包括启停状态；行已不存在时不新建。 */
+    public function restore(string $app, PluginSnapshot $snapshot): void;
 }

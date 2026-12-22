@@ -189,6 +189,12 @@ x-connections:
 - **插件持久状态（7 态，替代旧 `installed`）**：`installing`、`disabled`、`enabled`、
   `upgrading`、`uninstalling`、`uninstalled`、`broken`。历史账本中的 `installed`
   在 N01 迁移后映射为 `enabled` 或 `disabled`，新代码禁止再写入 `installed`。
+  旧版没有插件级停用动作，映射只认旧版自己写下的运行痕迹，按序判定：
+  1. 定时任务或扩展位仍带 `suspend_time` → `disabled`；
+  2. 菜单入口 `plugin:<code>` 被隐藏，且登记过的定时任务已全部关闭 → `disabled`；
+  3. 其余 `installed`（含没有任何痕迹的）→ `enabled`；`uninstalled` 保持不变。
+- **启停归属**：首装与卸载后重装只到 `disabled`，由 `enable` 单独放行；升级、升级失败和
+  卸载失败的恢复保留动作前的状态、期望状态和执行资格。
 - **派生运行状态（仅诊断展示，不得覆盖持久状态）**：`ready`、`draining`、`blocked`、
   `files_missing`、`assembly_mismatch`、`recovery_required`。
 - **生命周期申请状态**：`queued`、`running`、`succeeded`、`failed`、`recovering`、

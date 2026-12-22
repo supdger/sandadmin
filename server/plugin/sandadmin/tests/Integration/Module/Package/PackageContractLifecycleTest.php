@@ -14,6 +14,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PackageOps;
 
 /**
@@ -125,9 +126,18 @@ final class PackageContractLifecycleTest extends TestCase
                     'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
                     [$requestId],
                 ));
-                $this->assertSame('enabled', self::$conn->fetchOne(
+                $this->assertSame('disabled', self::$conn->fetchOne(
                     "SELECT state FROM sand_system_plugin WHERE code = 'flow'",
                 ));
+                $registry = new DbalPluginRegistry(self::$conn);
+                $this->assertFalse($registry->isExecutable('flow'));
+                $this->finishUpgrade($ops, $owner, 'plugin_upgrade');
+                $this->assertSame(['1.1.0', 'disabled', 'disabled'], $this->flowRow(), '升级不得启用已停用插件');
+
+                self::$conn->executeStatement("UPDATE sand_system_plugin SET version = '1.0.0' WHERE code = 'flow'");
+                $registry->recordEnable('flow');
+                $this->finishUpgrade($ops, $owner, 'plugin_upgrade_batch');
+                $this->assertSame(['1.1.0', 'enabled', 'enabled'], $this->flowRow(), '升级不得停掉已启用插件');
                 $list = file_get_contents($repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
                 $this->assertIsString($list);
                 $this->assertStringContainsString('plugin/sand-hello/config/route.php', $list);
@@ -136,6 +146,29 @@ final class PackageContractLifecycleTest extends TestCase
         } finally {
             self::removeTree($repo);
         }
+    }
+
+    private function finishUpgrade(PackageOps $ops, OrgActor $owner, string $kind): void
+    {
+        $accepted = $kind === 'plugin_upgrade'
+            ? $ops->upgrade('flow', $owner, 'req-pkg-' . $kind)
+            : $ops->upgradeAll($owner, 'req-pkg-' . $kind);
+        $this->assertSame(200, $accepted['status']);
+        $requestId = $this->requestId($accepted);
+        $this->advanceToEnd($ops, $requestId);
+        $this->assertSame('succeeded', self::$conn->fetchOne(
+            'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
+            [$requestId],
+        ));
+    }
+
+    /** @return list<mixed> */
+    private function flowRow(): array
+    {
+        $row = self::$conn->fetchNumeric("SELECT version, state, desired_state FROM sand_system_plugin WHERE code = 'flow'");
+        $this->assertIsArray($row);
+
+        return $row;
     }
 
     /** @param array{status: int, body: array<string, mixed>} $response */

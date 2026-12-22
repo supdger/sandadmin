@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Module\Package;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Tests\Support\FakePluginRegistry;
@@ -113,6 +114,7 @@ final class PackageExecutorTest extends TestCase
         self::assertFileExists($plugin . '/manifest.json');
         self::assertFileExists($plugin . '/contract/openapi.yaml');
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        self::assertSame('disabled', $this->registry->stateOf('sand-hello'), '装完只到 disabled，启用是独立步骤');
         $routes = file_get_contents($this->repoDir . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
         self::assertIsString($routes);
         self::assertStringContainsString('plugin/sand-hello/config/route.php', $routes);
@@ -290,6 +292,59 @@ final class PackageExecutorTest extends TestCase
         $restored = file_get_contents($this->pluginPath('sand-hello') . '/manifest.json');
         self::assertIsString($restored);
         self::assertStringContainsString('0.1.0', $restored);
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function stableStates(): iterable
+    {
+        yield 'disabled' => ['disabled'];
+        yield 'enabled' => ['enabled'];
+    }
+
+    #[DataProvider('stableStates')]
+    public function testUpgradeAndItsFailureKeepState(string $state): void
+    {
+        $this->installAs($state);
+
+        $upgraded = $this->executor()->upgrade($this->zip('hello-2', ['version' => '0.2.0']), null, allowUnsigned: true);
+        self::assertSame('ok', $upgraded['result'], implode("\n", $upgraded['problems']));
+        self::assertSame($state, $this->registry->stateOf('sand-hello'));
+
+        $file = $this->dir . '/bad-upgrade.zip';
+        PackageKit::fixtureZip($file, 'sand-hello', PackageKit::fixtureManifest('sand-hello', ['version' => '0.3.0']), [
+            'plugin/sand-hello/contract/openapi.yaml' => self::CONFLICT_YAML,
+        ]);
+        $failed = $this->executor()->upgrade($file, null, allowUnsigned: true);
+        self::assertSame('collect', $failed['stage']);
+        self::assertSame('0.2.0', $this->registry->installedVersion('sand-hello'));
+        self::assertSame($state, $this->registry->stateOf('sand-hello'));
+    }
+
+    #[DataProvider('stableStates')]
+    public function testFailedUninstallKeepsState(string $state): void
+    {
+        $this->installAs($state);
+        // 另一个插件目录带冲突契约，让卸载在账本已记 uninstalled 之后的收集阶段失败
+        $other = $this->pluginPath('sand-bad') . '/contract';
+        mkdir($other, 0755, true);
+        file_put_contents($other . '/openapi.yaml', self::CONFLICT_YAML);
+
+        $result = $this->executor()->uninstall('sand-hello', 'keep');
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('collect', $result['stage']);
+        self::assertDirectoryExists($this->pluginPath('sand-hello'));
+        self::assertSame($state, $this->registry->stateOf('sand-hello'));
+    }
+
+    private function installAs(string $state): void
+    {
+        $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        if ($state === 'enabled') {
+            $this->registry->recordEnable('sand-hello');
+        }
+        self::assertSame($state, $this->registry->stateOf('sand-hello'));
     }
 
     public function testUninstallKeepRemovesDirAndMarksRow(): void
@@ -692,6 +747,16 @@ final class PackageExecutorTest extends TestCase
 
         self::assertSame('0.1.0', $second->installedVersion('sand-hello'));
         self::assertSame(['sand-hello' => '0.1.0'], $second->installedVersions());
+        self::assertFalse($second->isExecutable('sand-hello'));
+
+        $second->recordEnable('sand-hello');
+        $snapshot = $second->snapshot('sand-hello');
+        self::assertNotNull($snapshot);
+        $second->recordInstall('sand-hello', 'sand-hello', '0.2.0', 'y');
+        self::assertSame('0.2.0', $second->enabledVersion('sand-hello'));
+        $second->recordUninstall('sand-hello', false);
+        $second->restore('sand-hello', $snapshot);
+        self::assertSame('0.1.0', $second->enabledVersion('sand-hello'));
     }
 
     public function testCompiledManifestRefusesUnsignedInstallEvenWhenEnvLooksOpen(): void

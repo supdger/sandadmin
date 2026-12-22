@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Support;
 
 use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Module\Package\PluginSnapshot;
 
 /** 内存版 PluginRegistry：单元测试用，连 row 状态一起记，方便断言 uninstalled。 */
 final class FakePluginRegistry implements PluginRegistry
@@ -49,24 +50,25 @@ final class FakePluginRegistry implements PluginRegistry
 
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
+        $state = $this->stateOf($app) ?? 'uninstalled';
         $this->rows[$app] = [
             'name' => $name,
             'version' => $version,
             'sha256' => $manifestSha256,
-            'state' => 'enabled',
+            'state' => $state === 'uninstalled' ? 'disabled' : $state,
         ];
     }
 
     public function recordEnable(string $app): void
     {
-        if (isset($this->rows[$app])) {
+        if ($this->stateOf($app) === 'disabled') {
             $this->rows[$app]['state'] = 'enabled';
         }
     }
 
     public function recordDisable(string $app): void
     {
-        if (isset($this->rows[$app])) {
+        if ($this->stateOf($app) === 'enabled') {
             $this->rows[$app]['state'] = 'disabled';
         }
     }
@@ -80,6 +82,31 @@ final class FakePluginRegistry implements PluginRegistry
         }
         if (isset($this->rows[$app])) {
             $this->rows[$app]['state'] = 'uninstalled';
+        }
+    }
+
+    public function snapshot(string $app): ?PluginSnapshot
+    {
+        $row = $this->rows[$app] ?? null;
+
+        return $row === null ? null : new PluginSnapshot(
+            $row['name'],
+            $row['version'],
+            $row['sha256'],
+            $row['state'],
+            $row['state'] === 'enabled' ? 'enabled' : 'disabled',
+        );
+    }
+
+    public function restore(string $app, PluginSnapshot $snapshot): void
+    {
+        if (isset($this->rows[$app])) {
+            $this->rows[$app] = [
+                'name' => $snapshot->name,
+                'version' => $snapshot->version,
+                'sha256' => $snapshot->manifestSha256,
+                'state' => $snapshot->state,
+            ];
         }
     }
 

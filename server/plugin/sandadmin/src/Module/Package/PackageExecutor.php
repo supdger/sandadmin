@@ -91,6 +91,7 @@ final class PackageExecutor
             return $this->fail($app, $current, 'journal', ['操作中断：' . $error->getMessage()], false);
         }
         $backup = $this->workDir . '/backup-' . $app . '-' . $id;
+        $snapshot = null;
         $unregistered = false;
         $stage = 'remove';
         $pending = [];
@@ -99,6 +100,7 @@ final class PackageExecutor
             // 跨根改名经 SafeFs：两端根内限定 + 拒软链，失败显式报错不降级复制
             SafeFs::moveGuarded($pluginPath, $backup, [$this->pluginDir], [$this->workDir]);
             $journal->mark($id, 'removed');
+            $snapshot = $this->registry->snapshot($app);
             $this->registry->recordUninstall($app, false);
             $unregistered = true;
             $journal->mark($id, 'unregistered');
@@ -131,8 +133,8 @@ final class PackageExecutor
             if (!$restored) {
                 $problems[] = '插件目录未能恢复，需人工核查 ' . $pluginPath;
             }
-            if ($unregistered) {
-                $this->revertRegistry($app, $current, $pluginPath, $problems);
+            if ($unregistered && $snapshot !== null) {
+                $this->revertRegistry($app, $snapshot, $problems);
             }
             $journal->finish($id);
 
@@ -343,6 +345,7 @@ final class PackageExecutor
         }
         $staged = $this->workDir . '/staged-' . $id;
         $backup = $this->workDir . '/backup-' . $app . '-' . $id;
+        $snapshot = null;
         $registered = false;
         $stage = 'extract';
         $pending = [];
@@ -362,6 +365,7 @@ final class PackageExecutor
             $journal->mark($id, 'placed');
             $stage = 'register';
             $digest = hash_file('sha256', $pluginPath . '/manifest.json');
+            $snapshot = $this->registry->snapshot($app);
             $this->registry->recordInstall($app, $app, $manifest->version, is_string($digest) ? $digest : '');
             $registered = true;
             $journal->mark($id, 'registered');
@@ -379,7 +383,7 @@ final class PackageExecutor
             return $this->report('ok', $app, $manifest->version, 'done', [], $shaOk, $signature['verified'], false);
         } catch (\Throwable $error) {
             $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
-            $this->undoPlace($id, $app, $pluginPath, $registered, $current, $problems);
+            $this->undoPlace($id, $app, $pluginPath, $registered, $snapshot, $problems);
 
             return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
         }
@@ -446,10 +450,10 @@ final class PackageExecutor
     }
 
     /**
-     * 安装/升级失败后的原地回滚：文件按 journal 恢复，账本回写原值。
+     * 安装/升级失败后的原地回滚：文件按 journal 恢复，账本按操作前快照写回，启停不变。
      * @param list<string> $problems
      */
-    private function undoPlace(string $id, string $app, string $pluginPath, bool $registered, ?string $current, array &$problems): void
+    private function undoPlace(string $id, string $app, string $pluginPath, bool $registered, ?PluginSnapshot $snapshot, array &$problems): void
     {
         if ($this->journal()->rollback($id) === null) {
             $problems[] = 'journal 缺失，文件回滚未完成，需人工核查 ' . $pluginPath;
@@ -457,29 +461,24 @@ final class PackageExecutor
         if (!$registered) {
             return;
         }
-        try {
-            if ($current === null) {
-                // 从未装过的安装回滚记回 uninstalled，行保留与 keep 口径一致
+        if ($snapshot === null) {
+            try {
+                // 从未登记过的安装回滚记成 uninstalled，行保留与 keep 口径一致
                 $this->registry->recordUninstall($app, false);
-            } else {
-                $digest = is_file($pluginPath . '/manifest.json')
-                    ? hash_file('sha256', $pluginPath . '/manifest.json')
-                    : false;
-                $this->registry->recordInstall($app, $app, $current, is_string($digest) ? $digest : '');
+            } catch (\Throwable $error) {
+                $problems[] = '账本回写失败：' . $error->getMessage();
             }
-        } catch (\Throwable $error) {
-            $problems[] = '账本回写失败：' . $error->getMessage();
+
+            return;
         }
+        $this->revertRegistry($app, $snapshot, $problems);
     }
 
     /** @param list<string> $problems */
-    private function revertRegistry(string $app, string $current, string $pluginPath, array &$problems): void
+    private function revertRegistry(string $app, PluginSnapshot $snapshot, array &$problems): void
     {
         try {
-            $digest = is_file($pluginPath . '/manifest.json')
-                ? hash_file('sha256', $pluginPath . '/manifest.json')
-                : false;
-            $this->registry->recordInstall($app, $app, $current, is_string($digest) ? $digest : '');
+            $this->registry->restore($app, $snapshot);
         } catch (\Throwable $error) {
             $problems[] = '账本回写失败：' . $error->getMessage();
         }
