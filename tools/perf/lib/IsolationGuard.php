@@ -23,6 +23,13 @@ final class IsolationGuard
         if (!is_array($parts) || !is_string($parts['host'] ?? null)) {
             throw new \InvalidArgumentException('--base-url 不可解析');
         }
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            throw new \InvalidArgumentException('--base-url 不允许携带账号信息');
+        }
+        $path = (string) ($parts['path'] ?? '');
+        if (($path !== '' && $path !== '/') || isset($parts['query']) || isset($parts['fragment'])) {
+            throw new \InvalidArgumentException('--base-url 只允许 scheme://host:8791，不能携带路径、查询或 fragment');
+        }
         $scheme = strtolower((string) ($parts['scheme'] ?? ''));
         if (!in_array($scheme, ['http', 'https'], true)) {
             throw new \InvalidArgumentException('--base-url 只支持 http/https');
@@ -37,6 +44,66 @@ final class IsolationGuard
         }
 
         return ['host' => $host, 'port' => $port];
+    }
+
+    /** 把计划里的 path 解析成完整 URL，并强制它与 base-url 同源同端口。 */
+    public static function requestUrl(string $baseUrl, string $path): string
+    {
+        $endpoint = self::endpoint($baseUrl);
+        if ($path === '' || preg_match('/[\x00-\x20\\\\]/', $path) === 1) {
+            throw new \InvalidArgumentException('压测请求 URL 不能为空，也不能含空白、控制字符或反斜杠');
+        }
+        $baseParts = parse_url($baseUrl);
+        $scheme = strtolower((string) (is_array($baseParts) ? ($baseParts['scheme'] ?? '') : ''));
+        if (preg_match('/\Ahttps?:\/\//i', $path) === 1) {
+            $candidate = $path;
+        } elseif (str_starts_with($path, '//')) {
+            $candidate = $scheme . ':' . $path;
+        } else {
+            if ($path === '' || !str_starts_with($path, '/') || preg_match('/[\x00-\x20\\\\]/', $path) === 1) {
+                throw new \InvalidArgumentException('压测请求 path 必须是以 / 开头的站内路径，且不能含空白或反斜杠');
+            }
+            $host = str_contains($endpoint['host'], ':') ? '[' . $endpoint['host'] . ']' : $endpoint['host'];
+            $candidate = $scheme . '://' . $host . ':' . $endpoint['port'] . $path;
+        }
+        self::assertSameEndpoint($candidate, $baseUrl);
+
+        return $candidate;
+    }
+
+    /** 重定向不自动跟随；一旦响应声明跳出站外，按隔离越界处理。 */
+    public static function assertRedirectTarget(string $location, string $baseUrl): void
+    {
+        if (preg_match('/[\x00-\x20]/', $location) === 1) {
+            throw new \InvalidArgumentException('重定向 Location 含空白控制字符，拒绝承认该响应');
+        }
+        if (preg_match('/\Ahttps?:\/\//i', $location) === 1 || str_starts_with($location, '//')) {
+            self::requestUrl($baseUrl, $location);
+            return;
+        }
+        if (preg_match('/\A[A-Za-z][A-Za-z0-9+.-]*:/', $location) === 1 || str_contains($location, '\\')) {
+            throw new \InvalidArgumentException('重定向 Location 指向非站内目标，拒绝承认该响应');
+        }
+    }
+
+    private static function assertSameEndpoint(string $url, string $baseUrl): void
+    {
+        $expected = self::endpoint($baseUrl);
+        $baseParts = parse_url($baseUrl);
+        $expectedScheme = strtolower((string) (is_array($baseParts) ? ($baseParts['scheme'] ?? '') : ''));
+        $parts = parse_url($url);
+        if (!is_array($parts) || !is_string($parts['host'] ?? null)) {
+            throw new \InvalidArgumentException('压测请求 URL 不可解析');
+        }
+        if (isset($parts['user']) || isset($parts['pass'])) {
+            throw new \InvalidArgumentException('压测请求 URL 不允许携带账号信息或 host 注入');
+        }
+        $scheme = strtolower((string) ($parts['scheme'] ?? ''));
+        $port = isset($parts['port']) ? (int) $parts['port'] : ($scheme === 'https' ? 443 : 80);
+        $host = self::hostIdentity((string) $parts['host']);
+        if ($scheme !== $expectedScheme || $port !== $expected['port'] || $host !== self::hostIdentity($expected['host'])) {
+            throw new \InvalidArgumentException('压测请求 URL 越过已核验隔离目标，拒绝执行');
+        }
     }
 
     /**
@@ -268,22 +335,139 @@ final class IsolationGuard
         };
         $hostConfig = is_array($container['HostConfig'] ?? null) ? $container['HostConfig'] : [];
         if (($hostConfig['NetworkMode'] ?? null) === 'host') {
+            self::assertHostNetworkEndpointOwnership($container, $endpoints);
             return;
         }
         $ports = is_array($container['NetworkSettings']['Ports'] ?? null) ? $container['NetworkSettings']['Ports'] : [];
         $bindings = is_array($ports[$containerPort . '/tcp'] ?? null) ? $ports[$containerPort . '/tcp'] : [];
-        foreach ($bindings as $binding) {
-            if (!is_array($binding)) {
-                continue;
-            }
-            foreach ($endpoints as $endpoint) {
+        foreach ($endpoints as $endpoint) {
+            $matched = false;
+            foreach ($bindings as $binding) {
+                if (!is_array($binding)) {
+                    continue;
+                }
                 if ((int) ($binding['HostPort'] ?? 0) === $endpoint['port']
                     && self::endpointHostMatches((string) ($binding['HostIp'] ?? ''), $endpoint['host'])) {
-                    return;
+                    $matched = true;
+                    break;
+                }
+            }
+            if (!$matched) {
+                throw new \RuntimeException('容器发布地址或端口与隔离实例 server/.env 目标不一致');
+            }
+        }
+    }
+
+    /** host 网络没有端口发布表，必须反查监听 socket 的宿主进程确实属于该容器；查不清一律拒绝。 */
+    private static function assertHostNetworkEndpointOwnership(array $container, array $endpoints): void
+    {
+        $containerId = trim((string) ($container['Id'] ?? ''));
+        if ($containerId === '') {
+            throw new \RuntimeException('host 网络容器缺少 Id，端口归属无法核验，拒绝故障注入');
+        }
+        $raw = shell_exec('ss -ltnpH 2>/dev/null');
+        if (!is_string($raw) || trim($raw) === '') {
+            throw new \RuntimeException('无法读取 host 网络监听进程，端口归属无法核验，拒绝故障注入');
+        }
+        $containerPid = (int) ($container['State']['Pid'] ?? 0);
+        foreach ($endpoints as $endpoint) {
+            if (!self::hostNetworkEndpointOwnedByContainer($raw, $endpoint['host'], $endpoint['port'], $containerId, $containerPid)) {
+                throw new \RuntimeException('host 网络容器端口归属无法确认属于该隔离实例，拒绝故障注入');
+            }
+        }
+    }
+
+    private static function hostNetworkEndpointOwnedByContainer(string $ssOutput, string $endpointHost, int $endpointPort, string $containerId, int $containerPid): bool
+    {
+        foreach (preg_split('/\r?\n/', trim($ssOutput)) ?: [] as $line) {
+            $fields = preg_split('/\s+/', trim((string) $line), 6);
+            if (!is_array($fields) || count($fields) < 6) {
+                continue;
+            }
+            [$listenerHost, $listenerPort] = self::splitListenerAddress($fields[3]);
+            if ($listenerPort !== $endpointPort || !self::listenerHostMatchesEndpoint($listenerHost, $endpointHost)) {
+                continue;
+            }
+            if (preg_match_all('/pid=(\d+)/', $fields[5], $matches) === false) {
+                continue;
+            }
+            foreach ($matches[1] as $pidRaw) {
+                $pid = (int) $pidRaw;
+                if ($pid > 0 && self::processBelongsToContainer($pid, $containerId, $containerPid)) {
+                    return true;
                 }
             }
         }
-        throw new \RuntimeException('容器发布地址或端口与隔离实例 server/.env 目标不一致');
+
+        return false;
+    }
+
+    private static function processBelongsToContainer(int $pid, string $containerId, int $containerPid): bool
+    {
+        if ($containerPid > 0 && $pid === $containerPid) {
+            return true;
+        }
+        $cgroup = is_file('/proc/' . $pid . '/cgroup') ? file_get_contents('/proc/' . $pid . '/cgroup') : false;
+        if (is_string($cgroup) && str_contains($cgroup, $containerId)) {
+            return true;
+        }
+        if ($containerPid <= 0) {
+            return false;
+        }
+        $current = $pid;
+        for ($depth = 0; $depth < 32; $depth++) {
+            $status = is_file('/proc/' . $current . '/status') ? file_get_contents('/proc/' . $current . '/status') : false;
+            if (!is_string($status) || preg_match('/^PPid:\s*(\d+)$/m', $status, $matches) !== 1) {
+                return false;
+            }
+            $parent = (int) $matches[1];
+            if ($parent === $containerPid) {
+                return true;
+            }
+            if ($parent <= 1 || $parent === $current) {
+                return false;
+            }
+            $current = $parent;
+        }
+
+        return false;
+    }
+
+    /** @return array{string,int} */
+    private static function splitListenerAddress(string $address): array
+    {
+        $pos = strrpos($address, ':');
+        if ($pos === false) {
+            return ['', 0];
+        }
+        $host = trim(substr($address, 0, $pos), "[] \t\n\r\0\x0B");
+        $host = preg_replace('/%[^\s]+$/', '', $host) ?? $host;
+        $rawPort = substr($address, $pos + 1);
+
+        return [strtolower($host), preg_match('/\A\d+\z/', $rawPort) === 1 ? (int) $rawPort : 0];
+    }
+
+    private static function listenerHostMatchesEndpoint(string $listenerHost, string $endpointHost): bool
+    {
+        $endpoint = self::hostIdentity($endpointHost);
+        $endpointIsV4 = filter_var($endpoint, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+        $endpointIsV6 = filter_var($endpoint, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+        $endpointAmbiguous = in_array($endpoint, ['localhost', 'localhost.localdomain'], true);
+        if (in_array($listenerHost, ['*', '0.0.0.0'], true)) {
+            return $endpointIsV4 || $endpointAmbiguous;
+        }
+        if ($listenerHost === '::') {
+            return $endpointIsV6 || $endpointAmbiguous;
+        }
+        $listener = self::hostIdentity($listenerHost);
+        if ($listener === $endpoint) {
+            return true;
+        }
+        if ($endpointAmbiguous) {
+            return in_array($listener, ['localhost', 'localhost.localdomain', '127.0.0.1', '::1'], true);
+        }
+
+        return false;
     }
 
     private static function endpointHostMatches(string $bindingHost, string $endpointHost): bool

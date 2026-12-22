@@ -56,13 +56,6 @@ if (!is_array($plan) || !is_string($plan['base_url'] ?? null) || !is_array($plan
 $baseUrl = rtrim($plan['base_url'], '/');
 try {
     IsolationGuard::endpoint($baseUrl);
-    $serverRoot = is_string($options['server-root'] ?? null) && $options['server-root'] !== ''
-        ? (string) $options['server-root']
-        : dirname(__DIR__, 2) . '/server';
-    $isolationToken = is_string($options['isolation-token'] ?? null) && $options['isolation-token'] !== ''
-        ? (string) $options['isolation-token']
-        : (is_string(getenv('SAND_PERF_ISOLATION_TOKEN')) ? (string) getenv('SAND_PERF_ISOLATION_TOKEN') : '');
-    IsolationGuard::verifyRun($baseUrl, $serverRoot, $isolationToken);
 } catch (Throwable $error) {
     fwrite(STDERR, Redactor::string($error->getMessage()) . "\n");
     exit(2);
@@ -74,10 +67,16 @@ foreach ($plan['requests'] as $index => $request) {
         fwrite(STDERR, '第 ' . ($index + 1) . " 个请求缺少 path\n");
         exit(2);
     }
+    try {
+        $url = IsolationGuard::requestUrl($baseUrl, $request['path']);
+    } catch (Throwable $error) {
+        fwrite(STDERR, '第 ' . ($index + 1) . ' 个请求越界：' . Redactor::string($error->getMessage()) . "\n");
+        exit(2);
+    }
     $requests[] = [
         'name' => is_string($request['name'] ?? null) ? $request['name'] : 'request_' . ($index + 1),
         'method' => strtoupper(is_string($request['method'] ?? null) ? $request['method'] : 'GET'),
-        'path' => $request['path'],
+        'url' => $url,
         'body' => array_key_exists('body', $request) ? json_encode($request['body'], JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : null,
         'headers' => is_array($request['headers'] ?? null) ? array_merge($globalHeaders, $request['headers']) : $globalHeaders,
         'expected_status' => (int) ($request['expected_status'] ?? 200),
@@ -87,18 +86,39 @@ foreach ($plan['requests'] as $index => $request) {
         $requests[$index]['headers']['Content-Type'] = 'application/json';
     }
 }
+try {
+    $serverRoot = is_string($options['server-root'] ?? null) && $options['server-root'] !== ''
+        ? (string) $options['server-root']
+        : dirname(__DIR__, 2) . '/server';
+    $isolationToken = is_string($options['isolation-token'] ?? null) && $options['isolation-token'] !== ''
+        ? (string) $options['isolation-token']
+        : (is_string(getenv('SAND_PERF_ISOLATION_TOKEN')) ? (string) getenv('SAND_PERF_ISOLATION_TOKEN') : '');
+    IsolationGuard::verifyRun($baseUrl, $serverRoot, $isolationToken);
+} catch (Throwable $error) {
+    fwrite(STDERR, Redactor::string($error->getMessage()) . "\n");
+    exit(2);
+}
 
 $result = LoadRunner::run('http_load', $concurrency, $duration, static function (int $worker, int $iteration) use ($baseUrl, $requests): array {
     $requestIndex = ($worker + $iteration) % count($requests);
     $request = $requests[($requestIndex + count($requests)) % count($requests)];
-    $response = HttpClient::request($request['method'], $baseUrl . $request['path'], $request['headers'], $request['body'], 5.0);
+    $response = HttpClient::request($request['method'], $request['url'], $request['headers'], $request['body'], 5.0);
+    $redirectUnsafe = false;
+    if ($response['status'] >= 300 && $response['status'] < 400 && ($response['headers']['location'] ?? '') !== '') {
+        try {
+            IsolationGuard::assertRedirectTarget((string) $response['headers']['location'], $baseUrl);
+        } catch (Throwable $error) {
+            $redirectUnsafe = true;
+            $response['error'] = $error->getMessage();
+        }
+    }
     $ok = match ($request['expect']) {
         'envelope' => HttpClient::envelopeOk($response, $request['expected_status']),
         'health' => HttpClient::healthOk($response, $request['expected_status'], $request['expected_status'] === 200 ? 'ok' : 'not_ready'),
         default => $response['status'] === $request['expected_status'] && $response['error'] === '',
     };
 
-    return [HttpClient::sample($request['name'], $response, $ok)];
+    return [HttpClient::sample($request['name'], $response, $ok && !$redirectUnsafe)];
 }, 1);
 
 if (is_string($options['output'] ?? null) && $options['output'] !== '') {
@@ -114,4 +134,4 @@ echo json_encode([
     'p99_ms' => $result['p99_ms'],
     'error_rate' => $result['error_rate'],
 ], JSON_UNESCAPED_SLASHES) . "\n";
-exit(($result['worker_errors'] ?? []) === [] ? 0 : 1);
+exit(($result['worker_errors'] ?? []) === [] && (int) ($result['errors'] ?? 0) === 0 ? 0 : 1);

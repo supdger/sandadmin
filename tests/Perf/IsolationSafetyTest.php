@@ -154,6 +154,66 @@ final class IsolationSafetyTest extends TestCase
         }
     }
 
+    public function testHostNetworkContainerPortOwnershipIsVerified(): void
+    {
+        $fixture = $this->startIsolationFixture('ready', false);
+        try {
+            file_put_contents($fixture['server_root'] . '/.env', implode("\n", [
+                'APP_ENV=test',
+                'DB_HOST=127.0.0.1',
+                'DB_PORT=5432',
+                'DB_NAME=sand_test',
+                'REDIS_HOST=localhost',
+                'REDIS_PORT=6399',
+                'REDIS_CACHE_PORT=6399',
+                'REDIS_SESSION_PORT=6399',
+                'REDIS_LOCK_PORT=6399',
+                '',
+            ]));
+            $env = $fixture['env'];
+            $env['FAKE_DOCKER_NETWORK_MODE'] = 'host';
+            $env['FAKE_DOCKER_CGROUP_PID'] = (string) getmypid();
+            $env['FAKE_SS_HOST_LISTENER'] = '1';
+            $env['FAKE_SS_HOST_PORT'] = '6399';
+            $env['FAKE_SS_HOST_PID'] = (string) getmypid();
+            $run = perfRunCommand($this->chaosCommand($fixture), $env);
+            self::assertSame(1, $run['code'], $run['output']);
+            self::assertStringNotContainsString('端口归属无法', $run['output']);
+            $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
+            self::assertStringContainsString('stop sand-perf-ci-redis', $dockerLog);
+        } finally {
+            $this->stopIsolationFixture($fixture);
+        }
+    }
+
+    public function testHostNetworkContainerFailsClosedWhenPortOwnershipIsUnknown(): void
+    {
+        $fixture = $this->startIsolationFixture('ready', false);
+        try {
+            file_put_contents($fixture['server_root'] . '/.env', implode("\n", [
+                'APP_ENV=test',
+                'DB_HOST=127.0.0.1',
+                'DB_PORT=5432',
+                'DB_NAME=sand_test',
+                'REDIS_HOST=127.0.0.1',
+                'REDIS_PORT=6399',
+                '',
+            ]));
+            $env = $fixture['env'];
+            $env['FAKE_DOCKER_NETWORK_MODE'] = 'host';
+            $env['FAKE_DOCKER_CGROUP_PID'] = (string) getmypid();
+            $env['FAKE_SS_HOST_LISTENER'] = '0';
+            $run = perfRunCommand($this->chaosCommand($fixture), $env);
+            self::assertSame(1, $run['code'], $run['output']);
+            self::assertStringContainsString('host 网络', $run['output']);
+            self::assertStringContainsString('端口归属', $run['output']);
+            $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
+            self::assertStringNotContainsString('stop sand-perf-ci-redis', $dockerLog);
+        } finally {
+            $this->stopIsolationFixture($fixture);
+        }
+    }
+
     public function testDatabaseContainerAcceptsUrlOnlyServerConfiguration(): void
     {
         $fixture = $this->startIsolationFixture('ready', false);
@@ -333,8 +393,18 @@ printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "${1:-}" in
   inspect)
     HOST_IP="${FAKE_DOCKER_BIND_IP:-0.0.0.0}"
+    NETWORK_MODE="${FAKE_DOCKER_NETWORK_MODE:-bridge}"
+    CONTAINER_ID="fake-container-id"
+    if [ -n "${FAKE_DOCKER_CGROUP_PID:-}" ] && [ -r "/proc/${FAKE_DOCKER_CGROUP_PID}/cgroup" ]; then
+      CONTAINER_ID="$(head -n 1 "/proc/${FAKE_DOCKER_CGROUP_PID}/cgroup")"
+    fi
+    if [ "$NETWORK_MODE" = "host" ]; then
+      PORTS_JSON='{}'
+    else
+      PORTS_JSON="{\"6379/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"6379\"},{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"6390\"}],\"5432/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"5432\"}]}"
+    fi
     cat <<JSON
-[{"Name":"/sand-perf-ci-redis","Config":{"Labels":{"sandadmin.perf.instance":"ci-test"},"Env":["DB_PASSWORD=supersecret","SAND_PERF_SESSION_COOKIE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]},"HostConfig":{"NetworkMode":"bridge"},"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"$HOST_IP","HostPort":"6379"}],"5432/tcp":[{"HostIp":"$HOST_IP","HostPort":"5432"}]}}}]
+[{"Id":"$CONTAINER_ID","Name":"/sand-perf-ci-redis","Config":{"Labels":{"sandadmin.perf.instance":"ci-test"},"Env":["DB_PASSWORD=supersecret","SAND_PERF_SESSION_COOKIE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]},"HostConfig":{"NetworkMode":"$NETWORK_MODE"},"NetworkSettings":{"Ports":$PORTS_JSON}}]
 JSON
     ;;
   stop)
@@ -350,6 +420,14 @@ esac
 exit 0
 BASH);
         chmod($fakeBin . '/docker', 0755);
+        file_put_contents($fakeBin . '/ss', <<<'BASH'
+#!/usr/bin/env bash
+if [ "${FAKE_SS_HOST_LISTENER:-0}" = "1" ]; then
+  printf 'LISTEN 0 128 127.0.0.1:%s 0.0.0.0:* users:(("php",pid=%s,fd=3))\n' "${FAKE_SS_HOST_PORT:-6399}" "${FAKE_SS_HOST_PID:-1}"
+fi
+exit 0
+BASH);
+        chmod($fakeBin . '/ss', 0755);
 
         $serverLog = $base . '/fixture-server.log';
         $http = proc_open(

@@ -111,11 +111,16 @@ final class ReportGenerator
                     $failures[] = 'chaos.' . $expectedDrill . ': 演练缺失';
                 }
             }
+            $chaosEnvironment = is_array($chaos['environment'] ?? null) ? $chaos['environment'] : [];
+            $environmentInstance = is_string($chaosEnvironment['isolation_instance'] ?? null) && trim((string) $chaosEnvironment['isolation_instance']) !== ''
+                ? trim((string) $chaosEnvironment['isolation_instance'])
+                : null;
             foreach ($rawDrills as $name => $drill) {
                 if (!is_array($drill)) {
                     continue;
                 }
-                $pass = ($drill['pass'] ?? false) === true;
+                $evidenceFailures = self::chaosDrillEvidenceFailures((string) $name, $drill, $environmentInstance);
+                $pass = ($drill['pass'] ?? false) === true && $evidenceFailures === [];
                 $drillRows[(string) $name] = [
                     'name' => (string) $name,
                     'pass' => $pass,
@@ -169,7 +174,7 @@ final class ReportGenerator
         $lines[] = '';
         $lines[] = '| 项目 | 值 |';
         $lines[] = '| --- | --- |';
-        foreach (['db_type' => '数据库', 'db_version' => '数据库版本', 'base_url' => '服务地址', 'port' => '端口', 'php_cli' => 'PHP CLI', 'os' => '操作系统', 'machine' => '机器架构', 'cpu_cores' => 'CPU 核数', 'memory_mib' => '内存 MiB', 'worker_count' => 'Worker 数'] as $key => $label) {
+        foreach (['db_type' => '数据库', 'db_version' => '数据库版本', 'base_url' => '服务地址', 'port' => '端口', 'isolation_instance' => '隔离实例', 'php_cli' => 'PHP CLI', 'os' => '操作系统', 'machine' => '机器架构', 'cpu_cores' => 'CPU 核数', 'memory_mib' => '内存 MiB', 'worker_count' => 'Worker 数'] as $key => $label) {
             if (array_key_exists($key, $environment)) {
                 $lines[] = '| ' . $label . ' | ' . self::escape((string) $environment[$key]) . ' |';
             }
@@ -240,7 +245,7 @@ final class ReportGenerator
                 }
                 $summary = is_array($drill['summary'] ?? null) ? $drill['summary'] : [];
                 $evidence = [];
-                foreach (['recovery_ms', 'consecutive_successes', 'killed_connections', 'new_worker_pid', 'degraded_ready_observed'] as $key) {
+                foreach (['recovery_ms', 'consecutive_successes', 'killed_connections', 'new_worker_pid', 'degraded_ready_observed', 'isolation_instance'] as $key) {
                     if (array_key_exists($key, $summary)) {
                         $evidence[] = $key . '=' . (is_scalar($summary[$key]) ? (string) $summary[$key] : json_encode($summary[$key], JSON_UNESCAPED_SLASHES));
                     }
@@ -305,11 +310,25 @@ final class ReportGenerator
             'environment' => self::dryRunEnvironment(),
             'expected_drills' => ['database_restart', 'redis_degradation', 'worker_restart'],
             'drills' => [
-                'database_restart' => ['pass' => true, 'recovery_ms' => 500, 'consecutive_successes' => 3, 'killed_connections' => 2],
-                'redis_degradation' => ['pass' => true, 'recovery_ms' => 600, 'degraded_ready_observed' => true],
-                'worker_restart' => ['pass' => true, 'recovery_ms' => 800, 'new_worker_pid' => 12345, 'state_consistent' => true],
+                'database_restart' => self::dryRunDrill(['recovery_ms' => 500, 'consecutive_successes' => 3, 'killed_connections' => 2]),
+                'redis_degradation' => self::dryRunDrill(['recovery_ms' => 600, 'degraded_ready_observed' => true]),
+                'worker_restart' => self::dryRunDrill(['recovery_ms' => 800, 'new_worker_pid' => 12345, 'state_consistent' => true]),
             ],
         ];
+    }
+
+    /** @param array<string,mixed> $extra @return array<string,mixed> */
+    private static function dryRunDrill(array $extra): array
+    {
+        $probe = static fn (string $operation): array => [
+            'operation' => $operation,
+            'ok' => true,
+            'status' => 200,
+            'latency_ms' => 1.0,
+            'error' => '',
+        ];
+
+        return array_merge(['pass' => true, 'isolation_instance' => 'dry-run', 'before' => $probe('before_probe'), 'after' => [$probe('after_probe')]], $extra);
     }
 
     /** @return array<string,mixed> */
@@ -321,6 +340,7 @@ final class ReportGenerator
             'worker_count' => 2,
             'cpu_cores' => 2,
             'memory_mib' => 4096,
+            'isolation_instance' => 'dry-run',
         ];
     }
 
@@ -398,6 +418,9 @@ final class ReportGenerator
             $failures[] = 'chaos.drills: 缺失、损坏或类型错误';
             return $failures;
         }
+        $environmentInstance = is_array($environment) && is_string($environment['isolation_instance'] ?? null) && trim((string) $environment['isolation_instance']) !== ''
+            ? trim((string) $environment['isolation_instance'])
+            : null;
         foreach ($drills as $name => $drill) {
             if (!is_array($drill)) {
                 $failures[] = 'chaos.' . $name . ': 记录类型错误';
@@ -406,9 +429,54 @@ final class ReportGenerator
             if (!array_key_exists('pass', $drill) || !is_bool($drill['pass'])) {
                 $failures[] = 'chaos.' . $name . '.pass: 必需记录缺失或类型错误';
             }
+            foreach (self::chaosDrillEvidenceFailures((string) $name, $drill, $environmentInstance) as $failure) {
+                $failures[] = $failure;
+            }
             if (array_key_exists('errors', $drill) && (!is_array($drill['errors']) || array_filter($drill['errors'], 'is_string') !== $drill['errors'])) {
                 $failures[] = 'chaos.' . $name . '.errors: 类型错误';
             }
+        }
+
+        return $failures;
+    }
+
+    /** @param array<string,mixed> $drill @return list<string> */
+    private static function chaosDrillEvidenceFailures(string $name, array $drill, ?string $environmentInstance): array
+    {
+        $failures = [];
+        $label = 'chaos.' . $name;
+        $recoveryMs = $drill['recovery_ms'] ?? null;
+        if ((!is_int($recoveryMs) && !is_float($recoveryMs)) || $recoveryMs < 0) {
+            $failures[] = $label . '.recovery_ms: 恢复耗时证据缺失或类型错误';
+        }
+        $before = $drill['before'] ?? null;
+        if (!is_array($before) || !is_bool($before['ok'] ?? null) || !is_int($before['status'] ?? null)) {
+            $failures[] = $label . '.before: 故障前探测证据缺失或类型错误';
+        } elseif ($before['ok'] !== true || $before['status'] < 200 || $before['status'] >= 300) {
+            $failures[] = $label . '.before: 故障前探测未证明实例初始健康';
+        }
+        $after = $drill['after'] ?? null;
+        if (!is_array($after) || $after === []) {
+            $failures[] = $label . '.after: 恢复后探测证据缺失';
+        } else {
+            $lastProbe = null;
+            foreach ($after as $index => $probe) {
+                if (!is_array($probe) || !is_bool($probe['ok'] ?? null) || !is_int($probe['status'] ?? null)) {
+                    $failures[] = $label . '.after.' . $index . ': 恢复后探测证据类型错误';
+                    $lastProbe = null;
+                    break;
+                }
+                $lastProbe = $probe;
+            }
+            if (is_array($lastProbe) && ($lastProbe['ok'] !== true || $lastProbe['status'] < 200 || $lastProbe['status'] >= 300)) {
+                $failures[] = $label . '.after: 恢复后最后一次探测未证明恢复成功';
+            }
+        }
+        $instance = $drill['isolation_instance'] ?? null;
+        if (!is_string($instance) || trim($instance) === '') {
+            $failures[] = $label . '.isolation_instance: 隔离实例身份标记缺失';
+        } elseif ($environmentInstance !== null && trim($instance) !== $environmentInstance) {
+            $failures[] = $label . '.isolation_instance: 与汇总环境隔离实例身份不一致';
         }
 
         return $failures;
@@ -424,6 +492,9 @@ final class ReportGenerator
         $baseUrl = $environment['base_url'] ?? null;
         if (!is_string($baseUrl) || !self::isLoopback8791Url($baseUrl)) {
             $failures[] = $label . '.environment.base_url: 缺失、损坏或不是 loopback:8791';
+        }
+        if (!is_string($environment['isolation_instance'] ?? null) || trim((string) $environment['isolation_instance']) === '') {
+            $failures[] = $label . '.environment.isolation_instance: 隔离实例身份标记缺失';
         }
         if (!$dryRun) {
             if (!array_key_exists('time_utc', $environment) || !is_string($environment['time_utc'])) {
@@ -457,7 +528,7 @@ final class ReportGenerator
             }
         }
         if (isset($environments['benchmark'], $environments['chaos'])) {
-            foreach (['base_url', 'port', 'db_version', 'worker_count'] as $key) {
+            foreach (['base_url', 'port', 'db_version', 'worker_count', 'isolation_instance'] as $key) {
                 $leftExists = array_key_exists($key, $environments['benchmark']);
                 $rightExists = array_key_exists($key, $environments['chaos']);
                 if ($leftExists && $rightExists && $environments['benchmark'][$key] !== $environments['chaos'][$key]) {

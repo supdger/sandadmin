@@ -11,10 +11,36 @@ require_once __DIR__ . '/bootstrap.php';
 
 use PHPUnit\Framework\TestCase;
 use SandadminPerf\HttpClient;
+use SandadminPerf\IsolationGuard;
 use SandadminPerf\WorkerProcess;
 
 final class HttpLoadIntegrationTest extends TestCase
 {
+    public function testPlanUrlsOutsideIsolationTargetAreRejectedBeforeAnyProbe(): void
+    {
+        self::assertSame(
+            'http://127.0.0.1:8791/health/live',
+            IsolationGuard::requestUrl('http://127.0.0.1:8791', 'http://127.0.0.1:8791/health/live'),
+        );
+        foreach ([
+            'http://192.0.2.10:8791/health/live',
+            '//192.0.2.10:8791/health/live',
+            'http://127.0.0.1:8999/health/live',
+            'http://127.0.0.1:8791@192.0.2.10:8791/health/live',
+            'health/live',
+        ] as $path) {
+            $plan = sys_get_temp_dir() . '/sand-perf-url-plan-' . bin2hex(random_bytes(3)) . '.json';
+            file_put_contents($plan, json_encode(['base_url' => 'http://127.0.0.1:8791', 'requests' => [['path' => $path]]], JSON_UNESCAPED_SLASHES));
+            try {
+                $run = perfRunCommand([PHP_BINARY, perfRepoRoot() . '/tools/perf/http-load.php', '--plan=' . $plan, '--duration=1']);
+                self::assertSame(2, $run['code'], $path . ' 输出：' . $run['output']);
+                self::assertStringContainsString('越界', $run['output']);
+            } finally {
+                @unlink($plan);
+            }
+        }
+    }
+
     public function testHttpLoadDriverRunsAgainstFixtureServer(): void
     {
         $root = perfRepoRoot();
@@ -60,6 +86,7 @@ PHP);
         self::assertIsResource($master);
         $planFile = sys_get_temp_dir() . '/sand-perf-plan-' . $port . '.json';
         $resultFile = sys_get_temp_dir() . '/sand-perf-result-' . $port . '.json';
+        $redirectResultFile = sys_get_temp_dir() . '/sand-perf-redirect-result-' . $port . '.json';
         try {
             $ready = false;
             for ($index = 0; $index < 30; $index++) {
@@ -109,6 +136,28 @@ PHP);
             self::assertArrayHasKey('health_live', $result['operations']);
             self::assertArrayHasKey('auth_me', $result['operations']);
             self::assertArrayHasKey('health_ready', $result['operations']);
+
+            file_put_contents($planFile, json_encode([
+                'base_url' => 'http://127.0.0.1:' . $port,
+                'requests' => [
+                    ['name' => 'redirect_out', 'method' => 'GET', 'path' => '/redirect-out', 'expected_status' => 302, 'expect' => 'status'],
+                ],
+            ], JSON_UNESCAPED_SLASHES));
+            $redirectRun = perfRunCommand([
+                PHP_BINARY,
+                $root . '/tools/perf/http-load.php',
+                '--plan=' . $planFile,
+                '--concurrency=1',
+                '--duration=1',
+                '--output=' . $redirectResultFile,
+                '--server-root=' . $fixtureServerRoot,
+                '--isolation-token=ci-test',
+            ]);
+            self::assertSame(1, $redirectRun['code'], $redirectRun['output']);
+            $redirectResult = json_decode((string) file_get_contents($redirectResultFile), true);
+            self::assertIsArray($redirectResult);
+            self::assertGreaterThan(0, $redirectResult['errors']);
+            self::assertGreaterThan(0, $redirectResult['operations']['redirect_out']['errors']);
         } finally {
             proc_terminate($process);
             proc_close($process);
@@ -127,6 +176,7 @@ PHP);
             perfRemoveTree($fixtureBase);
             @unlink($planFile);
             @unlink($resultFile);
+            @unlink($redirectResultFile);
             @unlink($serverLog);
         }
     }

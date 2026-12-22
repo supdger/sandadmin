@@ -151,6 +151,7 @@ try {
     $isolation = IsolationGuard::verifyRun($baseUrl, $serverRoot, $isolationToken, $dbUrl);
     $environment = environmentFingerprint($baseUrl, $port, $dbType, $dbVersion);
     $environment['worker_count'] = $isolation['worker_count'];
+    $environment['isolation_instance'] = $isolation['token'];
 
     $username = stringOption($options, 'username');
     $password = stringOption($options, 'password');

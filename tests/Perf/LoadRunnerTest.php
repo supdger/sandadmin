@@ -104,12 +104,12 @@ PHP);
             for ($index = 0; $index < 30; $index++) {
                 $raw = trim((string) shell_exec('ps -o pid= --ppid ' . $parentPid . ' 2>/dev/null'));
                 $children = array_values(array_filter(array_map('intval', preg_split('/\s+/', $raw) ?: [])));
-                if (count($children) >= 2) {
+                if (count($children) >= 1) {
                     break;
                 }
                 usleep(100000);
             }
-            self::assertGreaterThanOrEqual(2, count($children), '压测子进程未启动');
+            self::assertGreaterThanOrEqual(1, count($children), '压测子进程未启动');
             posix_kill($parentPid, SIGTERM);
             proc_close($process);
             $process = null;

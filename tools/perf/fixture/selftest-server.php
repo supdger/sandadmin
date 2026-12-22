@@ -24,6 +24,12 @@ if ($path === '/health/ready') {
     echo json_encode(['status' => 'ready', 'message' => 'ready', 'checks' => []], JSON_UNESCAPED_SLASHES);
     return;
 }
+if ($path === '/redirect-out') {
+    http_response_code(302);
+    header('Location: http://192.0.2.10:8791/outside');
+    echo json_encode(['error' => 'redirect'], JSON_UNESCAPED_SLASHES);
+    return;
+}
 if (is_string($path) && str_starts_with($path, '/api/admin/v1/')) {
     echo json_encode(['code' => 'OK', 'message' => '操作成功', 'data' => ['fixture' => true, 'path' => $path], 'request_id' => 'perf-fixture'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     return;

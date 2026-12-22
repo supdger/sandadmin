@@ -76,16 +76,29 @@ final class LoadRunner
                     self::workerLoop($worker, $measureStart, $deadline, $warmupIterations, $iteration, $file, $throttleFile, $maxRate);
                     continue;
                 }
+                $asyncSignals = function_exists('pcntl_async_signals');
+                if ($asyncSignals) {
+                    pcntl_async_signals(false);
+                }
                 $pid = pcntl_fork();
                 if ($pid === -1) {
+                    if ($asyncSignals) {
+                        pcntl_async_signals(true);
+                    }
                     throw new \RuntimeException('pcntl_fork 失败');
                 }
                 if ($pid === 0) {
+                    if ($asyncSignals) {
+                        pcntl_async_signals(true);
+                    }
                     self::workerLoop($worker, $measureStart, $deadline, $warmupIterations, $iteration, $file, $throttleFile, $maxRate);
                     exit(0);
                 }
                 $children[] = $pid;
                 $childrenSettled = false;
+                if ($asyncSignals) {
+                    pcntl_async_signals(true);
+                }
             }
             foreach ($children as $pid) {
                 while (true) {

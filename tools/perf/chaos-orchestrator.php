@@ -183,19 +183,20 @@ try {
         'machine' => php_uname('m'),
         'time_utc' => gmdate('c'),
         'worker_count' => $isolation['worker_count'],
+        'isolation_instance' => $isolation['token'],
     ];
     if (($isolation['containers'] ?? []) !== []) {
         $environment['isolation_containers'] = implode(',', array_values($isolation['containers']));
     }
     $drills = [];
     if (in_array('database', $only, true)) {
-        $drills['database_restart'] = drillDatabase($baseUrl, $cookie, $options, $recoveryTimeout, $recoveryOutput);
+        $drills['database_restart'] = drillDatabase($baseUrl, $cookie, $options, $recoveryTimeout, $recoveryOutput, $isolation['token']);
     }
     if (in_array('redis', $only, true)) {
-        $drills['redis_degradation'] = drillRedis($baseUrl, $options, $recoveryTimeout, $holdMs, $recoveryOutput);
+        $drills['redis_degradation'] = drillRedis($baseUrl, $options, $recoveryTimeout, $holdMs, $recoveryOutput, $isolation['token']);
     }
     if (in_array('worker', $only, true)) {
-        $drills['worker_restart'] = drillWorker($baseUrl, $cookie, $port, $recoveryTimeout, $recoveryOutput);
+        $drills['worker_restart'] = drillWorker($baseUrl, $cookie, $port, $recoveryTimeout, $recoveryOutput, $isolation['token']);
     }
     $raw = [
         'kind' => 'chaos',
@@ -321,7 +322,7 @@ function assertChaosBaseline(string $baseUrl, string $cookie, bool $needsAuthent
 }
 
 /** @param array<string,mixed> $options @return array<string,mixed> */
-function drillDatabase(string $baseUrl, string $cookie, array $options, int $recoveryTimeout, string $outputDir): array
+function drillDatabase(string $baseUrl, string $cookie, array $options, int $recoveryTimeout, string $outputDir, string $isolationInstance): array
 {
     $headers = ['Cookie' => 'sandadmin_session=' . $cookie];
     $before = HttpClient::request('GET', $baseUrl . '/api/admin/v1/auth/me', $headers, null, 5.0);
@@ -331,7 +332,10 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
             'pass' => false,
             'errors' => ['故障前 /auth/me 基线失败；未注入故障'],
             'action' => 'not_injected',
+            'isolation_instance' => $isolationInstance,
             'before' => HttpClient::sample('before_auth_me', $before, false),
+            'after' => [],
+            'recovery_ms' => null,
         ];
     }
     $errors = [];
@@ -361,9 +365,13 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
             $errors[] = '数据库容器重启命令失败：' . implode(' ', array_slice($command['output'], -2));
         }
     } else {
-        $killed = (new DbProbe((string) $dbUrl))->terminateClientConnections();
+        $parts = parse_url($baseUrl);
+        $port = is_array($parts) && isset($parts['port']) ? (int) $parts['port'] : 8791;
+        $workers = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
+        $workerPids = array_map(static fn (array $worker): int => (int) $worker['pid'], $workers);
+        $killed = (new DbProbe((string) $dbUrl))->terminateClientConnections($workerPids);
         if ($killed === 0) {
-            $errors[] = '未切断任何数据库客户端连接，演练没有真实注入故障';
+            $errors[] = '未切断任何已绑定隔离 Worker 的数据库客户端连接，演练没有真实注入故障';
         }
     }
 
@@ -391,7 +399,9 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
         'action' => $action,
         'action_exit_code' => $actionCode,
         'killed_connections' => $killed,
+        'isolation_instance' => $isolationInstance,
         'before' => HttpClient::sample('before_auth_me', $before, $beforeOk),
+        'after' => $recovery['samples'],
         'recovery_ms' => $recovery['recovery_ms'],
         'consecutive_successes' => $recovery['consecutive_successes'],
         'server_errors' => $recovery['server_errors'],
@@ -401,7 +411,7 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
 }
 
 /** @param array<string,mixed> $options @return array<string,mixed> */
-function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $holdMs, string $outputDir): array
+function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $holdMs, string $outputDir, string $isolationInstance): array
 {
     $container = stringValue($options, 'redis-container');
     if ($container === null) {
@@ -418,6 +428,10 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
             'errors' => ['故障前 /health/ready 不是 ready；未注入 Redis 故障'],
             'pre_ready' => false,
             'action' => 'not_injected',
+            'isolation_instance' => $isolationInstance,
+            'before' => HttpClient::sample('before_ready', $pre, false),
+            'after' => [],
+            'recovery_ms' => null,
         ];
     }
 
@@ -478,6 +492,7 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
 
     $started = microtime(true);
     $recoveryMs = null;
+    $recoverySamples = [];
     $deadline = $started + $recoveryTimeout;
     while (microtime(true) < $deadline) {
         $ready = HttpClient::request('GET', $baseUrl . '/health/ready', [], null, 3.0);
@@ -485,7 +500,9 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
         if ($completedAt > $deadline) {
             break;
         }
-        if (HttpClient::healthOk($ready, 200, 'ready')) {
+        $readyOk = HttpClient::healthOk($ready, 200, 'ready');
+        $recoverySamples[] = HttpClient::sample('after_ready_' . (count($recoverySamples) + 1), $ready, $readyOk);
+        if ($readyOk) {
             $recoveryMs = (int) round(($completedAt - $started) * 1000);
             break;
         }
@@ -505,6 +522,9 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
         'pass' => $errors === [] && $recoveryConfirmed,
         'errors' => $errors,
         'pre_ready' => $preReady,
+        'isolation_instance' => $isolationInstance,
+        'before' => HttpClient::sample('before_ready', $pre, $preReady),
+        'after' => $recoverySamples,
         'degraded_ready_observed' => $degraded,
         'degraded_samples' => $degradedSamples,
         'live_during_fault' => $liveDuring,
@@ -517,7 +537,7 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
 }
 
 /** @return array<string,mixed> */
-function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTimeout, string $outputDir): array
+function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTimeout, string $outputDir, string $isolationInstance): array
 {
     $beforeWorkers = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
     if ($beforeWorkers === []) {
@@ -532,6 +552,10 @@ function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTi
             'pass' => false,
             'errors' => ['kill 前 /auth/me 基线失败；未注入 worker 故障'],
             'action' => 'not_injected',
+            'isolation_instance' => $isolationInstance,
+            'before' => HttpClient::sample('before_auth_me', $before, false),
+            'after' => [],
+            'recovery_ms' => null,
         ];
     }
     if (!function_exists('posix_kill')) {
@@ -608,6 +632,9 @@ function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTi
         'errors' => $errors,
         'killed_worker_pid' => $victim,
         'new_worker_pid' => $newPid,
+        'isolation_instance' => $isolationInstance,
+        'before' => HttpClient::sample('before_auth_me', $before, $beforeOk),
+        'after' => $samples,
         'recovery_ms' => $recoveryMs,
         'worker_count_before' => count($beforeWorkers),
         'worker_count_after' => count($afterWorkers),
@@ -661,7 +688,7 @@ function pollAuthRecovery(string $baseUrl, string $cookie, int $timeoutSeconds, 
         usleep(120000);
     }
 
-    return ['recovery_ms' => $recoveryMs, 'consecutive_successes' => $successes, 'server_errors' => $serverErrors, 'samples' => array_slice($samples, 0, 30)];
+    return ['recovery_ms' => $recoveryMs, 'consecutive_successes' => $successes, 'server_errors' => $serverErrors, 'samples' => array_slice($samples, -30)];
 }
 
 /** @param array{status:int,body:string,error:string} $response */

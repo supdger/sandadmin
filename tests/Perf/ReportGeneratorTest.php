@@ -106,6 +106,60 @@ final class ReportGeneratorTest extends TestCase
         self::assertStringContainsString('environment.worker_count', implode("\n", $report['gate']['failures']));
     }
 
+    public function testMissingChaosRecoveryEvidenceFailsClosed(): void
+    {
+        $chaos = ReportGenerator::dryRunChaos();
+        unset($chaos['drills']['database_restart']['recovery_ms']);
+        unset($chaos['drills']['database_restart']['before']);
+        unset($chaos['drills']['database_restart']['after']);
+        $report = ReportGenerator::build(null, $chaos, 'pgsql', true);
+        self::assertFalse($report['gate']['pass']);
+        self::assertFalse($report['chaos']['drills']['database_restart']['pass']);
+        $failures = implode("\n", $report['gate']['failures']);
+        self::assertStringContainsString('chaos.database_restart.recovery_ms', $failures);
+        self::assertStringContainsString('chaos.database_restart.before', $failures);
+        self::assertStringContainsString('chaos.database_restart.after', $failures);
+    }
+
+    public function testIsolationIdentityMismatchFailsClosed(): void
+    {
+        $benchmark = ReportGenerator::dryRunBenchmark();
+        $chaos = ReportGenerator::dryRunChaos();
+        $chaos['environment']['isolation_instance'] = 'other-instance';
+        $report = ReportGenerator::build($benchmark, $chaos, 'pgsql', true);
+        self::assertFalse($report['gate']['pass']);
+        self::assertFalse($report['chaos']['drills']['database_restart']['pass']);
+        $failures = implode("\n", $report['gate']['failures']);
+        self::assertStringContainsString('environment.isolation_instance', $failures);
+        self::assertStringContainsString('isolation_instance: 与汇总环境隔离实例身份不一致', $failures);
+    }
+
+    public function testMissingDrillIsolationIdentityFailsClosed(): void
+    {
+        $chaos = ReportGenerator::dryRunChaos();
+        unset($chaos['drills']['worker_restart']['isolation_instance']);
+        $report = ReportGenerator::build(null, $chaos, 'pgsql', true);
+        self::assertFalse($report['gate']['pass']);
+        self::assertStringContainsString('chaos.worker_restart.isolation_instance', implode("\n", $report['gate']['failures']));
+    }
+
+    public function testUnsuccessfulRecoveryProbeCannotPassEvenWhenFlagIsTrue(): void
+    {
+        $chaos = ReportGenerator::dryRunChaos();
+        $chaos['drills']['database_restart']['pass'] = true;
+        $chaos['drills']['database_restart']['after'] = [[
+            'operation' => 'after_probe',
+            'ok' => false,
+            'status' => 500,
+            'latency_ms' => 1.0,
+            'error' => 'still broken',
+        ]];
+        $report = ReportGenerator::build(null, $chaos, 'pgsql', true);
+        self::assertFalse($report['gate']['pass']);
+        self::assertFalse($report['chaos']['drills']['database_restart']['pass']);
+        self::assertStringContainsString('恢复后最后一次探测未证明恢复成功', implode("\n", $report['gate']['failures']));
+    }
+
     public function testSecretsAreRedactedFromReportAndMarkdown(): void
     {
         $benchmark = ReportGenerator::dryRunBenchmark();
