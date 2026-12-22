@@ -340,10 +340,12 @@ final class RoleService
         if (($scope === 'custom' || $scope === 'dept') && $deptIds === [] && $scope === 'custom') {
             throw OrgException::deptRequired();
         }
-        $codes = $this->codeList($body);
+        $existingCodes = $this->assignedPermissionCodes($id);
+        $knownCodes = $this->knownPermissionCodes();
+        $codes = $this->codeList($body, $existingCodes, $knownCodes);
         $name = OrgSql::str($row['name'] ?? null);
         foreach ($codes as $code) {
-            if (!$actor->can($code)) {
+            if (isset($knownCodes[$code]) && !$actor->can($code)) {
                 $this->audit->record(
                     $actor,
                     'role',
@@ -372,10 +374,17 @@ final class RoleService
         }
         unset($version);
         $this->guardSelfLockout($id, $codes, $actor);
+        $legacyCodes = [];
+        foreach ($existingCodes as $code) {
+            if (!isset($knownCodes[$code])) {
+                $legacyCodes[] = $code;
+            }
+        }
+        $storedCodes = array_values(array_unique(array_merge($codes, $legacyCodes)));
         $affected = 0;
-        $this->connection->transactional(function () use ($id, $scope, $deptIds, $codes, $actor, $name, $requestId, $ip, $device, &$affected): void {
+        $this->connection->transactional(function () use ($id, $scope, $deptIds, $storedCodes, $actor, $name, $requestId, $ip, $device, &$affected): void {
             $this->connection->executeStatement('DELETE FROM sand_system_role_permission WHERE role_id = ?', [$id]);
-            foreach ($codes as $code) {
+            foreach ($storedCodes as $code) {
                 $this->connection->insert('sand_system_role_permission', ['role_id' => $id, 'permission_code' => $code]);
             }
             $this->connection->executeStatement('DELETE FROM sand_system_role_dept WHERE role_id = ?', [$id]);
@@ -502,16 +511,25 @@ final class RoleService
         ];
     }
 
-    /**
-     * @param array<string, mixed> $body
-     *
-     * @return list<string>
-     */
-    private function codeList(array $body): array
+    /** @return list<string> */
+    private function assignedPermissionCodes(int $roleId): array
     {
-        if (!isset($body['permission_codes']) || !is_array($body['permission_codes'])) {
-            throw OrgException::invalid(['permission_codes' => ['权限清单不正确']]);
+        $codes = [];
+        foreach ($this->connection->fetchFirstColumn(
+            'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ? ORDER BY permission_code',
+            [$roleId],
+        ) as $code) {
+            if (is_string($code)) {
+                $codes[] = $code;
+            }
         }
+
+        return $codes;
+    }
+
+    /** @return array<string, true> */
+    private function knownPermissionCodes(): array
+    {
         $known = [];
         foreach ($this->permissionTree()['items'] as $group) {
             $menus = $group['menus'] ?? [];
@@ -533,9 +551,29 @@ final class RoleService
                 }
             }
         }
+
+        return $known;
+    }
+
+    /**
+     * 权限树外的存量码只许保留，不许新增：插件卸载、契约下线或兼容期内的
+     * 旧授权不能因为保存宿主权限树而被误清空。
+     *
+     * @param array<string, mixed> $body
+     * @param list<string> $existingCodes
+     * @param array<string, true> $knownCodes
+     *
+     * @return list<string>
+     */
+    private function codeList(array $body, array $existingCodes, array $knownCodes): array
+    {
+        if (!isset($body['permission_codes']) || !is_array($body['permission_codes'])) {
+            throw OrgException::invalid(['permission_codes' => ['权限清单不正确']]);
+        }
+        $existing = array_fill_keys($existingCodes, true);
         $codes = [];
         foreach ($body['permission_codes'] as $code) {
-            if (!is_string($code) || !isset($known[$code])) {
+            if (!is_string($code) || (!isset($knownCodes[$code]) && !isset($existing[$code]))) {
                 throw OrgException::invalid(['permission_codes' => ['有不认识的权限']]);
             }
             $codes[] = $code;

@@ -27,9 +27,16 @@ describe('host route table', () => {
   });
 
   it('every visible internal mock menu entry lands on an existing route', () => {
-    const patterns = collectRoutePatterns(routes);
+    const patterns = collectRoutePatterns(routes).filter((pattern) => pattern !== '*');
     const menuPaths = collectVisibleInternalPages(buildMenuTree().items);
     const missing = menuPaths.filter((path) => !patterns.some((pattern) => matchPath(pattern, path)));
     expect(missing).toEqual([]);
+  });
+
+  it('invalid menu links do not pass through the catch-all 404 route', () => {
+    const patterns = collectRoutePatterns(routes).filter((pattern) => pattern !== '*');
+    for (const invalidPath of ['/ai/workbench', '/system/ai/providers', '/not-a-real-menu-entry']) {
+      expect(patterns.some((pattern) => matchPath(pattern, invalidPath))).toBe(false);
+    }
   });
 });
