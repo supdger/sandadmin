@@ -329,6 +329,13 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
     if (!function_exists('pcntl_fork') || !function_exists('pcntl_waitpid')) {
         throw new RuntimeException('reload 验证需要 pcntl');
     }
+    $port = urlPort($baseUrl);
+    $host = WorkerProcess::hostFromUrl($baseUrl);
+    $beforeWorkers = WorkerProcess::snapshot($port, $host);
+    if ($beforeWorkers === []) {
+        throw new RuntimeException('找不到本机 Webman worker；reload 验证必须在运行服务的机器上执行');
+    }
+    WorkerProcess::assertSingleWorkerFamily($beforeWorkers, 'reload 验证');
     $loadFile = tempnam(sys_get_temp_dir(), 'sand-reload-load-');
     if (!is_string($loadFile)) {
         throw new RuntimeException('无法创建 reload 采样文件');
@@ -355,16 +362,48 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
     if (!is_array($decoded)) {
         throw new RuntimeException('reload 连续流量结果不可读');
     }
+    $replacement = waitForWorkerReplacement($port, $host, $beforeWorkers, 10);
     $readyAfter = HttpClient::request('GET', $baseUrl . '/health/ready', [], null, 5.0);
     $decoded['reload_exit_code'] = $reloadCode;
     $decoded['reload_ms'] = $reloadMs;
     $decoded['reload_output_tail'] = array_slice($reloadOutput, -12);
     $decoded['ready_after_status'] = $readyAfter['status'];
-    if ($reloadCode !== 0 || $readyAfter['status'] !== 200) {
+    $decoded['workers_replaced'] = $replacement['workers_replaced'];
+    $decoded['worker_replacement_ms'] = $replacement['worker_replacement_ms'];
+    $decoded['worker_pids_before'] = array_map(static fn (array $worker): int => (int) $worker['pid'], $beforeWorkers);
+    $decoded['worker_pids_after'] = array_map(static fn (array $worker): int => (int) $worker['pid'], $replacement['workers']);
+    $gateFailed = $reloadCode !== 0 || $readyAfter['status'] !== 200 || $replacement['workers_replaced'] !== 1;
+    if ($gateFailed) {
         $decoded['errors'] = (int) ($decoded['errors'] ?? 0) + 1;
         $decoded['error_rate'] = round($decoded['errors'] / max(1, (int) ($decoded['requests'] ?? 1)), 6);
     }
     return $decoded;
+}
+
+/**
+ * @param list<array{pid:int}> $beforeWorkers
+ * @return array{workers_replaced:int,worker_replacement_ms:int|null,workers:list<array{pid:int,ppid:int,rss_kb:int}>}
+ */
+function waitForWorkerReplacement(int $port, string $host, array $beforeWorkers, int $timeoutSeconds): array
+{
+    $beforePids = array_map(static fn (array $worker): int => (int) $worker['pid'], $beforeWorkers);
+    $started = microtime(true);
+    $deadline = $started + $timeoutSeconds;
+    $workers = [];
+    while (microtime(true) <= $deadline) {
+        $workers = WorkerProcess::snapshot($port, $host);
+        $pids = array_map(static fn (array $worker): int => (int) $worker['pid'], $workers);
+        if (count($workers) >= count($beforeWorkers) && array_intersect($beforePids, $pids) === []) {
+            return [
+                'workers_replaced' => 1,
+                'worker_replacement_ms' => (int) round((microtime(true) - $started) * 1000),
+                'workers' => $workers,
+            ];
+        }
+        usleep(100000);
+    }
+
+    return ['workers_replaced' => 0, 'worker_replacement_ms' => null, 'workers' => $workers];
 }
 
 /**

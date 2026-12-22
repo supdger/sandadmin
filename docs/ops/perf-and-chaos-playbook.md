@@ -77,6 +77,7 @@ php start.php reload -g
 - 错误率 = 0
 - reload 命令退出码 = 0
 - reload 后 `/health/ready` 回到 200
+- reload 前采样到的 Worker PID 全部被新 PID 替换
 
 ### 场景 D：常驻内存泄漏检测
 
