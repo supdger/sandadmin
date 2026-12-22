@@ -22,6 +22,15 @@ require_once __DIR__ . '/lib/AuthLogin.php';
 require_once __DIR__ . '/lib/WorkerProcess.php';
 require_once __DIR__ . '/lib/ReportGenerator.php';
 
+if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
+    pcntl_async_signals(true);
+    $signalHandler = static function (int $signal): void {
+        exit(128 + $signal);
+    };
+    pcntl_signal(SIGINT, $signalHandler);
+    pcntl_signal(SIGTERM, $signalHandler);
+}
+
 foreach ($argv as $argument) {
     if (preg_match('/\A--(?:password|db-url|session-cookie)(?:=|\z)/', (string) $argument) === 1) {
         fwrite(STDERR, "口令、数据库 URL 和会话 token 不允许放在命令行；请用 SAND_PERF_PASSWORD、SAND_PERF_DB_URL、SAND_PERF_SESSION_COOKIE 环境变量\n");
@@ -341,6 +350,13 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
     }
     $downResult = runShell($down);
     $downCode = $downResult['code'];
+    $faultActive = true;
+    register_shutdown_function(static function () use (&$faultActive, $up): void {
+        if ($faultActive) {
+            runShell($up);
+            $faultActive = false;
+        }
+    });
     $upResult = ['code' => 0, 'output' => []];
     $degraded = false;
     $liveDuring = true;
@@ -369,6 +385,7 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
         }
     } finally {
         $upResult = runShell($up);
+        $faultActive = false;
     }
     if ($downCode !== 0) {
         $errors[] = 'Redis 停用命令失败';
