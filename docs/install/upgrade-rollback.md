@@ -36,11 +36,14 @@ cd ../admin-web
 pnpm install --frozen-lockfile
 pnpm build
 
-cd ../server
+cd ..
+cp -R admin-web/dist/. server/public/
+
+cd server
 php start.php reload
 ```
 
-`reload` 后仍异常时，先 `php start.php stop`，确认无残留进程，再 `php start.php start -d`。
+发行包升级已自带 `server/public/index.html` 时跳过前端构建和复制。`reload` 后仍异常时，先 `php start.php stop`，确认无残留进程，再 `php start.php start -d`。
 
 ## 升级后验收
 
