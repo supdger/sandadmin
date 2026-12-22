@@ -7,8 +7,8 @@ declare(strict_types=1);
 // 全部夹具都在临时目录合成；脚本结束时递归清理，不在仓库或系统临时目录留垃圾。
 
 $repoRoot = dirname(__DIR__, 2);
-$tempRoot = sys_get_temp_dir() . '/sand-purity-tests-' . bin2hex(random_bytes(8));
-mkdir($tempRoot, 0700, true);
+$scratchRoot = sys_get_temp_dir() . '/sand-purity-tests-' . bin2hex(random_bytes(8));
+mkdir($scratchRoot, 0700, true);
 
 function purityTestWrite(string $file, string $content): void
 {
@@ -148,17 +148,17 @@ function purityTestCase(
     array &$failures,
     int &$passed,
 ): void {
-    $base = $GLOBALS['tempRoot'] . '/case-' . substr(md5($name), 0, 12);
+    $base = $GLOBALS['scratchRoot'] . '/case-' . substr(md5($name), 0, 12);
     mkdir($base, 0700, true);
     $target = $prepare($base);
     if (!is_string($target)) {
         $target = $base;
     }
-    $finalArgs = [];
+    $cliArgs = [];
     foreach ($args as $arg) {
-        $finalArgs[] = str_replace('{target}', $target, $arg);
+        $cliArgs[] = str_replace('{target}', $target, $arg);
     }
-    $result = purityTestRun($script, $finalArgs);
+    $result = purityTestRun($script, $cliArgs);
     $ok = $result['code'] === $expectCode
         && is_array($result['json'])
         && ($result['json']['passed'] ?? null) === $expectPassed
@@ -183,12 +183,12 @@ function purityTestCase(
 }
 
 try {
-    $cleanCore = $tempRoot . '/clean-core';
+    $cleanCore = $scratchRoot . '/clean-core';
     purityTestCleanCore($cleanCore);
-    $schemaDump = $tempRoot . '/schema-dump.json';
+    $schemaDump = $scratchRoot . '/schema-dump.json';
     purityTestWrite($schemaDump, json_encode(['pgsql' => ['sand_system_user'], 'mysql' => ['sand_system_user']], JSON_UNESCAPED_SLASHES) . "\n");
 
-    $cleanArtifact = $tempRoot . '/clean-artifact';
+    $cleanArtifact = $scratchRoot . '/clean-artifact';
     purityTestCleanArtifact($cleanArtifact);
 
     $coreScript = $repoRoot . '/tools/check-core-purity.php';
@@ -339,14 +339,14 @@ try {
 
     purityTestCase(
         '剔除清单交叉比对能报残留',
-        static function (string $base) use ($cleanArtifact, $tempRoot): string {
+        static function (string $base) use ($cleanArtifact, $scratchRoot): string {
             purityTestCopyTree($cleanArtifact, $base . '/artifact');
             purityTestWrite($base . '/artifact/server/plugin/sandadmin/src/Infra/Mcp/Dev/DevCatalog.php', "<?php\n");
-            purityTestWrite($tempRoot . '/strip-manifest.txt', "rm server/plugin/sandadmin/src/Infra/Mcp/Dev\n");
+            purityTestWrite($scratchRoot . '/strip-manifest.txt', "rm server/plugin/sandadmin/src/Infra/Mcp/Dev\n");
             return $base . '/artifact';
         },
         $releaseScript,
-        ['--artifact={target}', '--json', '--strip-manifest=' . $tempRoot . '/strip-manifest.txt'],
+        ['--artifact={target}', '--json', '--strip-manifest=' . $scratchRoot . '/strip-manifest.txt'],
         1,
         false,
         ['RELEASE_STRIP_MANIFEST_RESIDUE'],
@@ -471,12 +471,12 @@ try {
 
     purityTestCase(
         '空安装 schema dump 与契约不一致被拦截',
-        static function (string $base) use ($cleanCore, $tempRoot): string {
-            purityTestWrite($tempRoot . '/bad-schema-dump.json', json_encode(['pgsql' => [], 'mysql' => ['sand_system_user']], JSON_UNESCAPED_SLASHES) . "\n");
+        static function (string $base) use ($cleanCore, $scratchRoot): string {
+            purityTestWrite($scratchRoot . '/bad-schema-dump.json', json_encode(['pgsql' => [], 'mysql' => ['sand_system_user']], JSON_UNESCAPED_SLASHES) . "\n");
             return $cleanCore;
         },
         $coreScript,
-        ['--root={target}', '--mode=strict', '--json', '--schema-dump=' . $tempRoot . '/bad-schema-dump.json'],
+        ['--root={target}', '--mode=strict', '--json', '--schema-dump=' . $scratchRoot . '/bad-schema-dump.json'],
         1,
         false,
         ['DB_EMPTY_INSTALL_TABLE_MISMATCH'],
@@ -555,11 +555,11 @@ try {
 
     purityTestCase(
         'release manifest 必需缺失与禁止残留被拦截',
-        static function (string $base) use ($cleanArtifact, $tempRoot): string {
+        static function (string $base) use ($cleanArtifact, $scratchRoot): string {
             purityTestCopyTree($cleanArtifact, $base . '/artifact');
             purityTestWrite($base . '/artifact/server/plugin/sandadmin/tests/Unit/FooTest.php', "<?php\n");
             purityTestWrite(
-                $tempRoot . '/release-manifest.json',
+                $scratchRoot . '/release-manifest.json',
                 json_encode([
                     'required' => ['server/bin/missing.php'],
                     'forbidden' => ['server/plugin/sandadmin/tests/**'],
@@ -568,7 +568,7 @@ try {
             return $base . '/artifact';
         },
         $releaseScript,
-        ['--artifact={target}', '--json', '--release-manifest=' . $tempRoot . '/release-manifest.json'],
+        ['--artifact={target}', '--json', '--release-manifest=' . $scratchRoot . '/release-manifest.json'],
         1,
         false,
         ['RELEASE_MANIFEST_REQUIRED_MISSING', 'RELEASE_MANIFEST_FORBIDDEN_RESIDUE'],
@@ -602,9 +602,9 @@ try {
     } else {
         echo 'PASS 全部用例通过：' . $passed . " 个\n";
     }
-    purityTestDeleteTree($tempRoot);
-    if (file_exists($tempRoot)) {
-        echo "FAIL 临时目录清理失败：{$tempRoot}\n";
+    purityTestDeleteTree($scratchRoot);
+    if (file_exists($scratchRoot)) {
+        echo "FAIL 临时目录清理失败：{$scratchRoot}\n";
         exit(1);
     }
 }

@@ -124,7 +124,7 @@ function purityIsAiWhitelist(string $rel): bool
  * @param list<string> $files
  * @param list<array<string,mixed>> $violations
  */
-function purityScanAiAndFrontend(string $root, array $files, array &$violations): int
+function purityScanAiResidue(string $root, array $files, array &$violations): int
 {
     $scanPrefixes = [
         'server/plugin/sandadmin/',
@@ -288,7 +288,7 @@ function purityFrozenHashMap(string $contractFile): array
 }
 
 /** @return array<string,string> 冻结迁移号到规范 up 文件名 */
-function purityFrozenUpNamesByNumber(): array
+function purityFrozenNameMap(): array
 {
     $result = [];
     foreach (FROZEN_AI_MIGRATIONS as $name) {
@@ -304,10 +304,10 @@ function purityFrozenUpNamesByNumber(): array
  * @param list<string> $files
  * @param list<array<string,mixed>> $violations
  */
-function purityScanFrozenMigrationHashes(string $root, array $files, string $dir, string $dialect, string $contractFile, array &$violations): void
+function purityCheckFrozenHashes(string $root, array $files, string $dir, string $dialect, string $contractFile, array &$violations): void
 {
     $hashMap = purityFrozenHashMap($contractFile);
-    $upNames = purityFrozenUpNamesByNumber();
+    $upNames = purityFrozenNameMap();
     foreach ($files as $rel) {
         if (!str_starts_with($rel, $dir . '/')) {
             continue;
@@ -336,8 +336,8 @@ function purityScanFrozenMigrationHashes(string $root, array $files, string $dir
             purityAdd($violations, 'DB_FROZEN_HASH_UNVERIFIABLE', 'database_object_inventory', "{$dialect} 冻结迁移 {$base} 在 schema-contract 中缺摘要，无法证明未复写", $rel);
             continue;
         }
-        $actualHash = hash_file('sha256', $root . '/' . $rel);
-        if (!is_string($actualHash) || strtolower($actualHash) !== $expectedHash) {
+        $fileHash = hash_file('sha256', $root . '/' . $rel);
+        if (!is_string($fileHash) || strtolower($fileHash) !== $expectedHash) {
             purityAdd($violations, 'DB_FROZEN_MIGRATION_REWRITTEN', 'database_object_inventory', "{$dialect} 冻结迁移 {$base} 内容摘要与 D01 冻结摘要不一致", $rel);
         }
     }
@@ -399,8 +399,8 @@ function purityScanDatabase(string $root, array $files, ?string $schemaDump, arr
 
     $pgContract = $root . '/' . $base . '/schema-contract.json';
     $mysqlContract = $root . '/' . $base . '/mysql/schema-contract.json';
-    purityScanFrozenMigrationHashes($root, $files, $base, 'PostgreSQL', $pgContract, $violations);
-    purityScanFrozenMigrationHashes($root, $files, $base . '/mysql', 'MySQL', $mysqlContract, $violations);
+    purityCheckFrozenHashes($root, $files, $base, 'PostgreSQL', $pgContract, $violations);
+    purityCheckFrozenHashes($root, $files, $base . '/mysql', 'MySQL', $mysqlContract, $violations);
     $pgTables = purityManagedCoreTables($pgContract, 'database_object_inventory', $violations);
     $mysqlTables = purityManagedCoreTables($mysqlContract, 'database_object_inventory', $violations);
     foreach (['pgsql' => $pgTables, 'mysql' => $mysqlTables] as $driver => $tables) {
@@ -432,24 +432,24 @@ function purityScanDatabase(string $root, array $files, ?string $schemaDump, arr
             $expected = array_values(array_unique(array_merge($pgCore, $mysqlCore)));
             sort($expected);
             foreach (['pgsql', 'mysql'] as $driver) {
-                $actualRaw = $decoded[$driver] ?? $decoded['tables'][$driver] ?? null;
-                if (is_array($actualRaw) && is_array($actualRaw['tables'] ?? null)) {
-                    $actualRaw = $actualRaw['tables'];
+                $dumpTableSource = $decoded[$driver] ?? $decoded['tables'][$driver] ?? null;
+                if (is_array($dumpTableSource) && is_array($dumpTableSource['tables'] ?? null)) {
+                    $dumpTableSource = $dumpTableSource['tables'];
                 }
-                if (!is_array($actualRaw)) {
+                if (!is_array($dumpTableSource)) {
                     purityAdd($violations, 'DB_SCHEMA_DUMP_DRIVER_MISSING', 'dual_database_empty_install', "schema dump 缺少 {$driver} 表清单", $schemaDump);
                     continue;
                 }
-                $actualTables = [];
-                foreach ($actualRaw as $item) {
+                $installedTables = [];
+                foreach ($dumpTableSource as $item) {
                     if (is_string($item) || is_int($item)) {
-                        $actualTables[] = strtolower((string) $item);
+                        $installedTables[] = strtolower((string) $item);
                     }
                 }
-                $actualTables = array_values(array_unique($actualTables));
-                sort($actualTables);
-                $missing = array_values(array_diff($expected, $actualTables));
-                $unexpected = array_values(array_diff($actualTables, $expected));
+                $installedTables = array_values(array_unique($installedTables));
+                sort($installedTables);
+                $missing = array_values(array_diff($expected, $installedTables));
+                $unexpected = array_values(array_diff($installedTables, $expected));
                 if ($missing !== [] || $unexpected !== []) {
                     purityAdd(
                         $violations,
@@ -471,7 +471,7 @@ function purityScanDatabase(string $root, array $files, ?string $schemaDump, arr
  * @param list<string> $files
  * @param list<array<string,mixed>> $violations
  */
-function purityScanGeneratedAndVendor(string $root, array $files, array &$violations): int
+function purityScanVendorArtifacts(string $root, array $files, array &$violations): int
 {
     $scanned = 0;
     foreach ($files as $rel) {
@@ -581,8 +581,8 @@ if (!in_array($mode, ['strict', 'audit'], true)) {
     fwrite(STDERR, "--mode 只接受 strict 或 audit\n");
     exit(2);
 }
-$realRoot = realpath($root);
-if ($realRoot === false || !is_dir($realRoot)) {
+$resolvedRoot = realpath($root);
+if ($resolvedRoot === false || !is_dir($resolvedRoot)) {
     fwrite(STDERR, "root 不存在：{$root}\n");
     exit(2);
 }
@@ -591,15 +591,15 @@ if ($schemaDump !== null && !is_file($schemaDump)) {
     exit(2);
 }
 
-$files = purityListFiles($realRoot);
+$files = purityListFiles($resolvedRoot);
 $violations = [];
 $stats = [
     'files_total' => count($files),
-    'ai_frontend_files_scanned' => purityScanAiAndFrontend($realRoot, $files, $violations),
+    'ai_frontend_files_scanned' => purityScanAiResidue($resolvedRoot, $files, $violations),
 ];
-$stats['migration_files_scanned'] = purityScanDatabase($realRoot, $files, $schemaDump, $violations);
-$stats['generated_vendor_files_scanned'] = purityScanGeneratedAndVendor($realRoot, $files, $violations);
-$report = purityReport($realRoot, $mode, $violations, $stats);
+$stats['migration_files_scanned'] = purityScanDatabase($resolvedRoot, $files, $schemaDump, $violations);
+$stats['generated_vendor_files_scanned'] = purityScanVendorArtifacts($resolvedRoot, $files, $violations);
+$report = purityReport($resolvedRoot, $mode, $violations, $stats);
 
 if ($json) {
     echo json_encode($report, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), "\n";

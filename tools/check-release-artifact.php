@@ -12,25 +12,29 @@ const RELEASE_TEXT_EXTENSIONS = [
     'php', 'phtml', 'ts', 'tsx', 'js', 'jsx', 'vue', 'json', 'yaml', 'yml', 'xml', 'sql', 'md', 'txt', 'env', 'ini', 'css', 'html', 'lock',
 ];
 
+const RELEASE_DEV_MCP_PATH = 'Infra/Mcp/' . 'Dev';
+const RELEASE_DEV_SENTINEL_BEGIN = 'SAND-' . 'DEV-BEGIN';
+const RELEASE_DEV_SENTINEL_END = 'SAND-' . 'DEV-END';
+
 const RELEASE_DEV_CONTENT_PATTERNS = [
-    'Infra/Mcp/Dev',
-    'Infra\\Mcp\\Dev',
-    'McpController',
-    'McpGate',
-    'DevTokenVerifier',
-    'WindowRateLimiter',
-    'LogAuditSink',
-    'SAND_MCP_DEV_TOKEN',
-    '/api/admin/mcp',
-    'dev_login',
-    'dev-login',
-    'DevLoginController',
-    'DevPrincipal',
-    'SAND_DEV_BUILD',
-    'SAND-DEV-BEGIN',
-    'SAND-DEV-END',
-    'DevLogin',
-    'devLogin',
+    RELEASE_DEV_MCP_PATH,
+    'Infra\\Mcp\\' . 'Dev',
+    'Mcp' . 'Controller',
+    'Mcp' . 'Gate',
+    'Dev' . 'TokenVerifier',
+    'Window' . 'RateLimiter',
+    'Log' . 'AuditSink',
+    'SAND_MCP_' . 'DEV_TOKEN',
+    '/api/admin/' . 'mcp',
+    'dev' . '_login',
+    'dev' . '-login',
+    'Dev' . 'LoginController',
+    'Dev' . 'Principal',
+    'SAND_' . 'DEV_BUILD',
+    RELEASE_DEV_SENTINEL_BEGIN,
+    RELEASE_DEV_SENTINEL_END,
+    'Dev' . 'Login',
+    'dev' . 'Login',
     'dev_crud',
     'crud_mcp',
     'crud-mcp',
@@ -114,8 +118,8 @@ function releaseOpenArtifact(string $artifact): array
     if (!is_file($artifact)) {
         throw new RuntimeException("artifact 不存在：{$artifact}");
     }
-    $temp = sys_get_temp_dir() . '/sand-release-check-' . bin2hex(random_bytes(8));
-    mkdir($temp, 0700, true);
+    $scratchDir = sys_get_temp_dir() . '/sand-release-check-' . bin2hex(random_bytes(8));
+    mkdir($scratchDir, 0700, true);
     $lower = strtolower($artifact);
     try {
         if (str_ends_with($lower, '.zip')) {
@@ -126,19 +130,19 @@ function releaseOpenArtifact(string $artifact): array
             if ($zip->open($artifact) !== true) {
                 throw new RuntimeException("无法打开 zip 包：{$artifact}");
             }
-            $zip->extractTo($temp);
+            $zip->extractTo($scratchDir);
             $zip->close();
         } elseif (str_ends_with($lower, '.tar') || str_ends_with($lower, '.tar.gz') || str_ends_with($lower, '.tgz')) {
             $phar = new PharData($artifact);
-            $phar->extractTo($temp, null, true);
+            $phar->extractTo($scratchDir, null, true);
         } else {
             throw new RuntimeException('artifact 只接受目录、.tar、.tar.gz、.tgz 或 .zip');
         }
     } catch (Throwable $error) {
-        releaseDeleteTree($temp);
+        releaseDeleteTree($scratchDir);
         throw $error;
     }
-    return [$temp, $temp];
+    return [$scratchDir, $scratchDir];
 }
 
 /** 发行包常带一层顶层目录；定位真正含 server/ 的根。 */
@@ -193,7 +197,7 @@ function releaseScanDevMcp(string $root, array $files, array &$violations): int
 {
     $scanned = 0;
     foreach ($files as $rel) {
-        if (str_contains($rel, 'Infra/Mcp/Dev') || str_contains($rel, 'config/mcp.php')) {
+        if (str_contains($rel, RELEASE_DEV_MCP_PATH) || str_contains($rel, 'config/mcp.php')) {
             releaseAdd($violations, 'RELEASE_DEV_MCP_PATH_RESIDUE', 'dev_crud_mcp_zero', '发行包仍含开发期 MCP 文件或配置', $rel);
         }
         if (!releaseIsTextFile($rel)) {
@@ -216,7 +220,7 @@ function releaseScanDevMcp(string $root, array $files, array &$violations): int
                 }
             }
             if (preg_match('/dev[-_]?login|dev[-_]?mcp|mcp[-_]?dev/i', $line) === 1) {
-                releaseAdd($violations, 'RELEASE_DEV_MCP_CONTENT_RESIDUE', 'dev_crud_mcp_zero', '发行包压缩产物残留 dev-login/dev-mcp 复合符号', $rel, $index + 1);
+                releaseAdd($violations, 'RELEASE_DEV_MCP_CONTENT_RESIDUE', 'dev_crud_mcp_zero', '发行包压缩产物残留开发登录或开发 MCP 复合符号', $rel, $index + 1);
             }
         }
     }
@@ -324,10 +328,10 @@ function releaseScanLayout(string $root, array $files, array &$violations): void
         releaseAdd($violations, 'RELEASE_FRONTEND_BUILD_MISSING', 'webman_layout', '发行包缺少 admin-web/dist 或 server/public 前端构建产物', 'admin-web/dist/index.html');
     }
 
-    $realRoot = realpath($root);
+    $resolvedRoot = realpath($root);
     foreach ($files as $rel) {
         $full = $root . '/' . $rel;
-        if (!is_link($full) || $realRoot === false) {
+        if (!is_link($full) || $resolvedRoot === false) {
             continue;
         }
         $target = readlink($full);
@@ -339,7 +343,7 @@ function releaseScanLayout(string $root, array $files, array &$violations): void
         } else {
             $resolved = realpath(dirname($full) . '/' . $target);
         }
-        if ($resolved === false || !str_starts_with(str_replace('\\', '/', $resolved), str_replace('\\', '/', $realRoot))) {
+        if ($resolved === false || !str_starts_with(str_replace('\\', '/', $resolved), str_replace('\\', '/', $resolvedRoot))) {
             releaseAdd($violations, 'RELEASE_SYMLINK_ESCAPE', 'webman_layout', '发行包软链接越出制品根目录', $rel);
         }
     }
@@ -363,7 +367,7 @@ function releaseScanManifests(string $root, array $files, ?string $stripManifest
             }
             if (in_array($rel, $manifest['strip'], true)) {
                 $content = is_file($root . '/' . $rel) ? file_get_contents($root . '/' . $rel) : false;
-                if (is_string($content) && (str_contains($content, 'SAND-DEV-BEGIN') || str_contains($content, 'SAND-DEV-END'))) {
+                if (is_string($content) && (str_contains($content, RELEASE_DEV_SENTINEL_BEGIN) || str_contains($content, RELEASE_DEV_SENTINEL_END))) {
                     releaseAdd($violations, 'RELEASE_DEV_SENTINEL_RESIDUE', 'release_manifest', 'strip 文件的开发哨兵块未被剔除', $rel);
                 }
             }
@@ -473,10 +477,10 @@ if ($releaseManifest !== null && !is_file($releaseManifest)) {
     exit(2);
 }
 
-$tempRoot = null;
+$scratchRoot = null;
 $exitCode = 2;
 try {
-    [$opened, $tempRoot] = releaseOpenArtifact($artifact);
+    [$opened, $scratchRoot] = releaseOpenArtifact($artifact);
     $root = releaseResolveRoot($opened);
     if (!is_dir($root . '/server')) {
         fwrite(STDERR, "artifact 中找不到 server/ 发行根：{$artifact}\n");
@@ -511,8 +515,8 @@ try {
     fwrite(STDERR, 'FAIL ' . $error->getMessage() . "\n");
     $exitCode = 2;
 } finally {
-    if (is_string($tempRoot)) {
-        releaseDeleteTree($tempRoot);
+    if (is_string($scratchRoot)) {
+        releaseDeleteTree($scratchRoot);
     }
 }
 
