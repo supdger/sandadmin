@@ -70,6 +70,27 @@ describe('filterMenuTree', () => {
     expect(filtered).toHaveLength(1);
     expect(filtered[0]?.key).toBe('plugin:sand-hello:home');
   });
+
+  it('对已不属于宿主的页面菜单 fail-closed，避免空权限或 * 放行出死链', () => {
+    const legacyGroup: MyMenuNode = {
+      key: 'ai',
+      type: 'group',
+      title: '旧分组',
+      icon: 'star',
+      path: null,
+      url: null,
+      children: [
+        page('ai:conversation', '/ai/workbench'),
+        page('ai:provider', '/system/ai/providers'),
+        page('legacy:removed', '/legacy/removed'),
+      ],
+    };
+
+    expect(filterMenuTree([legacyGroup], ['*'])).toEqual([]);
+    expect(filterMenuTree([page('home', '/'), page('ai:knowledge', '/ai/knowledge')], [])).toEqual([
+      expect.objectContaining({ key: 'home' }),
+    ]);
+  });
 });
 
 describe('toNavItems', () => {

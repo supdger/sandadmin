@@ -87,7 +87,21 @@ const SYSTEM_MENU_PERMISSIONS: Record<string, string> = {
 
 function menuVisible(item: MyMenuNode, permissions: Set<string>): boolean {
   const required = SYSTEM_MENU_PERMISSIONS[item.key];
-  return required === undefined || permissions.has(required) || permissions.has('*');
+  if (required !== undefined) {
+    return permissions.has(required) || permissions.has('*');
+  }
+  if (
+    item.type !== 'page' ||
+    item.key === 'home' ||
+    item.plugin ||
+    item.key.startsWith('plugin:') ||
+    item.key.startsWith('custom:')
+  ) {
+    return true;
+  }
+  // 宿主页面菜单采用 fail-closed：后端过渡态若仍下发已不属于宿主的
+  // 页面 key，前端不能因为不认识就放行成一个必然 404 的入口。
+  return false;
 }
 
 /** 递归隐藏没有权限的系统菜单；空分组一并去掉。 */
