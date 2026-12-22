@@ -121,7 +121,8 @@ if (array_key_exists('dry-run', $options)) {
 }
 
 try {
-    $cookie = resolveCookie($options, $baseUrl);
+    $needsAuthenticatedProbe = in_array('database', $only, true) || in_array('worker', $only, true);
+    $cookie = $needsAuthenticatedProbe ? resolveCookie($options, $baseUrl) : '';
     $environment = [
         'base_url' => $baseUrl,
         'port' => $port,
