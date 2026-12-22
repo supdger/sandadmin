@@ -298,6 +298,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
             }
         }
         $this->discard();
+        $this->broken = true;
         $this->verified = false;
     }
 

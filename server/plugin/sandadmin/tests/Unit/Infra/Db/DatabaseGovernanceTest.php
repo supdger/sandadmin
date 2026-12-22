@@ -406,6 +406,32 @@ final class DatabaseGovernanceTest extends TestCase
         self::assertStringContainsString('outcome="rolled_back"', $metrics->render());
     }
 
+    public function testCleanupIsolationStaysBrokenUntilNextPhysicalReconnect(): void
+    {
+        $connectCount = 0;
+        $database = new ProcessDatabase(
+            self::validConfig(),
+            DatabaseSession::PURPOSE_RUNTIME,
+            null,
+            'default',
+            null,
+            static function () use (&$connectCount): PDO {
+                $connectCount++;
+
+                return new PDO('sqlite::memory:');
+            },
+        );
+        $database->pdo();
+
+        $database->isolateAfterCleanupFailure();
+        self::assertTrue($database->isBroken(), '事务清理失败隔离标记不得被丢弃物理会话时擦掉');
+
+        $database->beginUse();
+        $database->pdo();
+        self::assertSame(2, $connectCount);
+        self::assertFalse($database->isBroken(), '下一执行单元完成物理重建后才允许清除隔离标记');
+    }
+
     public function testTransactionCleanupFailureIsMeasuredAndIsolatesConnection(): void
     {
         $base = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
