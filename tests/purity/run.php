@@ -408,7 +408,7 @@ try {
             purityTestCopyTree($cleanCore, $base . '/root');
             purityTestWrite(
                 $base . '/root/admin-web/src/router/index.ts',
-                "export const routes = [{ path: '/plugin/sand-ai/dashboard', name: 'sand-ai' }];\n",
+                "export const routes = [{ path: '/plugin/sand-ai/dashboard', name: 'sand-ai' }, { path: '/plugin/sand-ai?from=menu', name: 'sand-ai-home' }];\n",
             );
             return $base . '/root';
         },
