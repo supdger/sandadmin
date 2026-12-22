@@ -109,7 +109,18 @@ ssh -L 8791:127.0.0.1:8791 用户名@服务器地址
 sudo cp deploy/systemd/sandadmin.service /etc/systemd/system/sandadmin.service
 ```
 
-编辑 `/etc/systemd/system/sandadmin.service`，把路径改成 `/www/wwwroot/sandadmin/server`，把 `User/Group` 改成真实运行用户。配置仍统一读安装器生成的 `server/.env`，不要在 systemd 里复制第二份密钥。先停掉刚才手工启动的进程，再交给 systemd：
+编辑 `/etc/systemd/system/sandadmin.service`，把路径改成 `/www/wwwroot/sandadmin/server`，把 `User/Group` 改成真实运行用户（不要用 root）。配置仍统一读安装器生成的 `server/.env`，不要在 systemd 里复制第二份密钥。安装时手工进程可能留下 root 拥有的 `.env` 或 `runtime/`，先按同一个运行用户修正归属；下面以宝塔常见的 `www` 为例，改成你实际写的用户：
+
+```bash
+RUN_USER=www
+RUN_GROUP=www
+sudo chown "$RUN_USER:$RUN_GROUP" /www/wwwroot/sandadmin/server/.env
+sudo chmod 600 /www/wwwroot/sandadmin/server/.env
+sudo install -d -o "$RUN_USER" -g "$RUN_GROUP" /www/wwwroot/sandadmin/server/runtime
+sudo chown -R "$RUN_USER:$RUN_GROUP" /www/wwwroot/sandadmin/server/runtime
+```
+
+再停掉刚才手工启动的进程，交给 systemd：
 
 ```bash
 cd /www/wwwroot/sandadmin/server
