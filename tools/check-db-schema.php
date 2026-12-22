@@ -787,11 +787,48 @@ function dbgateSqlNames(string $dir): array
     return $names;
 }
 
+/** @return array{ranges:list<array{from:int,to:int}>,frozen:array<string,array<string,string>>}|null */
+function dbgateLoadRetired(string $pgDir): ?array
+{
+    $path = $pgDir . '/retired-host-migrations.json';
+    if (!is_file($path)) { return null; }
+    $raw = file_get_contents($path);
+    $decoded = is_string($raw) ? json_decode($raw, true) : null;
+    if (!is_array($decoded)) { return null; }
+    $ranges = [];
+    foreach (($decoded['retired_ranges'] ?? []) as $item) {
+        if (is_array($item) && isset($item['from'], $item['to'])) {
+            $ranges[] = ['from' => (int) $item['from'], 'to' => (int) $item['to']];
+        }
+    }
+    $frozen = ['pgsql' => [], 'mysql' => []];
+    foreach (['pgsql', 'mysql'] as $dialect) {
+        $entries = $decoded['frozen_files'][$dialect] ?? [];
+        if (is_array($entries)) {
+            foreach ($entries as $name => $hash) {
+                if (is_string($name) && is_string($hash)) { $frozen[$dialect][$name] = $hash; }
+            }
+        }
+    }
+    return ['ranges' => $ranges, 'frozen' => $frozen];
+}
+
+/** @param list<array{from:int,to:int}> $ranges */
+function dbgateInRetired(int $version, array $ranges): bool
+{
+    foreach ($ranges as $range) {
+        if ($version >= $range['from'] && $version <= $range['to']) { return true; }
+    }
+    return false;
+}
+
 function dbgateValidateMigrationFiles(string $pgDir, string $mysqlDir): array
 {
     $issues = [];
     $pgNames = dbgateSqlNames($pgDir); $myNames = dbgateSqlNames($mysqlDir);
     if ($pgNames !== $myNames) { dbgateAdd($issues, 'DUAL_FILE_PAIR_MISMATCH', ['pgsql' => implode(',', $pgNames), 'mysql' => implode(',', $myNames)]); }
+    $retired = dbgateLoadRetired($pgDir);
+    $retiredRanges = $retired['ranges'] ?? [];
     $ups = [];
     foreach ($pgNames as $name) {
         if (str_ends_with($name, '.down.sql')) { continue; }
@@ -802,7 +839,11 @@ function dbgateValidateMigrationFiles(string $pgDir, string $mysqlDir): array
     ksort($ups, SORT_STRING);
     $expected = 1;
     foreach (array_keys($ups) as $version) {
-        if ((int) $version !== $expected) { dbgateAdd($issues, 'MIGRATION_SEQUENCE_GAP', ['expected' => sprintf('%04d', $expected), 'actual' => $version]); break; }
+        $num = (int) $version;
+        while ($num > $expected && dbgateInRetired($expected, $retiredRanges)) {
+            $expected++;
+        }
+        if ($num !== $expected) { dbgateAdd($issues, 'MIGRATION_SEQUENCE_GAP', ['expected' => sprintf('%04d', $expected), 'actual' => $version]); break; }
         $expected++;
     }
     foreach ($ups as $version => $name) {
@@ -845,6 +886,28 @@ function dbgateValidateMigrationFiles(string $pgDir, string $mysqlDir): array
             if (!is_file($path)) { dbgateAdd($issues, 'FROZEN_FILE_MISSING', ['dialect' => $dialect, 'file' => $name]); continue; }
             $fileHash = hash_file('sha256', $path);
             if ($fileHash !== $expectedHash) { dbgateAdd($issues, 'FROZEN_BYTES_CHANGED', ['dialect' => $dialect, 'file' => $name, 'expected' => $expectedHash, 'actual' => $fileHash]); }
+        }
+    }
+    if ($retired !== null) {
+        foreach (['pgsql' => $pgDir, 'mysql' => $mysqlDir] as $dialect => $dir) {
+            $frozenMap = $retired['frozen'][$dialect] ?? [];
+            $present = [];
+            foreach (dbgateSqlNames($dir) as $name) {
+                if (preg_match('/^(\d{4})_/', $name, $match) === 1 && dbgateInRetired((int) $match[1], $retiredRanges)) {
+                    $present[] = $name;
+                    if (!isset($frozenMap[$name])) {
+                        dbgateAdd($issues, 'RETIRED_VERSION_REUSED', ['dialect' => $dialect, 'version' => $match[1], 'file' => $name]);
+                    }
+                }
+            }
+            if ($present !== []) {
+                foreach ($frozenMap as $name => $expectedHash) {
+                    $path = $dir . '/' . $name;
+                    if (!is_file($path)) { dbgateAdd($issues, 'FROZEN_FILE_MISSING', ['dialect' => $dialect, 'file' => $name]); continue; }
+                    $fileHash = hash_file('sha256', $path);
+                    if ($fileHash !== $expectedHash) { dbgateAdd($issues, 'FROZEN_BYTES_CHANGED', ['dialect' => $dialect, 'file' => $name, 'expected' => $expectedHash, 'actual' => $fileHash]); }
+                }
+            }
         }
     }
     return $issues;
