@@ -22,6 +22,7 @@ use Sandadmin\Contract\Build\AssemblyBuilder;
 use Sandadmin\Contract\Build\AssemblyConfig;
 use Sandadmin\Contract\Build\AssemblyManifest;
 use Sandadmin\Contract\Build\AssemblyPublisher;
+use Sandadmin\Contract\Build\AssemblyVerification;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\GeneratedIntegrity;
 
@@ -37,6 +38,13 @@ $activatePointer = null;
 $releaseId = '';
 $managedCsv = null;
 $maxConnections = null;
+$workerProcesses = null;
+$buildKind = 'development';
+$signingKeyFile = null;
+$signingKeyId = null;
+$trustRoot = null;
+$expectedPrevious = null;
+$activateRequested = false;
 $verifyTarget = null;
 
 for ($i = 0; $i < count($args); $i++) {
@@ -57,7 +65,11 @@ for ($i = 0; $i < count($args); $i++) {
             $assemblyRoot = $args[++$i] ?? null;
             break;
         case '--activate':
-            $activatePointer = $args[++$i] ?? null;
+            $activateRequested = true;
+            // 兼容旧写法吞掉可选路径；统一位置仍在 <assemblyRoot>/current.json。
+            if (($args[$i + 1] ?? null) !== null && !str_starts_with((string) $args[$i + 1], '--')) {
+                $activatePointer = $args[++$i];
+            }
             break;
         case '--release-id':
             $releaseId = (string) ($args[++$i] ?? '');
@@ -67,18 +79,46 @@ for ($i = 0; $i < count($args); $i++) {
             break;
         case '--max-connections':
             $rawLimit = $args[++$i] ?? null;
-            if ($rawLimit === null || !ctype_digit($rawLimit)) {
+            if ($rawLimit === null || !ctype_digit($rawLimit) || (int) $rawLimit < 1) {
                 fwrite(STDERR, "--max-connections 必须为正整数\n");
                 exit(2);
             }
             $maxConnections = (int) $rawLimit;
+            break;
+        case '--worker-processes':
+            $rawWorkers = $args[++$i] ?? null;
+            if ($rawWorkers === null || !ctype_digit($rawWorkers) || (int) $rawWorkers < 1) {
+                fwrite(STDERR, "--worker-processes 必须为正整数\n");
+                exit(2);
+            }
+            $workerProcesses = (int) $rawWorkers;
+            break;
+        case '--build-kind':
+            $rawKind = $args[++$i] ?? null;
+            if (!in_array($rawKind, ['development', 'compiled'], true)) {
+                fwrite(STDERR, "--build-kind 只能是 development 或 compiled\n");
+                exit(2);
+            }
+            $buildKind = (string) $rawKind;
+            break;
+        case '--signing-key-file':
+            $signingKeyFile = $args[++$i] ?? null;
+            break;
+        case '--signing-key-id':
+            $signingKeyId = $args[++$i] ?? null;
+            break;
+        case '--trust-root':
+            $trustRoot = $args[++$i] ?? null;
+            break;
+        case '--expected-previous':
+            $expectedPrevious = $args[++$i] ?? null;
             break;
         case '--verify-assembly':
             $verifyTarget = $args[++$i] ?? null;
             break;
         case '--help':
         case '-h':
-            echo "用法：php tools/contract-build [--check] [--plugins <dir>] [--kernel-api <dir>] [--assembly <dir> [--activate <pointer>] [--release-id <id>] [--managed-plugins <csv>] [--max-connections <n>]] [--verify-assembly <dir|pointer>] [--report <file>]\n";
+            echo "用法：php tools/contract-build [--check] [--plugins <dir>] [--kernel-api <dir>] [--assembly <dir> [--activate] [--release-id <id>] [--managed-plugins <csv>] [--build-kind development|compiled] [--signing-key-file <file> --signing-key-id <kid> --trust-root <file>] [--max-connections <n> --worker-processes <n>] [--expected-previous <id>]] [--verify-assembly <dir|pointer>] [--report <file>]\n";
             exit(0);
         default:
             fwrite(STDERR, "未知参数：{$args[$i]}\n");
@@ -88,13 +128,36 @@ for ($i = 0; $i < count($args); $i++) {
 
 $repoRoot = dirname(__DIR__);
 $hostContract = $repoRoot . '/contract/openapi.yaml';
+foreach (['--report' => $reportFile, '--plugins' => $pluginsDir, '--kernel-api' => $kernelRoot, '--assembly' => $assemblyRoot, '--verify-assembly' => $verifyTarget] as $option => $value) {
+    if (($option === '--report' && $reportFile !== null) || ($option === '--plugins' && $pluginsDir !== null)
+        || ($option === '--kernel-api' && $kernelRoot !== null) || ($option === '--assembly' && $assemblyRoot !== null)
+        || ($option === '--verify-assembly' && $verifyTarget !== null)) {
+        if (!is_string($value) || $value === '' || str_starts_with($value, '--')) {
+            fwrite(STDERR, $option . " 缺少有效值\n");
+            exit(2);
+        }
+    }
+}
+if (($signingKeyFile === null) !== ($signingKeyId === null)) {
+    fwrite(STDERR, "--signing-key-file 与 --signing-key-id 必须同时提供\n");
+    exit(2);
+}
 $exitCode = 0;
 $report = [];
 
 if ($verifyTarget !== null) {
     try {
+        $verification = new AssemblyVerification(
+            trustFile: $trustRoot,
+            expectedPlugins: null,
+            requireSignature: $buildKind === 'compiled',
+            expectedBuildKind: $buildKind === 'compiled' ? 'compiled' : null,
+            maxConnections: $maxConnections,
+            serverRoot: null,
+            workerProcesses: $workerProcesses,
+        );
         if (is_dir($verifyTarget)) {
-            $manifest = AssemblyManifest::verifyDirectory($verifyTarget);
+            $manifest = AssemblyManifest::verifyDirectory($verifyTarget, $verification);
             $report = [
                 'result' => 'ok',
                 'mode' => 'directory',
@@ -103,7 +166,7 @@ if ($verifyTarget !== null) {
             ];
             echo 'PASS 不可变装配目录校验通过（' . $manifest['release_id'] . '）' . "\n";
         } else {
-            $manifest = GeneratedIntegrity::assertAssembly($verifyTarget);
+            $manifest = GeneratedIntegrity::assertAssembly($verifyTarget, $verification);
             $report = [
                 'result' => 'ok',
                 'mode' => 'pointer',
@@ -128,10 +191,34 @@ if ($verifyTarget !== null) {
         }
     }
     try {
+        $signingKey = null;
+        if ($signingKeyFile !== null) {
+            if (!is_file($signingKeyFile)) {
+                fwrite(STDERR, '签名私钥文件不存在：' . $signingKeyFile . "\n");
+                exit(2);
+            }
+            $keyRaw = file_get_contents($signingKeyFile);
+            if (!is_string($keyRaw) || trim($keyRaw) === '') {
+                fwrite(STDERR, '签名私钥文件不可读或为空：' . $signingKeyFile . "\n");
+                exit(2);
+            }
+            $signingKey = trim($keyRaw);
+        }
+        $defaultTrust = $repoRoot . '/server/plugin/sandadmin/config/package-trust-root.json';
+        $effectiveTrust = $trustRoot ?? (($signingKey !== null || $buildKind === 'compiled') && is_file($defaultTrust) ? $defaultTrust : null);
+        if ($buildKind === 'compiled' && $effectiveTrust === null) {
+            fwrite(STDERR, "生产装配缺少 --trust-root 受信公钥配置\n");
+            exit(2);
+        }
         $config = new AssemblyConfig(
             releaseId: $releaseId,
             managedPlugins: $managedPlugins,
+            buildKind: $buildKind,
             maxConnections: $maxConnections,
+            workerProcesses: $workerProcesses,
+            signingKey: $signingKey,
+            signingKeyId: $signingKeyId,
+            trustFile: $effectiveTrust,
         );
         $report = AssemblyBuilder::buildCandidate($repoRoot, $assemblyRoot, $config);
         foreach (array_merge($report['problems'], $report['conflicts']) as $problem) {
@@ -141,11 +228,18 @@ if ($verifyTarget !== null) {
             fwrite(STDERR, "FAIL 不可变装配构建失败\n");
             $exitCode = 1;
         } else {
-            if ($activatePointer !== null) {
+            if ($activateRequested) {
+                $effectivePointer = AssemblyPublisher::pointerFile($assemblyRoot);
+                if ($activatePointer !== null && str_replace('\\', '/', (string) $activatePointer) !== str_replace('\\', '/', $effectivePointer)) {
+                    fwrite(STDERR, "激活指针统一为 <assemblyRoot>/current.json，不接受其他位置\n");
+                    exit(2);
+                }
                 $pointer = AssemblyPublisher::activate(
                     $report['candidate_dir'],
                     $assemblyRoot,
-                    $activatePointer,
+                    $effectivePointer,
+                    $expectedPrevious,
+                    $config->verification($repoRoot . '/server'),
                 );
                 $report['activated'] = $pointer;
                 echo 'PASS 不可变装配构建并原子激活完成（' . $pointer['release_id'] . '）' . "\n";

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\Plugin;
 
+use Sandadmin\Contract\AssemblyRuntime;
 use Sandadmin\Domain\Plugin\InvalidExtensionException;
 use Sandadmin\Domain\Plugin\PluginLocaleSpec;
 use Sandadmin\Domain\Plugin\PluginManifest;
@@ -67,16 +68,25 @@ final class PluginManifestLoader
         if (preg_match(self::CODE_PATTERN, $code) !== 1) {
             return PluginManifest::empty($code);
         }
-        $file = rtrim($this->pluginDir, '/') . '/' . $code . '/manifest.json';
-        if (!is_file($file)) {
-            $this->notice($code, 'manifest.json 缺失，按无声明处理');
-            return PluginManifest::empty($code);
-        }
-        $raw = file_get_contents($file);
-        $decoded = is_string($raw) ? json_decode($raw, true) : null;
-        if (!is_array($decoded)) {
-            $this->notice($code, 'manifest.json 不是合法 JSON');
-            return PluginManifest::empty($code);
+        $assembly = AssemblyRuntime::current();
+        if ($assembly !== null) {
+            $plugins = $assembly->frontendManifest()['plugins'] ?? [];
+            $decoded = is_array($plugins) && isset($plugins[$code]) && is_array($plugins[$code]) ? $plugins[$code] : null;
+            if ($decoded === null) {
+                return PluginManifest::empty($code);
+            }
+        } else {
+            $file = rtrim($this->pluginDir, '/') . '/' . $code . '/manifest.json';
+            if (!is_file($file)) {
+                $this->notice($code, 'manifest.json 缺失，按无声明处理');
+                return PluginManifest::empty($code);
+            }
+            $raw = file_get_contents($file);
+            $decoded = is_string($raw) ? json_decode($raw, true) : null;
+            if (!is_array($decoded)) {
+                $this->notice($code, 'manifest.json 不是合法 JSON');
+                return PluginManifest::empty($code);
+            }
         }
         try {
             return new PluginManifest(

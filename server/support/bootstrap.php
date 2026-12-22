@@ -13,6 +13,8 @@
  */
 
 use Dotenv\Dotenv;
+use Sandadmin\Contract\AssemblyRuntime;
+use Sandadmin\Infra\BuildKind;
 use support\Log;
 use Webman\Bootstrap;
 use Webman\Config;
@@ -137,31 +139,44 @@ foreach (config('plugin', []) as $firm => $projects) {
     }
 }
 
-// 插件路由入口不再扫目录，走契约构建期生成的 JSON 清单
-// （plugin/sandadmin/config/plugin-routes.generated.json，不用 require 装载——
-// 变量路径会被 TypePHP 门禁判动态加载）；无契约片段的插件
-// 在清单里仍指向旧 config/route.php，由构建期 warning 记录。
+// 装配模式下路由入口只取启动守卫已验证的同一个代次；绝不回退扫描插件目录。
 $paths = [config_path()];
-$pluginRouteManifest = base_path() . '/plugin/sandadmin/config/plugin-routes.generated.json';
-if (is_file($pluginRouteManifest)) {
-    $manifestRaw = file_get_contents($pluginRouteManifest);
-    $manifest = $manifestRaw === false ? null : json_decode($manifestRaw, true);
-    $pluginRoutes = is_array($manifest) && is_array($manifest['routes'] ?? null) ? $manifest['routes'] : [];
-    foreach ($pluginRoutes as $entry) {
-        if (!is_string($entry)) {
-            continue;
-        }
+$assemblyRuntime = AssemblyRuntime::current();
+if ($assemblyRuntime !== null) {
+    foreach ($assemblyRuntime->routeEntries() as $entry) {
         $dir = base_path() . '/' . dirname($entry);
-        if (is_dir($dir)) {
+        if (!is_dir($dir)) {
+            throw new RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 装配路由入口缺失：' . $entry);
+        }
+        if (!in_array($dir, $paths, true)) {
             $paths[] = $dir;
         }
     }
 } else {
-    // 清单缺失时回退旧扫描，避免升级途中的半成品状态起不来
-    $directory = base_path() . '/plugin';
-    foreach (Util::scanDir($directory) as $path) {
-        if (is_dir($path = "$path/config")) {
-            $paths[] = $path;
+    if (BuildKind::compiled()) {
+        throw new RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 生产装配未挂载，禁止扫描插件路由');
+    }
+    $pluginRouteManifest = base_path() . '/plugin/sandadmin/config/plugin-routes.generated.json';
+    if (is_file($pluginRouteManifest)) {
+        $manifestRaw = file_get_contents($pluginRouteManifest);
+        $manifest = $manifestRaw === false ? null : json_decode($manifestRaw, true);
+        $pluginRoutes = is_array($manifest) && is_array($manifest['routes'] ?? null) ? $manifest['routes'] : [];
+        foreach ($pluginRoutes as $entry) {
+            if (!is_string($entry)) {
+                continue;
+            }
+            $dir = base_path() . '/' . dirname($entry);
+            if (is_dir($dir) && !in_array($dir, $paths, true)) {
+                $paths[] = $dir;
+            }
+        }
+    } else {
+        // 仅开发构建升级途中允许旧扫描；生产在上面已经拒启。
+        $directory = base_path() . '/plugin';
+        foreach (Util::scanDir($directory) as $path) {
+            if (is_dir($path = "$path/config")) {
+                $paths[] = $path;
+            }
         }
     }
 }

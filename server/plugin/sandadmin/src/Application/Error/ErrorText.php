@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\Error;
 
+use Sandadmin\Contract\AssemblyRuntime;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Symfony\Component\Translation\Loader\PhpFileLoader;
 use Symfony\Component\Translation\Translator;
@@ -84,8 +85,11 @@ final class ErrorText
             $fallbackLocales = ['zh_CN'];
         }
 
+        $translationPath = AssemblyRuntime::current()?->translationRoot()
+            ?? dirname(__DIR__, 3) . '/resource/translations';
+
         return new self(
-            dirname(__DIR__, 3) . '/resource/translations',
+            $translationPath,
             is_string($locale) && $locale !== '' ? $locale : 'zh_CN',
             $fallbackLocales,
         );

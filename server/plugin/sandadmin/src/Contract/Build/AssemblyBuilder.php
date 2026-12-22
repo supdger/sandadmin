@@ -8,11 +8,17 @@ declare(strict_types=1);
 namespace Sandadmin\Contract\Build;
 
 use Sandadmin\Contract\SourceHash;
+use Sandadmin\Infra\BuildKind;
+use Sandadmin\Module\Package\PluginPackageManifest;
 
 /**
  * 不可变 assembly 候选目录构建器。
  *
  * @phpstan-import-type ParsedDoc from ContractDoc
+ * @phpstan-import-type Operation from ContractDoc
+ * @phpstan-import-type McpSpec from ContractDoc
+ * @phpstan-import-type TreeNode from ContractDoc
+ * @phpstan-import-type SidebarMenu from ContractDoc
  * @phpstan-import-type ErrorEntry from ContractDoc
  */
 final class AssemblyBuilder
@@ -82,8 +88,16 @@ final class AssemblyBuilder
             }
         }
         $totalPerProcess = self::HOST_PER_PROCESS + $pluginConnSum;
-        if ($config->maxConnections !== null && $totalPerProcess > $config->maxConnections) {
-            $conflicts[] = "CONNECTION_BUDGET_EXCEEDED: 每进程连接预算 {$totalPerProcess} 超出上限 {$config->maxConnections}";
+        if ($config->maxConnections !== null) {
+            $processes = $config->workerProcesses ?? 1;
+            if ($processes < 1) {
+                $conflicts[] = 'CONNECTION_BUDGET_EXCEEDED: Worker 进程数必须大于零';
+            } else {
+                $totalCapacity = $totalPerProcess * $processes;
+                if ($totalCapacity > $config->maxConnections) {
+                    $conflicts[] = "CONNECTION_BUDGET_EXCEEDED: {$processes} 个进程共需 {$totalCapacity} 个数据库连接，超出容量 {$config->maxConnections}";
+                }
+            }
         }
 
         $report['conflicts'] = $conflicts;
@@ -105,12 +119,14 @@ final class AssemblyBuilder
         }
 
         $hostOps = [];
+        $pluginOps = [];
         $routeBindings = [];
         foreach ($docs as $source => $doc) {
             foreach ($doc['operations'] as $op) {
                 if ($source === 'host') {
                     $hostOps[] = $op;
                 } else {
+                    $pluginOps[$source][] = $op;
                     $routeBindings[] = [
                         'plugin' => $source,
                         'method' => strtoupper($op['method']),
@@ -135,6 +151,7 @@ final class AssemblyBuilder
 
         $members = self::renderMembers(
             $hostOps,
+            $pluginOps,
             $collection['route_entries'],
             $routeBindings,
             $permissions,
@@ -149,19 +166,27 @@ final class AssemblyBuilder
             $sourceHash,
         );
 
+        $errorDetail = $serverRoot . '/plugin/sandadmin/resource/translations/zh_CN/error_detail.php';
+        if (is_file($errorDetail) && !is_link($errorDetail)) {
+            $detailBytes = file_get_contents($errorDetail);
+            if (!is_string($detailBytes)) {
+                throw new \RuntimeException('错误详情翻译包不可读：' . $errorDetail);
+            }
+            $members['translations/zh_CN/error_detail.php'] = $detailBytes;
+        }
+
         $candidatesDir = rtrim($assemblyRoot, '/') . '/candidates';
         if (!is_dir($candidatesDir) && !mkdir($candidatesDir, 0o755, true) && !is_dir($candidatesDir)) {
             throw new \RuntimeException('无法创建候选目录根：' . $candidatesDir);
         }
 
-        $stageDir = $candidatesDir . '/' . $releaseId . '.stage-' . bin2hex(random_bytes(4));
         $candidateDir = $candidatesDir . '/' . $releaseId;
-        if (is_dir($candidateDir)) {
-            self::removeTree($candidateDir);
+        if (!@mkdir($candidateDir, 0o755)) {
+            $report['result'] = 'failed';
+            $report['problems'][] = "ASSEMBLY_CANDIDATE_EXISTS: 候选代次 {$releaseId} 已存在，禁止删除或覆盖";
+            return $report;
         }
-        if (!mkdir($stageDir, 0o755, true) && !is_dir($stageDir)) {
-            throw new \RuntimeException('无法创建暂存目录：' . $stageDir);
-        }
+        $stageDir = $candidateDir;
 
         try {
             $artifactHashes = [];
@@ -185,6 +210,7 @@ final class AssemblyBuilder
             ksort($manifestHashes);
             $artifactPaths = array_keys($artifactHashes);
             sort($artifactPaths);
+            $hostFileHashes = self::collectHostFileHashes($serverRoot, array_keys($pluginStems), $assemblyRoot);
 
             $manifestPayload = [
                 'contract_version' => AssemblyManifest::CONTRACT_VERSION,
@@ -199,10 +225,17 @@ final class AssemblyBuilder
                 'source_hash' => $sourceHash,
                 'artifact_paths' => $artifactPaths,
                 'artifact_sha256' => $artifactHashes,
+                'host_file_sha256' => $hostFileHashes,
                 'build_kind' => $config->buildKind,
             ];
-            if ($config->signingSecret !== null && $config->signingSecret !== '') {
-                $manifestPayload['signature'] = AssemblyManifest::signPayload($manifestPayload, $config->signingSecret);
+            if ($config->signingKey !== null && $config->signingKeyId !== null) {
+                $manifestPayload['signature'] = AssemblySignature::signPayload(
+                    $manifestPayload,
+                    $config->signingKey,
+                    $config->signingKeyId,
+                );
+            } elseif ($config->buildKind === 'compiled') {
+                throw new \RuntimeException('生产装配必须提供 Ed25519 签名私钥');
             }
 
             $manifestJson = AssemblyManifest::encodeJson($manifestPayload);
@@ -213,16 +246,7 @@ final class AssemblyBuilder
 
             $observer?->onMemberWritten(AssemblyManifest::MANIFEST_FILE);
 
-            AssemblyManifest::verifyDirectory(
-                $stageDir,
-                $config->signingSecret,
-                array_keys($pluginStems),
-                $config->signingSecret !== null && $config->signingSecret !== '',
-            );
-
-            if (!rename($stageDir, $candidateDir)) {
-                throw new \RuntimeException('无法原子转正候选目录：' . $candidateDir);
-            }
+            AssemblyManifest::verifyDirectory($stageDir, $config->verification($serverRoot));
 
             $report['candidate_dir'] = $candidateDir;
             $report['manifest_sha256'] = hash('sha256', $manifestJson);
@@ -236,7 +260,90 @@ final class AssemblyBuilder
     }
 
     /**
+     * 收集装配启动后要绑定摘要的宿主 PHP 文件。
+     * 只登记配置文件、契约生成物、翻译和受管插件登记入口；装配区自身永不纳入。
+     *
+     * @param list<string> $managedPlugins
+     * @return array<string, string> server 相对路径 => sha256
+     */
+    private static function collectHostFileHashes(string $serverRoot, array $managedPlugins, string $assemblyRoot): array
+    {
+        $rootReal = realpath($serverRoot);
+        if (!is_string($rootReal)) {
+            return [];
+        }
+        $rootReal = str_replace('\\', '/', $rootReal);
+        $assemblyReal = realpath($assemblyRoot);
+        $assemblyPrefix = is_string($assemblyReal) ? str_replace('\\', '/', $assemblyReal) : null;
+
+        $scanRoots = [
+            'config',
+            'plugin/sandadmin/config',
+            'plugin/sandadmin/resource/translations',
+            'plugin/sandadmin/src/Contract/Generated',
+        ];
+        foreach ($managedPlugins as $app) {
+            $scanRoots[] = 'plugin/' . $app . '/config';
+        }
+
+        $files = [];
+        foreach (array_unique($scanRoots) as $scanRoot) {
+            $dir = $rootReal . '/' . $scanRoot;
+            if (!is_dir($dir)) {
+                continue;
+            }
+            if (is_link($dir)) {
+                throw new \RuntimeException('宿主扫描目录禁止符号链接：' . $scanRoot);
+            }
+            $iterator = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS),
+            );
+            foreach ($iterator as $file) {
+                if (!$file instanceof \SplFileInfo) {
+                    continue;
+                }
+                if ($file->isLink()) {
+                    throw new \RuntimeException('宿主登记文件禁止符号链接：' . $file->getPathname());
+                }
+                if (!$file->isFile() || strtolower($file->getExtension()) !== 'php') {
+                    continue;
+                }
+                $real = realpath($file->getPathname());
+                if (!is_string($real)) {
+                    throw new \RuntimeException('宿主登记文件真实路径不可解析：' . $file->getPathname());
+                }
+                $normalized = str_replace('\\', '/', $real);
+                if ($assemblyPrefix !== null && str_starts_with($normalized, $assemblyPrefix . '/')) {
+                    continue;
+                }
+                if (!str_starts_with($normalized, $rootReal . '/')) {
+                    throw new \RuntimeException('宿主登记文件真实路径越界：' . $normalized);
+                }
+                $relative = substr($normalized, strlen($rootReal) + 1);
+                $files[$relative] = SourceHash::hashFile($normalized);
+            }
+        }
+
+        foreach ([
+            'support/bootstrap.php',
+            'start.php',
+            BuildKind::MANIFEST_FILE,
+            'plugin/sandadmin/config/plugin-routes.generated.json',
+            'plugin/sandadmin/config/connection-budget.generated.json',
+        ] as $explicit) {
+            $file = $rootReal . '/' . $explicit;
+            if (is_file($file) && !is_link($file)) {
+                $files[$explicit] = SourceHash::hashFile($file);
+            }
+        }
+        ksort($files, SORT_STRING);
+
+        return $files;
+    }
+
+    /**
      * 只读收集受管插件的版本、manifest 摘要与前端清单。
+     * 缺有效包清单、版本、摘要或登记入口时直接拒绝出包，禁止任何 0.0.0 占位。
      * @param array<string, string> $pluginStems
      * @param array<string, string> $versionOverrides
      * @return array{versions: array<string, string>, manifest_hashes: array<string, string>, frontend: array<string, array<string, mixed>>, problems: list<string>}
@@ -253,9 +360,51 @@ final class AssemblyBuilder
         foreach ($apps as $app) {
             $appDir = $serverRoot . '/plugin/' . $app;
             $manifestFile = $appDir . '/manifest.json';
-            $fragmentFile = $appDir . '/contract/openapi.yaml';
+            if (!is_file($manifestFile) || is_link($manifestFile)) {
+                $problems[] = "受管插件 {$app} 缺少有效包清单 manifest.json";
+                continue;
+            }
+            $raw = @file_get_contents($manifestFile);
+            if ($raw === false) {
+                $problems[] = "受管插件 {$app} 的 manifest.json 不可读";
+                continue;
+            }
+            $parsed = PluginPackageManifest::parse($raw);
+            if ($parsed['manifest'] === null) {
+                foreach ($parsed['problems'] as $problem) {
+                    $problems[] = "受管插件 {$app} 包清单无效：{$problem}";
+                }
+                continue;
+            }
+            $package = $parsed['manifest'];
+            if ($package->app !== $app) {
+                $problems[] = "受管插件 {$app} 包清单 app 字段不符：{$package->app}";
+                continue;
+            }
 
-            $version = $versionOverrides[$app] ?? '';
+            $version = $package->version;
+            $override = $versionOverrides[$app] ?? null;
+            if ($override !== null && $override !== '' && $override !== $version) {
+                $problems[] = "受管插件 {$app} 版本覆盖 {$override} 与包清单 {$version} 不一致";
+                continue;
+            }
+            if ($version === '') {
+                $problems[] = "受管插件 {$app} 缺少有效包版本";
+                continue;
+            }
+
+            foreach (['config/route.php', 'config/route.generated.php'] as $entry) {
+                $entryFile = $appDir . '/' . $entry;
+                if (!is_file($entryFile) || is_link($entryFile)) {
+                    $problems[] = "受管插件 {$app} 缺少登记入口：{$entry}";
+                }
+            }
+
+            $decoded = json_decode($raw, true);
+            if (!is_array($decoded)) {
+                $problems[] = "受管插件 {$app} 的 manifest.json 不是合法 JSON 对象";
+                continue;
+            }
             $frontendEntry = [
                 'app' => $app,
                 'route_prefix' => '/plugin/' . $app,
@@ -263,40 +412,22 @@ final class AssemblyBuilder
                 'menus' => [],
                 'locales' => [],
             ];
-
-            if (is_file($manifestFile)) {
-                $raw = @file_get_contents($manifestFile);
-                if ($raw === false) {
-                    $problems[] = "受管插件 {$app} 的 manifest.json 不可读";
-                    continue;
+            if (isset($decoded['frontend']) && is_array($decoded['frontend'])) {
+                $frontendEntry['entry'] = $decoded['frontend']['entry'] ?? null;
+                if (isset($decoded['frontend']['route_prefix']) && is_string($decoded['frontend']['route_prefix'])) {
+                    $frontendEntry['route_prefix'] = $decoded['frontend']['route_prefix'];
                 }
-                $decoded = json_decode($raw, true);
-                if (!is_array($decoded)) {
-                    $problems[] = "受管插件 {$app} 的 manifest.json 不是合法 JSON 对象";
-                    continue;
-                }
-                $manifestHashes[$app] = hash('sha256', $raw);
-                if ($version === '' && isset($decoded['version']) && is_string($decoded['version'])) {
-                    $version = $decoded['version'];
-                }
-                if (isset($decoded['frontend']) && is_array($decoded['frontend'])) {
-                    $frontendEntry['entry'] = $decoded['frontend']['entry'] ?? null;
-                    if (isset($decoded['frontend']['route_prefix']) && is_string($decoded['frontend']['route_prefix'])) {
-                        $frontendEntry['route_prefix'] = $decoded['frontend']['route_prefix'];
-                    }
-                }
-                if (isset($decoded['menus']) && is_array($decoded['menus'])) {
-                    $frontendEntry['menus'] = $decoded['menus'];
-                }
-                if (isset($decoded['locales']) && is_array($decoded['locales'])) {
-                    $frontendEntry['locales'] = $decoded['locales'];
-                }
-            } else {
-                $manifestHashes[$app] = SourceHash::hashFile($fragmentFile);
+            }
+            if (isset($decoded['menus']) && is_array($decoded['menus'])) {
+                $frontendEntry['menus'] = $decoded['menus'];
+            }
+            if (isset($decoded['locales']) && is_array($decoded['locales'])) {
+                $frontendEntry['locales'] = $decoded['locales'];
             }
 
-            $versions[$app] = $version !== '' ? $version : '0.0.0';
-            $frontendEntry['version'] = $versions[$app];
+            $manifestHashes[$app] = hash('sha256', $raw);
+            $versions[$app] = $version;
+            $frontendEntry['version'] = $version;
             $frontend[$app] = $frontendEntry;
         }
 
@@ -310,15 +441,16 @@ final class AssemblyBuilder
 
     /**
      * 渲染全部必需装配成员。
-     * @param list<array<string, mixed>> $hostOps
+     * @param list<Operation> $hostOps
+     * @param array<string, list<Operation>> $pluginOps
      * @param list<string> $routeEntries
      * @param list<array{plugin: string, method: string, path: string, handler: string}> $routeBindings
      * @param array<string, string> $permissions
-     * @param list<array<string, mixed>> $tree
+     * @param list<TreeNode> $tree
      * @param list<string> $adminCodes
-     * @param list<array<string, mixed>> $sidebar
+     * @param list<SidebarMenu> $sidebar
      * @param array<string, ErrorEntry> $catalog
-     * @param list<array<string, mixed>> $tools
+     * @param list<McpSpec> $tools
      * @param list<array{plugin: string, name: string, connections_per_process: int}> $connectionRows
      * @param array<string, array<string, mixed>> $frontend
      * @param list<string> $sourceLabels
@@ -326,6 +458,7 @@ final class AssemblyBuilder
      */
     private static function renderMembers(
         array $hostOps,
+        array $pluginOps,
         array $routeEntries,
         array $routeBindings,
         array $permissions,
@@ -353,12 +486,16 @@ final class AssemblyBuilder
 
         $header = SourceHash::headerLines($sourceLabels, $sourceHash);
 
-        return [
+        $members = [
             'routes.json' => AssemblyManifest::encodeJson([
                 '_comment' => $header,
                 'routes' => $routesPayload,
             ]),
             'plugin-routes.json' => PhpEmit::emitPluginRoutes($routeEntries, $routeBindings, $sourceLabels, $sourceHash),
+            'host-route.generated.php' => PhpEmit::emitRoutes($hostOps, $sourceLabels, $sourceHash),
+            'PermissionRegistry.php' => PhpEmit::emitPermissionRegistry($permissions, $tree, $adminCodes, $sidebar, $sourceLabels, $sourceHash),
+            'McpToolRegistry.php' => PhpEmit::emitMcpRegistry($tools, $sourceLabels, $sourceHash),
+            'ErrorCodeRegistry.php' => PhpEmit::emitErrorRegistry($catalog, $sourceLabels, $sourceHash),
             'permissions.json' => AssemblyManifest::encodeJson([
                 '_comment' => $header,
                 'permissions' => $permissions,
@@ -385,6 +522,12 @@ final class AssemblyBuilder
             'translations/zh_CN/error.php' => PhpEmit::emitErrorTranslations($catalog, $sourceLabels, $sourceHash),
             'PluginHttpInvoker.php' => PhpEmit::emitPluginHttpInvoker($routeBindings, $sourceLabels, $sourceHash),
         ];
+        foreach ($pluginOps as $app => $ops) {
+            $members['plugin-routes/' . $app . '/route.generated.php'] = PhpEmit::emitPluginRouteTable($ops, $sourceLabels, $sourceHash);
+            $members['plugin-routes/' . $app . '/route.php'] = PhpEmit::emitPluginRouteShell($app, $sourceLabels, $sourceHash);
+        }
+
+        return $members;
     }
 
     /**

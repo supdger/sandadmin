@@ -398,7 +398,7 @@ x-plugin-naming-rules:
 
 x-assembly-contract:
   contract_version: "1.0.0"
-  pointer_config: "server/config/plugin/sandadmin/assembly.php"
+  pointer_file: "server/config/plugin/sandadmin/assembly/current.json"
   build_time_dir: "server/config/plugin/sandadmin/assembly/"
   mutable_runtime_dir: "server/runtime/assembly/（仅允许具有独立可写部署卷且允许构建的环境使用；生产不可变部署采用只读随包制品）"
   required_members:

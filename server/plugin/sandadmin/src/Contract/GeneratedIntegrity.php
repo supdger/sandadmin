@@ -9,6 +9,7 @@ namespace Sandadmin\Contract;
 
 use Sandadmin\Contract\Build\AssemblyManifest;
 use Sandadmin\Contract\Build\AssemblyPublisher;
+use Sandadmin\Contract\Build\AssemblyVerification;
 
 /**
  * 启动期产物完整性校验（fail-closed）：
@@ -107,33 +108,26 @@ final class GeneratedIntegrity
             if ($expectedHandlers !== AssemblyManifest::parseInvokerHandlers($invokerRaw)) {
                 throw new \RuntimeException('静态插件调用器与 plugin-routes.generated.json 绑定不一致');
             }
-
-            $defaultPointer = $serverRoot . '/config/plugin/sandadmin/assembly.php';
-            if (is_file($defaultPointer)) {
-                self::assertAssembly($defaultPointer);
-            }
         }
     }
 
     /**
-     * 对激活指针指向的不可变 assembly 代次执行全量摘要校验（fail-closed）。
-     * @param list<string>|null $expectedPlugins 若非空，防止已声明插件静默降级为纯核心
+     * 对统一指针 current.json 指向的不可变 assembly 代次执行全量校验（fail-closed）。
      * @return array<string, mixed>
      */
     public static function assertAssembly(
         string $pointerFile,
-        ?string $signingSecret = null,
-        ?array $expectedPlugins = null,
-        bool $requireSignature = false,
+        ?AssemblyVerification $verification = null,
     ): array {
         $pointer = AssemblyPublisher::readPointer($pointerFile);
         if ($pointer === null) {
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 装配激活指针缺失：' . $pointerFile);
         }
 
-        $releaseDir = $pointer['release_dir'];
-        $manifestPath = rtrim($releaseDir, '/') . '/' . AssemblyManifest::MANIFEST_FILE;
-        if (!is_file($manifestPath)) {
+        $assemblyRoot = dirname($pointerFile);
+        $releaseDir = AssemblyPublisher::releaseDirFromPointer($assemblyRoot, $pointer);
+        $manifestPath = $releaseDir . '/' . AssemblyManifest::MANIFEST_FILE;
+        if (!is_file($manifestPath) || is_link($manifestPath)) {
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 激活代次缺少装配清单：' . $manifestPath);
         }
         $observedHash = SourceHash::hashFile($manifestPath);
@@ -143,12 +137,7 @@ final class GeneratedIntegrity
             );
         }
 
-        $manifest = AssemblyManifest::verifyDirectory(
-            $releaseDir,
-            $signingSecret,
-            $expectedPlugins,
-            $requireSignature,
-        );
+        $manifest = AssemblyManifest::verifyDirectory($releaseDir, $verification);
         if (($manifest['release_id'] ?? null) !== $pointer['release_id']) {
             throw new \RuntimeException('ASSEMBLY_MISMATCH: 激活指针 release_id 与装配清单不一致');
         }

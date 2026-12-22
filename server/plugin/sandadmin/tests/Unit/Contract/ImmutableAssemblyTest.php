@@ -8,13 +8,18 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Contract;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Contract\AssemblyRuntime;
 use Sandadmin\Contract\Build\AssemblyBuilder;
 use Sandadmin\Contract\Build\AssemblyConfig;
 use Sandadmin\Contract\Build\AssemblyManifest;
 use Sandadmin\Contract\Build\AssemblyPublisher;
 use Sandadmin\Contract\Build\AssemblyStageObserver;
+use Sandadmin\Contract\Build\AssemblyVerification;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\GeneratedIntegrity;
+use Sandadmin\Http\ReadinessProbe;
+use Sandadmin\Infra\Health\ReadinessReport;
 use Sandadmin\Contract\SourceHash;
 
 /**
@@ -28,12 +33,39 @@ final class ImmutableAssemblyTest extends TestCase
     {
         $this->workRoot = sys_get_temp_dir() . '/n05-assembly-' . bin2hex(random_bytes(6));
         mkdir($this->workRoot . '/contract', 0o700, true);
-        mkdir($this->workRoot . '/server/plugin', 0o700, true);
+        mkdir($this->workRoot . '/server/plugin/sandadmin/config', 0o700, true);
         copy(self::repoRoot() . '/contract/openapi.yaml', $this->workRoot . '/contract/openapi.yaml');
+        file_put_contents(
+            $this->workRoot . '/server/plugin/sandadmin/config/route.php',
+            <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use Sandadmin\Http\HealthController;
+use support\Request;
+use Webman\Route;
+
+Route::get('/health/ready', static function (Request $request) {
+    return (new HealthController())->ready($request);
+});
+
+PHP,
+        );
+        mkdir($this->workRoot . '/server/config', 0o700, true);
+        file_put_contents(
+            $this->workRoot . '/server/config/app.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nreturn ['enable' => true];\n",
+        );
+        file_put_contents(
+            $this->workRoot . '/server/config/translation.php',
+            "<?php\n\ndeclare(strict_types=1);\n\nreturn ['locale' => 'zh_CN', 'fallback_locale' => ['zh_CN']];\n",
+        );
     }
 
     protected function tearDown(): void
     {
+        AssemblyRuntime::resetForTest();
         AssemblyBuilder::removeTree($this->workRoot);
     }
 
@@ -48,10 +80,13 @@ final class ImmutableAssemblyTest extends TestCase
 
         $beforeSnap = self::snapshotDir($pluginDir);
         $assemblyRoot = $this->workRoot . '/assembly';
+        [$signingKey, $trustFile] = self::ed25519TrustFixture($this->workRoot);
         $config = new AssemblyConfig(
             releaseId: 'rel_alpha',
             managedPlugins: ['sand-hello'],
-            signingSecret: 'unit-secret-key',
+            signingKey: $signingKey,
+            signingKeyId: 'unit-assembly-v1',
+            trustFile: $trustFile,
         );
 
         $built = AssemblyBuilder::buildCandidate($this->workRoot, $assemblyRoot, $config);
@@ -87,22 +122,19 @@ final class ImmutableAssemblyTest extends TestCase
         $this->assertContains('plugin\\sandhello\\app\\controller\\NoteController::index', $handlers);
         $this->assertContains('plugin\\sandhello\\app\\controller\\NoteController::show', $handlers);
 
-        $pointerFile = $this->workRoot . '/server/config/plugin/sandadmin/assembly.php';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
         $pointer = AssemblyPublisher::activate(
             $candidateDir,
             $assemblyRoot,
             $pointerFile,
-            null,
-            'unit-secret-key',
-            true,
+            '',
+            $config->verification($this->workRoot . '/server'),
         );
         $this->assertSame('rel_alpha', $pointer['release_id']);
 
         $verified = GeneratedIntegrity::assertAssembly(
             $pointerFile,
-            'unit-secret-key',
-            ['sand-hello'],
-            true,
+            $config->verification($this->workRoot . '/server'),
         );
         $this->assertSame('rel_alpha', $verified['release_id']);
     }
@@ -133,7 +165,7 @@ final class ImmutableAssemblyTest extends TestCase
             FILE_APPEND,
         );
 
-        $pointerFile = $this->workRoot . '/assembly/active.json';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
         $this->expectException(\RuntimeException::class);
         $this->expectExceptionMessage('ASSEMBLY_INTEGRITY_FAILED');
         AssemblyPublisher::activate($built['candidate_dir'], $assemblyRoot, $pointerFile);
@@ -148,16 +180,16 @@ final class ImmutableAssemblyTest extends TestCase
 
         file_put_contents($built['candidate_dir'] . '/rogue.php', "<?php\nreturn 1;\n");
 
-        $pointerFile = $this->workRoot . '/assembly/active.json';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
         $this->expectException(\RuntimeException::class);
-        $this->expectExceptionMessage('额外 PHP 执行载荷');
+        $this->expectExceptionMessage('未登记的装配文件');
         AssemblyPublisher::activate($built['candidate_dir'], $assemblyRoot, $pointerFile);
     }
 
     public function testInterruptedBuildPreservesActive(): void
     {
         $assemblyRoot = $this->workRoot . '/assembly';
-        $pointerFile = $this->workRoot . '/server/config/plugin/sandadmin/assembly.php';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
 
         $first = AssemblyBuilder::buildCandidate(
             $this->workRoot,
@@ -198,7 +230,7 @@ final class ImmutableAssemblyTest extends TestCase
     public function testAtomicSwitchAndRollback(): void
     {
         $assemblyRoot = $this->workRoot . '/assembly';
-        $pointerFile = $this->workRoot . '/server/config/plugin/sandadmin/assembly.php';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
 
         $first = AssemblyBuilder::buildCandidate(
             $this->workRoot,
@@ -229,7 +261,7 @@ final class ImmutableAssemblyTest extends TestCase
 
         $rolled = AssemblyPublisher::rollback($assemblyRoot, $pointerFile);
         $this->assertSame('rel_base', $rolled['release_id']);
-        $verified = GeneratedIntegrity::assertAssembly($pointerFile, null, []);
+        $verified = GeneratedIntegrity::assertAssembly($pointerFile, new AssemblyVerification(expectedPlugins: []));
         $this->assertSame('rel_base', $verified['release_id']);
     }
 
@@ -329,6 +361,507 @@ YAML);
             ['contract/openapi.yaml', 'server/plugin/sand-hello/contract/openapi.yaml'],
             array_keys($withHello),
         );
+    }
+
+    public function testFirstPublishUsesUnifiedCurrentJson(): void
+    {
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $built = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_first_publish', managedPlugins: []),
+        );
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+        $pointer = AssemblyPublisher::activate($built['candidate_dir'], $assemblyRoot, $pointerFile, '');
+
+        $this->assertSame('current.json', basename($pointerFile));
+        $this->assertFileExists($pointerFile);
+        $this->assertSame('rel_first_publish', $pointer['release_id']);
+        $this->assertArrayNotHasKey('release_dir', $pointer);
+        $this->assertDirectoryExists($assemblyRoot . '/releases/rel_first_publish');
+        $verified = GeneratedIntegrity::assertAssembly($pointerFile);
+        $this->assertSame('rel_first_publish', $verified['release_id']);
+    }
+
+    public function testSamePreviousDoublePublishOnlyOneWins(): void
+    {
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+        $base = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_race_base', managedPlugins: []),
+        );
+        AssemblyPublisher::activate($base['candidate_dir'], $assemblyRoot, $pointerFile, '');
+        $a = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_race_a', managedPlugins: []),
+        );
+        $b = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_race_b', managedPlugins: []),
+        );
+
+        $pidA = pcntl_fork();
+        if ($pidA === 0) {
+            try {
+                AssemblyPublisher::activate($a['candidate_dir'], $assemblyRoot, $pointerFile, 'rel_race_base');
+                exit(0);
+            } catch (\Throwable) {
+                exit(1);
+            }
+        }
+        $pidB = pcntl_fork();
+        if ($pidB === 0) {
+            try {
+                AssemblyPublisher::activate($b['candidate_dir'], $assemblyRoot, $pointerFile, 'rel_race_base');
+                exit(0);
+            } catch (\Throwable) {
+                exit(1);
+            }
+        }
+        $statusA = 0;
+        $statusB = 0;
+        pcntl_waitpid($pidA, $statusA);
+        pcntl_waitpid($pidB, $statusB);
+        if (!is_int($statusA) || !is_int($statusB)) {
+            $this->fail('并发子进程状态不可读');
+        }
+        $results = [pcntl_wexitstatus($statusA), pcntl_wexitstatus($statusB)];
+        sort($results);
+
+        $this->assertSame([0, 1], $results);
+        $active = AssemblyPublisher::readPointer($pointerFile);
+        $this->assertNotNull($active);
+        $this->assertContains($active['release_id'], ['rel_race_a', 'rel_race_b']);
+        $this->assertSame('rel_race_base', $active['previous_release_id']);
+        GeneratedIntegrity::assertAssembly($pointerFile);
+    }
+
+    public function testPublishRollbackRaceLeavesAValidGeneration(): void
+    {
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+        $base = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_pr_base', managedPlugins: []),
+        );
+        AssemblyPublisher::activate($base['candidate_dir'], $assemblyRoot, $pointerFile, '');
+        $next = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_pr_next', managedPlugins: []),
+        );
+        AssemblyPublisher::activate($next['candidate_dir'], $assemblyRoot, $pointerFile, 'rel_pr_base');
+        $publish = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_pr_publish', managedPlugins: []),
+        );
+
+        $pidPublish = pcntl_fork();
+        if ($pidPublish === 0) {
+            try {
+                AssemblyPublisher::activate($publish['candidate_dir'], $assemblyRoot, $pointerFile, 'rel_pr_next');
+                exit(0);
+            } catch (\Throwable) {
+                exit(1);
+            }
+        }
+        $pidRollback = pcntl_fork();
+        if ($pidRollback === 0) {
+            try {
+                AssemblyPublisher::rollback($assemblyRoot, $pointerFile, 'rel_pr_base');
+                exit(0);
+            } catch (\Throwable) {
+                exit(1);
+            }
+        }
+        $publishStatus = 0;
+        $rollbackStatus = 0;
+        pcntl_waitpid($pidPublish, $publishStatus);
+        pcntl_waitpid($pidRollback, $rollbackStatus);
+        if (!is_int($publishStatus) || !is_int($rollbackStatus)) {
+            $this->fail('并发子进程状态不可读');
+        }
+
+        $this->assertContains(pcntl_wexitstatus($rollbackStatus), [0, 1]);
+        $active = AssemblyPublisher::readPointer($pointerFile);
+        $this->assertNotNull($active);
+        $this->assertContains($active['release_id'], ['rel_pr_base', 'rel_pr_publish']);
+        if ($active['release_id'] === 'rel_pr_base') {
+            $this->assertSame(0, pcntl_wexitstatus($rollbackStatus));
+        } else {
+            $this->assertSame(0, pcntl_wexitstatus($publishStatus));
+        }
+        $verified = GeneratedIntegrity::assertAssembly($pointerFile);
+        $this->assertSame($active['release_id'], $verified['release_id']);
+    }
+
+    public function testStaleLeaseCannotCommitAfterHigherFenceTakesOver(): void
+    {
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+        $built = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_stale_lease', managedPlugins: []),
+        );
+
+        $stale = \Sandadmin\Contract\Build\AssemblyPublishLease::acquire($assemblyRoot, 0.05);
+        usleep(120000);
+        $current = \Sandadmin\Contract\Build\AssemblyPublishLease::acquire($assemblyRoot, 5.0);
+        $this->assertSame($stale->fenceToken + 1, $current->fenceToken);
+
+        try {
+            AssemblyPublisher::activate(
+                $built['candidate_dir'],
+                $assemblyRoot,
+                $pointerFile,
+                '',
+                null,
+                $stale,
+            );
+            $this->fail('失效租约不应继续提交');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('ASSEMBLY_LEASE_LOST', $error->getMessage());
+        }
+        $this->assertDirectoryExists($built['candidate_dir']);
+        $this->assertFileDoesNotExist($pointerFile);
+
+        $pointer = AssemblyPublisher::activate(
+            $built['candidate_dir'],
+            $assemblyRoot,
+            $pointerFile,
+            '',
+            null,
+            $current,
+        );
+        $this->assertSame('rel_stale_lease', $pointer['release_id']);
+        $current->release();
+    }
+
+    public function testAssemblyRootInsideHostConfigIsExcludedFromHostEntryScan(): void
+    {
+        $assemblyRoot = $this->workRoot . '/server/config/plugin/sandadmin/assembly';
+        $built = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_inside_config', managedPlugins: []),
+        );
+
+        $this->assertSame('ok', $built['result']);
+        $manifest = AssemblyManifest::verifyDirectory(
+            $built['candidate_dir'],
+            new AssemblyVerification(serverRoot: $this->workRoot . '/server'),
+        );
+        $this->assertSame('rel_inside_config', $manifest['release_id']);
+    }
+
+    public function testEd25519TrustAndMissingSignatureFailClosed(): void
+    {
+        $assemblyRoot = $this->workRoot . '/assembly';
+        [$signingKey, $trustFile] = self::ed25519TrustFixture($this->workRoot);
+        $config = new AssemblyConfig(
+            releaseId: 'rel_signed_unit',
+            managedPlugins: [],
+            signingKey: $signingKey,
+            signingKeyId: 'unit-assembly-v1',
+            trustFile: $trustFile,
+        );
+        $signed = AssemblyBuilder::buildCandidate($this->workRoot, $assemblyRoot, $config);
+        $this->assertSame('ok', $signed['result']);
+        $manifest = AssemblyManifest::verifyDirectory(
+            $signed['candidate_dir'],
+            new AssemblyVerification(trustFile: $trustFile, requireSignature: true),
+        );
+        $signature = $manifest['signature'] ?? null;
+        $this->assertIsArray($signature);
+        $this->assertSame('Ed25519', $signature['alg'] ?? null);
+        $this->assertSame('unit-assembly-v1', $signature['kid'] ?? null);
+        $this->assertArrayHasKey('host_file_sha256', $manifest);
+
+        $wrongPair = sodium_crypto_sign_keypair();
+        $wrongTrust = $this->workRoot . '/wrong-trust.json';
+        file_put_contents($wrongTrust, json_encode([
+            'version' => 1,
+            'keys' => [[
+                'alg' => 'Ed25519',
+                'kid' => 'unit-assembly-v1',
+                'public_key' => base64_encode(sodium_crypto_sign_publickey($wrongPair)),
+            ]],
+            'revoked_kids' => [],
+        ]) . "\n");
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('签名校验失败');
+        AssemblyManifest::verifyDirectory(
+            $signed['candidate_dir'],
+            new AssemblyVerification(trustFile: $wrongTrust, requireSignature: true),
+        );
+    }
+
+    public function testUnsignedArtifactRejectedWhenSignatureRequired(): void
+    {
+        $assemblyRoot = $this->workRoot . '/assembly';
+        [$signingKey, $trustFile] = self::ed25519TrustFixture($this->workRoot);
+        $this->assertNotEmpty($signingKey);
+        $built = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_unsigned_unit', managedPlugins: []),
+        );
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('缺少必需签名');
+        AssemblyManifest::verifyDirectory(
+            $built['candidate_dir'],
+            new AssemblyVerification(trustFile: $trustFile, requireSignature: true),
+        );
+    }
+
+    public function testPluginPackageMetadataAndRouteEntryAreMandatory(): void
+    {
+        $pluginDir = $this->workRoot . '/server/plugin/sand-hello';
+        self::copyTree(self::fixtureDir('sand-hello'), $pluginDir);
+        unlink($pluginDir . '/manifest.json');
+        $missingManifest = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $this->workRoot . '/assembly-a',
+            new AssemblyConfig(releaseId: 'rel_no_manifest', managedPlugins: ['sand-hello']),
+        );
+        $this->assertSame('failed', $missingManifest['result']);
+        $this->assertStringContainsString('manifest.json', implode("\n", $missingManifest['problems']));
+
+        AssemblyBuilder::removeTree($pluginDir);
+        self::copyTree(self::fixtureDir('sand-hello'), $pluginDir);
+        unlink($pluginDir . '/config/route.generated.php');
+        $missingEntry = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $this->workRoot . '/assembly-b',
+            new AssemblyConfig(releaseId: 'rel_no_route_entry', managedPlugins: ['sand-hello']),
+        );
+        $this->assertSame('failed', $missingEntry['result']);
+        $this->assertStringContainsString('缺少登记入口', implode("\n", $missingEntry['problems']));
+    }
+
+    public function testExistingCandidateIsNeverDeletedOrReused(): void
+    {
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $candidate = $assemblyRoot . '/candidates/rel_taken';
+        mkdir($candidate, 0o700, true);
+        file_put_contents($candidate . '/sentinel', 'keep');
+
+        $built = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_taken', managedPlugins: []),
+        );
+
+        $this->assertSame('failed', $built['result']);
+        $this->assertStringContainsString('ASSEMBLY_CANDIDATE_EXISTS', implode("\n", $built['problems']));
+        $this->assertSame('keep', file_get_contents($candidate . '/sentinel'));
+    }
+
+    public function testMultiProcessConnectionBudgetUsesTotalCapacity(): void
+    {
+        self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        $built = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $this->workRoot . '/assembly',
+            new AssemblyConfig(
+                releaseId: 'rel_budget_multi',
+                managedPlugins: ['sand-hello'],
+                maxConnections: 10,
+                workerProcesses: 2,
+            ),
+        );
+
+        $this->assertSame('failed', $built['result']);
+        $this->assertStringContainsString('2 个进程共需 14 个数据库连接', implode("\n", $built['conflicts']));
+    }
+
+    public function testAssemblyRuntimeBindsGenerationAndWorkerReleaseId(): void
+    {
+        self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $config = new AssemblyConfig(releaseId: 'rel_runtime', managedPlugins: ['sand-hello']);
+        $built = AssemblyBuilder::buildCandidate($this->workRoot, $assemblyRoot, $config);
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+        AssemblyPublisher::activate(
+            $built['candidate_dir'],
+            $assemblyRoot,
+            $pointerFile,
+            '',
+            $config->verification($this->workRoot . '/server'),
+        );
+
+        $runtime = AssemblyRuntime::mount($pointerFile, $config->verification($this->workRoot . '/server'));
+        $this->assertSame('rel_runtime', $runtime->releaseId());
+        $this->assertContains('plugin/sand-hello/config/route.php', $runtime->routeEntries());
+        $frontend = $runtime->frontendManifest();
+        $plugins = $frontend['plugins'] ?? [];
+        $this->assertIsArray($plugins);
+        $hello = $plugins['sand-hello'] ?? null;
+        $this->assertIsArray($hello);
+        $this->assertSame('0.1.0', $hello['version'] ?? null);
+        $catalog = PluginExecutionCatalog::fromDefaultFile();
+        $this->assertSame(
+            'sand-hello',
+            $catalog->pluginForHttp('GET', '/api/admin/v1/plugin/sand-hello/notes', 'plugin\\sandhello\\app\\controller\\NoteController::index'),
+        );
+
+        $response = ReadinessProbe::respond(new ReadinessReport(true, null, true, 0, 0, null, null, true), 'ready');
+        $body = json_decode($response->rawBody(), true);
+        $this->assertIsArray($body);
+        $this->assertSame('rel_runtime', $body['release_id'] ?? null);
+        $this->assertSame('rel_runtime', $response->getHeader('X-Assembly-Release'));
+    }
+
+    public function testActualRouteResolutionFollowsPublishAndRollbackGeneration(): void
+    {
+        self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+
+        $base = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_route_base', managedPlugins: []),
+        );
+        AssemblyPublisher::activate($base['candidate_dir'], $assemblyRoot, $pointerFile, '');
+        $before = $this->probeRouteGeneration($pointerFile, 'GET', '/api/admin/v1/plugin/sand-hello/notes');
+        $this->assertSame('rel_route_base', $before['release_id']);
+        $this->assertSame(0, $before['route_status']);
+        $this->assertSame(503, $before['health_status']);
+        $this->assertSame('rel_route_base', $before['health_release']);
+        $this->assertSame('rel_route_base', $before['body_release']);
+
+        $next = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_route_next', managedPlugins: ['sand-hello']),
+        );
+        AssemblyPublisher::activate($next['candidate_dir'], $assemblyRoot, $pointerFile, 'rel_route_base');
+        $afterPublish = $this->probeRouteGeneration($pointerFile, 'GET', '/api/admin/v1/plugin/sand-hello/notes');
+        $this->assertSame('rel_route_next', $afterPublish['release_id']);
+        $this->assertSame(1, $afterPublish['route_status']);
+        $this->assertSame(503, $afterPublish['health_status']);
+        $this->assertSame('rel_route_next', $afterPublish['health_release']);
+        $this->assertSame('rel_route_next', $afterPublish['body_release']);
+
+        AssemblyPublisher::rollback($assemblyRoot, $pointerFile, 'rel_route_base');
+        $afterRollback = $this->probeRouteGeneration($pointerFile, 'GET', '/api/admin/v1/plugin/sand-hello/notes');
+        $this->assertSame('rel_route_base', $afterRollback['release_id']);
+        $this->assertSame(0, $afterRollback['route_status']);
+        $this->assertSame(503, $afterRollback['health_status']);
+        $this->assertSame('rel_route_base', $afterRollback['health_release']);
+        $this->assertSame('rel_route_base', $afterRollback['body_release']);
+    }
+
+    /**
+     * 在独立 PHP 进程里挂载指定代次并让 Webman/FastRoute 做真实路由解析。
+     * 独立进程模拟 worker 重载，避免 require_once 的路由表无法在同进程卸载。
+     *
+     * @return array{release_id: string, route_status: int, health_status: ?int, health_release: ?string, body_release: ?string}
+     */
+    private function probeRouteGeneration(string $pointerFile, string $method, string $path): array
+    {
+        $script = $this->workRoot . '/probe-route.php';
+        $code = <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+require $argv[5] . '/server/vendor/autoload.php';
+
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Contract\AssemblyRuntime;
+use Sandadmin\Contract\Build\AssemblyVerification;
+use Webman\Route;
+
+$runtime = AssemblyRuntime::mount($argv[1], new AssemblyVerification(serverRoot: $argv[2]));
+$paths = [];
+foreach ($runtime->routeEntries() as $entry) {
+    $dir = $argv[2] . '/' . dirname($entry);
+    if (is_dir($dir) && !in_array($dir, $paths, true)) {
+        $paths[] = $dir;
+    }
+}
+defined('SAND_CONTRACT_ROUTE_LOAD') || define('SAND_CONTRACT_ROUTE_LOAD', true);
+Route::load($paths);
+$dispatched = Route::dispatch($argv[3], $argv[4]);
+\Webman\Config::clear();
+\Webman\Config::load($argv[2] . '/config');
+$health = Route::dispatch('GET', '/health/ready');
+$healthStatus = null;
+$healthRelease = null;
+$bodyRelease = null;
+$healthCallback = is_array($health) && is_array($health[1] ?? null) ? ($health[1]['callback'] ?? null) : null;
+if (is_array($health) && ($health[0] ?? null) === 1 && is_callable($healthCallback)) {
+    $response = $healthCallback(new \support\Request("GET /health/ready HTTP/1.1\r\nHost: assembly.test\r\n\r\n"));
+    if ($response instanceof \Webman\Http\Response) {
+        $healthStatus = $response->getStatusCode();
+        $healthRelease = $response->getHeader('X-Assembly-Release');
+        $body = json_decode($response->rawBody(), true);
+        $bodyRelease = is_array($body) && is_string($body['release_id'] ?? null) ? $body['release_id'] : null;
+    }
+}
+echo json_encode([
+    'release_id' => $runtime->releaseId(),
+    'route_status' => is_array($dispatched) && isset($dispatched[0]) ? $dispatched[0] : -1,
+    'health_status' => $healthStatus,
+    'health_release' => $healthRelease,
+    'body_release' => $bodyRelease,
+], JSON_THROW_ON_ERROR);
+PHP;
+        file_put_contents($script, $code);
+        $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+            . ' ' . escapeshellarg($pointerFile)
+            . ' ' . escapeshellarg($this->workRoot . '/server')
+            . ' ' . escapeshellarg($method)
+            . ' ' . escapeshellarg($path)
+            . ' ' . escapeshellarg(self::repoRoot())
+            . ' 2>&1';
+        $output = [];
+        $exitCode = 1;
+        exec($command, $output, $exitCode);
+        $this->assertSame(0, $exitCode, implode("\n", $output));
+        $decoded = json_decode(implode("\n", $output), true);
+        $this->assertIsArray($decoded);
+        $this->assertIsString($decoded['release_id'] ?? null);
+        $this->assertIsInt($decoded['route_status'] ?? null);
+
+        return [
+            'release_id' => $decoded['release_id'],
+            'route_status' => $decoded['route_status'],
+            'health_status' => is_int($decoded['health_status'] ?? null) ? $decoded['health_status'] : null,
+            'health_release' => is_string($decoded['health_release'] ?? null) ? $decoded['health_release'] : null,
+            'body_release' => is_string($decoded['body_release'] ?? null) ? $decoded['body_release'] : null,
+        ];
+    }
+
+    /** @return array{0: string, 1: string} 私钥 base64、受信根文件 */
+    private static function ed25519TrustFixture(string $workRoot): array
+    {
+        $keypair = sodium_crypto_sign_keypair();
+        $secret = sodium_crypto_sign_secretkey($keypair);
+        $public = sodium_crypto_sign_publickey($keypair);
+        $trustFile = $workRoot . '/assembly-trust.json';
+        $json = json_encode([
+            'version' => 1,
+            'keys' => [[
+                'alg' => 'Ed25519',
+                'kid' => 'unit-assembly-v1',
+                'public_key' => base64_encode($public),
+            ]],
+            'revoked_kids' => [],
+        ], JSON_UNESCAPED_SLASHES);
+        self::assertIsString($json);
+        file_put_contents($trustFile, $json . "\n");
+
+        return [base64_encode($secret), $trustFile];
     }
 
     private static function repoRoot(): string
