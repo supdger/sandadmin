@@ -36,9 +36,17 @@ docker compose -f deploy/docker/docker-compose.mysql.yml --env-file deploy/docke
 
 ## 源码/发行包安装
 
-准备：PHP 8.4+、Composer、PostgreSQL 15+ 或 MySQL 8.4+、一个空数据库。前端从源码构建时还需要 Node.js 24+ 与 pnpm；发行包已带 `admin-web/dist` 时不需要。
+准备：PHP 8.4+、Composer、PostgreSQL 15+ 或 MySQL 8.4+、一个空数据库。前端从源码构建时还需要 Node.js 24+ 与 pnpm；发行包已带 `server/public/index.html` 时不需要。
+
+源码安装先把前端构建产物放进 Webman 静态根；发行包已完成这一步时跳过前端构建和复制命令：
 
 ```bash
+cd admin-web
+pnpm install --frozen-lockfile
+pnpm build
+cd ..
+cp -R admin-web/dist/. server/public/
+
 cd server
 composer install --no-dev --optimize-autoloader
 php start.php start -d
@@ -46,19 +54,11 @@ php start.php start -d
 
 浏览器打开 `http://服务器地址:8791/install`，按页面填写数据库、站点地址和初始管理员。向导会自动检查环境、生成密钥、写 `server/.env`、执行迁移并创建管理员。
 
-如果前端还没构建，在另一个终端执行：
-
-```bash
-cd admin-web
-pnpm install --frozen-lockfile
-pnpm build
-```
-
 ## 正式访问姿势
 
 不要把 `8791` 直接暴露给公网。推荐：
 
-1. Nginx/宝塔托管 `admin-web/dist`；
+1. Nginx/宝塔托管 `server/public`；
 2. `/api/` 反代到 `127.0.0.1:8791`；
 3. HTTPS 在 Nginx/宝塔终止；
 4. `server/.env` 的 `SAND_SITE_ORIGIN` 与浏览器最终地址完全一致。

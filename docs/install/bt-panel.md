@@ -14,7 +14,7 @@
 
 1. 宝塔「网站 → 添加站点」；
 2. 域名填后台域名，例如 `admin.example.com`；
-3. PHP 版本选 8.4+；暂时不强制要求站点运行目录，因为最终由模板指定 `admin-web/dist`；
+3. PHP 版本选 8.4+；暂时不强制要求站点运行目录，因为最终由模板指定 `server/public`；
 4. 不勾选“一键部署”，不安装第二个后台框架。
 
 ## 2. 检查 PHP 扩展
@@ -63,9 +63,12 @@ composer install --no-dev --optimize-autoloader
 cd /www/wwwroot/sandadmin/admin-web
 pnpm install --frozen-lockfile
 pnpm build
+
+cd /www/wwwroot/sandadmin
+cp -R admin-web/dist/. server/public/
 ```
 
-发行包已带 `server/vendor` 或 `admin-web/dist` 时，对应步骤跳过。
+发行包已带 `server/vendor` 或 `server/public/index.html` 时，对应步骤跳过。
 
 ## 5. 启动后端并完成网页安装
 
@@ -133,6 +136,6 @@ php start.php reload
 | 502 Bad Gateway | Webman 没启动或 8791 被占用 | `php start.php status` 与 `ss -ltnp \| grep 8791` |
 | 接口 404 | `proxy_pass` 末尾多写了 `/` | 改回 `proxy_pass http://127.0.0.1:8791;` |
 | 流式输出卡住 | 反代没关缓冲 | 确认模板有 `proxy_buffering off` 和 `gzip off` |
-| 页面白屏 | `root` 指到源码目录 | 改到 `admin-web/dist` 并重新构建 |
+| 页面白屏 | `root` 指到源码目录 | 改到 `server/public`；源码安装重新构建并复制前端，发行包确认 `index.html` 在其中 |
 | 改 `.env` 没生效 | Webman 常驻进程未重载 | `php start.php reload` |
 | 上传大文件失败 | Nginx 限制太小 | 保持 `client_max_body_size 101m` 或按后端上限同步调整 |
