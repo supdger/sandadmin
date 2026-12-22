@@ -152,7 +152,7 @@ function releaseResolveRoot(string $root): string
         return $root;
     }
     $entries = array_values(array_filter(scandir($root) ?: [], static fn (string $entry): bool => $entry !== '.' && $entry !== '..'));
-    if (count($entries) === 1 && is_dir($root . '/' . $entries[0] . '/server')) {
+    if (count($entries) === 1 && !is_link($root . '/' . $entries[0]) && is_dir($root . '/' . $entries[0] . '/server')) {
         return $root . '/' . $entries[0];
     }
     return $root;
@@ -185,6 +185,17 @@ function releaseGlobMatch(string $pattern, string $path): bool
     $regex = str_replace('\\*', '[^/]*', $regex);
     $regex = str_replace('\\?', '[^/]', $regex);
     return preg_match('#^' . $regex . '$#', $path) === 1;
+}
+
+function releaseWithinRoot(string $path, string $root): bool
+{
+    $normalizedPath = rtrim(str_replace('\\', '/', $path), '/');
+    $normalizedRoot = rtrim(str_replace('\\', '/', $root), '/');
+    if ($normalizedPath === $normalizedRoot) {
+        return true;
+    }
+    $rootPrefix = $normalizedRoot === '' ? '/' : $normalizedRoot . '/';
+    return str_starts_with($normalizedPath, $rootPrefix);
 }
 
 /**
@@ -343,7 +354,7 @@ function releaseScanLayout(string $root, array $files, array &$violations): void
         } else {
             $resolved = realpath(dirname($full) . '/' . $target);
         }
-        if ($resolved === false || !str_starts_with(str_replace('\\', '/', $resolved), str_replace('\\', '/', $resolvedRoot))) {
+        if ($resolved === false || !releaseWithinRoot($resolved, $resolvedRoot)) {
             releaseAdd($violations, 'RELEASE_SYMLINK_ESCAPE', 'webman_layout', '发行包软链接越出制品根目录', $rel);
         }
     }
@@ -482,7 +493,15 @@ $exitCode = 2;
 try {
     [$opened, $scratchRoot] = releaseOpenArtifact($artifact);
     $root = releaseResolveRoot($opened);
+    $scanBrokenRoot = false;
     if (!is_dir($root . '/server')) {
+        $topEntries = array_values(array_filter(scandir($opened) ?: [], static fn (string $entry): bool => $entry !== '.' && $entry !== '..'));
+        if (count($topEntries) === 1 && is_link($opened . '/' . $topEntries[0])) {
+            $root = $opened;
+            $scanBrokenRoot = true;
+        }
+    }
+    if (!is_dir($root . '/server') && !$scanBrokenRoot) {
         fwrite(STDERR, "artifact 中找不到 server/ 发行根：{$artifact}\n");
     } else {
         $files = releaseListFiles($root);

@@ -56,7 +56,7 @@ function purityTestDeleteTree(string $path): void
         if (!$item instanceof SplFileInfo) {
             continue;
         }
-        $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
+        $item->isDir() && !is_link($item->getPathname()) ? rmdir($item->getPathname()) : unlink($item->getPathname());
     }
     rmdir($path);
 }
@@ -540,8 +540,27 @@ try {
         '发行包越界软链接被拦截',
         static function (string $base) use ($cleanArtifact): string {
             purityTestCopyTree($cleanArtifact, $base . '/artifact');
-            symlink('/etc/passwd', $base . '/artifact/server/escape-link');
+            mkdir($base . '/artifact-evil/server', 0700, true);
+            symlink($base . '/artifact-evil', $base . '/artifact/server/escape-link');
             return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json'],
+        1,
+        false,
+        ['RELEASE_SYMLINK_ESCAPE'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        '顶层软链接不能绕过制品边界',
+        static function (string $base): string {
+            mkdir($base . '/wrapper', 0700, true);
+            mkdir($base . '/outside/server/plugin/sandadmin/src', 0700, true);
+            symlink($base . '/outside', $base . '/wrapper/package');
+            return $base . '/wrapper';
         },
         $releaseScript,
         ['--artifact={target}', '--json'],
