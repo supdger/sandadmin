@@ -58,7 +58,7 @@ if [ "$SELF_TEST" = 1 ]; then
   TMP_DIR=$(mktemp -d /tmp/sand-perf-bench-selftest.XXXXXX)
   cleanup() { rm -rf "$TMP_DIR"; }
   trap cleanup EXIT
-  php "$ROOT/tools/perf/bench-orchestrator.php" --output="$TMP_DIR" --dry-run --db-type="$DB_TYPE" >/dev/null
+  php "$ROOT/tools/perf/bench-orchestrator.php" --output="$TMP_DIR" --dry-run "${ARGS[@]}" >/dev/null
   php "$ROOT/tools/perf/generate-report.php" --input="$TMP_DIR" --db-type="$DB_TYPE" >/dev/null
   test -s "$TMP_DIR/report.json"
   test -s "$TMP_DIR/report.md"
