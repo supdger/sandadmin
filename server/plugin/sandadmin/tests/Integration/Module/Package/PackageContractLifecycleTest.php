@@ -106,6 +106,7 @@ final class PackageContractLifecycleTest extends TestCase
 
         self::assertSame('failed', $result['result']);
         self::assertSame('collect', $result['stage']);
+        self::assertTrue($result['sha256_verified']);
         self::assertTrue($result['signature_verified']);
         self::assertStringContainsString('NOT_FOUND', implode("\n", $result['problems']));
         self::assertDirectoryDoesNotExist($this->repoDir . '/server/plugin/sand-bad');
