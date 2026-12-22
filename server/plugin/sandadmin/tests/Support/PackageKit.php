@@ -31,7 +31,7 @@ final class PackageKit
         $entries['manifest.json'] = $manifest;
 
         $zip = self::openZip($file);
-        self::addFixtureTreeAsRelease($zip, self::fixtureDir($app), 'plugin/' . $app);
+        self::addReleaseTree($zip, self::fixtureDir($app), 'plugin/' . $app);
         foreach ($entries as $name => $content) {
             $zip->addFromString($name, $content);
         }
@@ -362,7 +362,7 @@ final class PackageKit
      */
     private static function primaryKeyObjects(string $driver, string $table, array $columns): array
     {
-        $columnList = implode(', ', $columns);
+        $columnNames = implode(', ', $columns);
         if ($driver === 'mysql') {
             $keys = [];
             foreach ($columns as $column) {
@@ -399,7 +399,7 @@ final class PackageKit
             [
                 $name => [
                     'type' => 'primary_key',
-                    'definition' => 'PRIMARY KEY (' . $columnList . ')',
+                    'definition' => 'PRIMARY KEY (' . $columnNames . ')',
                     'referenced_table' => null,
                     'deferrable' => false,
                     'initially_deferred' => false,
@@ -408,7 +408,7 @@ final class PackageKit
             ],
             [
                 $name => [
-                    'definition' => 'CREATE UNIQUE INDEX ' . $name . ' ON public.' . $table . ' USING btree (' . $columnList . ')',
+                    'definition' => 'CREATE UNIQUE INDEX ' . $name . ' ON public.' . $table . ' USING btree (' . $columnNames . ')',
                     'method' => 'btree',
                     'predicate' => null,
                     'primary' => true,
@@ -444,7 +444,7 @@ final class PackageKit
      * 夹具目录在磁盘上保留 kernel_api 旧布局，打进发行 zip 时按 D02 转成 src/：
      * 这样契约构建测试继续覆盖旧夹具，包准入测试拿到的却是真实标准发行布局。
      */
-    private static function addFixtureTreeAsRelease(\ZipArchive $zip, string $dir, string $prefix): void
+    private static function addReleaseTree(\ZipArchive $zip, string $dir, string $prefix): void
     {
         $items = scandir($dir);
         if ($items === false) {
@@ -457,7 +457,7 @@ final class PackageKit
             $path = $dir . '/' . $item;
             $releaseItem = $item === 'app' ? 'src' : $item;
             if (is_dir($path)) {
-                self::addFixtureTreeAsRelease($zip, $path, $prefix . '/' . $releaseItem);
+                self::addReleaseTree($zip, $path, $prefix . '/' . $releaseItem);
                 continue;
             }
             $content = file_get_contents($path);

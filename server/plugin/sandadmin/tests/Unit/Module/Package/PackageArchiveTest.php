@@ -941,7 +941,7 @@ final class PackageArchiveTest extends TestCase
     public function testSymlinkEntryExplicitlyRejectedAndNeverUnpacked(): void
     {
         $file = $this->zip('symlink-entry');
-        $this->makeZipWithEntryModes($file, [
+        $this->makeZipWithModes($file, [
             'plugin/sand-hello/src/link.php' => ['<?php', 0120666],
         ]);
 
@@ -963,7 +963,7 @@ final class PackageArchiveTest extends TestCase
     public function testFifoEntryExplicitlyRejected(): void
     {
         $file = $this->zip('fifo-entry');
-        $this->makeZipWithEntryModes($file, [
+        $this->makeZipWithModes($file, [
             'plugin/sand-hello/src/pipe' => ['x', 0010644],
         ]);
 
@@ -1065,7 +1065,7 @@ final class PackageArchiveTest extends TestCase
     /**
      * @param array<string, array{string, int}> $entries 条目 => [内容, POSIX mode]
      */
-    private function makeZipWithEntryModes(string $file, array $entries): void
+    private function makeZipWithModes(string $file, array $entries): void
     {
         $zip = new \ZipArchive();
         if ($zip->open($file, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
