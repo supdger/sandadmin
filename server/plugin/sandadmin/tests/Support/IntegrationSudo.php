@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Support;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Id\SnowflakeUnavailableException;
+use Sandadmin\Infra\Id\SnowflakeUnavailableReason;
 use Sandadmin\Module\Lifecycle\DatabaseSudoStore;
 use Sandadmin\Module\Lifecycle\SudoScope;
 use Sandadmin\Module\Lifecycle\SudoService;
@@ -57,16 +59,27 @@ final class IntegrationSudo
 
     public static function token(SudoService $service, SudoScope $scope): string
     {
-        $challenge = $service->createChallenge($scope);
-        $approval = $service->verifyChallenge(
-            $challenge['challenge_id'],
-            'password',
-            'ok-pass',
-            $scope->userId,
-            $scope->sessionId,
-            $scope->authzVersion,
-        );
+        // 发号租约窗口刚领取时可短暂落在未来几毫秒；这是发号器明示的可重试态。
+        $deadline = microtime(true) + 3.0;
+        while (true) {
+            try {
+                $challenge = $service->createChallenge($scope);
+                $approval = $service->verifyChallenge(
+                    $challenge['challenge_id'],
+                    'password',
+                    'ok-pass',
+                    $scope->userId,
+                    $scope->sessionId,
+                    $scope->authzVersion,
+                );
 
-        return $approval['sudo_token'];
+                return $approval['sudo_token'];
+            } catch (SnowflakeUnavailableException $error) {
+                if ($error->reason !== SnowflakeUnavailableReason::WaitingClock || microtime(true) >= $deadline) {
+                    throw $error;
+                }
+                usleep(50_000);
+            }
+        }
     }
 }
