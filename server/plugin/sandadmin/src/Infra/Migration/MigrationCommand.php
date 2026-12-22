@@ -63,6 +63,9 @@ final class MigrationCommand
             }
 
             $namespace = $options['namespace'] ?? 'host';
+            if ($command === 'reconcile' && isset($options['adopt-legacy-baseline']) && $namespace !== 'host') {
+                throw new \InvalidArgumentException('adopt-legacy-baseline 只允许用于 host 命名空间');
+            }
             $namedProvider = null;
             $provider = null;
             if (isset($options['connection'])) {
@@ -98,17 +101,23 @@ final class MigrationCommand
                         $schemaName = $namedProvider->migrationSchemaName($options['connection']);
                     }
                 }
+                if ($namedProvider instanceof NamedMigrationConnectionProvider) {
+                    $targetIdentity = $namedProvider->migrationTargetKey($options['connection']);
+                } else {
+                    $probedTarget = MigrationDownPolicy::probeTarget($conn, $dialect);
+                    if ($schemaName === null) {
+                        $schemaName = $probedTarget['schema'];
+                    }
+                    $targetIdentity = $probedTarget['server_id'] . '/' . $probedTarget['database'];
+                }
                 if ($dialect === MigrationDialect::Postgres && $schemaName !== null
-                    && !MigrationTarget::isValidPostgresSchemaIdentifier($schemaName)) {
+                    && !MigrationTarget::isValidPgSchema($schemaName)) {
                     throw new \InvalidArgumentException("PostgreSQL schema 非法：{$schemaName}");
                 }
                 $dir = self::resolveMigrationsDir($baseDir, $dialect);
                 $catalog = MigrationCatalog::load([$namespace => $dir]);
                 $actor = self::actor($environment);
                 $connectionName = $options['connection'] ?? 'dsn';
-                $targetIdentity = $namedProvider instanceof NamedMigrationConnectionProvider
-                    ? $namedProvider->migrationTargetKey($options['connection'])
-                    : $dialect->value . ':' . ($schemaName ?? 'default');
                 $target = $namespace === 'host'
                     ? MigrationTarget::forHost($connectionName, $dialect, $targetIdentity, $dir, $schemaName)
                     : MigrationTarget::forPlugin($connectionName, $dialect, $targetIdentity, $namespace, $dir, $schemaName);

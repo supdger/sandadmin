@@ -15,18 +15,18 @@ namespace Sandadmin\Infra\Migration;
 final class MigrationFailureContract
 {
     public const SCENARIO_NOT_STARTED = 'not_started';
-    public const SCENARIO_PG_ROLLED_BACK_CLEAN = 'pg_rolled_back_clean';
+    public const SCENARIO_PG_CLEAN_ROLLBACK = 'pg_rolled_back_clean';
     public const SCENARIO_PG_PRIOR_COMMITTED = 'pg_prior_committed';
-    public const SCENARIO_MYSQL_STEP_N_FAILED = 'mysql_step_n_failed';
-    public const SCENARIO_MYSQL_DDL_RECEIPT_MISSING = 'mysql_ddl_receipt_missing';
+    public const SCENARIO_MYSQL_STEP_FAILURE = 'mysql_step_n_failed';
+    public const SCENARIO_MYSQL_RECEIPT_MISSING = 'mysql_ddl_receipt_missing';
     public const SCENARIO_CONNECTION_LOST_UNKNOWN = 'connection_lost_unknown';
-    public const SCENARIO_POST_MIGRATION_ASSEMBLY_FAILED = 'post_migration_assembly_failed';
-    public const SCENARIO_POST_UPGRADE_CLEANUP_FAILED = 'post_upgrade_cleanup_failed';
+    public const SCENARIO_ASSEMBLY_FAILED = 'post_migration_assembly_failed';
+    public const SCENARIO_CLEANUP_FAILED = 'post_upgrade_cleanup_failed';
 
     public const FINAL_STATE_ORIGINAL_STABLE = 'original_stable';
     public const FINAL_STATE_BROKEN = 'broken';
-    public const FINAL_STATE_DISABLED_OR_BROKEN = 'disabled_or_broken';
-    public const FINAL_STATE_SUCCEEDED_WITH_CLEANUP = 'succeeded_with_cleanup_todo';
+    public const FINAL_STATE_DISABLED_BROKEN = 'disabled_or_broken';
+    public const FINAL_STATE_CLEANUP_SUCCEEDED = 'succeeded_with_cleanup_todo';
 
     /**
      * 基于开放意图、方言、批次前序提交状态与结构边界探测结果，返回确定性的失败分类与可结案动作。
@@ -44,7 +44,7 @@ final class MigrationFailureContract
     public static function classifyOpenAttempt(
         MigrationAttempt $attempt,
         MigrationDialect $dialect,
-        bool $hasPriorCommittedInBatch,
+        bool $priorBatchCommitted,
         bool $originalBoundaryMatches,
         bool $terminalBoundaryMatches,
     ): array {
@@ -73,7 +73,7 @@ final class MigrationFailureContract
                 $actions[] = 'abort';
             }
 
-            if ($hasPriorCommittedInBatch) {
+            if ($priorBatchCommitted) {
                 return [
                     'scenario' => self::SCENARIO_PG_PRIOR_COMMITTED,
                     'recommended_state' => self::FINAL_STATE_BROKEN,
@@ -87,7 +87,7 @@ final class MigrationFailureContract
 
             if ($originalBoundaryMatches) {
                 return [
-                    'scenario' => self::SCENARIO_PG_ROLLED_BACK_CLEAN,
+                    'scenario' => self::SCENARIO_PG_CLEAN_ROLLBACK,
                     'recommended_state' => self::FINAL_STATE_ORIGINAL_STABLE,
                     'auto_replay_allowed' => false,
                     'can_abort' => true,
@@ -109,10 +109,10 @@ final class MigrationFailureContract
         }
 
         // MySQL 8.4：DDL 逐语句隐式提交，严禁自动重放
-        $isHost0007MissingDmlReceipt = $attempt->namespace === 'host'
+        $missingDmlReceipt = $attempt->namespace === 'host'
             && $attempt->version === '0007'
             && $attempt->completedSteps < $attempt->stepCount;
-        $canFinalize = $terminalBoundaryMatches && !$isHost0007MissingDmlReceipt;
+        $canFinalize = $terminalBoundaryMatches && !$missingDmlReceipt;
         $canAbort = $originalBoundaryMatches;
         $actions = [];
         if ($canFinalize) {
@@ -124,7 +124,7 @@ final class MigrationFailureContract
 
         if ($terminalBoundaryMatches && $attempt->completedSteps < $attempt->stepCount) {
             return [
-                'scenario' => self::SCENARIO_MYSQL_DDL_RECEIPT_MISSING,
+                'scenario' => self::SCENARIO_MYSQL_RECEIPT_MISSING,
                 'recommended_state' => self::FINAL_STATE_BROKEN,
                 'auto_replay_allowed' => false,
                 'can_abort' => $canAbort,
@@ -151,7 +151,7 @@ final class MigrationFailureContract
         }
 
         return [
-            'scenario' => self::SCENARIO_MYSQL_STEP_N_FAILED,
+            'scenario' => self::SCENARIO_MYSQL_STEP_FAILURE,
             'recommended_state' => self::FINAL_STATE_BROKEN,
             'auto_replay_allowed' => false,
             'can_abort' => $canAbort,

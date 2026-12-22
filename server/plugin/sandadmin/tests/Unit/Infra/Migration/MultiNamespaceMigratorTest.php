@@ -224,7 +224,7 @@ final class MultiNamespaceMigratorTest extends TestCase
         $forbiddenCases = [
             '修改宿主表' => 'ALTER TABLE sand_system_user ADD COLUMN hacked int;',
             '外键引用宿主表' => 'CREATE TABLE sand_ai_x (id int PRIMARY KEY, user_id int REFERENCES sand_system_user(id));',
-            '跨插件表前缀' => 'CREATE TABLE sand_workflow_job (id int PRIMARY KEY);',
+            '跨插件表前缀' => 'CREATE TABLE sand_workflow_task (id int PRIMARY KEY);',
             '跨 schema 限定' => 'CREATE TABLE other_schema.sand_ai_x (id int PRIMARY KEY);',
             '显式事务控制' => 'BEGIN; CREATE TABLE sand_ai_x (id int PRIMARY KEY); COMMIT;',
             '会话/库切换' => 'USE other_db;',
@@ -317,7 +317,7 @@ final class MultiNamespaceMigratorTest extends TestCase
             true,
             false,
         );
-        self::assertSame(MigrationFailureContract::SCENARIO_PG_ROLLED_BACK_CLEAN, $pgClean['scenario']);
+        self::assertSame(MigrationFailureContract::SCENARIO_PG_CLEAN_ROLLBACK, $pgClean['scenario']);
         self::assertSame(MigrationFailureContract::FINAL_STATE_ORIGINAL_STABLE, $pgClean['recommended_state']);
         self::assertTrue($pgClean['can_abort']);
         self::assertFalse($pgClean['can_finalize']);
@@ -341,7 +341,7 @@ final class MultiNamespaceMigratorTest extends TestCase
             false,
             false,
         );
-        self::assertSame(MigrationFailureContract::SCENARIO_MYSQL_STEP_N_FAILED, $stepN['scenario']);
+        self::assertSame(MigrationFailureContract::SCENARIO_MYSQL_STEP_FAILURE, $stepN['scenario']);
         self::assertSame(MigrationFailureContract::FINAL_STATE_BROKEN, $stepN['recommended_state']);
         self::assertFalse($stepN['can_abort']);
         self::assertFalse($stepN['can_finalize']);
@@ -354,7 +354,7 @@ final class MultiNamespaceMigratorTest extends TestCase
             false,
             true,
         );
-        self::assertSame(MigrationFailureContract::SCENARIO_MYSQL_DDL_RECEIPT_MISSING, $receiptMissing['scenario']);
+        self::assertSame(MigrationFailureContract::SCENARIO_MYSQL_RECEIPT_MISSING, $receiptMissing['scenario']);
         self::assertTrue($receiptMissing['can_finalize']);
 
         $host0007 = $this->attempt('host', '0007', MigrationAttempt::STATE_EXECUTING, 2, 1);
@@ -467,7 +467,7 @@ final class MultiNamespaceMigratorTest extends TestCase
         $alphaDir = $this->buildPluginFixture('sand-alpha', 'sand_alpha_item');
         $betaDir = $this->buildPluginFixture('sand-beta', 'sand_beta_item');
 
-        $conn = new MultiNamespaceFakeConnection();
+        $conn = new MemoryMigrationConnection();
 
         // 1. 多命名空间目录未指定单一目标时，禁止一次性跨命名空间 upgrade
         $multiCatalog = MigrationCatalog::load([
@@ -527,17 +527,17 @@ final class MultiNamespaceMigratorTest extends TestCase
         // 5. 模拟卸载 B 保留数据（只加载 host 目录，账本里仍保留 sand-alpha 与 sand-beta 行），
         // 宿主继续升级到 0002 不被其他插件账本阻断，且 status/diagnose 明确报告未知命名空间
         $hostOnlyCatalog = MigrationCatalog::load(['host' => $hostDir]);
-        $hostRunner2 = MigrationRunner::forTarget($conn, $hostTarget, $hostOnlyCatalog, new ManualRecoveryPoint('rec-host-2'), 'phpunit');
-        $hostUpgrade2 = $hostRunner2->upgrade();
-        self::assertCount(1, $hostUpgrade2['executed']);
-        self::assertSame('0002', $hostUpgrade2['executed'][0]['version']);
+        $hostOnlyRunner = MigrationRunner::forTarget($conn, $hostTarget, $hostOnlyCatalog, new ManualRecoveryPoint('rec-host-2'), 'phpunit');
+        $hostOnlyUpgrade = $hostOnlyRunner->upgrade();
+        self::assertCount(1, $hostOnlyUpgrade['executed']);
+        self::assertSame('0002', $hostOnlyUpgrade['executed'][0]['version']);
 
-        $status = $hostRunner2->status();
+        $status = $hostOnlyRunner->status();
         self::assertSame('host', $status['namespace']);
         self::assertSame(['sand-alpha', 'sand-beta'], $status['unknown_namespaces']);
         self::assertCount(2, $status['rows']);
 
-        $diagnosis = $hostRunner2->diagnose();
+        $diagnosis = $hostOnlyRunner->diagnose();
         self::assertSame(['sand-alpha', 'sand-beta'], $diagnosis['unknown_namespaces']);
         self::assertSame([], $diagnosis['schema_problems']);
     }
@@ -548,7 +548,7 @@ final class MultiNamespaceMigratorTest extends TestCase
         file_put_contents($pluginDir . '/0001_create_item.sql', 'CREATE TABLE sand_alpha_item (id int PRIMARY KEY);');
         file_put_contents($pluginDir . '/0001_create_item.down.sql', 'DROP TABLE sand_alpha_item;');
 
-        $conn = new MultiNamespaceFakeConnection();
+        $conn = new MemoryMigrationConnection();
         $code = MigrationCommand::execute(
             [
                 'migrate.php',
@@ -626,12 +626,12 @@ final class MultiNamespaceMigratorTest extends TestCase
     private function buildHostFixture(): string
     {
         $dir = $this->makeTempDir();
-        $sql1 = "-- 迁移版本（release_version）：1.0.0\nCREATE TABLE sand_system_user (id int PRIMARY KEY);";
-        $sql2 = "-- 迁移版本（release_version）：1.0.1\nCREATE TABLE sand_system_role (id int PRIMARY KEY);";
-        $down2 = "-- 迁移版本（release_version）：1.0.1\nDROP TABLE sand_system_role;";
-        file_put_contents($dir . '/0001_create_user.sql', $sql1);
-        file_put_contents($dir . '/0002_create_role.sql', $sql2);
-        file_put_contents($dir . '/0002_create_role.down.sql', $down2);
+        $userSql = "-- 迁移版本（release_version）：1.0.0\nCREATE TABLE sand_system_user (id int PRIMARY KEY);";
+        $roleSql = "-- 迁移版本（release_version）：1.0.1\nCREATE TABLE sand_system_role (id int PRIMARY KEY);";
+        $roleDownSql = "-- 迁移版本（release_version）：1.0.1\nDROP TABLE sand_system_role;";
+        file_put_contents($dir . '/0001_create_user.sql', $userSql);
+        file_put_contents($dir . '/0002_create_role.sql', $roleSql);
+        file_put_contents($dir . '/0002_create_role.down.sql', $roleDownSql);
 
         $tableUser = self::stubTableObject();
         $tableRole = self::stubTableObject();
@@ -646,21 +646,21 @@ final class MultiNamespaceMigratorTest extends TestCase
                         '0001' => [
                             'up' => [
                                 'name' => '0001_create_user.sql',
-                                'sha256' => hash('sha256', $sql1),
-                                'steps' => MigrationSchema::stepsForSql($sql1, '0001', 'up', MigrationDialect::Postgres, 'host'),
+                                'sha256' => hash('sha256', $userSql),
+                                'steps' => MigrationSchema::stepsForSql($userSql, '0001', 'up', MigrationDialect::Postgres, 'host'),
                             ],
                             'down' => null,
                         ],
                         '0002' => [
                             'up' => [
                                 'name' => '0002_create_role.sql',
-                                'sha256' => hash('sha256', $sql2),
-                                'steps' => MigrationSchema::stepsForSql($sql2, '0002', 'up', MigrationDialect::Postgres, 'host'),
+                                'sha256' => hash('sha256', $roleSql),
+                                'steps' => MigrationSchema::stepsForSql($roleSql, '0002', 'up', MigrationDialect::Postgres, 'host'),
                             ],
                             'down' => [
                                 'name' => '0002_create_role.down.sql',
-                                'sha256' => hash('sha256', $down2),
-                                'steps' => MigrationSchema::stepsForSql($down2, '0002', 'down', MigrationDialect::Postgres, 'host'),
+                                'sha256' => hash('sha256', $roleDownSql),
+                                'steps' => MigrationSchema::stepsForSql($roleDownSql, '0002', 'down', MigrationDialect::Postgres, 'host'),
                             ],
                         ],
                     ],
@@ -683,12 +683,12 @@ final class MultiNamespaceMigratorTest extends TestCase
     private function buildPluginFixture(string $namespace, string $tableName): string
     {
         $dir = $this->makeTempDir();
-        $sql1 = "-- 迁移版本（release_version）：1.0.0\nCREATE TABLE {$tableName} (id int PRIMARY KEY);";
-        $down1 = "-- 迁移版本（release_version）：1.0.0\nDROP TABLE {$tableName};";
-        file_put_contents($dir . '/0001_create_item.sql', $sql1);
-        file_put_contents($dir . '/0001_create_item.down.sql', $down1);
+        $itemSql = "-- 迁移版本（release_version）：1.0.0\nCREATE TABLE {$tableName} (id int PRIMARY KEY);";
+        $itemDownSql = "-- 迁移版本（release_version）：1.0.0\nDROP TABLE {$tableName};";
+        file_put_contents($dir . '/0001_create_item.sql', $itemSql);
+        file_put_contents($dir . '/0001_create_item.down.sql', $itemDownSql);
 
-        $tableObj = self::stubTableObject();
+        $tableDefinition = self::stubTableObject();
         $doc = [
             'format_version' => 1,
             'dialect' => 'postgres',
@@ -700,19 +700,19 @@ final class MultiNamespaceMigratorTest extends TestCase
                         '0001' => [
                             'up' => [
                                 'name' => '0001_create_item.sql',
-                                'sha256' => hash('sha256', $sql1),
-                                'steps' => MigrationSchema::stepsForSql($sql1, '0001', 'up', MigrationDialect::Postgres, $namespace),
+                                'sha256' => hash('sha256', $itemSql),
+                                'steps' => MigrationSchema::stepsForSql($itemSql, '0001', 'up', MigrationDialect::Postgres, $namespace),
                             ],
                             'down' => [
                                 'name' => '0001_create_item.down.sql',
-                                'sha256' => hash('sha256', $down1),
-                                'steps' => MigrationSchema::stepsForSql($down1, '0001', 'down', MigrationDialect::Postgres, $namespace),
+                                'sha256' => hash('sha256', $itemDownSql),
+                                'steps' => MigrationSchema::stepsForSql($itemDownSql, '0001', 'down', MigrationDialect::Postgres, $namespace),
                             ],
                         ],
                     ],
                     'versions' => [
                         '0000' => ['complete' => true, 'objects' => []],
-                        '0001' => ['complete' => true, 'objects' => ['table:public.' . $tableName => $tableObj]],
+                        '0001' => ['complete' => true, 'objects' => ['table:public.' . $tableName => $tableDefinition]],
                     ],
                 ],
             ],
@@ -768,9 +768,9 @@ final class MultiNamespaceMigratorTest extends TestCase
 
 /**
  * 轻量级内存多命名空间模拟 PostgreSQL 连接：真实模拟账本表、意图表与物理表状态，
- * 用于在无外部数据库容器的单元测试中验证多命名空间顺序迁移与边界隔离。
+ * 覆盖无外部数据库容器时的多命名空间顺序迁移与边界隔离。
  */
-final class MultiNamespaceFakeConnection extends Connection
+final class MemoryMigrationConnection extends Connection
 {
     /** @var array<string, true> 已创建的物理表名 */
     private array $tables = [];

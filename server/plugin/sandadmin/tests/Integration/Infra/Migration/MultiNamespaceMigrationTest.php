@@ -84,9 +84,9 @@ final class MultiNamespaceMigrationTest extends TestCase
         self::assertInstanceOf(Connection::class, $conn);
         self::assertInstanceOf(MigrationDialect::class, $dialect);
 
-        $targetInfo = MigrationDownPolicy::probeTarget($conn, $dialect);
-        $identity = $targetInfo['server_id'] . '/' . $targetInfo['database'];
-        $schemaName = $targetInfo['schema'];
+        $targetProbe = MigrationDownPolicy::probeTarget($conn, $dialect);
+        $identity = $targetProbe['server_id'] . '/' . $targetProbe['database'];
+        $schemaName = $targetProbe['schema'];
 
         $hostDir = $this->buildFixtureDir($conn, $dialect, 'host', [
             '0001' => [
@@ -275,19 +275,22 @@ final class MultiNamespaceMigrationTest extends TestCase
         if (!$this->conn instanceof Connection) {
             return;
         }
-        $tables = [
-            'sand_system_n02_c',
-            'sand_system_n02_b',
-            'sand_system_n02_a',
-            'sand_alpha_two',
-            'sand_alpha_one',
-            'sand_beta_one',
-            'sand_system_migration_attempt',
-            'sand_system_schema_migration',
-        ];
-        foreach ($tables as $table) {
-            $this->conn->executeStatement('DROP TABLE IF EXISTS ' . $table);
+        if (self::$dialect === MigrationDialect::Mysql) {
+            $tables = $this->conn->fetchFirstColumn(
+                'SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()'
+            );
+            $this->conn->executeStatement('SET FOREIGN_KEY_CHECKS = 0');
+            foreach ($tables as $table) {
+                if (is_string($table) && preg_match('/^[A-Za-z0-9_]+$/', $table) === 1) {
+                    $this->conn->executeStatement('DROP TABLE IF EXISTS `' . $table . '`');
+                }
+            }
+            $this->conn->executeStatement('SET FOREIGN_KEY_CHECKS = 1');
+
+            return;
         }
+        $this->conn->executeStatement('DROP SCHEMA public CASCADE');
+        $this->conn->executeStatement('CREATE SCHEMA public');
     }
 
     private static function removeDir(string $dir): void

@@ -436,7 +436,7 @@ final class MigrationRunner
                     $liveAttempt->namespace,
                     $this->resolveTerminalBoundary($liveAttempt),
                 );
-                $hasPriorCommitted = $this->hasPriorCommittedInBatch($liveAttempt);
+                $hasPriorCommitted = $this->hasBatchPredecessor($liveAttempt);
                 $failureClassification = MigrationFailureContract::classifyOpenAttempt(
                     $liveAttempt,
                     $this->dialect(),
@@ -1758,7 +1758,7 @@ final class MigrationRunner
                 throw new MigrationException('迁移执行器要求 PostgreSQL 15+');
             }
             $pgSchema = $this->targetSchemaName() ?? 'public';
-            if (!MigrationTarget::isValidPostgresSchemaIdentifier($pgSchema)) {
+            if (!MigrationTarget::isValidPgSchema($pgSchema)) {
                 throw new MigrationException("PostgreSQL 目标 schema 非法：{$pgSchema}");
             }
             $this->conn->executeStatement('SET search_path TO ' . $pgSchema);
@@ -1938,7 +1938,7 @@ final class MigrationRunner
             : MigrationTarget::forPlugin('default', $this->dialect(), $identity, $namespace, $dir, $probedTarget['schema']);
     }
 
-    private function hasPriorCommittedInBatch(MigrationAttempt $attempt): bool
+    private function hasBatchPredecessor(MigrationAttempt $attempt): bool
     {
         foreach ($this->journal->batchAttempts($attempt->batchId) as $item) {
             if ($item->id !== $attempt->id && $item->state === MigrationAttempt::STATE_SUCCEEDED) {

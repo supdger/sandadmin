@@ -56,7 +56,7 @@ final readonly class MigrationTarget
         ?string $schemaName = null,
         ?string $schemaContractPath = null,
     ): self {
-        $resolvedSchema = $schemaName ?? ($driver === MigrationDialect::Postgres ? 'public' : $databaseIdentity);
+        $resolvedSchema = self::resolveSchema($driver, $databaseIdentity, $schemaName);
         $resolvedContract = $schemaContractPath ?? (rtrim($migrationDirectory, '/') . '/schema-contract.json');
 
         return new self(
@@ -81,7 +81,7 @@ final readonly class MigrationTarget
         ?string $schemaContractPath = null,
         ?string $declaredTablePrefix = null,
     ): self {
-        $resolvedSchema = $schemaName ?? ($driver === MigrationDialect::Postgres ? 'public' : $databaseIdentity);
+        $resolvedSchema = self::resolveSchema($driver, $databaseIdentity, $schemaName);
         $resolvedContract = $schemaContractPath ?? (rtrim($migrationDirectory, '/') . '/schema-contract.json');
 
         return new self(
@@ -96,12 +96,27 @@ final readonly class MigrationTarget
         );
     }
 
+
+    private static function resolveSchema(MigrationDialect $driver, string $databaseIdentity, ?string $schemaName): string
+    {
+        if ($schemaName !== null) {
+            return $schemaName;
+        }
+        if ($driver === MigrationDialect::Postgres) {
+            return 'public';
+        }
+        $slash = strrpos($databaseIdentity, '/');
+        $database = $slash === false ? $databaseIdentity : substr($databaseIdentity, $slash + 1);
+
+        return $database !== '' ? $database : $databaseIdentity;
+    }
+
     public static function isValidSchemaName(string $schemaName): bool
     {
         return preg_match('/^[A-Za-z_][A-Za-z0-9_$-]{0,62}$/', $schemaName) === 1;
     }
 
-    public static function isValidPostgresSchemaIdentifier(string $schemaName): bool
+    public static function isValidPgSchema(string $schemaName): bool
     {
         return preg_match('/^[a-z_][a-z0-9_]{0,62}$/', $schemaName) === 1;
     }

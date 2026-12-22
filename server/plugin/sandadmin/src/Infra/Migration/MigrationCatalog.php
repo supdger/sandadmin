@@ -24,12 +24,12 @@ final class MigrationCatalog
 
     /**
      * @param array<string, string> $sources 命名空间 => 迁移目录
-     * @param array<string, list<RetiredVersionRange>> $retiredRangesByNamespace 仅宿主允许声明的退役区间
+     * @param array<string, list<RetiredVersionRange>> $retiredRangeMap 仅宿主允许声明的退役区间
      */
-    public static function load(array $sources, array $retiredRangesByNamespace = []): self
+    public static function load(array $sources, array $retiredRangeMap = []): self
     {
         $catalog = new self();
-        foreach ($retiredRangesByNamespace as $ns => $ranges) {
+        foreach ($retiredRangeMap as $ns => $ranges) {
             if ($ranges === []) {
                 continue;
             }
@@ -48,7 +48,7 @@ final class MigrationCatalog
                 throw new \InvalidArgumentException("迁移目录不存在：{$dir}");
             }
             $catalog->directories[$namespace] = $dir;
-            $retired = $retiredRangesByNamespace[$namespace] ?? [];
+            $retired = $retiredRangeMap[$namespace] ?? [];
             usort($retired, static fn (RetiredVersionRange $a, RetiredVersionRange $b): int => $a->from <=> $b->from);
             $catalog->retiredRanges[$namespace] = $retired;
 

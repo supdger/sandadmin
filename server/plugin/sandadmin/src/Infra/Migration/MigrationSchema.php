@@ -283,7 +283,7 @@ final class MigrationSchema
     {
         if ($dialect === MigrationDialect::Postgres) {
             $resolvedSchema = $schemaName ?? 'public';
-            if (!MigrationTarget::isValidPostgresSchemaIdentifier($resolvedSchema)) {
+            if (!MigrationTarget::isValidPgSchema($resolvedSchema)) {
                 throw new MigrationException("PostgreSQL 结构探针 schema 非法：{$resolvedSchema}");
             }
 
