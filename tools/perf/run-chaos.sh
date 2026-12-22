@@ -71,5 +71,18 @@ if [ -z "$OUTPUT" ]; then
   OUTPUT="$ROOT/server/runtime/perf/$(date -u +%Y%m%dT%H%M%SZ)-chaos"
 fi
 mkdir -p "$OUTPUT"
-php "$ROOT/tools/perf/chaos-orchestrator.php" --output="$OUTPUT" "${ARGS[@]}"
-php "$ROOT/tools/perf/generate-report.php" --input="$OUTPUT" --db-type="$DB_TYPE"
+rm -f "$OUTPUT/chaos-result.json" "$OUTPUT/report.json" "$OUTPUT/report.md"
+CHAOS_STATUS=0
+php "$ROOT/tools/perf/chaos-orchestrator.php" --output="$OUTPUT" "${ARGS[@]}" || CHAOS_STATUS=$?
+REPORT_STATUS=0
+if [ -s "$OUTPUT/chaos-result.json" ]; then
+  php "$ROOT/tools/perf/generate-report.php" --input="$OUTPUT" --db-type="$DB_TYPE" || REPORT_STATUS=$?
+fi
+if [ "$CHAOS_STATUS" -ne 0 ]; then
+  exit "$CHAOS_STATUS"
+fi
+if [ ! -s "$OUTPUT/chaos-result.json" ]; then
+  echo "故障演练原始结果缺失，拒绝保留旧报告" >&2
+  exit 1
+fi
+exit "$REPORT_STATUS"

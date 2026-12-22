@@ -70,5 +70,18 @@ if [ -z "$OUTPUT" ]; then
   OUTPUT="$ROOT/server/runtime/perf/$(date -u +%Y%m%dT%H%M%SZ)-benchmark"
 fi
 mkdir -p "$OUTPUT"
-php "$ROOT/tools/perf/bench-orchestrator.php" --output="$OUTPUT" "${ARGS[@]}"
-php "$ROOT/tools/perf/generate-report.php" --input="$OUTPUT" --db-type="$DB_TYPE"
+rm -f "$OUTPUT/benchmark-result.json" "$OUTPUT/report.json" "$OUTPUT/report.md"
+BENCH_STATUS=0
+php "$ROOT/tools/perf/bench-orchestrator.php" --output="$OUTPUT" "${ARGS[@]}" || BENCH_STATUS=$?
+REPORT_STATUS=0
+if [ -s "$OUTPUT/benchmark-result.json" ]; then
+  php "$ROOT/tools/perf/generate-report.php" --input="$OUTPUT" --db-type="$DB_TYPE" || REPORT_STATUS=$?
+fi
+if [ "$BENCH_STATUS" -ne 0 ]; then
+  exit "$BENCH_STATUS"
+fi
+if [ ! -s "$OUTPUT/benchmark-result.json" ]; then
+  echo "压测原始结果缺失，拒绝保留旧报告" >&2
+  exit 1
+fi
+exit "$REPORT_STATUS"
