@@ -166,14 +166,19 @@ foreach (config('plugin', []) as $firm => $projects) {
 // （优先读取激活装配代次的 plugin-routes.json，否则回落内核 config/plugin-routes.generated.json，
 // 不用 require 变量路径——避免触碰 TypePHP 动态加载禁令）。
 $paths = [config_path()];
-$activeAssembly = $kernelPaths->activeAssembly();
-$pluginRouteManifest = ($activeAssembly !== null && is_file($activeAssembly . '/plugin-routes.json'))
+// 装配代次默认关闭；一旦显式启用，必须先通过固定只读根、边界、成员摘要、
+// 路由登记与代次签名的完整验证。验证失败或缺激活代次一律拒启，禁止回落旧清单。
+$activeAssembly = \Sandadmin\Infra\AssemblyIntegrityGuard::validatedActiveAssembly($kernelPaths);
+$pluginRouteManifest = $activeAssembly !== null
     ? $activeAssembly . '/plugin-routes.json'
     : $kernelPaths->kernelConfigDir('plugin-routes.generated.json');
 if (is_file($pluginRouteManifest)) {
     $manifestRaw = file_get_contents($pluginRouteManifest);
     $manifest = $manifestRaw === false ? null : json_decode($manifestRaw, true);
-    $pluginRoutes = is_array($manifest) && is_array($manifest['routes'] ?? null) ? $manifest['routes'] : [];
+    if (!is_array($manifest) || !is_array($manifest['routes'] ?? null)) {
+        throw new \RuntimeException('插件路由清单缺失、损坏或缺少 routes 登记，拒绝启动：' . $pluginRouteManifest);
+    }
+    $pluginRoutes = $manifest['routes'];
     foreach ($pluginRoutes as $entry) {
         if (!is_string($entry)) {
             continue;

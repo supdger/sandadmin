@@ -19,6 +19,7 @@ final class KernelLocationException extends RuntimeException
     public const CODE_FORBIDDEN_VENDOR_SOURCE = 'KERNEL_FORBIDDEN_VENDOR_SOURCE';
     public const CODE_INVALID_LAYOUT = 'KERNEL_INVALID_LAYOUT';
     public const CODE_INVALID_ASSEMBLY_POINTER = 'KERNEL_INVALID_ASSEMBLY_POINTER';
+    public const CODE_INVALID_ASSEMBLY = 'KERNEL_INVALID_ASSEMBLY';
 
     public function __construct(
         public readonly string $errorCode,
@@ -96,6 +97,14 @@ final class KernelLocationException extends RuntimeException
         return new self(
             self::CODE_INVALID_ASSEMBLY_POINTER,
             sprintf('装配激活指针非法（%s）：%s', $pointerPath, $reason),
+        );
+    }
+
+    public static function invalidAssembly(string $assemblyPath, string $reason): self
+    {
+        return new self(
+            self::CODE_INVALID_ASSEMBLY,
+            sprintf('装配代次完整性校验失败（%s）：%s', $assemblyPath, $reason),
         );
     }
 }

@@ -20,6 +20,7 @@ final readonly class KernelPathOptions
         public ?string $assemblyRoot = null,
         public ?string $activeReleaseId = null,
         public ?string $activeAssemblyPath = null,
+        public ?bool $assemblyEnabled = null,
         public bool $readEnvironment = true,
     ) {
     }

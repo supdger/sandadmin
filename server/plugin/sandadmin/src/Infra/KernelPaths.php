@@ -30,6 +30,7 @@ final readonly class KernelPaths
         private string $publicRoot,
         private string $assemblyRoot,
         private ?string $activeAssemblyOverride,
+        private bool $assemblyEnabled,
     ) {
     }
 
@@ -125,6 +126,7 @@ final readonly class KernelPaths
 
         $assemblyRoot = self::resolveAssemblyRoot($normalizedHost, $runtimeRoot, $opts);
         $activeAssemblyOverride = self::resolveActiveAssemblyOverride($normalizedHost, $assemblyRoot, $opts);
+        $assemblyEnabled = self::resolveAssemblyEnabled($opts, $activeAssemblyOverride !== null);
 
         return new self(
             mode: $mode,
@@ -136,6 +138,7 @@ final readonly class KernelPaths
             publicRoot: $publicRoot,
             assemblyRoot: $assemblyRoot,
             activeAssemblyOverride: $activeAssemblyOverride,
+            assemblyEnabled: $assemblyEnabled,
         );
     }
 
@@ -228,20 +231,34 @@ final readonly class KernelPaths
         return self::join($this->assemblyRoot, $sub);
     }
 
+    /** 装配代次机制是否被显式启用；默认关闭。 */
+    public function assemblyEnabled(): bool
+    {
+        return $this->assemblyEnabled;
+    }
+
     /**
-     * 当前激活的不可变装配代次目录；尚未启用装配代次机制时返回 null。
-     * 若激活指针文件存在但格式损坏或含路径穿越，fail-closed 抛异常。
+     * 当前激活的不可变装配代次目录；尚未显式启用装配代次机制时返回 null。
+     * 若激活指针文件存在但格式损坏、目标缺失或真实路径越界，fail-closed 抛异常。
      */
     public function activeAssembly(string $sub = ''): ?string
     {
+        if (!$this->assemblyEnabled) {
+            return null;
+        }
+        self::assertSafeAssemblySubPath($sub);
+
         if ($this->activeAssemblyOverride !== null) {
-            return self::join($this->activeAssemblyOverride, $sub);
+            $resolvedOverride = $this->assertActiveAssemblyInsideRoot($this->activeAssemblyOverride, 'assembly override');
+
+            return $this->joinActiveAssemblyPath($resolvedOverride, $sub);
         }
 
         $pointerFile = $this->assemblyRoot . '/current.json';
         if (!is_file($pointerFile)) {
             return null;
         }
+        $this->assertAssemblyFileInsideRoot($pointerFile);
         if (!is_readable($pointerFile)) {
             throw KernelLocationException::invalidAssemblyPointer($pointerFile, '指针文件不可读');
         }
@@ -258,14 +275,18 @@ final readonly class KernelPaths
         if (is_string($releaseId) && $releaseId !== '') {
             self::assertSafeReleaseId($releaseId, $pointerFile);
 
-            return self::join($this->assemblyRoot . '/releases/' . $releaseId, $sub);
+            $resolvedRelease = $this->assertActiveAssemblyInsideRoot($this->assemblyRoot . '/releases/' . $releaseId, $pointerFile);
+
+            return $this->joinActiveAssemblyPath($resolvedRelease, $sub);
         }
 
         $activePath = $decoded['active_path'] ?? null;
         if (is_string($activePath) && $activePath !== '') {
             $resolved = self::resolveAssemblySubPath($this->assemblyRoot, $activePath, $pointerFile);
 
-            return self::join($resolved, $sub);
+            $resolved = $this->assertActiveAssemblyInsideRoot($resolved, $pointerFile);
+
+            return $this->joinActiveAssemblyPath($resolved, $sub);
         }
 
         throw KernelLocationException::invalidAssemblyPointer($pointerFile, '缺少有效的 release_id 或 active_path');
@@ -311,6 +332,92 @@ final readonly class KernelPaths
             __DIR__,
             ComposerKernelAdapter::DEFAULT_PACKAGE_NAME,
         );
+    }
+
+
+    private static function resolveAssemblyEnabled(KernelPathOptions $options, bool $hasExplicitActiveOverride): bool
+    {
+        if ($options->assemblyEnabled !== null) {
+            return $options->assemblyEnabled;
+        }
+        if ($hasExplicitActiveOverride) {
+            return true;
+        }
+        if (!function_exists('config')) {
+            return false;
+        }
+        $value = config('plugin.sandadmin.assembly.enabled');
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_string($value)) {
+            return in_array(strtolower(trim($value)), ['1', 'true', 'yes', 'on'], true);
+        }
+
+        return false;
+    }
+
+
+    private function assertAssemblyFileInsideRoot(string $file): void
+    {
+        $rootReal = realpath($this->assemblyRoot);
+        $fileReal = realpath($file);
+        if (!is_string($rootReal) || !is_string($fileReal)) {
+            throw KernelLocationException::invalidAssemblyPointer($file, '装配指针真实路径不可读');
+        }
+        $root = rtrim(str_replace('\\', '/', $rootReal), '/');
+        $resolved = rtrim(str_replace('\\', '/', $fileReal), '/');
+        if ($resolved !== $root && !str_starts_with($resolved, $root . '/')) {
+            throw KernelLocationException::invalidAssemblyPointer($file, '装配指针真实路径越出装配根目录');
+        }
+    }
+
+    private function assertActiveAssemblyInsideRoot(string $path, string $source): string
+    {
+        $rootReal = realpath($this->assemblyRoot);
+        if (!is_string($rootReal)) {
+            throw KernelLocationException::invalidAssemblyPointer($source, '装配根目录不存在或不可读');
+        }
+        $pathReal = realpath($path);
+        if (!is_string($pathReal) || !is_dir($pathReal)) {
+            throw KernelLocationException::invalidAssemblyPointer($source, '激活的装配代次目录不存在或不可读');
+        }
+        $root = rtrim(str_replace('\\', '/', $rootReal), '/');
+        $resolved = rtrim(str_replace('\\', '/', $pathReal), '/');
+        if ($resolved !== $root && !str_starts_with($resolved, $root . '/')) {
+            throw KernelLocationException::invalidAssemblyPointer($source, '装配代次真实路径越出装配根目录');
+        }
+
+        return $resolved;
+    }
+
+    private function joinActiveAssemblyPath(string $activeRoot, string $sub): string
+    {
+        $joined = self::join($activeRoot, $sub);
+        $real = realpath($joined);
+        if (is_string($real)) {
+            $resolved = rtrim(str_replace('\\', '/', $real), '/');
+            if ($resolved !== $activeRoot && !str_starts_with($resolved, $activeRoot . '/')) {
+                throw KernelLocationException::invalidAssemblyPointer($joined, '装配产物真实路径越出激活代次目录');
+            }
+        }
+
+        return $joined;
+    }
+
+    private static function assertSafeAssemblySubPath(string $sub): void
+    {
+        if ($sub === '') {
+            return;
+        }
+        if (str_starts_with($sub, '/') || str_starts_with($sub, '\\') || preg_match('/^[A-Za-z]:[\/\\\]/', $sub) === 1) {
+            throw KernelLocationException::invalidAssemblyPointer('assembly sub path', '装配产物路径不允许使用绝对路径');
+        }
+        foreach (explode('/', str_replace('\\', '/', $sub)) as $segment) {
+            if ($segment === '..') {
+                throw KernelLocationException::invalidAssemblyPointer('assembly sub path', '装配产物路径不允许包含路径穿越');
+            }
+        }
     }
 
     private static function resolveAssemblyRoot(
