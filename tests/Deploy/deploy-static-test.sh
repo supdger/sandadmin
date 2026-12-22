@@ -124,6 +124,16 @@ require_grep 'proxy_pass \$sandadmin_api;' deploy/nginx/docker.conf 'Docker Ngin
 require_grep 'pg_isready -h 127\.0\.0\.1' deploy/docker/docker-compose.pg.yml 'PostgreSQL 健康检查使用 TCP'
 require_grep 'pick_subnet' deploy/docker/init-env.sh 'Docker 初始化自动选择空闲内网段'
 require_grep 'SAND_DOCKER_PG_SUBNET' deploy/docker/init-env.sh 'Docker 初始化写入 PG 内网段'
+
+# 在临时目录真实执行初始化脚本，确认能生成权限 0600 的环境文件与两套不同内网段。
+TMP_INIT_ENV_DIR=$(mktemp -d)
+cp deploy/docker/init-env.sh "$TMP_INIT_ENV_DIR/init-env.sh"
+if bash "$TMP_INIT_ENV_DIR/init-env.sh" >/dev/null 2>&1   && [ -f "$TMP_INIT_ENV_DIR/.env" ]   && [ "$(stat -c '%a' "$TMP_INIT_ENV_DIR/.env")" = "600" ]   && grep -q '^SAND_DOCKER_PG_SUBNET=' "$TMP_INIT_ENV_DIR/.env"   && grep -q '^SAND_DOCKER_MYSQL_SUBNET=' "$TMP_INIT_ENV_DIR/.env"   && [ "$(grep '^SAND_DOCKER_PG_SUBNET=' "$TMP_INIT_ENV_DIR/.env")" != "$(grep '^SAND_DOCKER_MYSQL_SUBNET=' "$TMP_INIT_ENV_DIR/.env" | sed 's/MYSQL/PG/')" ]; then
+  ok 'Docker 初始化脚本真实生成环境文件'
+else
+  bad 'Docker 初始化脚本真实生成环境文件'
+fi
+rm -rf "$TMP_INIT_ENV_DIR"
 require_grep 'EXPOSE 8791' deploy/docker/Dockerfile.server '后端镜像声明 8791'
 
 # Nginx 关键指令。
