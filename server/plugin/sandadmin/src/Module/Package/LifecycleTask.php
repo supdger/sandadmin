@@ -48,6 +48,11 @@ final readonly class LifecycleTask
         public ?string $errorCode = null,
         public ?string $errorMessage = null,
         public array $payload = [],
+        public ?string $sessionId = null,
+        public int $authzVersion = 0,
+        public ?int $approvalId = null,
+        public ?int $expectedStateVersion = null,
+        public ?string $reason = null,
     ) {
     }
 
@@ -82,6 +87,11 @@ final readonly class LifecycleTask
             'error_code' => $this->errorCode,
             'error_message' => $this->errorMessage,
             'payload' => $this->payload,
+            'session_id' => $this->sessionId,
+            'authz_version' => $this->authzVersion,
+            'approval_id' => $this->approvalId,
+            'expected_state_version' => $this->expectedStateVersion,
+            'reason' => $this->reason,
         ];
     }
 }

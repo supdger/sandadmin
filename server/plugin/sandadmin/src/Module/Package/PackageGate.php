@@ -83,13 +83,15 @@ final class PackageGate
             ? config('plugin.sandadmin.security.admin_network_cidrs')
             : null;
         if (is_array($configured)) {
-            $parsed = self::cleanCidrs($configured);
-            if ($parsed !== []) {
-                return $parsed;
-            }
+            // 显式配置即权威：空数组表示拒绝全部，绝不回退到默认内网段。
+            return self::cleanCidrs($configured);
         }
         $rawEnv = getenv('SAND_ADMIN_NETWORK_CIDRS');
-        if (is_string($rawEnv) && trim($rawEnv) !== '') {
+        if (is_string($rawEnv)) {
+            if (trim($rawEnv) === '') {
+                return [];
+            }
+
             return self::cleanCidrs(explode(',', $rawEnv));
         }
 
@@ -106,14 +108,33 @@ final class PackageGate
         $result = [];
         foreach ($raw as $entry) {
             if (!is_string($entry)) {
-                continue;
+                throw new \InvalidArgumentException('package management network config contains a non-string cidr');
             }
             $value = trim($entry);
-            if ($value !== '') {
-                $result[] = $value;
+            if ($value === '') {
+                continue;
             }
+            if (!self::validCidr($value)) {
+                throw new \InvalidArgumentException('package management network config contains invalid cidr: ' . $value);
+            }
+            $result[] = $value;
         }
 
         return $result;
+    }
+
+    private static function validCidr(string $cidr): bool
+    {
+        $parts = explode('/', $cidr, 2);
+        if (count($parts) !== 2 || filter_var($parts[0], FILTER_VALIDATE_IP) === false) {
+            return false;
+        }
+        if (preg_match('/\A[0-9]{1,3}\z/', $parts[1]) !== 1) {
+            return false;
+        }
+        $bits = (int) $parts[1];
+        $max = str_contains($parts[0], ':') ? 128 : 32;
+
+        return $bits <= $max;
     }
 }

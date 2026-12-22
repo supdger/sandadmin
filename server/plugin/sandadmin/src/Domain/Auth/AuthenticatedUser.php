@@ -13,6 +13,7 @@ final readonly class AuthenticatedUser
     public function __construct(
         public string $id,
         public int $authzVersion,
+        public ?string $sessionId = null,
     ) {
         if ($this->id === '') {
             throw new \InvalidArgumentException('用户标识不能为空');

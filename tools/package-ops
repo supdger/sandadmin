@@ -26,6 +26,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Module\Lifecycle\LifecycleExecutorFactory;
 use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
@@ -275,6 +276,7 @@ if ($command === 'check') {
 // 全部生命周期命令（含 recover / status / claim）默认连接真实数据库账本，
 // 仅在显式 --registry memory 时使用演练态状态文件。
 $queue = null;
+$dbConn = null;
 if ($options['registry'] === 'memory') {
     if ($command === 'claim') {
         fwrite(STDERR, PackageText::message('trust_add_memory_rejected') . "\n");
@@ -298,16 +300,21 @@ if (!in_array($dbDriver, ['pgsql', 'mysql'], true)) {
     exit(2);
 }
 
-$executor = new PackageExecutor(
-    $registry,
-    $repoRoot,
-    $pluginDir,
-    $workDir,
-    $dbDriver,
-    $buildManifest,
-    $trustStore,
-    $queue,
-);
+if ($dbConn instanceof Connection) {
+    // 真实数据库通道必须使用同一生产工厂与数据库租约 fencing，不能用内存租约伪装串行。
+    $executor = LifecycleExecutorFactory::create($dbConn, 'package-ops', $repoRoot);
+} else {
+    $executor = new PackageExecutor(
+        $registry,
+        $repoRoot,
+        $pluginDir,
+        $workDir,
+        $dbDriver,
+        $buildManifest,
+        $trustStore,
+        $queue,
+    );
+}
 
 if ($command === 'status') {
     $targetApp = is_string($operands[0] ?? null) ? $operands[0] : null;

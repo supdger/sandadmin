@@ -108,9 +108,9 @@ final class DbalPluginRegistry implements LifecycleRegistry
                 code: $app,
                 name: $name,
                 version: $version,
-                state: PluginState::Enabled,
+                state: $existing !== null && $existing->state !== PluginState::Uninstalled ? $existing->state : PluginState::Disabled,
                 resumeState: null,
-                desiredState: PluginState::Enabled,
+                desiredState: $existing !== null && $existing->state !== PluginState::Uninstalled ? $existing->desiredState : PluginState::Disabled,
                 stateVersion: $existing !== null ? $existing->stateVersion + 1 : 1,
                 activeReleaseId: $existing?->activeReleaseId,
                 pendingReleaseId: null,
@@ -123,7 +123,12 @@ final class DbalPluginRegistry implements LifecycleRegistry
                 residue: null,
                 lastErrorCode: null,
             );
-            $this->saveRecord($record);
+            $this->connection->transactional(function (Connection $connection) use ($record, $existing, $app): void {
+                $this->saveRecord($record);
+                if ($existing === null || $existing->state === PluginState::Uninstalled) {
+                    $this->syncResidue($connection, $app, true);
+                }
+            });
 
             return;
         }
@@ -156,6 +161,93 @@ final class DbalPluginRegistry implements LifecycleRegistry
                 );
             }
             (new PluginResidue($connection))->resume($app, new \DateTimeImmutable());
+        });
+    }
+
+    /** 便捷启停口：真实执行仍是原子条件更新，禁用后立即失去执行资格。 */
+    public function recordEnable(string $app): void
+    {
+        if (!$this->hasExtendedSchema()) {
+            return;
+        }
+        $this->connection->transactional(function (Connection $connection) use ($app): void {
+            $changed = $connection->executeStatement(
+                'UPDATE sand_system_plugin SET state = \'enabled\', desired_state = \'enabled\','
+                . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = ? AND state = \'disabled\'',
+                [$app],
+            );
+            if ($changed > 0) {
+                $this->syncResidue($connection, $app, true);
+            }
+        });
+    }
+
+    public function recordDisable(string $app): void
+    {
+        if (!$this->hasExtendedSchema()) {
+            return;
+        }
+        $this->connection->transactional(function (Connection $connection) use ($app): void {
+            $changed = $connection->executeStatement(
+                'UPDATE sand_system_plugin SET state = \'disabled\', desired_state = \'disabled\','
+                . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = ? AND state = \'enabled\'',
+                [$app],
+            );
+            if ($changed > 0) {
+                $this->syncResidue($connection, $app, false);
+            }
+        });
+    }
+
+    public function snapshot(string $app): ?PluginSnapshot
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT name, version, manifest_sha256, state, desired_state, uninstall_time FROM sand_system_plugin WHERE code = ?',
+            [$app],
+        );
+        if (!is_array($row)) {
+            return null;
+        }
+
+        return new PluginSnapshot(
+            self::text($row, 'name'),
+            self::text($row, 'version'),
+            self::text($row, 'manifest_sha256'),
+            self::text($row, 'state'),
+            self::text($row, 'desired_state'),
+            is_string($row['uninstall_time'] ?? null) ? $row['uninstall_time'] : null,
+        );
+    }
+
+    public function restore(string $app, PluginSnapshot $snapshot): void
+    {
+        if (!$this->hasExtendedSchema()) {
+            return;
+        }
+        $this->connection->transactional(function (Connection $connection) use ($app, $snapshot): void {
+            $state = $connection->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', [$app]);
+            if ($state === false) {
+                return;
+            }
+            $connection->executeStatement(
+                'UPDATE sand_system_plugin SET name = :name, version = :version, manifest_sha256 = :sha,'
+                . ' state = :state, desired_state = :desired_state, uninstall_time = :uninstall_time,'
+                . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = :code',
+                [
+                    'name' => $snapshot->name,
+                    'version' => $snapshot->version,
+                    'sha' => $snapshot->manifestSha256,
+                    'state' => $snapshot->state,
+                    'desired_state' => $snapshot->desiredState,
+                    'uninstall_time' => $snapshot->uninstallTime,
+                    'code' => $app,
+                ],
+            );
+            if ($snapshot->state === 'uninstalled') {
+                $this->syncResidue($connection, $app, false);
+            } elseif ($state === 'uninstalled') {
+                $this->syncResidue($connection, $app, true);
+            }
         });
     }
 
@@ -197,7 +289,7 @@ final class DbalPluginRegistry implements LifecycleRegistry
         });
     }
 
-    public function saveRecord(PluginRecord $record): PluginRecord
+    public function saveRecord(PluginRecord $record, ?int $expectedStateVersion = null): PluginRecord
     {
         if (!$this->hasExtendedSchema()) {
             if ($record->state === PluginState::Uninstalled) {
@@ -209,7 +301,7 @@ final class DbalPluginRegistry implements LifecycleRegistry
             return $this->pluginRecord($record->code) ?? $record;
         }
 
-        $this->connection->transactional(function (Connection $connection) use ($record): void {
+        $this->connection->transactional(function (Connection $connection) use ($record, $expectedStateVersion): void {
             $existing = $connection->fetchAssociative(
                 'SELECT id, state_version FROM sand_system_plugin WHERE code = ?',
                 [$record->code],
@@ -254,7 +346,7 @@ final class DbalPluginRegistry implements LifecycleRegistry
             } else {
                 $prevVer = is_numeric($existing['state_version'] ?? null) ? (int) $existing['state_version'] : 1;
                 $nextVer = max($prevVer + 1, $record->stateVersion);
-                $connection->executeStatement(
+                $affected = $connection->executeStatement(
                     'UPDATE sand_system_plugin SET'
                     . ' name = :name, version = :version, manifest_sha256 = :sha, state = :state,'
                     . ' resume_state = :resume_state, desired_state = :desired_state, state_version = :state_version,'
@@ -263,7 +355,7 @@ final class DbalPluginRegistry implements LifecycleRegistry
                     . ' database_requirements = :db_reqs, migration_namespace = :migration_namespace,'
                     . ' last_request_id = :last_request_id, residue = :residue, last_error_code = :last_error_code,'
                     . ' uninstall_time = ' . $uninstallTimeSql . ', update_time = CURRENT_TIMESTAMP'
-                    . ' WHERE code = :code',
+                    . ' WHERE code = :code AND state_version = :expected_state_version',
                     [
                         'code' => $record->code,
                         'name' => $record->name,
@@ -282,12 +374,14 @@ final class DbalPluginRegistry implements LifecycleRegistry
                         'last_request_id' => $record->lastRequestId,
                         'residue' => is_string($residueJson) ? $residueJson : null,
                         'last_error_code' => $record->lastErrorCode,
+                        'expected_state_version' => $expectedStateVersion ?? $prevVer,
                     ],
                 );
+                if ($affected === 0) {
+                    throw new LifecycleException(ErrorCodeRegistry::STALE_VERSION, 'state', [$record->code]);
+                }
             }
-            if ($record->state === PluginState::Enabled) {
-                $this->syncResidue($connection, $record->code, true);
-            } elseif ($record->state === PluginState::Disabled || $record->state === PluginState::Uninstalled) {
+            if ($record->state === PluginState::Uninstalled) {
                 $this->syncResidue($connection, $record->code, false);
             }
         });
@@ -323,7 +417,7 @@ final class DbalPluginRegistry implements LifecycleRegistry
             );
         }
 
-        return $this->saveRecord($this->applyPatch($existing, $target, $patch));
+        return $this->saveRecord($this->applyPatch($existing, $target, $patch), $existing->stateVersion);
     }
 
     /** @param list<OwnershipRecord> $entries */
@@ -516,6 +610,17 @@ final class DbalPluginRegistry implements LifecycleRegistry
                 ? (is_string($patch['last_error_code']) ? $patch['last_error_code'] : null)
                 : $base->lastErrorCode,
         );
+    }
+
+    /** @param array<string, mixed> $row */
+    private static function text(array $row, string $column): string
+    {
+        $value = $row[$column] ?? null;
+        if (!is_string($value)) {
+            throw new \UnexpectedValueException('sand_system_plugin.' . $column . ' must be a string');
+        }
+
+        return $value;
     }
 
     private function syncResidue(Connection $connection, string $app, bool $resume): void

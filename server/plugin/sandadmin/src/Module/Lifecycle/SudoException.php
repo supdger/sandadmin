@@ -40,4 +40,9 @@ final class SudoException extends \RuntimeException
     {
         return new self(401, ErrorCodeRegistry::CREDENTIAL_INVALID);
     }
+
+    public static function rateLimited(): self
+    {
+        return new self(429, ErrorCodeRegistry::RATE_LIMITED);
+    }
 }

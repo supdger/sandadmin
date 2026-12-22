@@ -136,6 +136,34 @@ final class SudoServiceTest extends TestCase
         }
     }
 
+    public function testVerifyFailuresAreRateLimitedPerAccountSessionAndSource(): void
+    {
+        $now = new \DateTimeImmutable('2026-12-21T03:00:00Z');
+        $service = $this->makeService(static fn (): \DateTimeImmutable => $now);
+        $scope = $this->scope();
+        $challenge = $service->createChallenge($scope);
+
+        for ($attempt = 1; $attempt <= 5; $attempt++) {
+            try {
+                $service->verifyChallenge($challenge['challenge_id'], 'password', 'wrong', 7, 'sess-a', 2, '127.0.0.1');
+                self::fail('错误凭据必须 401');
+            } catch (SudoException $error) {
+                self::assertSame(ErrorCodeRegistry::CREDENTIAL_INVALID, $error->errorCode);
+            }
+        }
+        try {
+            $service->verifyChallenge($challenge['challenge_id'], 'password', 'secret-pass', 7, 'sess-a', 2, '127.0.0.1');
+            self::fail('超过失败上限后正确凭据也不得放行');
+        } catch (SudoException $error) {
+            self::assertSame(429, $error->status);
+            self::assertSame(ErrorCodeRegistry::RATE_LIMITED, $error->errorCode);
+        }
+
+        $fresh = $service->createChallenge($scope);
+        $approval = $service->verifyChallenge($fresh['challenge_id'], 'password', 'secret-pass', 7, 'sess-a', 2, '10.0.0.8');
+        self::assertNotEmpty($approval['sudo_token'], '来源维度独立计数，不能把别的来源一并锁死');
+    }
+
     public function testTotpVerificationMatchesRfc6238(): void
     {
         // Base32("12345678901234567890") = GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ

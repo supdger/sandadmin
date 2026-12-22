@@ -10,7 +10,6 @@ namespace Sandadmin\Http;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
-use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Module\Lifecycle\DatabaseSudoStore;
 use Sandadmin\Module\Lifecycle\DatabaseSudoVerifier;
 use Sandadmin\Module\Lifecycle\SudoService;
@@ -202,11 +201,11 @@ final class PackageController
                 throw OrgException::unauthenticated();
             }
             $context = $this->contexts->ensure($request);
-            $authzVersion = $context->user !== null ? $context->user->authzVersion : 1;
-            $rawCookie = $request->cookie(SessionCookie::NAME);
-            $sessionId = is_string($rawCookie) && $rawCookie !== ''
-                ? hash('sha256', $rawCookie)
-                : 'user:' . $actor->userId;
+            if ($context->user === null || $context->user->sessionId === null || $context->user->sessionId === '') {
+                throw OrgException::unauthenticated();
+            }
+            $authzVersion = $context->user->authzVersion;
+            $sessionId = $context->user->sessionId;
             $clientIp = ClientIpResolver::clientIp($request);
             $sudoToken = $this->headers->optional($request, SudoService::HEADER_NAME);
             $idempotencyKey = $this->headers->optional($request, 'Idempotency-Key');

@@ -35,7 +35,7 @@ final class PackageOps
 
     private const ACTIVE_STATES = ['enabled', 'installed'];
 
-    private const INSTALLED_STATES = ['enabled', 'disabled', 'installed', 'upgrading', 'uninstalling', 'broken'];
+    private const INSTALLED_STATES = ['enabled', 'disabled', 'installed', 'upgrading', 'uninstalling'];
 
     private readonly string $repoRoot;
 
@@ -49,6 +49,10 @@ final class PackageOps
     private readonly ?PackageQuarantine $quarantine;
 
     private ?SqlDialect $dialect = null;
+
+    private ?SudoScope $pendingSudoScope = null;
+
+    private ?string $pendingSudoToken = null;
 
     /**
      * @param list<string>|null $trustedCidrs
@@ -249,7 +253,7 @@ final class PackageOps
         if ($denied !== null) {
             return $denied;
         }
-        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_install', $code, $targetVersion, null, $requestId);
+        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_install', $code, $targetVersion, null, $requestId, SudoScope::hashPayload($payload));
         if ($replayed !== null) {
             return $replayed;
         }
@@ -274,6 +278,9 @@ final class PackageOps
             $authzVersion,
             $idempotencyKey,
             $requestId,
+            null,
+            '',
+            $payload,
         );
     }
 
@@ -309,7 +316,7 @@ final class PackageOps
         if ($denied !== null) {
             return $denied;
         }
-        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_upgrade', $code, $targetVersion, null, $requestId);
+        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_upgrade', $code, $targetVersion, null, $requestId, SudoScope::hashPayload($payload));
         if ($replayed !== null) {
             return $replayed;
         }
@@ -338,6 +345,9 @@ final class PackageOps
             $authzVersion,
             $idempotencyKey,
             $requestId,
+            null,
+            '',
+            $payload,
         );
     }
 
@@ -378,7 +388,7 @@ final class PackageOps
         if ($denied !== null) {
             return $denied;
         }
-        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_enable', $code, null, null, $requestId);
+        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_enable', $code, null, null, $requestId, SudoScope::hashPayload($payload));
         if ($replayed !== null) {
             return $replayed;
         }
@@ -415,6 +425,9 @@ final class PackageOps
             $authzVersion,
             $idempotencyKey,
             $requestId,
+            $expectedStateVersion,
+            $reason,
+            $payload,
         );
     }
 
@@ -455,7 +468,7 @@ final class PackageOps
         if ($denied !== null) {
             return $denied;
         }
-        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_disable', $code, null, null, $requestId);
+        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_disable', $code, null, null, $requestId, SudoScope::hashPayload($payload));
         if ($replayed !== null) {
             return $replayed;
         }
@@ -489,6 +502,9 @@ final class PackageOps
             $authzVersion,
             $idempotencyKey,
             $requestId,
+            $expectedStateVersion,
+            $reason,
+            $payload,
         );
     }
 
@@ -537,7 +553,7 @@ final class PackageOps
         if ($denied !== null) {
             return $denied;
         }
-        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_uninstall', $code, null, null, $requestId);
+        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_uninstall', $code, null, null, $requestId, SudoScope::hashPayload($payload));
         if ($replayed !== null) {
             return $replayed;
         }
@@ -563,6 +579,9 @@ final class PackageOps
             $authzVersion,
             $idempotencyKey,
             $requestId,
+            null,
+            '',
+            $payload,
         );
     }
 
@@ -655,7 +674,7 @@ final class PackageOps
             'target_version' => $targetVersion,
             'package_sha256' => $packageHash,
         ];
-        $sudoDenied = $this->consumeSudo(
+        $sudoDenied = $this->bindSudo(
             new SudoScope(
                 userId: $actor->userId,
                 sessionId: $sessionId,
@@ -674,7 +693,7 @@ final class PackageOps
 
             return $sudoDenied;
         }
-        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_install', $pluginCode, $targetVersion, $packageHash, $requestId);
+        $replayed = $this->checkIdempotency($idempotencyKey, 'plugin_install', $pluginCode, $targetVersion, $packageHash, $requestId, SudoScope::hashPayload($payload));
         if ($replayed !== null) {
             $this->removeFileQuietly($staged['path']);
 
@@ -692,28 +711,39 @@ final class PackageOps
             return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_ALREADY_INSTALLED, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_ALREADY_INSTALLED), [], $requestId);
         }
 
-        $fileId = $this->recordQuarantinedFile(
-            $staged['original_name'],
-            $staged['path'],
-            $staged['size_bytes'],
-            $packageHash,
-            $actor->userId,
-        );
+        try {
+            $result = $this->enqueue(
+                $actor,
+                'plugin_install',
+                $pluginCode,
+                'upload',
+                null,
+                $targetVersion,
+                null,
+                null,
+                $packageHash,
+                $authzVersion,
+                $idempotencyKey,
+                $requestId,
+                null,
+                '',
+                $payload,
+                [
+                    'original_name' => $staged['original_name'],
+                    'path' => $staged['path'],
+                    'size_bytes' => $staged['size_bytes'],
+                    'sha256' => $packageHash,
+                ],
+            );
+        } catch (\Throwable $error) {
+            $this->removeFileQuietly($staged['path']);
+            throw $error;
+        }
+        if ($result['status'] !== 200) {
+            $this->removeFileQuietly($staged['path']);
+        }
 
-        return $this->enqueue(
-            $actor,
-            'plugin_install',
-            $pluginCode,
-            'upload',
-            null,
-            $targetVersion,
-            null,
-            $fileId,
-            $packageHash,
-            $authzVersion,
-            $idempotencyKey,
-            $requestId,
-        );
+        return $result;
     }
 
     /**
@@ -801,7 +831,7 @@ final class PackageOps
             return ApiOutcome::fail(403, ErrorCodeRegistry::NETWORK_BOUNDARY_REJECTED, ErrorText::forCode(ErrorCodeRegistry::NETWORK_BOUNDARY_REJECTED), [], $requestId);
         }
 
-        return $this->consumeSudo(
+        return $this->bindSudo(
             new SudoScope(
                 userId: $actor->userId,
                 sessionId: $sessionId,
@@ -817,9 +847,15 @@ final class PackageOps
         );
     }
 
-    /** @return array{status: int, body: array<string, mixed>}|null */
-    private function consumeSudo(SudoScope $scope, ?string $sudoToken, string $requestId): ?array
+    /**
+     * 绑定待消费 sudo 凭据；真正消费与申请登记在同一数据库事务内完成。
+     *
+     * @return array{status: int, body: array<string, mixed>}|null
+     */
+    private function bindSudo(SudoScope $scope, ?string $sudoToken, string $requestId): ?array
     {
+        $this->pendingSudoScope = null;
+        $this->pendingSudoToken = null;
         if ($this->sudoService === null) {
             if ($sudoToken === null || trim($sudoToken) === '') {
                 return ApiOutcome::fail(403, ErrorCodeRegistry::SUDO_REQUIRED, ErrorText::forCode(ErrorCodeRegistry::SUDO_REQUIRED), [], $requestId);
@@ -827,13 +863,13 @@ final class PackageOps
 
             return ApiOutcome::fail(422, ErrorCodeRegistry::SUDO_CHALLENGE_INVALID, ErrorText::forCode(ErrorCodeRegistry::SUDO_CHALLENGE_INVALID), [], $requestId);
         }
-        try {
-            $this->sudoService->consumeApproval($sudoToken, $scope);
-
-            return null;
-        } catch (SudoException $error) {
-            return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), [], $requestId);
+        if ($sudoToken === null || trim($sudoToken) === '') {
+            return ApiOutcome::fail(403, ErrorCodeRegistry::SUDO_REQUIRED, ErrorText::forCode(ErrorCodeRegistry::SUDO_REQUIRED), [], $requestId);
         }
+        $this->pendingSudoScope = $scope;
+        $this->pendingSudoToken = trim($sudoToken);
+
+        return null;
     }
 
     /** @return array{status: int, body: array<string, mixed>}|null */
@@ -844,6 +880,7 @@ final class PackageOps
         ?string $toVersion,
         ?string $packageHash,
         string $requestId,
+        ?string $requestHash = null,
     ): ?array {
         if ($idempotencyKey === null || $idempotencyKey === '') {
             return null;
@@ -853,7 +890,7 @@ final class PackageOps
         }
         $existing = $this->connection->fetchAssociative(
             'SELECT ' . $this->resolveDialect()->textExpression('public_id') . ' AS public_id,'
-            . ' kind, target_code, to_version, package_sha256, state'
+            . ' kind, target_code, to_version, package_sha256, state, request_hash'
             . ' FROM sand_system_lifecycle_request'
             . ' WHERE request_id = :key LIMIT 1',
             ['key' => $idempotencyKey],
@@ -861,10 +898,12 @@ final class PackageOps
         if (!is_array($existing)) {
             return null;
         }
+        $storedRequestHash = is_string($existing['request_hash'] ?? null) ? $existing['request_hash'] : '';
         $same = ($existing['kind'] ?? null) === $kind
             && ($existing['target_code'] ?? null) === $targetCode
             && ($existing['to_version'] ?? null) === $toVersion
-            && ($existing['package_sha256'] ?? null) === $packageHash;
+            && ($existing['package_sha256'] ?? null) === $packageHash
+            && ($storedRequestHash === '' || $requestHash === null || hash_equals($storedRequestHash, $requestHash));
         if (!$same) {
             return ApiOutcome::fail(
                 409,
@@ -894,7 +933,15 @@ final class PackageOps
         return null;
     }
 
-    /** @return array{status: int, body: array<string, mixed>} */
+    /**
+     * sudo 消费、幂等裁决、文件登记与申请登记在同一个数据库事务内完成。
+     * 同键同体在消费前重放原结果；消费后任何写入失败都随事务回滚，凭据不被烧掉。
+     *
+     * @param array<string, mixed> $payload
+     * @param array{original_name: string, path: string, size_bytes: int, sha256: string}|null $file
+     *
+     * @return array{status: int, body: array<string, mixed>}
+     */
     private function enqueue(
         OrgActor $actor,
         string $kind,
@@ -908,54 +955,175 @@ final class PackageOps
         int $authzVersion,
         ?string $idempotencyKey,
         string $requestId,
+        ?int $expectedStateVersion = null,
+        string $reason = '',
+        array $payload = [],
+        ?array $file = null,
     ): array {
-        $dialect = $this->resolveDialect();
+        $scope = $this->pendingSudoScope;
+        $sudoToken = $this->pendingSudoToken;
+        if ($scope === null || $sudoToken === null || $this->sudoService === null) {
+            return ApiOutcome::fail(403, ErrorCodeRegistry::SUDO_REQUIRED, ErrorText::forCode(ErrorCodeRegistry::SUDO_REQUIRED), [], $requestId);
+        }
+        if ($idempotencyKey !== null && $idempotencyKey !== '' && preg_match(self::IDEMPOTENCY_PATTERN, $idempotencyKey) !== 1) {
+            return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), [], $requestId);
+        }
+
         $clientKey = ($idempotencyKey !== null && $idempotencyKey !== '')
             ? $idempotencyKey
             : 'pkg_' . bin2hex(random_bytes(16));
-        $params = [
-            'kind' => $kind,
-            'target' => $target,
-            'from_version' => $fromVersion,
-            'to_version' => $toVersion,
-            'source' => $source,
-            'purge' => 0,
-            'by' => $actor->userId,
-            'request_id' => $clientKey,
-            'authz_version' => max(1, $authzVersion),
-            'package_file_id' => $packageFileId,
-            'package_sha256' => $packageHash,
-            'items' => $items,
-        ];
-        $idColumn = '';
-        $idValue = '';
-        $idPolicy = LegacyIdPolicy::current();
-        if ($idPolicy->useExplicitId(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, 'Sandadmin\\Module\\Package\\PackageOps::enqueue')) {
-            $params['id'] = $idPolicy->nextFor(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, 'Sandadmin\\Module\\Package\\PackageOps::enqueue');
-            $idColumn = 'id, ';
-            $idValue = ':id, ';
-        }
-        $inserted = $dialect->insertAndReturn(
-            $this->connection,
-            'INSERT INTO sand_system_lifecycle_request ('
-            . ' ' . $idColumn . 'kind, target_code, from_version, to_version, source, purge_data,'
-            . ' package_file_id, package_sha256, items, state, stage, authz_version, progress,'
-            . ' requested_by, request_id, executor_id'
-            . ' ) VALUES ('
-            . ' ' . $idValue . ':kind, :target, :from_version, :to_version, :source, (:purge <> 0),'
-            . ' :package_file_id, :package_sha256, ' . $dialect->jsonParameter(':items')
-            . ', \'queued\', \'queued\', :authz_version, 0, :by, :request_id, NULL'
-            . ' )',
-            $params,
-            'sand_system_lifecycle_request',
-            ['public_id'],
-        );
-        $publicId = $inserted['public_id'] ?? null;
+        $requestHash = $scope->requestHash;
+        $this->connection->beginTransaction();
+        try {
+            try {
+                $approvalId = $this->sudoService->consumeApproval($sudoToken, $scope);
+            } catch (SudoException $error) {
+                $this->rollbackQuietly();
 
-        return ApiOutcome::ok([
-            'request_id' => is_string($publicId) ? $publicId : '',
-            'state' => 'queued',
-        ], $requestId);
+                return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), [], $requestId);
+            }
+
+            $dialect = $this->resolveDialect();
+            if ($file !== null) {
+                $packageFileId = $this->recordQuarantinedFile(
+                    $file['original_name'],
+                    $file['path'],
+                    $file['size_bytes'],
+                    $file['sha256'],
+                    $actor->userId,
+                );
+            }
+
+            $executorPayload = $payload;
+            $executorPayload['request_hash'] = $requestHash;
+            if ($packageHash !== null) {
+                $executorPayload['sha256'] = $packageHash;
+            }
+            if ($file !== null) {
+                $executorPayload['zip'] = $file['path'];
+                $executorPayload['original_name'] = $file['original_name'];
+            }
+            if ($expectedStateVersion !== null) {
+                $executorPayload['expected_state_version'] = $expectedStateVersion;
+            }
+            if ($reason !== '') {
+                $executorPayload['reason'] = mb_substr($reason, 0, 480);
+            }
+            $payloadJson = json_encode($executorPayload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+
+            $params = [
+                'kind' => $kind,
+                'target' => $target,
+                'from_version' => $fromVersion,
+                'to_version' => $toVersion,
+                'source' => $source,
+                'purge' => 0,
+                'by' => $actor->userId,
+                'request_id' => $clientKey,
+                'authz_version' => max(1, $scope->authzVersion),
+                'package_file_id' => $packageFileId,
+                'package_sha256' => $packageHash,
+                'items' => $items,
+                'payload' => $payloadJson,
+                'session_id' => mb_substr($scope->sessionId, 0, 64),
+                'expected_state_version' => $expectedStateVersion,
+                'reason' => $reason === '' ? null : mb_substr($reason, 0, 480),
+                'request_hash' => $requestHash,
+                'actor_type' => 'user',
+                'actor_ref' => (string) $actor->userId,
+                'approval_id' => ctype_digit($approvalId) ? (int) $approvalId : null,
+            ];
+            $idColumn = '';
+            $idValue = '';
+            $idPolicy = LegacyIdPolicy::current();
+            if ($idPolicy->useExplicitId(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, 'Sandadmin\\Module\\Package\\PackageOps::enqueue')) {
+                $params['id'] = $idPolicy->nextFor(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, 'Sandadmin\\Module\\Package\\PackageOps::enqueue');
+                $idColumn = 'id, ';
+                $idValue = ':id, ';
+            }
+            $inserted = $dialect->insertAndReturn(
+                $this->connection,
+                'INSERT INTO sand_system_lifecycle_request ('
+                . ' ' . $idColumn . 'kind, target_code, from_version, to_version, source, purge_data,'
+                . ' package_file_id, package_sha256, items, state, stage, authz_version, progress,'
+                . ' requested_by, request_id, executor_id, payload, session_id, expected_state_version, reason,'
+                . ' request_hash, actor_type, actor_ref, approval_id'
+                . ' ) VALUES ('
+                . ' ' . $idValue . ':kind, :target, :from_version, :to_version, :source, (:purge <> 0),'
+                . ' :package_file_id, :package_sha256, ' . $dialect->jsonParameter(':items')
+                . ', \'queued\', \'queued\', :authz_version, 0, :by, :request_id, NULL,'
+                . ' ' . $dialect->jsonParameter(':payload') . ', :session_id, :expected_state_version, :reason,'
+                . ' :request_hash, :actor_type, :actor_ref, :approval_id'
+                . ' )',
+                $params,
+                'sand_system_lifecycle_request',
+                ['public_id'],
+            );
+            $publicId = $inserted['public_id'] ?? null;
+            $this->connection->commit();
+
+            return ApiOutcome::ok([
+                'request_id' => is_string($publicId) ? $publicId : '',
+                'state' => 'queued',
+            ], $requestId);
+        } catch (\Doctrine\DBAL\Exception\UniqueConstraintViolationException $error) {
+            $this->rollbackQuietly();
+
+            return $this->insertConflictOutcome($clientKey, $kind, $target, $toVersion, $packageHash, $requestHash, $requestId);
+        } catch (\Throwable $error) {
+            $this->rollbackQuietly();
+            throw $error;
+        }
+    }
+
+    private function rollbackQuietly(): void
+    {
+        try {
+            $this->connection->rollBack();
+        } catch (\Throwable) {
+            // 连接本身失败时保留原始错误，不用回滚异常覆盖它。
+        }
+    }
+
+    /** @return array{status: int, body: array<string, mixed>} */
+    private function insertConflictOutcome(
+        string $clientKey,
+        string $kind,
+        string $targetCode,
+        ?string $toVersion,
+        ?string $packageHash,
+        string $requestHash,
+        string $requestId,
+    ): array {
+        $existing = $this->connection->fetchAssociative(
+            'SELECT ' . $this->resolveDialect()->textExpression('public_id') . ' AS public_id,'
+            . ' state, kind, target_code, to_version, package_sha256, request_hash'
+            . ' FROM sand_system_lifecycle_request WHERE request_id = :key LIMIT 1',
+            ['key' => $clientKey],
+        );
+        if (is_array($existing)) {
+            $storedHash = is_string($existing['request_hash'] ?? null) ? $existing['request_hash'] : '';
+            if (($existing['kind'] ?? null) === $kind
+                && ($existing['target_code'] ?? null) === $targetCode
+                && ($existing['to_version'] ?? null) === $toVersion
+                && ($existing['package_sha256'] ?? null) === $packageHash
+                && ($storedHash === '' || hash_equals($storedHash, $requestHash))) {
+                return ApiOutcome::ok([
+                    'request_id' => is_string($existing['public_id'] ?? null) ? $existing['public_id'] : '',
+                    'state' => is_string($existing['state'] ?? null) ? $existing['state'] : 'queued',
+                ], $requestId);
+            }
+
+            return ApiOutcome::fail(
+                409,
+                ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED,
+                ErrorText::forCode(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED),
+                [],
+                $requestId,
+            );
+        }
+
+        return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_BUSY, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_BUSY), [], $requestId);
     }
 
     private function recordQuarantinedFile(
@@ -1004,7 +1172,7 @@ final class PackageOps
         $sql = 'SELECT code, name, version, host_constraint, manifest_sha256, state, install_time'
             . ' FROM sand_system_plugin';
         if ($onlyInstalled) {
-            $sql .= ' WHERE state <> \'uninstalled\'';
+            $sql .= ' WHERE state IN (\'enabled\', \'disabled\', \'installed\', \'upgrading\', \'uninstalling\')';
         }
         $sql .= ' ORDER BY code ASC';
         $rows = $this->connection->fetchAllAssociative($sql);
@@ -1153,7 +1321,7 @@ final class PackageOps
     private function installedVersion(string $code): ?string
     {
         $version = $this->connection->fetchOne(
-            'SELECT version FROM sand_system_plugin WHERE code = ? AND state <> \'uninstalled\' LIMIT 1',
+            'SELECT version FROM sand_system_plugin WHERE code = ? AND state IN (\'enabled\', \'disabled\', \'installed\', \'upgrading\', \'uninstalling\') LIMIT 1',
             [$code],
         );
 

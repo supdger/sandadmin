@@ -76,6 +76,32 @@ final class PackageQuarantine
         if (!$this->ensureDir()) {
             return self::fail(500, ErrorCodeRegistry::INTERNAL_ERROR);
         }
+        $lockPath = rtrim($this->quarantineDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . 'quota.lock';
+        $lock = fopen($lockPath, 'c');
+        if ($lock === false || !flock($lock, LOCK_EX)) {
+            if (is_resource($lock)) {
+                fclose($lock);
+            }
+
+            return self::fail(500, ErrorCodeRegistry::INTERNAL_ERROR);
+        }
+        try {
+            return $this->ingestStreamLocked($fileName, $stream);
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+    }
+
+    /**
+     * 在配额锁内测量、预留并落盘；并发上传不能先各自测余量再同时超限写入。
+     *
+     * @param resource $stream
+     *
+     * @return array{ok: true, path: string, sha256: string, size_bytes: int, original_name: string}|array{ok: false, status: int, code: string, message: string}
+     */
+    private function ingestStreamLocked(string $fileName, mixed $stream): array
+    {
         $usedBytes = $this->usedQuotaBytes();
         if ($usedBytes >= $this->quotaBytes) {
             return self::fail(413, ErrorCodeRegistry::FILE_TOO_LARGE);
@@ -186,6 +212,9 @@ final class PackageQuarantine
                 continue;
             }
             $path = rtrim($this->quarantineDir, DIRECTORY_SEPARATOR) . DIRECTORY_SEPARATOR . $entry;
+            if ($entry === 'quota.lock') {
+                continue;
+            }
             if (is_file($path)) {
                 $size = filesize($path);
                 if (is_int($size) && $size > 0) {

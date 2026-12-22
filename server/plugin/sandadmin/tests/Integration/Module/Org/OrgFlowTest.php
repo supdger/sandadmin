@@ -814,7 +814,7 @@ final class OrgFlowTest extends TestCase
                 'version' => '1.0.0',
                 'host_constraint' => '^1.0',
                 'manifest_sha256' => hash('sha256', 'flow-1.0.0'),
-                'state' => 'installed',
+                'state' => 'enabled',
             ]);
             self::$conn->executeStatement(
                 "INSERT INTO sand_system_plugin_extension (plugin_code, kind, extension_key, enabled, sort)"

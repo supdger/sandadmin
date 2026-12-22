@@ -16,6 +16,9 @@ final class MemorySudoStore implements SudoStore
     /** @var array<string, array<string, mixed>> */
     private array $approvals = [];
 
+    /** @var array<string, array{count: int, window_start: int}> */
+    private array $failures = [];
+
     public function saveChallenge(string $challengeId, array $record, \DateTimeImmutable $expiresAt): void
     {
         $record['expires_at'] = $expiresAt->format(DATE_ATOM);
@@ -60,5 +63,23 @@ final class MemorySudoStore implements SudoStore
         $this->approvals[$tokenHash] = $record;
 
         return true;
+    }
+
+    public function recordFailure(string $scopeKey, int $maxAttempts, int $windowSeconds, \DateTimeImmutable $now): bool
+    {
+        $timestamp = $now->getTimestamp();
+        $current = $this->failures[$scopeKey] ?? ['count' => 0, 'window_start' => $timestamp];
+        if ($timestamp - $current['window_start'] >= $windowSeconds) {
+            $current = ['count' => 0, 'window_start' => $timestamp];
+        }
+        $current['count']++;
+        $this->failures[$scopeKey] = $current;
+
+        return $current['count'] <= max(1, $maxAttempts);
+    }
+
+    public function resetFailures(string $scopeKey): void
+    {
+        unset($this->failures[$scopeKey]);
     }
 }

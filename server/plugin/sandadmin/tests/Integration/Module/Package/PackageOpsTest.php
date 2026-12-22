@@ -12,7 +12,6 @@ use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
-use Sandadmin\Module\Lifecycle\LifecycleHandler;
 use Sandadmin\Module\Lifecycle\LifecycleWorker;
 use Sandadmin\Module\Lifecycle\PackageQuarantine;
 use Sandadmin\Module\Lifecycle\SudoOperation;
@@ -73,11 +72,12 @@ final class PackageOpsTest extends TestCase
         self::$conn->executeStatement('DELETE FROM sand_system_plugin');
         self::$conn->executeStatement("DELETE FROM sand_system_file WHERE purpose = 'package'");
         self::$conn->executeStatement('DELETE FROM sand_system_cache');
+        self::$conn->executeStatement('DELETE FROM sand_system_session');
     }
 
     protected function setUp(): void
     {
-        foreach (['SAND_PACKAGE_OPS'] as $name) {
+        foreach (['SAND_PACKAGE_OPS', 'SAND_REPO_ROOT'] as $name) {
             $this->envBackup[$name] = getenv($name);
         }
         self::wipe();
@@ -85,6 +85,7 @@ final class PackageOpsTest extends TestCase
             'UPDATE sand_system_user SET is_super = true, authz_version = 1 WHERE id = ?',
             [self::$superId],
         );
+        IntegrationSudo::ensureSession(self::$conn, self::$superId);
         $this->sudo = IntegrationSudo::service(self::$conn);
         $this->ops = new PackageOps(
             self::$conn,
@@ -95,6 +96,23 @@ final class PackageOpsTest extends TestCase
             new PackageQuarantine(self::$repoRoot . '/quarantine'),
         );
         $this->super = new OrgActor(self::$superId, '超管', null, true, ['*']);
+        putenv('SAND_REPO_ROOT=' . self::$repoRoot);
+        $configDir = self::$repoRoot . '/server/plugin/sandadmin/config';
+        if (!is_dir($configDir)) {
+            mkdir($configDir, 0775, true);
+        }
+        copy(dirname(__DIR__, 4) . '/config/locks.php', $configDir . '/locks.php');
+        $flowDir = self::$repoRoot . '/server/plugin/flow';
+        if (!is_dir($flowDir)) {
+            mkdir($flowDir, 0775, true);
+        }
+        file_put_contents($flowDir . '/manifest.json', json_encode([
+            'app' => 'flow',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'kernel_api_max' => '1.9.9',
+            'databases' => ['pgsql', 'mysql'],
+        ], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT));
     }
 
     protected function tearDown(): void
@@ -113,7 +131,7 @@ final class PackageOpsTest extends TestCase
         putenv('SAND_PACKAGE_OPS=1');
     }
 
-    private function installPlugin(string $code = 'flow', string $version = '1.0.0', string $state = 'installed'): void
+    private function installPlugin(string $code = 'flow', string $version = '1.0.0', string $state = 'enabled'): void
     {
         self::$conn->insert('sand_system_plugin', [
             'code' => $code,
@@ -218,7 +236,7 @@ final class PackageOpsTest extends TestCase
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
-    private function upgradeWithSudo(string $code, ?string $targetVersion, string $requestId): array
+    private function upgradeWithSudo(string $code, ?string $targetVersion, string $requestId, ?string $idempotencyKey = null): array
     {
         $payload = ['plugin_code' => $code, 'target_version' => $targetVersion];
         $token = $this->sudoToken(SudoOperation::PluginUpgrade, $code, $payload, $targetVersion);
@@ -231,8 +249,28 @@ final class PackageOpsTest extends TestCase
             $token,
             IntegrationSudo::SESSION_ID,
             IntegrationSudo::AUTHZ_VERSION,
-            null,
+            $idempotencyKey,
             $targetVersion,
+        );
+    }
+
+    /** @return array{status: int, body: array<string, mixed>} */
+    private function enableWithSudo(string $code, string $idempotencyKey, ?int $expectedStateVersion = null, string $reason = ''): array
+    {
+        $payload = ['expected_state_version' => $expectedStateVersion, 'reason' => $reason];
+        $token = $this->sudoToken(SudoOperation::PluginEnable, $code, $payload);
+
+        return $this->ops->enable(
+            $code,
+            $this->super,
+            'req-enable-' . $idempotencyKey,
+            '127.0.0.1',
+            $token,
+            IntegrationSudo::SESSION_ID,
+            IntegrationSudo::AUTHZ_VERSION,
+            $idempotencyKey,
+            $expectedStateVersion,
+            $reason,
         );
     }
 
@@ -282,7 +320,7 @@ final class PackageOpsTest extends TestCase
 
         self::assertTrue($item['installed']);
         self::assertFalse($item['upgrade_available'], '无真实远端版本证据时不得捏造可升级');
-        self::assertSame('installed', $item['state']);
+        self::assertSame('enabled', $item['state']);
         self::assertSame('running', $item['task_state']);
     }
 
@@ -292,7 +330,7 @@ final class PackageOpsTest extends TestCase
         self::assertSame([], $this->installedRows('req-5'));
         $this->installPlugin('flow', '1.0.0', 'uninstalled');
         self::assertSame([], $this->installedRows('req-5'));
-        self::$conn->update('sand_system_plugin', ['state' => 'installed'], ['code' => 'flow']);
+        self::$conn->update('sand_system_plugin', ['state' => 'disabled'], ['code' => 'flow']);
         self::assertCount(1, $this->installedRows('req-5'));
     }
 
@@ -347,6 +385,24 @@ final class PackageOpsTest extends TestCase
         self::assertIsArray($replayedRequest);
         self::assertSame($publicId, $replayedRequest['request_id'] ?? null);
         self::assertSame(1, OrgSql::int(self::$conn->fetchOne('SELECT COUNT(*) FROM sand_system_lifecycle_request')));
+    }
+
+    public function testSameIdempotencyKeyWithDifferentOperationReturnsConflict(): void
+    {
+        $this->opsOn();
+        $accepted = $this->installWithSudo('flow', '1.1.0', 'idem-cross-kind');
+        self::assertSame(200, $accepted['status']);
+        $data = $accepted['body']['data'] ?? null;
+        self::assertIsArray($data);
+        self::$conn->executeStatement(
+            "UPDATE sand_system_lifecycle_request SET state = 'succeeded', finish_time = CURRENT_TIMESTAMP WHERE public_id = ?",
+            [OrgSql::str($data['request_id'] ?? null)],
+        );
+        $this->installPlugin('flow', '1.0.0', 'disabled');
+
+        $denied = $this->upgradeWithSudo('flow', '1.1.0', 'req-cross-kind', 'idem-cross-kind');
+        self::assertSame(409, $denied['status']);
+        self::assertSame(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, $denied['body']['code']);
     }
 
     public function testInstallBusyWhenAnotherRequestRunning(): void
@@ -524,62 +580,80 @@ final class PackageOpsTest extends TestCase
     public function testLifecycleWorkerClaimsQueuedRequestAfterActorRecheck(): void
     {
         $this->opsOn();
-        $accepted = $this->installWithSudo('flow', null, 'idem-worker-1');
+        $this->installPlugin('flow', '1.0.0', 'disabled');
+        $accepted = $this->enableWithSudo('flow', 'idem-worker-1', 1, '人工确认启用');
+        $acceptedJson = json_encode($accepted['body'], JSON_UNESCAPED_UNICODE);
+        self::assertIsString($acceptedJson);
+        self::assertSame(200, $accepted['status'], $acceptedJson);
         $acceptedRequest = $accepted['body']['data'] ?? null;
         self::assertIsArray($acceptedRequest);
         $publicId = OrgSql::str($acceptedRequest['request_id'] ?? null);
-        $handler = new class implements LifecycleHandler {
-            /** @var array<string, mixed>|null */
-            public ?array $row = null;
 
-            public function execute(array $requestRow): array
-            {
-                $this->row = $requestRow;
-
-                return ['ok' => true, 'stage' => 'done', 'error_code' => null, 'error_message' => null, 'rolled_back' => false];
-            }
-        };
-
-        $worker = new LifecycleWorker(self::$conn, $handler, 'worker-integration-1');
+        $worker = new LifecycleWorker(self::$conn, null, 'worker-integration-1');
         $outcome = $worker->tick();
 
         self::assertNotNull($outcome);
         self::assertSame('succeeded', $outcome['state']);
-        self::assertSame($publicId, $handler->row['public_id'] ?? null);
         $row = $this->requestRow($publicId);
         self::assertSame('succeeded', $row['state']);
         self::assertSame('worker-integration-1', $row['executor_id']);
         self::assertSame(100, OrgSql::int($row['progress'] ?? null));
+        self::assertSame(IntegrationSudo::SESSION_ID, OrgSql::str($row['session_id'] ?? null));
+        self::assertSame(1, OrgSql::int($row['expected_state_version'] ?? null));
+        self::assertSame('人工确认启用', OrgSql::str($row['reason'] ?? null));
+        self::assertNotSame('', OrgSql::str($row['request_hash'] ?? null));
+        self::assertGreaterThan(0, OrgSql::int($row['approval_id'] ?? 0));
+        $state = self::$conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['flow']);
+        self::assertSame('enabled', $state);
+    }
+
+    public function testLifecycleWorkerRejectsStaleExpectedStateVersion(): void
+    {
+        $this->opsOn();
+        $this->installPlugin('flow', '1.0.0', 'disabled');
+        $accepted = $this->enableWithSudo('flow', 'idem-worker-stale', 999, '验收后启用');
+        $acceptedJson = json_encode($accepted['body'], JSON_UNESCAPED_UNICODE);
+        self::assertIsString($acceptedJson);
+        self::assertSame(200, $accepted['status'], $acceptedJson);
+        $acceptedRequest = $accepted['body']['data'] ?? null;
+        self::assertIsArray($acceptedRequest);
+        $publicId = OrgSql::str($acceptedRequest['request_id'] ?? null);
+
+        $worker = new LifecycleWorker(self::$conn, null, 'worker-integration-stale');
+        $outcome = $worker->tick();
+
+        self::assertNotNull($outcome);
+        self::assertSame('failed', $outcome['state']);
+        self::assertSame(ErrorCodeRegistry::STALE_VERSION, $outcome['error_code']);
+        $row = $this->requestRow($publicId);
+        self::assertSame(999, OrgSql::int($row['expected_state_version'] ?? null));
+        self::assertSame('验收后启用', OrgSql::str($row['reason'] ?? null));
+        self::assertSame('disabled', self::$conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['flow']));
     }
 
     public function testLifecycleWorkerCancelsWhenActorAuthorizationVersionChanged(): void
     {
         $this->opsOn();
-        $accepted = $this->installWithSudo('flow', null, 'idem-worker-2');
+        $this->installPlugin('flow', '1.0.0', 'disabled');
+        $accepted = $this->enableWithSudo('flow', 'idem-worker-2');
+        $acceptedJson = json_encode($accepted['body'], JSON_UNESCAPED_UNICODE);
+        self::assertIsString($acceptedJson);
+        self::assertSame(200, $accepted['status'], $acceptedJson);
         $acceptedRequest = $accepted['body']['data'] ?? null;
         self::assertIsArray($acceptedRequest);
         $publicId = OrgSql::str($acceptedRequest['request_id'] ?? null);
         self::$conn->executeStatement('UPDATE sand_system_user SET authz_version = 2 WHERE id = ?', [self::$superId]);
-        $handler = new class implements LifecycleHandler {
-            public bool $called = false;
 
-            public function execute(array $requestRow): array
-            {
-                $this->called = true;
-
-                return ['ok' => true, 'stage' => 'done', 'error_code' => null, 'error_message' => null, 'rolled_back' => false];
-            }
-        };
-
-        $worker = new LifecycleWorker(self::$conn, $handler, 'worker-integration-2');
+        $worker = new LifecycleWorker(self::$conn, null, 'worker-integration-2');
         $outcome = $worker->tick();
 
         self::assertNotNull($outcome);
         self::assertSame('cancelled', $outcome['state']);
-        self::assertFalse($handler->called, '撤权后绝不能执行业务操作');
         $row = $this->requestRow($publicId);
         self::assertSame('cancelled', $row['state']);
         self::assertSame(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, $row['error_code']);
+        $state = self::$conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['flow']);
+        self::assertSame('disabled', $state, '撤权后绝不能执行启用操作');
     }
 
     public function testLegacyNumberingCompatibility(): void

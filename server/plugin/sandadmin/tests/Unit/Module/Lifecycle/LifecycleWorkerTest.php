@@ -7,113 +7,80 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Module\Lifecycle;
 
-use Doctrine\DBAL\Connection;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
-use Sandadmin\Module\Lifecycle\LifecycleHandler;
 use Sandadmin\Module\Lifecycle\LifecycleWorker;
+use Sandadmin\Module\Package\LifecycleClaimExecutor;
+use Sandadmin\Module\Package\LifecycleTask;
 
-/** 独立生命周期执行器 Worker 测试：正常认领执行、排队期间撤权拦截、执行失败回写。 */
+/** 独立 Worker 只调用统一认领执行入口；不再自行查库、认领或回写。 */
 final class LifecycleWorkerTest extends TestCase
 {
-    public function testTickExecutesClaimedRequestWhenActorStillAuthorized(): void
+    public function testTickReturnsSucceededExecutorOutcome(): void
     {
-        $conn = $this->createMock(Connection::class);
-        $conn->expects($this->exactly(2))
-            ->method('fetchAssociative')
-            ->willReturnOnConsecutiveCalls(
-                [
-                    'id' => 11,
-                    'public_id' => '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed',
-                    'kind' => 'plugin_install',
-                    'target_code' => 'sand-ai',
-                    'requested_by' => 7,
-                    'authz_version' => 2,
-                    'stage_key' => null,
-                    'items' => null,
-                ],
-                [
-                    'status' => 1,
-                    'is_super' => true,
-                    'authz_version' => 2,
-                ],
-            );
-        $conn->expects($this->exactly(2))
-            ->method('executeStatement')
-            ->willReturn(1);
+        $executor = $this->fakeExecutor(['claimed' => true, 'task' => $this->task(11, LifecycleTask::STATE_SUCCEEDED), 'result' => null]);
 
-        $handler = new class implements LifecycleHandler {
-            public bool $called = false;
+        $worker = new LifecycleWorker(null, null, 'worker-test-1', $executor);
 
-            public function execute(array $requestRow): array
-            {
-                $this->called = true;
-
-                return ['ok' => true, 'stage' => 'done', 'error_code' => null, 'error_message' => null, 'rolled_back' => false];
-            }
-        };
-
-        $worker = new LifecycleWorker($conn, $handler, 'worker-test-1');
-        $outcome = $worker->tick();
-
-        self::assertTrue($handler->called);
-        self::assertSame(['id' => 11, 'state' => 'succeeded', 'error_code' => null], $outcome);
+        self::assertSame(['id' => 11, 'state' => 'succeeded', 'error_code' => null], $worker->tick());
     }
 
-    public function testTickCancelsRequestWhenActorRevokedDuringQueue(): void
+    public function testTickReturnsCancelledExecutorOutcome(): void
     {
-        $conn = $this->createMock(Connection::class);
-        $conn->expects($this->exactly(2))
-            ->method('fetchAssociative')
-            ->willReturnOnConsecutiveCalls(
-                [
-                    'id' => 12,
-                    'public_id' => '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed',
-                    'kind' => 'plugin_install',
-                    'target_code' => 'sand-ai',
-                    'requested_by' => 7,
-                    'authz_version' => 2,
-                    'stage_key' => null,
-                    'items' => null,
-                ],
-                [
-                    'status' => 1,
-                    'is_super' => true,
-                    'authz_version' => 3, // 排队期间 authz_version 已变更（撤权）
-                ],
-            );
-        $conn->expects($this->exactly(2))
-            ->method('executeStatement')
-            ->willReturn(1);
+        $executor = $this->fakeExecutor([
+            'claimed' => true,
+            'task' => $this->task(12, LifecycleTask::STATE_CANCELLED, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN),
+            'result' => null,
+        ]);
 
-        $handler = new class implements LifecycleHandler {
-            public bool $called = false;
+        $worker = new LifecycleWorker(null, null, 'worker-test-2', $executor);
 
-            public function execute(array $requestRow): array
-            {
-                $this->called = true;
-
-                return ['ok' => true, 'stage' => 'done', 'error_code' => null, 'error_message' => null, 'rolled_back' => false];
-            }
-        };
-
-        $worker = new LifecycleWorker($conn, $handler, 'worker-test-2');
-        $outcome = $worker->tick();
-
-        self::assertFalse($handler->called, '申请人撤权后绝不能执行业务操作');
         self::assertSame([
             'id' => 12,
             'state' => 'cancelled',
             'error_code' => ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN,
-        ], $outcome);
+        ], $worker->tick());
     }
 
     public function testTickReturnsNullWhenQueueEmpty(): void
     {
-        $conn = $this->createMock(Connection::class);
-        $conn->expects($this->once())->method('fetchAssociative')->willReturn(false);
+        $executor = $this->fakeExecutor(['claimed' => false, 'task' => null, 'result' => null]);
 
-        $worker = new LifecycleWorker($conn, null, 'worker-test-3');
+        $worker = new LifecycleWorker(null, null, 'worker-test-3', $executor);
+
         self::assertNull($worker->tick());
+    }
+
+    /** @param array{claimed: bool, task: ?LifecycleTask, result: mixed} $outcome */
+    private function fakeExecutor(array $outcome): LifecycleClaimExecutor
+    {
+        return new class($outcome) implements LifecycleClaimExecutor {
+            /** @param array{claimed: bool, task: ?LifecycleTask, result: mixed} $outcome */
+            public function __construct(private readonly array $outcome)
+            {
+            }
+
+            public function claimAndExecute(?string $publicId = null): array
+            {
+                return $this->outcome;
+            }
+        };
+    }
+
+    private function task(int $id, string $state, ?string $errorCode = null): LifecycleTask
+    {
+        return new LifecycleTask(
+            id: $id,
+            publicId: '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed',
+            kind: 'plugin_enable',
+            targetCode: 'sand-ai',
+            source: 'official',
+            requestId: 'req-' . $id,
+            requestHash: hash('sha256', 'req-' . $id),
+            actorType: 'user',
+            actorRef: '7',
+            state: $state,
+            errorCode: $errorCode,
+        );
     }
 }

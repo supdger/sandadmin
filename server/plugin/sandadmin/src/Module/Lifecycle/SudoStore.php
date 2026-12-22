@@ -45,4 +45,12 @@ interface SudoStore
      * 原子标记审批凭据已消费；若已被消费则返回 false。
      */
     public function consumeApproval(string $tokenHash, \DateTimeImmutable $consumedAt): bool;
+
+    /**
+     * 原子记录一次失败并判断仍未超过窗口上限；存储故障必须向上失败，调用方 fail-closed。
+     */
+    public function recordFailure(string $scopeKey, int $maxAttempts, int $windowSeconds, \DateTimeImmutable $now): bool;
+
+    /** 验证成功后清空该主体/会话/来源的失败窗口。 */
+    public function resetFailures(string $scopeKey): void;
 }

@@ -20,6 +20,8 @@ final class DbalLifecycleQueue implements LifecycleQueue
 {
     private ?bool $extendedSchema = null;
 
+    private ?bool $executionContextSchema = null;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly ?int $defaultActorId = null,
@@ -58,32 +60,38 @@ final class DbalLifecycleQueue implements LifecycleQueue
         $publicId = self::uuidV4();
         try {
             if ($this->hasExtendedSchema()) {
+                $contextColumns = $this->hasExecutionContextSchema() ? ', payload' : '';
+                $contextValues = $this->hasExecutionContextSchema() ? ', :payload' : '';
+                $params = [
+                    'public_id' => $publicId,
+                    'kind' => $kind,
+                    'target_code' => $targetCode,
+                    'from_version' => $fromVersion,
+                    'to_version' => $toVersion,
+                    'source' => $source,
+                    'purge_data' => $purgeRequested ? 1 : 0,
+                    'rolled_back' => 0,
+                    'request_id' => $requestId,
+                    'request_hash' => $requestHash,
+                    'actor_type' => $actorType,
+                    'actor_ref' => $actorRef,
+                    'recovery_required' => 0,
+                    'requested_by' => $this->defaultActorId,
+                ];
+                if ($this->hasExecutionContextSchema()) {
+                    $params['payload'] = json_encode($payload === [] ? new \stdClass() : $payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+                }
                 $this->connection->executeStatement(
                     'INSERT INTO sand_system_lifecycle_request ('
                     . 'public_id, kind, target_code, from_version, to_version, source, purge_data,'
                     . ' state, progress, rolled_back, request_id, request_hash, actor_type, actor_ref,'
-                    . ' attempt_no, recovery_required, requested_by'
+                    . ' attempt_no, recovery_required, requested_by' . $contextColumns
                     . ') VALUES ('
                     . ':public_id, :kind, :target_code, :from_version, :to_version, :source, :purge_data,'
                     . ' \'queued\', 0, :rolled_back, :request_id, :request_hash, :actor_type, :actor_ref,'
-                    . ' 0, :recovery_required, :requested_by'
+                    . ' 0, :recovery_required, :requested_by' . $contextValues
                     . ')',
-                    [
-                        'public_id' => $publicId,
-                        'kind' => $kind,
-                        'target_code' => $targetCode,
-                        'from_version' => $fromVersion,
-                        'to_version' => $toVersion,
-                        'source' => $source,
-                        'purge_data' => $purgeRequested ? 1 : 0,
-                        'rolled_back' => 0,
-                        'request_id' => $requestId,
-                        'request_hash' => $requestHash,
-                        'actor_type' => $actorType,
-                        'actor_ref' => $actorRef,
-                        'recovery_required' => 0,
-                        'requested_by' => $this->defaultActorId,
-                    ],
+                    $params,
                 );
             } else {
                 $this->connection->executeStatement(
@@ -193,8 +201,52 @@ final class DbalLifecycleQueue implements LifecycleQueue
         });
     }
 
+
+    public function markInterruptedForRecovery(): int
+    {
+        if (!$this->hasExtendedSchema()) {
+            return 0;
+        }
+
+        return (int) $this->connection->executeStatement(
+            'UPDATE sand_system_lifecycle_request SET state = \'recovering\', recovery_required = :required,'
+            . ' recovery_ref = :ref, error_code = :code, error_message = :message, heartbeat_time = CURRENT_TIMESTAMP'
+            . ' WHERE state = \'running\'',
+            [
+                'required' => 1,
+                'ref' => 'interrupted:lease-loss',
+                'code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
+                'message' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
+            ],
+        );
+    }
+
+    public function claimRecovery(string $executorId, int $fenceToken): ?LifecycleTask
+    {
+        return $this->connection->transactional(function (Connection $connection) use ($executorId, $fenceToken): ?LifecycleTask {
+            $row = $connection->fetchAssociative(
+                $this->selectSql() . ' FROM sand_system_lifecycle_request WHERE state = \'recovering\' ORDER BY id ASC LIMIT 1',
+            );
+            if (!is_array($row)) {
+                return null;
+            }
+            $targetPublicId = is_string($row['public_id'] ?? null) ? $row['public_id'] : '';
+            $affected = $connection->executeStatement(
+                'UPDATE sand_system_lifecycle_request SET executor_id = :exec, fence_token = :fence,'
+                . ' attempt_no = attempt_no + 1, heartbeat_time = CURRENT_TIMESTAMP'
+                . ' WHERE public_id = :pid AND state = \'recovering\'',
+                ['exec' => $executorId, 'fence' => $fenceToken, 'pid' => $targetPublicId],
+            );
+            if ($affected === 0) {
+                return null;
+            }
+
+            return $this->find($targetPublicId);
+        });
+    }
+
     /** @param array<string, mixed> $patch */
-    public function updateProgress(string $publicId, int $fenceToken, array $patch): LifecycleTask
+    public function updateProgress(string $publicId, int $fenceToken, array $patch, ?int $attemptNo = null): LifecycleTask
     {
         $sets = ['heartbeat_time = CURRENT_TIMESTAMP'];
         $params = ['pid' => $publicId];
@@ -244,8 +296,12 @@ final class DbalLifecycleQueue implements LifecycleQueue
 
         $where = 'WHERE public_id = :pid';
         if ($this->hasExtendedSchema()) {
-            $where .= ' AND (fence_token IS NULL OR fence_token = :fence)';
+            $where .= ' AND fence_token = :fence';
             $params['fence'] = $fenceToken;
+            if ($attemptNo !== null) {
+                $where .= ' AND attempt_no = :attempt_no';
+                $params['attempt_no'] = $attemptNo;
+            }
         }
         $affected = $this->connection->executeStatement(
             'UPDATE sand_system_lifecycle_request SET ' . implode(', ', $sets) . ' ' . $where,
@@ -268,11 +324,11 @@ final class DbalLifecycleQueue implements LifecycleQueue
     }
 
     /** @param array<string, mixed> $patch */
-    public function finish(string $publicId, int $fenceToken, string $state, array $patch = []): LifecycleTask
+    public function finish(string $publicId, int $fenceToken, string $state, array $patch = [], ?int $attemptNo = null): LifecycleTask
     {
         $patch['state'] = $state;
 
-        return $this->updateProgress($publicId, $fenceToken, $patch);
+        return $this->updateProgress($publicId, $fenceToken, $patch, $attemptNo);
     }
 
     private function findByRequestId(string $requestId): ?LifecycleTask
@@ -288,10 +344,15 @@ final class DbalLifecycleQueue implements LifecycleQueue
     private function selectSql(): string
     {
         if ($this->hasExtendedSchema()) {
-            return 'SELECT id, public_id, kind, target_code, source, from_version, to_version, purge_data,'
+            $sql = 'SELECT id, public_id, kind, target_code, source, from_version, to_version, purge_data,'
                 . ' state, stage, stage_key, progress, rolled_back, error_code, error_message, request_id,'
                 . ' request_hash, actor_type, actor_ref, fence_token, attempt_no, release_id,'
                 . ' previous_release_id, migration_batch_id, recovery_ref, recovery_required';
+            if ($this->hasExecutionContextSchema()) {
+                $sql .= ', payload, session_id, authz_version, approval_id, expected_state_version, reason';
+            }
+
+            return $sql;
         }
 
         return 'SELECT id, public_id, kind, target_code, source, from_version, to_version, purge_data,'
@@ -328,7 +389,65 @@ final class DbalLifecycleQueue implements LifecycleQueue
             recoveryRequired: (bool) ($row['recovery_required'] ?? false),
             errorCode: is_string($row['error_code'] ?? null) ? $row['error_code'] : null,
             errorMessage: is_string($row['error_message'] ?? null) ? $row['error_message'] : null,
+            payload: self::decodePayload($row['payload'] ?? null),
+            sessionId: is_string($row['session_id'] ?? null) ? $row['session_id'] : null,
+            authzVersion: is_numeric($row['authz_version'] ?? null) ? (int) $row['authz_version'] : 0,
+            approvalId: is_numeric($row['approval_id'] ?? null) ? (int) $row['approval_id'] : null,
+            expectedStateVersion: is_numeric($row['expected_state_version'] ?? null) ? (int) $row['expected_state_version'] : null,
+            reason: is_string($row['reason'] ?? null) ? $row['reason'] : null,
         );
+    }
+
+    /** @return array<string, mixed> */
+    private static function decodePayload(mixed $value): array
+    {
+        if (!is_string($value) || trim($value) === '') {
+            return [];
+        }
+        try {
+            $decoded = json_decode($value, true, 512, JSON_THROW_ON_ERROR);
+        } catch (\Throwable) {
+            return [];
+        }
+
+        if (!is_array($decoded)) {
+            return [];
+        }
+        $payload = [];
+        foreach ($decoded as $key => $value) {
+            if (is_string($key)) {
+                $payload[$key] = $value;
+            }
+        }
+
+        return $payload;
+    }
+
+    private function hasExecutionContextSchema(): bool
+    {
+        if ($this->executionContextSchema !== null) {
+            return $this->executionContextSchema;
+        }
+        if (!$this->hasExtendedSchema()) {
+            $this->executionContextSchema = false;
+
+            return false;
+        }
+        try {
+            $columns = $this->connection->createSchemaManager()->listTableColumns('sand_system_lifecycle_request');
+            foreach (['payload', 'session_id', 'approval_id', 'expected_state_version', 'reason'] as $column) {
+                if (!array_key_exists($column, $columns)) {
+                    $this->executionContextSchema = false;
+
+                    return false;
+                }
+            }
+            $this->executionContextSchema = true;
+        } catch (\Throwable) {
+            $this->executionContextSchema = false;
+        }
+
+        return $this->executionContextSchema;
     }
 
     private function hasExtendedSchema(): bool

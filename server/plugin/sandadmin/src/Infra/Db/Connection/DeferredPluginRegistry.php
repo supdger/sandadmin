@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\Db\Connection;
 
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Module\Package\PluginSnapshot;
 
 /**
  * 启动冻结用的宿主插件账本：构造时不解析数据库配置；每次账本读写才经
@@ -32,14 +33,44 @@ final class DeferredPluginRegistry implements PluginRegistry
         return $this->hostLedger()->installedVersions();
     }
 
+    public function enabledVersion(string $app): ?string
+    {
+        return $this->hostLedger()->enabledVersion($app);
+    }
+
+    public function isExecutable(string $app): bool
+    {
+        return $this->hostLedger()->isExecutable($app);
+    }
+
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
         $this->hostLedger()->recordInstall($app, $name, $version, $manifestSha256);
     }
 
+    public function recordEnable(string $app): void
+    {
+        $this->hostLedger()->recordEnable($app);
+    }
+
+    public function recordDisable(string $app): void
+    {
+        $this->hostLedger()->recordDisable($app);
+    }
+
     public function recordUninstall(string $app, bool $purge): void
     {
         $this->hostLedger()->recordUninstall($app, $purge);
+    }
+
+    public function snapshot(string $app): ?PluginSnapshot
+    {
+        return $this->hostLedger()->snapshot($app);
+    }
+
+    public function restore(string $app, PluginSnapshot $snapshot): void
+    {
+        $this->hostLedger()->restore($app, $snapshot);
     }
 
     private function hostLedger(): DbalPluginRegistry

@@ -20,7 +20,7 @@ use Sandadmin\Infra\File\SafeFs;
  * - 严格按冻结加锁顺序（L2 生命周期租约 -> L3 目标库迁移锁 -> 释放 L3 -> L4 装配发布切换 -> 复核 L2 -> 释放 L2）执行；
  * - 卸载永远保留业务数据表（D03 红线），未确认残留绝不得报告为成功。
  */
-final class PackageExecutor
+final class PackageExecutor implements LifecycleClaimExecutor
 {
     private const DATA_POLICIES = ['keep', 'export-delete', 'delete'];
 
@@ -49,6 +49,7 @@ final class PackageExecutor
         ?AssemblyPort $assemblyPort = null,
         ?PackageCompatGate $compatGate = null,
         private readonly string $executorId = 'package-ops',
+        private readonly ?LifecycleExecutionAuthorizer $executionAuthorizer = null,
     ) {
         $this->trustStore = $trustStore ?? PackageTrustStore::forRepo($repoRoot, $buildManifest);
         $this->leasePort = $leasePort ?? new MemoryLeasePort();
@@ -482,6 +483,40 @@ final class PackageExecutor
 
         $task = null;
         try {
+            // 新租约成立即证明旧持约者已失去写入资格；其遗留 running 必须先进入持久恢复协议。
+            $this->queue->markInterruptedForRecovery();
+            $recoveryTask = $this->queue->claimRecovery($this->executorId, $lease->fenceToken);
+            if ($recoveryTask !== null) {
+                $this->queue->updateProgress($recoveryTask->publicId, $lease->fenceToken, [
+                    'stage' => 'recover',
+                    'progress' => 15,
+                ], $recoveryTask->attemptNo);
+                $recoveryResult = $this->runRecover($guard, $lease);
+                $guard->assertLeaseValid();
+                $recoveryRequired = $recoveryResult['recovery_required'];
+                $clean = $recoveryResult['result'] === 'ok' && !$recoveryRequired;
+                $errorCode = is_string($recoveryResult['error_code'] ?? null)
+                    ? $recoveryResult['error_code']
+                    : ErrorCodeRegistry::WRITE_OUTCOME_UNKNOWN;
+                $finishedTask = $this->queue->finish(
+                    $recoveryTask->publicId,
+                    $lease->fenceToken,
+                    LifecycleTask::STATE_FAILED,
+                    [
+                        'stage' => 'recover',
+                        'progress' => 100,
+                        'rolled_back' => $clean,
+                        'recovery_required' => $recoveryRequired,
+                        'error_code' => $errorCode,
+                        'error_message' => $recoveryResult['problems'] !== []
+                            ? implode('; ', $recoveryResult['problems'])
+                            : ErrorText::forCode($errorCode),
+                    ],
+                    $recoveryTask->attemptNo,
+                );
+
+                return ['claimed' => true, 'task' => $finishedTask, 'result' => $recoveryResult];
+            }
             $task = $this->queue->claim($this->executorId, $lease->fenceToken, $publicId);
             if ($task === null) {
                 return ['claimed' => false, 'task' => null, 'result' => null];
@@ -489,16 +524,18 @@ final class PackageExecutor
             $this->queue->updateProgress($task->publicId, $lease->fenceToken, [
                 'stage' => 'running',
                 'progress' => 15,
-            ]);
+            ], $task->attemptNo);
             $result = $this->dispatchTask($task, $guard, $lease);
             $guard->assertLeaseValid();
 
             $succeeded = ($result['result'] ?? 'failed') === 'ok';
             $recoveryRequired = ($result['recovery_required'] ?? false) === true;
+            $authzRevoked = ($result['stage'] ?? null) === 'authorize'
+                && ($result['error_code'] ?? null) === ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN;
             $finishedTask = $this->queue->finish(
                 $task->publicId,
                 $lease->fenceToken,
-                $succeeded ? LifecycleTask::STATE_SUCCEEDED : LifecycleTask::STATE_FAILED,
+                $succeeded ? LifecycleTask::STATE_SUCCEEDED : ($authzRevoked ? LifecycleTask::STATE_CANCELLED : LifecycleTask::STATE_FAILED),
                 [
                     'stage' => is_string($result['stage'] ?? null) ? $result['stage'] : 'done',
                     'progress' => $succeeded ? 100 : 0,
@@ -510,6 +547,7 @@ final class PackageExecutor
                         ? implode('; ', array_map(static fn (mixed $v): string => is_string($v) ? $v : '', $result['problems']))
                         : null,
                 ],
+                $task->attemptNo,
             );
 
             return ['claimed' => true, 'task' => $finishedTask, 'result' => $result];
@@ -521,7 +559,7 @@ final class PackageExecutor
                         'recovery_required' => $error->recoveryRequired,
                         'error_code' => $error->errorCode,
                         'error_message' => $error->getMessage(),
-                    ]);
+                    ], $task->attemptNo);
                 } catch (\Throwable) {
                     // 租约已丢失时由新执行器接管，不再强写
                 }
@@ -665,6 +703,16 @@ final class PackageExecutor
     /** @return array<string, mixed> */
     private function dispatchTask(LifecycleTask $task, LifecycleLockGuard $guard, LifecycleLease $lease): array
     {
+        if ($this->executionAuthorizer !== null) {
+            $authError = $this->executionAuthorizer->authorizationError($task);
+            if ($authError !== null) {
+                return $this->fail($task->targetCode, $task->fromVersion, 'authorize', [ErrorText::forCode($authError)], false, $authError);
+            }
+        }
+        $stateProblem = $this->expectedStateProblem($task);
+        if ($stateProblem !== null) {
+            return $stateProblem;
+        }
         $payload = $task->payload;
         $zip = is_string($payload['zip'] ?? null) ? $payload['zip'] : '';
         $sha = is_string($payload['sha256'] ?? null) ? $payload['sha256'] : null;
@@ -682,6 +730,23 @@ final class PackageExecutor
             'plugin_recover', 'recover' => $this->runRecover($guard, $lease),
             default => $this->fail($task->targetCode, null, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN)], false, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN),
         };
+    }
+
+    /** @return array<string, mixed>|null */
+    private function expectedStateProblem(LifecycleTask $task): ?array
+    {
+        if ($task->expectedStateVersion === null) {
+            return null;
+        }
+        if (!$this->registry instanceof LifecycleRegistry) {
+            return $this->fail($task->targetCode, $task->fromVersion, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN)], false, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN);
+        }
+        $record = $this->registry->pluginRecord($task->targetCode);
+        if ($record === null || $record->stateVersion !== $task->expectedStateVersion) {
+            return $this->fail($task->targetCode, $task->fromVersion, 'gate', [ErrorText::forCode(ErrorCodeRegistry::STALE_VERSION)], false, ErrorCodeRegistry::STALE_VERSION);
+        }
+
+        return null;
     }
 
     /** @return array<string, mixed> */
@@ -1241,6 +1306,7 @@ final class PackageExecutor
 
             // 读取原始 manifest JSON，执行 N06 结构化兼容与保留字/前缀校验
             $rawManifest = $this->readRawManifest($staged . '/manifest.json');
+            $stagedManifestDigest = hash_file('sha256', $staged . '/manifest.json');
             $existingRecords = $lifecycleRegistry !== null ? $lifecycleRegistry->allRecords() : [];
             $compat = $this->compatGate->check($manifest, $rawManifest, $existingRecords, $this->registry);
             if (!$compat['ok']) {
@@ -1260,6 +1326,7 @@ final class PackageExecutor
                         'publisher_key_id' => null,
                         'database_requirements' => is_array($rawManifest['database_requirements'] ?? null) ? $rawManifest['database_requirements'] : [],
                         'migration_namespace' => $this->resolveMigrationNamespace($app, $rawManifest),
+                        'manifest_sha256' => is_string($stagedManifestDigest) ? $stagedManifestDigest : '',
                         'last_request_id' => $task?->id,
                         'last_error_code' => null,
                     ]);
@@ -1283,7 +1350,7 @@ final class PackageExecutor
                 $journal->mark($id, 'backup');
             }
             SafeFs::moveGuarded($staged, $pluginPath, [$this->workDir], [$this->pluginDir]);
-            $digest = hash_file('sha256', $pluginPath . '/manifest.json');
+            $digest = is_string($stagedManifestDigest) ? $stagedManifestDigest : hash_file('sha256', $pluginPath . '/manifest.json');
             $journal->recordFileStep($id, 'place', $pluginPath, 'committed', is_string($digest) ? $digest : null);
             $journal->mark($id, 'placed');
 
@@ -1687,9 +1754,9 @@ final class PackageExecutor
      * @param list<string> $problems
      * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
      */
-    private function fail(?string $app, ?string $version, string $stage, array $problems, bool $shaOk, ?string $errorCode = null): array
+    private function fail(?string $app, ?string $version, string $stage, array $problems, bool $shaOk, ?string $errorCode = null, bool $sigOk = false): array
     {
-        return $this->report('failed', $app, $version, $stage, $problems, false, false, false, $errorCode);
+        return $this->report('failed', $app, $version, $stage, $problems, $shaOk, $sigOk, false, $errorCode);
     }
 
     /**

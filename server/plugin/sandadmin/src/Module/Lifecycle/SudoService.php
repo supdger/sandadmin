@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Lifecycle;
 
+use Sandadmin\Infra\Id\SnowflakeRuntime;
+
 /**
  * 操作级二次验证服务（sudo challenge / verify / consume）。
  * 凭据严格绑定 user_id、session_id、authz_version、operation、plugin_code、
@@ -16,6 +18,10 @@ namespace Sandadmin\Module\Lifecycle;
 final class SudoService
 {
     public const DEFAULT_TTL_SECONDS = 300;
+
+    private const MAX_VERIFY_FAILURES = 5;
+
+    private const FAILURE_WINDOW_SECONDS = 300;
 
     public const HEADER_NAME = 'X-Sudo-Token';
 
@@ -99,6 +105,7 @@ final class SudoService
         int $userId,
         string $sessionId,
         int $authzVersion,
+        string $source = '',
     ): array {
         $now = ($this->clock)();
         $record = $this->store->findChallenge($challengeId);
@@ -114,14 +121,39 @@ final class SudoService
         if (!self::matchesSubject($record, $userId, $sessionId, $authzVersion)) {
             throw SudoException::invalid();
         }
-        if (!$this->verifier->verify($userId, $authzVersion, $method, $credential, $now)) {
+        $failureScope = 'u:' . $userId . '|s:' . $sessionId . '|src:' . trim($source);
+        try {
+            if (!$this->store->recordFailure($failureScope, self::MAX_VERIFY_FAILURES, self::FAILURE_WINDOW_SECONDS, $now)) {
+                throw SudoException::rateLimited();
+            }
+        } catch (SudoException $error) {
+            throw $error;
+        } catch (\Throwable) {
+            // 鉴权计数存储不可用时 fail-closed，绝不放行验证。
+            throw SudoException::invalid();
+        }
+        try {
+            $verified = $this->verifier->verify($userId, $authzVersion, $method, $credential, $now);
+        } catch (\Throwable) {
+            $verified = false;
+        }
+        if (!$verified) {
             throw SudoException::credentialInvalid();
         }
+        try {
+            $this->store->resetFailures($failureScope);
+        } catch (\Throwable) {
+            throw SudoException::invalid();
+        }
         if (!$this->store->consumeChallenge($challengeId, $now)) {
-            throw SudoException::consumed();
+            $latest = $this->store->findChallenge($challengeId);
+            if (is_array($latest) && ($latest['consumed_at'] ?? null) !== null) {
+                throw SudoException::consumed();
+            }
+            throw SudoException::invalid();
         }
 
-        $approvalId = 'sap_' . bin2hex(random_bytes(16));
+        $approvalId = (string) SnowflakeRuntime::next();
         $sudoToken = 'sudo_' . bin2hex(random_bytes(32));
         $tokenHash = hash('sha256', $sudoToken);
         $expiresAt = $now->modify('+' . $this->ttlSeconds . ' seconds');
@@ -187,7 +219,11 @@ final class SudoService
             throw SudoException::invalid();
         }
         if (!$this->store->consumeApproval($tokenHash, $now)) {
-            throw SudoException::consumed();
+            $latest = $this->store->findApproval($tokenHash);
+            if (is_array($latest) && ($latest['consumed_at'] ?? null) !== null) {
+                throw SudoException::consumed();
+            }
+            throw SudoException::invalid();
         }
 
         $approvalId = $record['approval_id'] ?? null;

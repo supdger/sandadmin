@@ -8,6 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Lifecycle;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Sandadmin\Infra\Crypto\Crypto;
+use Sandadmin\Infra\Crypto\EnvKeyProvider;
 use Sandadmin\Module\Org\OrgSql;
 
 /**
@@ -22,8 +25,16 @@ final class DatabaseSudoVerifier implements SudoVerifier
 
     private const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 
-    public function __construct(private readonly Connection $connection)
-    {
+    private bool $cryptoResolved = false;
+
+    private ?Crypto $crypto = null;
+
+    public function __construct(
+        private readonly Connection $connection,
+        ?Crypto $crypto = null,
+    ) {
+        $this->crypto = $crypto;
+        $this->cryptoResolved = $crypto !== null;
     }
 
     public function verify(int $userId, int $authzVersion, string $method, string $credential, \DateTimeImmutable $now): bool
@@ -52,18 +63,18 @@ final class DatabaseSudoVerifier implements SudoVerifier
 
             return is_string($hash) && $hash !== '' && password_verify($credential, $hash);
         }
-        $secret = $this->fetchTotpSecret($userId);
-        if ($secret === null) {
+        $totp = $this->fetchTotpCredential($userId);
+        if ($totp === null) {
             return false;
         }
 
-        return self::verifyTotp($secret, $credential, $now);
+        return $this->verifyAndConsumeTotp($totp['id'], $totp['secret'], $credential, $now);
     }
 
     public function availableMethods(int $userId): array
     {
         $methods = ['password'];
-        if ($this->fetchTotpSecret($userId) !== null) {
+        if ($this->fetchTotpCredential($userId) !== null) {
             $methods[] = 'totp';
         }
 
@@ -105,24 +116,86 @@ final class DatabaseSudoVerifier implements SudoVerifier
         return str_pad((string) ($value % $mod), self::TOTP_DIGITS, '0', STR_PAD_LEFT);
     }
 
-    private function fetchTotpSecret(int $userId): ?string
+    /** @return array{id: int, secret: string}|null */
+    private function fetchTotpCredential(int $userId): ?array
     {
         try {
-            $stored = $this->connection->fetchOne(
-                'SELECT value FROM sand_system_setting WHERE '
-                . (str_contains(strtolower($this->connection->getDriver()::class), 'mysql') ? '`key`' : '"key"')
-                . ' = :setting_key LIMIT 1',
-                ['setting_key' => 'security.totp.secret.' . $userId],
+            $row = $this->connection->fetchAssociative(
+                'SELECT id, secret_ciphertext FROM sand_system_mfa_credential'
+                . " WHERE user_id = :user_id AND method = 'totp' AND status = 1 LIMIT 1",
+                ['user_id' => $userId],
             );
-            if (!is_string($stored) || $stored === '') {
+            if (!is_array($row) || !is_numeric($row['id'] ?? null) || !is_string($row['secret_ciphertext'] ?? null)) {
                 return null;
             }
-            $decoded = json_decode($stored, true);
+            $crypto = $this->resolveCrypto();
+            if ($crypto === null) {
+                return null;
+            }
+            $secret = $crypto->decrypt($row['secret_ciphertext']);
 
-            return is_string($decoded) && $decoded !== '' ? $decoded : null;
+            return ['id' => (int) $row['id'], 'secret' => $secret];
         } catch (\Throwable) {
+            // MFA 权威存储或解密失败时 fail-closed：只表示 TOTP 不可用，绝不回退明文 setting。
             return null;
         }
+    }
+
+    private function verifyAndConsumeTotp(int $credentialId, string $base32Secret, string $code, \DateTimeImmutable $now): bool
+    {
+        if (preg_match('/\A[0-9]{6}\z/', $code) !== 1) {
+            return false;
+        }
+        $key = self::decodeBase32($base32Secret);
+        if ($key === null || $key === '') {
+            return false;
+        }
+        $counter = intdiv($now->getTimestamp(), self::TOTP_PERIOD);
+        $matched = null;
+        foreach ([-1, 0, 1] as $offset) {
+            $candidate = $counter + $offset;
+            if ($candidate >= 0 && hash_equals(self::totpCode($key, $candidate), $code)) {
+                $matched = $candidate;
+                break;
+            }
+        }
+        if ($matched === null) {
+            return false;
+        }
+
+        try {
+            // RFC 6238 §5.2：同一时间步只允许接受一次；唯一键在并发下原子裁决。
+            $this->connection->executeStatement(
+                'INSERT INTO sand_system_mfa_totp_step (credential_id, time_step, request_hash)'
+                . ' VALUES (:credential_id, :time_step, NULL)',
+                ['credential_id' => $credentialId, 'time_step' => $matched],
+            );
+            $this->connection->executeStatement(
+                'DELETE FROM sand_system_mfa_totp_step WHERE credential_id = :credential_id AND time_step < :floor',
+                ['credential_id' => $credentialId, 'floor' => $matched - 2],
+            );
+
+            return true;
+        } catch (UniqueConstraintViolationException) {
+            return false;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function resolveCrypto(): ?Crypto
+    {
+        if ($this->cryptoResolved) {
+            return $this->crypto;
+        }
+        $this->cryptoResolved = true;
+        try {
+            $this->crypto = new Crypto(EnvKeyProvider::fromEnv());
+        } catch (\Throwable) {
+            $this->crypto = null;
+        }
+
+        return $this->crypto;
     }
 
     private static function decodeBase32(string $input): ?string

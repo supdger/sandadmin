@@ -20,7 +20,7 @@ final class PackageGateTest extends TestCase
 
     protected function setUp(): void
     {
-        foreach (['APP_ENV', 'SAND_COMPILED', 'SAND_PACKAGE_OPS'] as $name) {
+        foreach (['APP_ENV', 'SAND_COMPILED', 'SAND_PACKAGE_OPS', 'SAND_ADMIN_NETWORK_CIDRS'] as $name) {
             $this->envBackup[$name] = getenv($name);
         }
         $file = tempnam(sys_get_temp_dir(), 'sand-package-gate-');
@@ -107,6 +107,21 @@ final class PackageGateTest extends TestCase
         self::assertFalse(PackageGate::isTrustedNetwork(''));
         self::assertTrue(PackageGate::isTrustedNetwork('203.0.113.5', ['203.0.113.0/24']));
         self::assertFalse(PackageGate::isTrustedNetwork('127.0.0.1', ['10.0.0.0/8']));
+    }
+
+
+    public function testExplicitEmptyAdminNetworkDeniesAll(): void
+    {
+        putenv('SAND_ADMIN_NETWORK_CIDRS=');
+        self::assertFalse(PackageGate::isTrustedNetwork('127.0.0.1'));
+        self::assertFalse(PackageGate::isTrustedNetwork('::1'));
+    }
+
+    public function testInvalidAdminNetworkCidrIsConfigurationError(): void
+    {
+        putenv('SAND_ADMIN_NETWORK_CIDRS=bad-cidr');
+        $this->expectException(\InvalidArgumentException::class);
+        PackageGate::isTrustedNetwork('127.0.0.1');
     }
 
     private function writeManifest(string $content): void

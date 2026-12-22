@@ -116,9 +116,9 @@ final class MemoryPluginRegistry implements LifecycleRegistry
             code: $app,
             name: $name,
             version: $version,
-            state: PluginState::Enabled,
+            state: $existing !== null && $existing->state !== PluginState::Uninstalled ? $existing->state : PluginState::Disabled,
             resumeState: null,
-            desiredState: PluginState::Enabled,
+            desiredState: $existing !== null && $existing->state !== PluginState::Uninstalled ? $existing->desiredState : PluginState::Disabled,
             stateVersion: $nextVer,
             activeReleaseId: $existing?->activeReleaseId,
             pendingReleaseId: null,
@@ -132,6 +132,23 @@ final class MemoryPluginRegistry implements LifecycleRegistry
             lastErrorCode: null,
         );
         $this->save();
+    }
+
+    /** 演练账本启停便捷口：与真实执行器走同一状态机，禁止旁路改字。 */
+    public function recordEnable(string $app): void
+    {
+        $record = $this->records[$app] ?? null;
+        if ($record !== null && $record->state === PluginState::Disabled) {
+            $this->transitionState($app, PluginState::Enabled, ['desired_state' => PluginState::Enabled]);
+        }
+    }
+
+    public function recordDisable(string $app): void
+    {
+        $record = $this->records[$app] ?? null;
+        if ($record !== null && $record->state === PluginState::Enabled) {
+            $this->transitionState($app, PluginState::Disabled, ['desired_state' => PluginState::Disabled]);
+        }
     }
 
     public function recordUninstall(string $app, bool $purge): void

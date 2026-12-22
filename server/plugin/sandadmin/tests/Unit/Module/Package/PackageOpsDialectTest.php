@@ -63,6 +63,7 @@ final class PackageOpsDialectTest extends TestCase
         putenv('DB_LEGACY_SNOWFLAKE_DRAIN_FILE');
         \Sandadmin\Infra\Id\LegacyIdPolicy::resetForTests();
         SnowflakeRuntime::reset();
+        SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
 
         $manifest = tempnam(sys_get_temp_dir(), 'sand-dialect-manifest-');
         if (!is_string($manifest)) {
@@ -255,6 +256,7 @@ final class PackageOpsDialectTest extends TestCase
 
     public function testUploadFileQuarantinesZipAndRecordsFileMysql(): void
     {
+        SnowflakeRuntime::reset();
         SnowflakeRuntime::mount(new LeasedSnowflake(new SnowflakeGenerator(1), IdTestFactory::window(1), new FakeNodeCommand(), 10, getmypid() ?: 1));
         $sourceZip = tempnam(sys_get_temp_dir(), 'sand-upload-src-');
         self::assertIsString($sourceZip);

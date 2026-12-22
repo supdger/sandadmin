@@ -32,6 +32,8 @@ use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\UserExportFile;
 use Sandadmin\Module\Org\UserService;
 use Sandadmin\Module\Lifecycle\PackageQuarantine;
+use Sandadmin\Module\Lifecycle\SudoOperation;
+use Sandadmin\Module\Lifecycle\SudoScope;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Module\Package\PackageTrustAudit;
 use Sandadmin\Task\Clock;
@@ -136,8 +138,23 @@ final class LegacyIdWriteTest extends PgFileCase
             'SELECT id FROM sand_system_session WHERE token_hash = ?',
             [hash('sha256', $token)],
         );
-        LegacyIdFixture::assertSnowflakeId($sessionId);
+        $sessionId = LegacyIdFixture::assertSnowflakeId($sessionId);
 
+        $sudoPayload = ['plugin_code' => 'flow', 'target_version' => '1.0.0'];
+        $scope = new SudoScope(
+            userId: self::$userId,
+            sessionId: (string) $sessionId,
+            authzVersion: 1,
+            operation: SudoOperation::PluginInstall,
+            pluginCode: 'flow',
+            targetVersion: '1.0.0',
+            packageHash: null,
+            requestHash: SudoScope::hashPayload($sudoPayload),
+        );
+        $sudoToken = IntegrationSudo::token(IntegrationSudo::service($connection), $scope);
+        $bindSudo = new \ReflectionMethod(PackageOps::class, 'bindSudo');
+        $bindSudo->setAccessible(true);
+        self::assertNull($bindSudo->invoke($ops, $scope, $sudoToken, 'legacy-id-write'));
         $enqueue = new \ReflectionMethod(PackageOps::class, 'enqueue');
         $enqueue->setAccessible(true);
         $accepted = $enqueue->invoke(

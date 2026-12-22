@@ -305,7 +305,7 @@ final class AiRealtimeIntegrationTest extends TestCase
             $direct = $factory->sandbox->invoke(new AiToolContext(1, $actorOne, 'req-direct'), 'system_health', []);
             self::assertTrue($direct->succeeded(), '有权限用户必须能执行只读健康工具');
             self::assertArrayHasKey('database_ok', $direct->output);
-            self::assertSame('1.1.0', $direct->output['release_version']);
+            self::assertSame('1.2.0', $direct->output['release_version']);
             self::assertGreaterThan(0, $direct->output['migration_count']);
             $taskPublicId = '11111111-2222-4333-8444-555555555555';
             $conn->insert('sand_system_task_run', [

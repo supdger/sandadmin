@@ -135,7 +135,7 @@ final class PackageContractLifecycleTest extends TestCase
         self::assertTrue($result['sha256_verified']);
         self::assertTrue($result['signature_verified']);
         self::assertSame('0.1.0', self::$conn->fetchOne(
-            "SELECT version FROM sand_system_plugin WHERE code = 'sand-hello' AND state = 'installed'",
+            "SELECT version FROM sand_system_plugin WHERE code = 'sand-hello' AND state = 'disabled'",
         ));
         self::assertFileExists($this->repoDir . '/server/plugin/sand-hello/manifest.json');
         self::assertFileExists($this->repoDir . '/server/plugin/sand-hello/config/route.generated.php');

@@ -22,6 +22,8 @@ final class DatabaseSudoStore implements SudoStore
 
     private const APPROVAL_PREFIX = 'sudo:approval:';
 
+    private const FAILURE_PREFIX = 'sudo:failure:';
+
     private ?SqlDialect $dialect = null;
 
     public function __construct(private readonly Connection $connection)
@@ -120,7 +122,7 @@ final class DatabaseSudoStore implements SudoStore
 
         return $this->connection->transactional(function () use ($keyDigest, $consumedAt): bool {
             $row = $this->connection->executeQuery(
-                'SELECT payload, expire_time FROM sand_system_cache WHERE cache_key = :cache_key FOR UPDATE',
+                'SELECT payload, expire_time, CASE WHEN expire_time <= CURRENT_TIMESTAMP THEN 1 ELSE 0 END AS expired FROM sand_system_cache WHERE cache_key = :cache_key FOR UPDATE',
                 ['cache_key' => $keyDigest],
                 ['cache_key' => ParameterType::BINARY],
             )->fetchAssociative();
@@ -128,7 +130,8 @@ final class DatabaseSudoStore implements SudoStore
                 return false;
             }
             $record = $this->decodePayload($row['payload'] ?? null);
-            if ($record === null || ($record['consumed_at'] ?? null) !== null) {
+            // 锁内再用数据库权威时间复核有效期；过期记录绝不因并发或时钟漂移被消费。
+            if ($record === null || ($record['consumed_at'] ?? null) !== null || self::truthy($row['expired'] ?? null)) {
                 return false;
             }
             $record['consumed_at'] = $consumedAt->format(DATE_ATOM);
@@ -153,6 +156,115 @@ final class DatabaseSudoStore implements SudoStore
 
             return true;
         });
+    }
+
+    public function recordFailure(string $scopeKey, int $maxAttempts, int $windowSeconds, \DateTimeImmutable $now): bool
+    {
+        $logicalKey = self::FAILURE_PREFIX . hash('sha256', $scopeKey);
+        $keyDigest = hash('sha256', $logicalKey, true);
+        $limit = max(1, $maxAttempts);
+        $window = max(1, $windowSeconds);
+
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            try {
+                return $this->connection->transactional(function () use ($keyDigest, $limit, $window): bool {
+                    $row = $this->connection->executeQuery(
+                        'SELECT payload FROM sand_system_cache WHERE cache_key = :cache_key FOR UPDATE',
+                        ['cache_key' => $keyDigest],
+                        ['cache_key' => ParameterType::BINARY],
+                    )->fetchAssociative();
+                    $authoritativeNow = $this->dbNow();
+                    $timestamp = $authoritativeNow->getTimestamp();
+                    if (!is_array($row)) {
+                        $record = ['count' => 1, 'window_start' => $timestamp];
+                        $this->insertFailureRecord($keyDigest, $record, $authoritativeNow, $window);
+
+                        return true;
+                    }
+                    $record = $this->decodePayload($row['payload'] ?? null);
+                    $count = is_int($record['count'] ?? null) ? $record['count'] : 0;
+                    $windowStart = is_int($record['window_start'] ?? null) ? $record['window_start'] : $timestamp;
+                    if ($timestamp - $windowStart >= $window) {
+                        $count = 0;
+                        $windowStart = $timestamp;
+                    }
+                    $count++;
+                    $record = ['count' => $count, 'window_start' => $windowStart];
+                    $this->updateFailureRecord($keyDigest, $record, $authoritativeNow, $window);
+
+                    return $count <= $limit;
+                });
+            } catch (\Doctrine\DBAL\Exception\UniqueConstraintViolationException) {
+                // 首次并发插入同一失败窗口时由唯一键裁决，重读后按行锁递增。
+                continue;
+            }
+        }
+
+        throw new \RuntimeException('sudo failure counter write race did not converge');
+    }
+
+    public function resetFailures(string $scopeKey): void
+    {
+        $logicalKey = self::FAILURE_PREFIX . hash('sha256', $scopeKey);
+        $this->connection->executeStatement(
+            'DELETE FROM sand_system_cache WHERE cache_key = :cache_key',
+            ['cache_key' => hash('sha256', $logicalKey, true)],
+            ['cache_key' => ParameterType::BINARY],
+        );
+    }
+
+    /** @param array{count: int, window_start: int} $record */
+    private function insertFailureRecord(string $keyDigest, array $record, \DateTimeImmutable $now, int $windowSeconds): void
+    {
+        $encoded = json_encode($record, JSON_THROW_ON_ERROR);
+        $expire = $now->modify('+' . $windowSeconds . ' seconds')->setTimezone(new \DateTimeZone('UTC'));
+        $nowText = $this->formatTime($now);
+        $this->connection->executeStatement(
+            'INSERT INTO sand_system_cache (id, cache_key, payload, expire_time, create_time, update_time)'
+            . ' VALUES (:id, :cache_key, :payload, :expire_time, :create_time, :update_time)',
+            [
+                'id' => SnowflakeRuntime::next(),
+                'cache_key' => $keyDigest,
+                'payload' => $encoded,
+                'expire_time' => $this->formatTime($expire),
+                'create_time' => $nowText,
+                'update_time' => $nowText,
+            ],
+            ['cache_key' => ParameterType::BINARY, 'payload' => ParameterType::BINARY],
+        );
+    }
+
+    /** @param array{count: int, window_start: int} $record */
+    private function updateFailureRecord(string $keyDigest, array $record, \DateTimeImmutable $now, int $windowSeconds): void
+    {
+        $encoded = json_encode($record, JSON_THROW_ON_ERROR);
+        $expire = $now->modify('+' . $windowSeconds . ' seconds')->setTimezone(new \DateTimeZone('UTC'));
+        $this->connection->executeStatement(
+            'UPDATE sand_system_cache SET payload = :payload, expire_time = :expire_time, update_time = :update_time'
+            . ' WHERE cache_key = :cache_key',
+            [
+                'payload' => $encoded,
+                'expire_time' => $this->formatTime($expire),
+                'update_time' => $this->formatTime($now),
+                'cache_key' => $keyDigest,
+            ],
+            ['payload' => ParameterType::BINARY, 'cache_key' => ParameterType::BINARY],
+        );
+    }
+
+    private function dbNow(): \DateTimeImmutable
+    {
+        $value = $this->connection->fetchOne('SELECT CURRENT_TIMESTAMP');
+        if (!is_string($value) || trim($value) === '') {
+            throw new \RuntimeException('database authoritative time unavailable');
+        }
+
+        return new \DateTimeImmutable($value);
+    }
+
+    private static function truthy(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
     }
 
     /** @return array<string, mixed>|null */

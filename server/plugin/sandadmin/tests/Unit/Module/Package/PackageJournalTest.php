@@ -12,7 +12,7 @@ use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Tests\Support\FileKit;
 
-/** journal 生命周期与中断恢复：按已完成步骤反推文件回滚，账本状态不归它管。 */
+/** journal 生命周期与中断恢复：按已完成步骤反推文件回滚，卸载快照随 journal 幂等校准账本。 */
 final class PackageJournalTest extends TestCase
 {
     private string $dir = '';

@@ -16,7 +16,7 @@ use Sandadmin\Module\Lifecycle\SudoVerifier;
 /** 集成测试 sudo 助手：存储走真实数据库，凭据核验只固定接受测试口令。 */
 final class IntegrationSudo
 {
-    public const SESSION_ID = 'integration-sudo-session';
+    public const SESSION_ID = '1';
 
     public const AUTHZ_VERSION = 1;
 
@@ -35,6 +35,24 @@ final class IntegrationSudo
         };
 
         return new SudoService(new DatabaseSudoStore($connection), $verifier);
+    }
+
+
+    /** 登记一条真实数据库会话；执行器复核必须使用持久会话，不能用用户标识伪造。 */
+    public static function ensureSession(Connection $connection, int $userId): void
+    {
+        $connection->executeStatement(
+            'INSERT INTO sand_system_session (id, user_id, token_hash, auth_method, ip, expire_time)'
+            . ' VALUES (:id, :user_id, :token_hash, :auth_method, :ip, :expire_time)',
+            [
+                'id' => 1,
+                'user_id' => $userId,
+                'token_hash' => hash('sha256', 'integration-sudo-token'),
+                'auth_method' => 'password',
+                'ip' => '127.0.0.1',
+                'expire_time' => gmdate('Y-m-d H:i:s', time() + 86400),
+            ],
+        );
     }
 
     public static function token(SudoService $service, SudoScope $scope): string

@@ -44,17 +44,23 @@ interface LifecycleQueue
     /** 串行认领一条待执行申请（可选指定 publicId），写入 executor_id、fence_token 与递增 attempt_no。 */
     public function claim(string $executorId, int $fenceToken, ?string $publicId = null): ?LifecycleTask;
 
+    /** 当前租约生效后，把前任执行者遗留 running 申请持久转入恢复协议；返回转换数量。 */
+    public function markInterruptedForRecovery(): int;
+
+    /** 认领一条待恢复申请，写入当前租约 fencing 与新的认领版本。 */
+    public function claimRecovery(string $executorId, int $fenceToken): ?LifecycleTask;
+
     /**
      * 更新运行中申请的阶段、进度或关联回执（强制校验 fence_token 防脑裂写）。
      *
      * @param array<string, mixed> $patch
      */
-    public function updateProgress(string $publicId, int $fenceToken, array $patch): LifecycleTask;
+    public function updateProgress(string $publicId, int $fenceToken, array $patch, ?int $attemptNo = null): LifecycleTask;
 
     /**
      * 标记申请终态（succeeded / failed / recovering），强制校验 fence_token。
      *
      * @param array<string, mixed> $patch
      */
-    public function finish(string $publicId, int $fenceToken, string $state, array $patch = []): LifecycleTask;
+    public function finish(string $publicId, int $fenceToken, string $state, array $patch = [], ?int $attemptNo = null): LifecycleTask;
 }

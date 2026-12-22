@@ -114,14 +114,54 @@ final class MemoryLifecycleQueue implements LifecycleQueue
         return null;
     }
 
+
+    public function markInterruptedForRecovery(): int
+    {
+        $count = 0;
+        foreach ($this->tasks as $key => $task) {
+            if ($task->state !== LifecycleTask::STATE_RUNNING) {
+                continue;
+            }
+            $this->tasks[$key] = $this->withPatch($task, [
+                'state' => LifecycleTask::STATE_RECOVERING,
+                'recovery_required' => true,
+                'recovery_ref' => 'interrupted:lease-loss',
+                'error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
+                'error_message' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
+            ]);
+            $count++;
+        }
+
+        return $count;
+    }
+
+    public function claimRecovery(string $executorId, int $fenceToken): ?LifecycleTask
+    {
+        foreach ($this->tasks as $key => $task) {
+            if ($task->state !== LifecycleTask::STATE_RECOVERING) {
+                continue;
+            }
+            $claimed = $this->withPatch($task, [
+                'fence_token' => $fenceToken,
+                'attempt_no' => $task->attemptNo + 1,
+                'stage' => 'recovering:' . $executorId,
+            ]);
+            $this->tasks[$key] = $claimed;
+
+            return $claimed;
+        }
+
+        return null;
+    }
+
     /** @param array<string, mixed> $patch */
-    public function updateProgress(string $publicId, int $fenceToken, array $patch): LifecycleTask
+    public function updateProgress(string $publicId, int $fenceToken, array $patch, ?int $attemptNo = null): LifecycleTask
     {
         $task = $this->tasks[$publicId] ?? null;
         if ($task === null) {
             throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_REQUEST_NOT_FOUND, 'progress', [$publicId]);
         }
-        if ($task->fenceToken !== null && $task->fenceToken !== $fenceToken) {
+        if ($task->fenceToken !== $fenceToken || ($attemptNo !== null && $task->attemptNo !== $attemptNo)) {
             throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, 'progress', [$publicId]);
         }
         $next = $this->withPatch($task, $patch);
@@ -131,11 +171,11 @@ final class MemoryLifecycleQueue implements LifecycleQueue
     }
 
     /** @param array<string, mixed> $patch */
-    public function finish(string $publicId, int $fenceToken, string $state, array $patch = []): LifecycleTask
+    public function finish(string $publicId, int $fenceToken, string $state, array $patch = [], ?int $attemptNo = null): LifecycleTask
     {
         $patch['state'] = $state;
 
-        return $this->updateProgress($publicId, $fenceToken, $patch);
+        return $this->updateProgress($publicId, $fenceToken, $patch, $attemptNo);
     }
 
     /** @param array<string, mixed> $patch */
@@ -189,6 +229,11 @@ final class MemoryLifecycleQueue implements LifecycleQueue
                 ? (is_string($patch['error_message']) ? $patch['error_message'] : null)
                 : $task->errorMessage,
             payload: $task->payload,
+            sessionId: $task->sessionId,
+            authzVersion: $task->authzVersion,
+            approvalId: $task->approvalId,
+            expectedStateVersion: $task->expectedStateVersion,
+            reason: $task->reason,
         );
     }
 
