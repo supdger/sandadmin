@@ -20,5 +20,11 @@ interface LifecycleLeasePort
 
     public function verify(LifecycleLease $lease): bool;
 
+    /**
+     * 在受保护数据库写入的同一活跃事务内做 fencing 核验。
+     * $transaction 必须由实现方解释为自身后端的事务连接；不符或租约失效即抛 LIFECYCLE_LEASE_LOST。
+     */
+    public function guard(LifecycleLease $lease, object $transaction): void;
+
     public function release(LifecycleLease $lease): void;
 }

@@ -23,8 +23,10 @@ final class DbalPluginRegistry implements LifecycleRegistry
 
     private ?bool $ownershipTable = null;
 
-    public function __construct(private readonly Connection $connection)
-    {
+    public function __construct(
+        private readonly Connection $connection,
+        private readonly ?LifecycleLeasePort $leasePort = null,
+    ) {
     }
 
     public function installedVersion(string $app): ?string
@@ -159,14 +161,15 @@ final class DbalPluginRegistry implements LifecycleRegistry
         });
     }
 
-    public function recordUninstall(string $app, bool $purge): void
+    public function recordUninstall(string $app, bool $purge, ?LifecycleLease $lease = null): void
     {
         if ($purge) {
             $this->connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$app]);
 
             return;
         }
-        $this->connection->transactional(function (Connection $connection) use ($app): void {
+        $this->connection->transactional(function (Connection $connection) use ($app, $lease): void {
+            $this->guardLease($lease, $connection);
             if ($this->hasExtendedSchema()) {
                 $connection->executeStatement(
                     'UPDATE sand_system_plugin SET state = \'uninstalled\', desired_state = \'disabled\','
@@ -197,11 +200,11 @@ final class DbalPluginRegistry implements LifecycleRegistry
         });
     }
 
-    public function saveRecord(PluginRecord $record): PluginRecord
+    public function saveRecord(PluginRecord $record, ?LifecycleLease $lease = null, ?int $expectedStateVersion = null, ?PluginState $expectedState = null): PluginRecord
     {
         if (!$this->hasExtendedSchema()) {
             if ($record->state === PluginState::Uninstalled) {
-                $this->recordUninstall($record->code, false);
+                $this->recordUninstall($record->code, false, $lease);
             } elseif ($record->state->isInstalled()) {
                 $this->recordInstall($record->code, $record->name, $record->version, $record->manifestSha256);
             }
@@ -209,9 +212,10 @@ final class DbalPluginRegistry implements LifecycleRegistry
             return $this->pluginRecord($record->code) ?? $record;
         }
 
-        $this->connection->transactional(function (Connection $connection) use ($record): void {
+        $this->connection->transactional(function (Connection $connection) use ($record, $lease, $expectedStateVersion, $expectedState): void {
+            $this->guardLease($lease, $connection);
             $existing = $connection->fetchAssociative(
-                'SELECT id, state_version FROM sand_system_plugin WHERE code = ?',
+                'SELECT id, state, state_version FROM sand_system_plugin WHERE code = ?',
                 [$record->code],
             );
             $dbReqsJson = json_encode($record->dbRequirements, JSON_UNESCAPED_SLASHES);
@@ -254,7 +258,39 @@ final class DbalPluginRegistry implements LifecycleRegistry
             } else {
                 $prevVer = is_numeric($existing['state_version'] ?? null) ? (int) $existing['state_version'] : 1;
                 $nextVer = max($prevVer + 1, $record->stateVersion);
-                $connection->executeStatement(
+                $where = ' WHERE code = :code';
+                if ($expectedStateVersion !== null) {
+                    $where .= ' AND state_version = :expected_state_version';
+                }
+                if ($expectedState !== null) {
+                    $where .= ' AND state = :expected_state';
+                }
+                $params = [
+                    'code' => $record->code,
+                    'name' => $record->name,
+                    'version' => $record->version,
+                    'sha' => $record->manifestSha256,
+                    'state' => $record->state->value,
+                    'resume_state' => $record->resumeState?->value,
+                    'desired_state' => $record->desiredState->value,
+                    'state_version' => $nextVer,
+                    'active_release_id' => $record->activeReleaseId,
+                    'pending_release_id' => $record->pendingReleaseId,
+                    'package_sha256' => $record->packageSha256,
+                    'publisher_key_id' => $record->publisherKeyId,
+                    'db_reqs' => is_string($dbReqsJson) ? $dbReqsJson : '{}',
+                    'migration_namespace' => $record->migrationNamespace,
+                    'last_request_id' => $record->lastRequestId,
+                    'residue' => is_string($residueJson) ? $residueJson : null,
+                    'last_error_code' => $record->lastErrorCode,
+                ];
+                if ($expectedStateVersion !== null) {
+                    $params['expected_state_version'] = $expectedStateVersion;
+                }
+                if ($expectedState !== null) {
+                    $params['expected_state'] = $expectedState->value;
+                }
+                $affected = $connection->executeStatement(
                     'UPDATE sand_system_plugin SET'
                     . ' name = :name, version = :version, manifest_sha256 = :sha, state = :state,'
                     . ' resume_state = :resume_state, desired_state = :desired_state, state_version = :state_version,'
@@ -263,40 +299,30 @@ final class DbalPluginRegistry implements LifecycleRegistry
                     . ' database_requirements = :db_reqs, migration_namespace = :migration_namespace,'
                     . ' last_request_id = :last_request_id, residue = :residue, last_error_code = :last_error_code,'
                     . ' uninstall_time = ' . $uninstallTimeSql . ', update_time = CURRENT_TIMESTAMP'
-                    . ' WHERE code = :code',
-                    [
-                        'code' => $record->code,
-                        'name' => $record->name,
-                        'version' => $record->version,
-                        'sha' => $record->manifestSha256,
-                        'state' => $record->state->value,
-                        'resume_state' => $record->resumeState?->value,
-                        'desired_state' => $record->desiredState->value,
-                        'state_version' => $nextVer,
-                        'active_release_id' => $record->activeReleaseId,
-                        'pending_release_id' => $record->pendingReleaseId,
-                        'package_sha256' => $record->packageSha256,
-                        'publisher_key_id' => $record->publisherKeyId,
-                        'db_reqs' => is_string($dbReqsJson) ? $dbReqsJson : '{}',
-                        'migration_namespace' => $record->migrationNamespace,
-                        'last_request_id' => $record->lastRequestId,
-                        'residue' => is_string($residueJson) ? $residueJson : null,
-                        'last_error_code' => $record->lastErrorCode,
-                    ],
+                    . $where,
+                    $params,
                 );
+                if ($affected < 1) {
+                    throw new LifecycleException(
+                        ErrorCodeRegistry::STALE_VERSION,
+                        'state_version',
+                        [$record->code],
+                    );
+                }
             }
             if ($record->state === PluginState::Enabled) {
                 $this->syncResidue($connection, $record->code, true);
             } elseif ($record->state === PluginState::Disabled || $record->state === PluginState::Uninstalled) {
                 $this->syncResidue($connection, $record->code, false);
             }
+            $this->guardLease($lease, $connection);
         });
 
         return $this->pluginRecord($record->code) ?? $record;
     }
 
     /** @param array<string, mixed> $patch */
-    public function transitionState(string $app, PluginState $target, array $patch = []): PluginRecord
+    public function transitionState(string $app, PluginState $target, array $patch = [], ?LifecycleLease $lease = null): PluginRecord
     {
         $existing = $this->pluginRecord($app);
         if ($existing === null) {
@@ -313,7 +339,7 @@ final class DbalPluginRegistry implements LifecycleRegistry
                 manifestSha256: is_string($patch['manifest_sha256'] ?? null) ? $patch['manifest_sha256'] : '',
             );
 
-            return $this->saveRecord($this->applyPatch($base, $target, $patch));
+            return $this->saveRecord($this->applyPatch($base, $target, $patch), $lease, 1, PluginState::Installing);
         }
         if ($existing->state !== $target && !$existing->state->canTransitionTo($target)) {
             throw new LifecycleException(
@@ -323,16 +349,17 @@ final class DbalPluginRegistry implements LifecycleRegistry
             );
         }
 
-        return $this->saveRecord($this->applyPatch($existing, $target, $patch));
+        return $this->saveRecord($this->applyPatch($existing, $target, $patch), $lease, $existing->stateVersion, $existing->state);
     }
 
     /** @param list<OwnershipRecord> $entries */
-    public function recordOwnership(string $app, array $entries): void
+    public function recordOwnership(string $app, array $entries, ?LifecycleLease $lease = null): void
     {
         if (!$this->hasOwnershipTable() || $entries === []) {
             return;
         }
-        $this->connection->transactional(function (Connection $connection) use ($app, $entries): void {
+        $this->connection->transactional(function (Connection $connection) use ($app, $entries, $lease): void {
+            $this->guardLease($lease, $connection);
             foreach ($entries as $entry) {
                 if ($entry->pluginCode !== $app) {
                     throw new LifecycleException(
@@ -402,6 +429,7 @@ final class DbalPluginRegistry implements LifecycleRegistry
                     ],
                 );
             }
+            $this->guardLease($lease, $connection);
         });
     }
 
@@ -425,21 +453,26 @@ final class DbalPluginRegistry implements LifecycleRegistry
         return $items;
     }
 
-    public function markObjectsState(string $app, string $ownershipState): void
+    public function markObjectsState(string $app, string $ownershipState, ?LifecycleLease $lease = null): void
     {
         if (!$this->hasOwnershipTable()) {
             return;
         }
-        $this->connection->executeStatement(
-            'UPDATE sand_system_plugin_object SET ownership_state = :state, update_time = CURRENT_TIMESTAMP'
-            . ' WHERE plugin_code = :code',
-            ['state' => $ownershipState, 'code' => $app],
-        );
+        $this->connection->transactional(function (Connection $connection) use ($app, $ownershipState, $lease): void {
+            $this->guardLease($lease, $connection);
+            $connection->executeStatement(
+                'UPDATE sand_system_plugin_object SET ownership_state = :state, update_time = CURRENT_TIMESTAMP'
+                . ' WHERE plugin_code = :code',
+                ['state' => $ownershipState, 'code' => $app],
+            );
+            $this->guardLease($lease, $connection);
+        });
     }
 
-    public function purgePlugin(string $app): void
+    public function purgePlugin(string $app, ?LifecycleLease $lease = null): void
     {
-        $this->connection->transactional(function (Connection $connection) use ($app): void {
+        $this->connection->transactional(function (Connection $connection) use ($app, $lease): void {
+            $this->guardLease($lease, $connection);
             if ($this->hasOwnershipTable()) {
                 $connection->executeStatement(
                     'UPDATE sand_system_plugin_object SET ownership_state = :state, update_time = CURRENT_TIMESTAMP'
@@ -448,6 +481,7 @@ final class DbalPluginRegistry implements LifecycleRegistry
                 );
             }
             $connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$app]);
+            $this->guardLease($lease, $connection);
         });
     }
 
@@ -516,6 +550,21 @@ final class DbalPluginRegistry implements LifecycleRegistry
                 ? (is_string($patch['last_error_code']) ? $patch['last_error_code'] : null)
                 : $base->lastErrorCode,
         );
+    }
+
+    private function guardLease(?LifecycleLease $lease, Connection $connection): void
+    {
+        if ($lease === null) {
+            return;
+        }
+        if ($this->leasePort === null) {
+            throw new LifecycleException(
+                ErrorCodeRegistry::LIFECYCLE_LEASE_LOST,
+                'lease',
+                ['registry is missing lease fencing; refusing protected write'],
+            );
+        }
+        $this->leasePort->guard($lease, $connection);
     }
 
     private function syncResidue(Connection $connection, string $app, bool $resume): void

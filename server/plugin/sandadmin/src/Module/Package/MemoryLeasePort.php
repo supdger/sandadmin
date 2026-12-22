@@ -58,6 +58,13 @@ final class MemoryLeasePort implements LifecycleLeasePort
             && $this->active->fenceToken === $lease->fenceToken;
     }
 
+    public function guard(LifecycleLease $lease, object $transaction): void
+    {
+        if (!$this->verify($lease)) {
+            throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, 'lease');
+        }
+    }
+
     public function release(LifecycleLease $lease): void
     {
         if ($this->active !== null && $this->active->fenceToken === $lease->fenceToken) {

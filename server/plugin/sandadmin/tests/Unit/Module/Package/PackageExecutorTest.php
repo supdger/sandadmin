@@ -185,7 +185,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testInstallRejectsPackageWithMigrations(): void
     {
-        // 迁移执行器未实现前的过渡闸：带 migrations 的包装了也建不出表，
+        // 未在 manifest 声明 migrations 却携带迁移目录属于布局伪造：
         // install 在 inspect 阶段拒收，零副作用且 error_code 可机读
         $zip = $this->zip('migrations', null, ['plugin/sand-hello/migrations/0001_init.sql' => 'create table t(id int)']);
 
@@ -193,7 +193,7 @@ final class PackageExecutorTest extends TestCase
 
         self::assertSame('failed', $result['result']);
         self::assertSame('inspect', $result['stage']);
-        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
+        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $result['error_code']);
         self::assertStringContainsString('migrations', implode("\n", $result['problems']));
         $this->assertNoSideEffects('sand-hello');
     }
@@ -212,7 +212,7 @@ final class PackageExecutorTest extends TestCase
 
         self::assertSame('failed', $result['result']);
         self::assertSame('inspect', $result['stage']);
-        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
+        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $result['error_code']);
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
         $manifest = file_get_contents($this->pluginPath('sand-hello') . '/manifest.json');
         self::assertIsString($manifest);

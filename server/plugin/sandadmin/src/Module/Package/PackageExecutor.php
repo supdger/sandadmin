@@ -12,6 +12,7 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\BuildKind;
 use Sandadmin\Infra\File\SafeFs;
+use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 
 /**
  * 插件生命周期唯一执行器与恢复系统（N07 核心）：
@@ -50,6 +51,10 @@ final class PackageExecutor
         ?PackageCompatGate $compatGate = null,
         private readonly string $executorId = 'package-ops',
     ) {
+        if ($registry instanceof DbalPluginRegistry
+            && ($leasePort === null || $migrationPort === null || $assemblyPort === null)) {
+            throw new \InvalidArgumentException('real database lifecycle execution requires explicit lease, migration, and persistent assembly ports');
+        }
         $this->trustStore = $trustStore ?? PackageTrustStore::forRepo($repoRoot, $buildManifest);
         $this->leasePort = $leasePort ?? new MemoryLeasePort();
         $this->assemblyPort = $assemblyPort ?? new ContractAssemblyPort();
@@ -63,7 +68,7 @@ final class PackageExecutor
     }
 
     /**
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool}
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool, migration_committed?: bool, rolled_back?: bool}
      */
     public function install(
         string $zipFile,
@@ -130,7 +135,7 @@ final class PackageExecutor
     }
 
     /**
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool}
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool, migration_committed?: bool, rolled_back?: bool}
      */
     public function upgrade(
         string $zipFile,
@@ -160,47 +165,8 @@ final class PackageExecutor
         $guard = new LifecycleLockGuard($this->leasePort);
         try {
             $guard->acquireLease();
-            $record = $this->registry->pluginRecord($app);
-            if ($record === null || $record->state === PluginState::Uninstalled) {
-                return $this->failState($app, null, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_NOT_INSTALLED)], ErrorCodeRegistry::PLUGIN_NOT_INSTALLED);
-            }
-            if ($record->state === PluginState::Enabled) {
-                return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_ALREADY_ENABLED)], ErrorCodeRegistry::PLUGIN_ALREADY_ENABLED);
-            }
-            if ($record->state === PluginState::Broken) {
-                return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_BROKEN)], ErrorCodeRegistry::PLUGIN_BROKEN);
-            }
-            if ($record->state !== PluginState::Disabled) {
-                return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_STATE_INVALID)], ErrorCodeRegistry::PLUGIN_STATE_INVALID);
-            }
-            $pluginPath = $this->pluginDir . '/' . $app;
-            if (!is_dir($pluginPath) || !is_file($pluginPath . '/manifest.json')) {
-                return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_FILES_MISSING)], ErrorCodeRegistry::PLUGIN_FILES_MISSING);
-            }
-            $rawManifest = file_get_contents($pluginPath . '/manifest.json');
-            if (is_string($rawManifest)) {
-                $parsed = PluginPackageManifest::parse($rawManifest);
-                if ($parsed['manifest'] !== null) {
-                    foreach ($parsed['manifest']->requires as $dep => $range) {
-                        if (!$this->registry->isExecutable($dep)) {
-                            return $this->failState(
-                                $app,
-                                $record->version,
-                                'gate',
-                                [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DEPENDENCY_MISSING) . ': ' . $dep],
-                                ErrorCodeRegistry::PLUGIN_DEPENDENCY_MISSING,
-                            );
-                        }
-                    }
-                }
-            }
-            $guard->assertLeaseValid();
-            $next = $this->registry->transitionState($app, PluginState::Enabled, [
-                'desired_state' => PluginState::Enabled,
-                'last_error_code' => null,
-            ]);
 
-            return $this->okState($app, $next->version, $next->state->value);
+            return $this->enableWithinLease($app, $guard);
         } catch (LifecycleException $error) {
             return $this->failState($app, null, $error->stage, $error->problems !== [] ? $error->problems : [$error->getMessage()], $error->errorCode);
         } finally {
@@ -247,7 +213,7 @@ final class PackageExecutor
             $next = $this->registry->transitionState($app, PluginState::Disabled, [
                 'desired_state' => PluginState::Disabled,
                 'last_error_code' => null,
-            ]);
+            ], $guard->currentLease());
 
             return $this->okState($app, $next->version, $next->state->value);
         } catch (LifecycleException $error) {
@@ -261,7 +227,7 @@ final class PackageExecutor
     /**
      * 卸载插件（D03 红线：永远保留业务数据表与迁移历史快照，任何 purge_data/delete 一律返回 PLUGIN_PURGE_FORBIDDEN）。
      *
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool}
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool, migration_committed?: bool, rolled_back?: bool}
      */
     public function uninstall(string $app, string $dataPolicy = 'keep'): array
     {
@@ -311,6 +277,9 @@ final class PackageExecutor
      */
     public function purgeOffline(string $app, PurgeApproval $approval): array
     {
+        if ($this->isLocked()) {
+            return $this->purgeFail($app, null, 'gate', ['compiled or production hosts must not enable table purge entry'], ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN);
+        }
         $migrationPort = $this->migrationPort;
         if (!$this->registry instanceof LifecycleRegistry || $migrationPort === null) {
             return [
@@ -334,18 +303,32 @@ final class PackageExecutor
                 return $this->purgeFail($app, $record?->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_STATE_INVALID)], ErrorCodeRegistry::PLUGIN_STATE_INVALID);
             }
             // 2/5/8/9/10. 审批要素核验
+            $configuredRecoveryRef = null;
+            if ($migrationPort instanceof RunnerMigrationPort) {
+                try {
+                    $configuredRecoveryRef = $migrationPort->recoveryPointReference();
+                } catch (\Throwable) {
+                    $configuredRecoveryRef = null;
+                }
+            }
+            $activeRequests = $this->queue !== null ? $this->queue->listActive() : [];
+            // 权威核验：队列账本必须已经排空；恢复点必须格式合法且与迁移执行器实际装配一致；
+            // 审批必须显式绑定登记账本里的 manifest 摘要。调用方自报的布尔证明不再作为依据。
             if (
-                !$approval->drainedVerified
-                || !$approval->manifestVerified
-                || trim($approval->recoveryPointRef) === ''
-                || trim($approval->approvalRef) === ''
+                $activeRequests !== []
+                || !ManualRecoveryPoint::validReference(trim($approval->recoveryPointRef))
+                || ($configuredRecoveryRef !== null && !hash_equals($configuredRecoveryRef, trim($approval->recoveryPointRef)))
+                || !ManualRecoveryPoint::validReference(trim($approval->approvalRef))
                 || trim($approval->actorRef) === ''
                 || $approval->confirmApp !== $app
+                || preg_match('/^[a-f0-9]{64}$/', $record->manifestSha256) !== 1
+                || !is_string($approval->manifestSha256)
+                || !hash_equals($record->manifestSha256, strtolower(trim($approval->manifestSha256)))
             ) {
                 return $this->purgeFail($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_PURGE_FORBIDDEN)], ErrorCodeRegistry::PLUGIN_PURGE_FORBIDDEN);
             }
-            // 3. 无运行中或已装插件依赖本插件
-            $dependents = $this->enabledDependentsOf($app);
+            // 3. 无任何已安装形态（含停用）插件依赖本插件；不能只查 enabled
+            $dependents = $this->installedDependentsOf($app);
             if ($dependents !== []) {
                 return $this->purgeFail($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED)], ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED);
             }
@@ -356,7 +339,9 @@ final class PackageExecutor
             }
             $expectedNames = [];
             foreach ($owned as $entry) {
-                if ($entry->pluginCode !== $app || $entry->databaseIdentity !== $approval->databaseIdentity) {
+                if ($entry->pluginCode !== $app
+                    || $entry->databaseIdentity !== $approval->databaseIdentity
+                    || !$this->ownershipEntryShapeValid($entry)) {
                     return $this->purgeFail($app, $record->version, 'ownership', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION)], ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION);
                 }
                 if ($entry->ownershipState !== OwnershipRecord::STATE_PURGED) {
@@ -384,7 +369,7 @@ final class PackageExecutor
                     $journal->markUnconfirmed($journalId, 'purge-verify-failed:' . $app);
                     $this->registry->transitionState($app, PluginState::Broken, [
                         'last_error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
-                    ]);
+                    ], $guard->currentLease());
 
                     return $this->purgeFail($app, $record->version, 'verify', $verify['problems'] !== [] ? $verify['problems'] : [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED)], ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, true);
                 }
@@ -398,7 +383,7 @@ final class PackageExecutor
                         $journal->markUnconfirmed($journalId, 'drop-failed:' . $entry->objectName);
                         $this->registry->transitionState($app, PluginState::Broken, [
                             'last_error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
-                        ]);
+                        ], $guard->currentLease());
 
                         return [
                             'result' => 'failed',
@@ -411,15 +396,20 @@ final class PackageExecutor
                             'recovery_required' => true,
                         ];
                     }
+                    // 删除进度逐对象立即持久化；中途失败时后续恢复能精确知道哪些对象已确认删除。
+                    $this->registry->recordOwnership($app, [$entry->withState(OwnershipRecord::STATE_PURGED)], $guard->currentLease());
                     $purged[] = $entry->objectName;
                     $journal->mark($journalId, 'dropped:' . $entry->objectName);
                 }
             } catch (\Throwable $error) {
                 $journal->markUnconfirmed($journalId, 'purge-error:' . $error->getMessage());
-                $this->registry->transitionState($app, PluginState::Broken, [
-                    'last_error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
-                ]);
-                $code = $error instanceof LifecycleException ? $error->errorCode : ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED;
+                $leaseLost = $error instanceof LifecycleException && $error->errorCode === ErrorCodeRegistry::LIFECYCLE_LEASE_LOST;
+                if (!$leaseLost) {
+                    $this->registry->transitionState($app, PluginState::Broken, [
+                        'last_error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
+                    ], $guard->currentLease());
+                }
+                $code = $leaseLost ? ErrorCodeRegistry::LIFECYCLE_LEASE_LOST : ($error instanceof LifecycleException ? $error->errorCode : ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED);
 
                 return [
                     'result' => 'failed',
@@ -436,7 +426,7 @@ final class PackageExecutor
             }
 
             $guard->assertLeaseValid();
-            $this->registry->purgePlugin($app);
+            $this->registry->purgePlugin($app, $guard->currentLease());
             $journal->finish($journalId);
 
             return [
@@ -502,7 +492,9 @@ final class PackageExecutor
                 [
                     'stage' => is_string($result['stage'] ?? null) ? $result['stage'] : 'done',
                     'progress' => $succeeded ? 100 : 0,
-                    'rolled_back' => !$succeeded && !$recoveryRequired,
+                    'rolled_back' => !$succeeded && !$recoveryRequired
+                        && (($result['migration_committed'] ?? false) !== true)
+                        && (($result['rolled_back'] ?? true) === true),
                     'recovery_required' => $recoveryRequired,
                     'release_id' => is_string($result['release_id'] ?? null) ? $result['release_id'] : null,
                     'error_code' => is_string($result['error_code'] ?? null) ? $result['error_code'] : null,
@@ -655,6 +647,16 @@ final class PackageExecutor
         if ($activeRelease !== null && $record->activeReleaseId !== null && $record->activeReleaseId !== $activeRelease) {
             return PluginRuntimeState::AssemblyMismatch;
         }
+        if ($activeRelease !== null && $this->assemblyPort instanceof FileAssemblyPort) {
+            $releasePlugin = $this->assemblyPort->releasePluginState($activeRelease, $record->code);
+            $pluginRoot = $this->pluginDir . '/' . $record->code;
+            $actualContent = is_dir($pluginRoot) ? FileAssemblyPort::treeContentHash($pluginRoot) : '';
+            if ($releasePlugin === null
+                || ($record->manifestSha256 !== '' && !hash_equals($releasePlugin['manifest_sha256'], $record->manifestSha256))
+                || !hash_equals($releasePlugin['content_sha256'], $actualContent)) {
+                return PluginRuntimeState::AssemblyMismatch;
+            }
+        }
         if ($record->state === PluginState::Disabled) {
             return PluginRuntimeState::Blocked;
         }
@@ -671,6 +673,19 @@ final class PackageExecutor
         $sig = is_string($payload['signature'] ?? null) ? $payload['signature'] : null;
         $allowUnsigned = ($payload['allow_unsigned'] ?? false) === true;
 
+        if (!in_array($task->actorType, ['user', 'cli', 'deployment'], true)
+            || trim($task->actorRef) === ''
+            || preg_match('/^[a-f0-9]{64}$/', $task->requestHash) !== 1) {
+            return $this->fail($task->targetCode, $task->toVersion, 'claim', ['request actor or digest missing; refusing execution'], false, ErrorCodeRegistry::VALIDATION_FAILED);
+        }
+
+        if (in_array($task->kind, ['plugin_install', 'install', 'plugin_upgrade', 'upgrade'], true)) {
+            $invalid = $this->validateQueuedPackageInput($task, $zip, $sha);
+            if ($invalid !== null) {
+                return $invalid;
+            }
+        }
+
         return match ($task->kind) {
             'plugin_install', 'install' => $this->applyPackageWithGuard($zip, $sha, $sig, $allowUnsigned, 'install', $guard, $lease, $task),
             'plugin_upgrade', 'upgrade' => $this->applyPackageWithGuard($zip, $sha, $sig, $allowUnsigned, 'upgrade', $guard, $lease, $task),
@@ -684,7 +699,68 @@ final class PackageExecutor
         };
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * 认领后复核申请单锁定的目标、版本、包摘要与签名输入。
+     * 这一步防止 DB 队列跨进程恢复后载荷被替换或申请字段与真实包不一致。
+     *
+     * @return array<string, mixed>|null
+     */
+    private function validateQueuedPackageInput(LifecycleTask $task, string $zip, ?string $sha): ?array
+    {
+        if ($zip === '' || !is_file($zip)) {
+            return $this->fail($task->targetCode, $task->toVersion, 'claim', ['controlled package reference missing or no longer exists'], false, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
+        }
+        $actualDigest = hash_file('sha256', $zip);
+        if (!is_string($actualDigest)) {
+            return $this->fail($task->targetCode, $task->toVersion, 'claim', ['cannot re-verify package sha256'], false, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
+        }
+        foreach ([$sha, $task->packageSha256, is_string($task->payload['package_sha256'] ?? null) ? $task->payload['package_sha256'] : null] as $expected) {
+            if (is_string($expected) && $expected !== '' && !hash_equals(strtolower($expected), $actualDigest)) {
+                return $this->fail($task->targetCode, $task->toVersion, 'claim', ['registered package digest does not match actual file'], false, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
+            }
+        }
+        $inspection = PackageArchive::inspect($zip, $actualDigest);
+        if ($inspection['manifest'] === null || $inspection['problems'] !== []) {
+            return $this->fail($task->targetCode, $task->toVersion, 'claim', $inspection['problems'], true, $inspection['error_code'] ?? ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
+        }
+        $manifest = $inspection['manifest'];
+        if ($manifest->app !== $task->targetCode) {
+            return $this->fail($task->targetCode, $manifest->version, 'claim', ['request target does not match plugin identity in package'], true, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
+        }
+        if ($task->toVersion !== null && $task->toVersion !== '' && $manifest->version !== $task->toVersion) {
+            return $this->fail($task->targetCode, $manifest->version, 'claim', ['request target version does not match package manifest version'], true, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
+        }
+        if (!$this->taskSignatureInputValid($task)) {
+            return $this->fail($task->targetCode, $manifest->version, 'claim', ['registered signature input missing or inconsistent with payload'], true, ErrorCodeRegistry::PLUGIN_SIGNATURE_INVALID);
+        }
+
+        return null;
+    }
+
+    private function taskSignatureInputValid(LifecycleTask $task): bool
+    {
+        $signature = $task->payload['signature'] ?? null;
+        $allowUnsigned = ($task->payload['allow_unsigned'] ?? false) === true;
+        if ($signature === null) {
+            return $allowUnsigned;
+        }
+        if (!is_string($signature) || !is_file($signature)) {
+            return false;
+        }
+        $raw = file_get_contents($signature);
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($decoded)) {
+            return false;
+        }
+        $kid = is_string($decoded['kid'] ?? null) ? $decoded['kid'] : null;
+
+        return $kid !== null
+            && (!is_string($task->signatureKeyId) || $task->signatureKeyId === '' || $task->signatureKeyId === $kid);
+    }
+
+    /**
+     * @return array{result: string, app: string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, state: ?string}
+     */
     private function enableWithinLease(string $app, LifecycleLockGuard $guard): array
     {
         if (!$this->registry instanceof LifecycleRegistry) {
@@ -700,16 +776,33 @@ final class PackageExecutor
         if ($record->state !== PluginState::Disabled) {
             return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_STATE_INVALID)], ErrorCodeRegistry::PLUGIN_STATE_INVALID);
         }
-        if (!is_dir($this->pluginDir . '/' . $app)) {
+        if (!is_dir($this->pluginDir . '/' . $app) || !is_file($this->pluginDir . '/' . $app . '/manifest.json')) {
             return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_FILES_MISSING)], ErrorCodeRegistry::PLUGIN_FILES_MISSING);
         }
+        $rawManifest = file_get_contents($this->pluginDir . '/' . $app . '/manifest.json');
+        $decodedManifest = $this->readRawManifest($this->pluginDir . '/' . $app . '/manifest.json');
+        $parsed = is_string($rawManifest) ? PluginPackageManifest::parse($rawManifest) : ['manifest' => null, 'problems' => ['plugin manifest is unreadable']];
+        if ($decodedManifest === [] || $parsed['manifest'] === null) {
+            return $this->failState($app, $record->version, 'gate', $parsed['problems'] !== [] ? $parsed['problems'] : ['plugin manifest is invalid'], ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
+        }
+        $compat = $this->compatGate->check($parsed['manifest'], $decodedManifest, $this->registry->allRecords(), $this->registry);
+        if (!$compat['ok']) {
+            return $this->failState($app, $record->version, 'gate', $compat['problems'], $compat['error_code'] ?? ErrorCodeRegistry::PLUGIN_VERSION_INCOMPATIBLE);
+        }
+        foreach ($parsed['manifest']->requires as $dep => $range) {
+            if (!$this->registry->isExecutable($dep)) {
+                return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DEPENDENCY_MISSING) . ': ' . $dep], ErrorCodeRegistry::PLUGIN_DEPENDENCY_MISSING);
+            }
+        }
         $guard->assertLeaseValid();
-        $next = $this->registry->transitionState($app, PluginState::Enabled, ['desired_state' => PluginState::Enabled, 'last_error_code' => null]);
+        $next = $this->registry->transitionState($app, PluginState::Enabled, ['desired_state' => PluginState::Enabled, 'last_error_code' => null], $guard->currentLease());
 
         return $this->okState($app, $next->version, $next->state->value);
     }
 
-    /** @return array<string, mixed> */
+    /**
+     * @return array{result: string, app: string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, state: ?string}
+     */
     private function disableWithinLease(string $app, LifecycleLockGuard $guard): array
     {
         if (!$this->registry instanceof LifecycleRegistry) {
@@ -730,16 +823,19 @@ final class PackageExecutor
             return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED) . ': ' . implode(',', $blocked)], ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED);
         }
         $guard->assertLeaseValid();
-        $next = $this->registry->transitionState($app, PluginState::Disabled, ['desired_state' => PluginState::Disabled, 'last_error_code' => null]);
+        $next = $this->registry->transitionState($app, PluginState::Disabled, ['desired_state' => PluginState::Disabled, 'last_error_code' => null], $guard->currentLease());
 
         return $this->okState($app, $next->version, $next->state->value);
     }
 
     /**
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool}
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool, migration_committed?: bool, rolled_back?: bool}
      */
     private function runUninstall(string $app, LifecycleLockGuard $guard, LifecycleLease $lease, ?LifecycleTask $task = null): array
     {
+        if ($this->isLocked()) {
+            return $this->fail($app, null, 'gate', ['compiled or production host refuses plugin uninstall'], false, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN);
+        }
         $current = $this->registry->installedVersion($app);
         if ($current === null) {
             return $this->fail($app, null, 'gate', ['插件未安装：' . $app], false, ErrorCodeRegistry::PLUGIN_NOT_INSTALLED);
@@ -773,11 +869,11 @@ final class PackageExecutor
             $guard->assertLeaseValid();
             if ($this->registry instanceof LifecycleRegistry && $previousRecord !== null) {
                 if ($previousRecord->state === PluginState::Enabled) {
-                    $this->registry->transitionState($app, PluginState::Disabled, ['desired_state' => PluginState::Disabled]);
+                    $this->registry->transitionState($app, PluginState::Disabled, ['desired_state' => PluginState::Disabled], $guard->currentLease());
                 }
                 $this->registry->transitionState($app, PluginState::Uninstalling, [
                     'last_request_id' => $task?->id,
-                ]);
+                ], $guard->currentLease());
             }
             $journal->setPaths($id, backup: $backup);
             SafeFs::moveGuarded($pluginPath, $backup, [$this->pluginDir], [$this->workDir]);
@@ -790,7 +886,7 @@ final class PackageExecutor
                 foreach ($this->registry->ownedObjects($app) as $entry) {
                     $ownedNames[] = $entry->objectName;
                 }
-                $this->registry->markObjectsState($app, OwnershipRecord::STATE_RETAINED);
+                $this->registry->markObjectsState($app, OwnershipRecord::STATE_RETAINED, $guard->currentLease());
                 $this->registry->transitionState($app, PluginState::Uninstalled, [
                     'desired_state' => PluginState::Disabled,
                     'resume_state' => null,
@@ -798,7 +894,7 @@ final class PackageExecutor
                     'pending_release_id' => null,
                     'residue' => ['retained_objects' => $ownedNames, 'data_retained' => true],
                     'last_error_code' => null,
-                ]);
+                ], $guard->currentLease());
             } else {
                 $this->registry->recordUninstall($app, false);
             }
@@ -837,6 +933,14 @@ final class PackageExecutor
         } catch (\Throwable $error) {
             $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
             $errorCode = $error instanceof LifecycleException ? $error->errorCode : null;
+            $leaseLost = $error instanceof LifecycleException && $error->errorCode === ErrorCodeRegistry::LIFECYCLE_LEASE_LOST;
+            if ($leaseLost) {
+                $journal->markUnconfirmed($id, 'lease-lost:' . $app);
+                $failed = $this->fail($app, $current, $stage, $problems, false, ErrorCodeRegistry::LIFECYCLE_LEASE_LOST);
+                $failed['recovery_required'] = true;
+
+                return $failed;
+            }
             $restored = true;
             if (is_dir($backup)) {
                 try {
@@ -851,7 +955,7 @@ final class PackageExecutor
                 if ($this->registry instanceof LifecycleRegistry) {
                     $this->registry->transitionState($app, PluginState::Broken, [
                         'last_error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
-                    ]);
+                    ], $guard->currentLease());
                 }
                 $failed = $this->fail($app, $current, $stage, $problems, false, ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED);
                 $failed['recovery_required'] = true;
@@ -862,7 +966,7 @@ final class PackageExecutor
             if ($unregistered) {
                 $this->revertRegistry($app, $current, $pluginPath, $problems, $previousRecord);
             } elseif ($this->registry instanceof LifecycleRegistry && $previousRecord !== null) {
-                $this->registry->saveRecord($previousRecord);
+                $this->registry->saveRecord($previousRecord, $guard->currentLease());
             }
             $journal->finish($id);
 
@@ -882,7 +986,22 @@ final class PackageExecutor
 
         foreach ($journal->pendingIds() as $id) {
             $guard->assertLeaseValid();
-            $outcome = $journal->rollbackDetailed($id);
+            $before = $journal->readEntry($id);
+            if ($before !== null && $this->journalTerminalCommitted($before)) {
+                // 先核对权威终态：终态已提交的 journal 只允许清临时证据，绝不按 placed 反删当前插件目录。
+                $outcome = $journal->completeCommitted($id);
+            } elseif ($before !== null && $this->journalMigrationCommittedWithoutTerminal($before)) {
+                // 迁移账本显示 DDL 已提交而终态未提交时，无法证明安全回滚（MySQL 8.4 更会隐式提交）；
+                // 保留 journal、标 recovery_required，等待持有效 fence 的执行器做权威前滚/人工核查。
+                $outcome = [
+                    'status' => 'recovery_required',
+                    'notes' => ['migration committed without terminal state: ' . $id],
+                    'problems' => ['migration committed without terminal state: ' . $id],
+                    'entry' => $before,
+                ];
+            } else {
+                $outcome = $journal->rollbackDetailed($id);
+            }
             foreach ($outcome['notes'] as $note) {
                 $notes[] = $note;
             }
@@ -892,13 +1011,15 @@ final class PackageExecutor
                 foreach ($outcome['problems'] as $problem) {
                     $problems[] = $problem;
                 }
-                if ($entry !== null && $entry['app'] !== '' && $this->registry instanceof LifecycleRegistry) {
-                    $this->markPluginBrokenSafely($entry['app'], ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED);
+                $entryApp = is_array($entry) && is_string($entry['app'] ?? null) ? $entry['app'] : '';
+                if ($entryApp !== '' && $this->registry instanceof LifecycleRegistry) {
+                    $this->markPluginBrokenSafely($entryApp, ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $lease);
                 }
                 continue;
             }
-            if ($entry !== null && $entry['app'] !== '' && $this->registry instanceof LifecycleRegistry) {
-                $this->reconcileRecoveredPlugin($entry);
+            $entryApp = is_array($entry) && is_string($entry['app'] ?? null) ? $entry['app'] : '';
+            if ($entry !== null && $entryApp !== '' && $this->registry instanceof LifecycleRegistry) {
+                $this->reconcileRecoveredPlugin($entry, $lease);
             }
         }
 
@@ -948,14 +1069,14 @@ final class PackageExecutor
                 } elseif ($record->state->isTransitioning()) {
                     $pluginPath = $this->pluginDir . '/' . $record->code;
                     if ($record->state === PluginState::Installing && !is_dir($pluginPath)) {
-                        $this->registry->transitionState($record->code, PluginState::Uninstalled, ['last_error_code' => null]);
+                        $this->registry->transitionState($record->code, PluginState::Uninstalled, ['last_error_code' => null], $lease);
                         $notes[] = 'reconciled installing -> uninstalled: ' . $record->code;
                     } elseif ($record->state === PluginState::Uninstalling && !is_dir($pluginPath)) {
-                        $this->registry->transitionState($record->code, PluginState::Uninstalled, ['last_error_code' => null]);
+                        $this->registry->transitionState($record->code, PluginState::Uninstalled, ['last_error_code' => null], $lease);
                         $notes[] = 'reconciled uninstalling -> uninstalled: ' . $record->code;
                     } else {
                         $recoveryRequired = true;
-                        $this->markPluginBrokenSafely($record->code, ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED);
+                        $this->markPluginBrokenSafely($record->code, ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $lease);
                         $problems[] = ErrorText::forCode(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED) . ': ' . $record->code;
                     }
                 }
@@ -1000,31 +1121,142 @@ final class PackageExecutor
         ];
     }
 
+    /** @param array<string, mixed> $entry */
+    private function journalTerminalCommitted(array $entry): bool
+    {
+        if (!$this->registry instanceof LifecycleRegistry) {
+            return false;
+        }
+        $app = is_string($entry['app'] ?? null) ? $entry['app'] : '';
+        $kind = is_string($entry['kind'] ?? null) ? $entry['kind'] : '';
+        if ($app === '' || $kind === '') {
+            return false;
+        }
+        $record = $this->registry->pluginRecord($app);
+        if ($record === null) {
+            return false;
+        }
+        $pluginPath = is_string($entry['plugin'] ?? null) ? $entry['plugin'] : $this->pluginDir . '/' . $app;
+        $pluginExists = is_dir($pluginPath);
+        $receipts = is_array($entry['file_receipts'] ?? null) ? $entry['file_receipts'] : [];
+        foreach ($receipts as $receipt) {
+            if (!is_array($receipt) || ($receipt['action'] ?? null) !== 'place') {
+                continue;
+            }
+            $sha = is_string($receipt['sha256'] ?? null) ? $receipt['sha256'] : null;
+            if ($sha !== null && $record->manifestSha256 !== '' && !hash_equals($record->manifestSha256, $sha)) {
+                return false;
+            }
+        }
+        $releaseId = is_string($entry['release_id'] ?? null) ? $entry['release_id'] : null;
+        if ($releaseId !== null && $this->assemblyPort->currentReleaseId() !== null
+            && !hash_equals((string) $this->assemblyPort->currentReleaseId(), $releaseId)) {
+            return false;
+        }
+
+        return match ($kind) {
+            'install' => $pluginExists && in_array($record->state, [PluginState::Disabled, PluginState::Enabled], true),
+            'upgrade' => $pluginExists && in_array($record->state, [PluginState::Disabled, PluginState::Enabled], true),
+            'uninstall' => !$pluginExists && $record->state === PluginState::Uninstalled,
+            default => false,
+        };
+    }
+
+    /** @param array<string, mixed> $entry */
+    private function journalMigrationCommittedWithoutTerminal(array $entry): bool
+    {
+        if ($this->journalTerminalCommitted($entry)) {
+            return false;
+        }
+        $receipts = is_array($entry['migration_receipts'] ?? null) ? $entry['migration_receipts'] : [];
+        $receiptCommitted = false;
+        $receiptUnconfirmed = false;
+        $receiptNamespace = null;
+        foreach ($receipts as $receipt) {
+            if (!is_array($receipt)) {
+                continue;
+            }
+            if (is_string($receipt['namespace'] ?? null) && $receipt['namespace'] !== '') {
+                $receiptNamespace = $receipt['namespace'];
+            }
+            $applied = is_array($receipt['applied_versions'] ?? null) ? $receipt['applied_versions'] : [];
+            if (($receipt['unconfirmed_residue'] ?? false) === true) {
+                $receiptUnconfirmed = true;
+            }
+            if (($receipt['succeeded'] ?? false) === true && $applied !== []) {
+                $receiptCommitted = true;
+            }
+        }
+        if ($receiptUnconfirmed) {
+            return true;
+        }
+
+        // journal 只是线索，迁移账本才是权威：进程可能死在写完账本、写 journal 之前。
+        // 账本不可判定或确有 applied 行时，不能声称安全回滚；确定没有 applied 行才允许走文件回滚。
+        if ($this->migrationPort instanceof RunnerMigrationPort) {
+            [$namespace, $connectionName] = $this->journalMigrationContext($entry, $receiptNamespace);
+            if ($namespace !== null) {
+                $inspection = $this->migrationPort->inspectAppliedMigrations($namespace, $connectionName);
+                if ($inspection['committed'] !== false) {
+                    return true;
+                }
+
+                return false;
+            }
+        }
+
+        return $receiptCommitted;
+    }
+
     /**
-     * @param array{kind: string, app: string, plugin: ?string} $entry
+     * @param array<string, mixed> $entry
+     * @return array{0:?string,1:string}
      */
-    private function reconcileRecoveredPlugin(array $entry): void
+    private function journalMigrationContext(array $entry, ?string $receiptNamespace): array
+    {
+        if ($receiptNamespace !== null) {
+            return [$receiptNamespace, 'default'];
+        }
+        $app = is_string($entry['app'] ?? null) ? $entry['app'] : '';
+        $pluginPath = is_string($entry['plugin'] ?? null) ? $entry['plugin'] : ($app !== '' ? $this->pluginDir . '/' . $app : '');
+        $rawManifest = $pluginPath !== '' ? $this->readRawManifest($pluginPath . '/manifest.json') : null;
+        if ($app === '' || !is_array($rawManifest) || !is_array($rawManifest['migrations'] ?? null)) {
+            return [null, 'default'];
+        }
+        $connectionName = is_string($rawManifest['connection'] ?? null) ? $rawManifest['connection'] : 'default';
+
+        return [$this->resolveMigrationNamespace($app, $rawManifest), $connectionName];
+    }
+
+    /** @param array<string, mixed> $entry */
+    private function reconcileRecoveredPlugin(array $entry, LifecycleLease $lease): void
     {
         if (!$this->registry instanceof LifecycleRegistry) {
             return;
         }
-        $record = $this->registry->pluginRecord($entry['app']);
+        $app = is_string($entry['app'] ?? null) ? $entry['app'] : '';
+        $kind = is_string($entry['kind'] ?? null) ? $entry['kind'] : '';
+        if ($app === '' || $kind === '') {
+            return;
+        }
+        $record = $this->registry->pluginRecord($app);
         if ($record === null) {
             return;
         }
-        $pluginExists = is_string($entry['plugin']) && is_dir($entry['plugin']);
-        if ($entry['kind'] === 'install' && !$pluginExists && $record->state === PluginState::Installing) {
-            $this->registry->transitionState($record->code, PluginState::Uninstalled, ['last_error_code' => null]);
-        } elseif ($entry['kind'] === 'upgrade' && $pluginExists && $record->state === PluginState::Upgrading) {
+        $pluginPath = is_string($entry['plugin'] ?? null) ? $entry['plugin'] : null;
+        $pluginExists = $pluginPath !== null && is_dir($pluginPath);
+        if ($kind === 'install' && !$pluginExists && $record->state === PluginState::Installing) {
+            $this->registry->transitionState($record->code, PluginState::Uninstalled, ['last_error_code' => null], $lease);
+        } elseif ($kind === 'upgrade' && $pluginExists && $record->state === PluginState::Upgrading) {
             $target = $record->resumeState ?? PluginState::Disabled;
-            $this->registry->transitionState($record->code, $target, ['resume_state' => null, 'pending_release_id' => null, 'last_error_code' => null]);
-        } elseif ($entry['kind'] === 'uninstall' && $record->state === PluginState::Uninstalling) {
+            $this->registry->transitionState($record->code, $target, ['resume_state' => null, 'pending_release_id' => null, 'last_error_code' => null], $lease);
+        } elseif ($kind === 'uninstall' && $record->state === PluginState::Uninstalling) {
             $target = $pluginExists ? PluginState::Disabled : PluginState::Uninstalled;
-            $this->registry->transitionState($record->code, $target, ['last_error_code' => null]);
+            $this->registry->transitionState($record->code, $target, ['last_error_code' => null], $lease);
         }
     }
 
-    private function markPluginBrokenSafely(string $app, string $errorCode): void
+    private function markPluginBrokenSafely(string $app, string $errorCode, ?LifecycleLease $lease = null): void
     {
         if (!$this->registry instanceof LifecycleRegistry) {
             return;
@@ -1034,7 +1266,7 @@ final class PackageExecutor
             return;
         }
         if ($record->state !== PluginState::Broken) {
-            $this->registry->transitionState($app, PluginState::Broken, ['last_error_code' => $errorCode]);
+            $this->registry->transitionState($app, PluginState::Broken, ['last_error_code' => $errorCode], $lease);
         }
     }
 
@@ -1085,7 +1317,7 @@ final class PackageExecutor
     }
 
     /**
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool}
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool, migration_committed?: bool, rolled_back?: bool}
      */
     private function applyPackage(
         string $zipFile,
@@ -1112,7 +1344,7 @@ final class PackageExecutor
     }
 
     /**
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool}
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool, migration_committed?: bool, rolled_back?: bool}
      */
     private function applyPackageWithGuard(
         string $zipFile,
@@ -1171,7 +1403,7 @@ final class PackageExecutor
     }
 
     /**
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool}
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, release_id?: ?string, state?: ?string, recovery_required?: bool, migration_committed?: bool, rolled_back?: bool}
      */
     private function applyIsolated(
         string $zipFile,
@@ -1229,6 +1461,7 @@ final class PackageExecutor
         $previousRelease = $this->assemblyPort->currentReleaseId();
         $registered = false;
         $unconfirmedResidue = false;
+        $migrationCommitted = false;
         $stage = 'extract';
         $pending = [];
         try {
@@ -1241,7 +1474,17 @@ final class PackageExecutor
 
             // 读取原始 manifest JSON，执行 N06 结构化兼容与保留字/前缀校验
             $rawManifest = $this->readRawManifest($staged . '/manifest.json');
+            $manifestDigest = hash_file('sha256', $staged . '/manifest.json');
+            if (!is_string($manifestDigest) || preg_match('/^[a-f0-9]{64}$/', $manifestDigest) !== 1) {
+                throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'gate', ['cannot calculate real manifest_sha256']);
+            }
             $existingRecords = $lifecycleRegistry !== null ? $lifecycleRegistry->allRecords() : [];
+            $migrationSpec = $rawManifest['migrations'] ?? null;
+            if (is_array($migrationSpec) && $migrationSpec !== [] && $this->migrationPort === null) {
+                $pending = ['plugin declares database migrations but executor has no real migration port'];
+                $stage = 'gate';
+                throw new LifecycleException(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, 'gate', $pending);
+            }
             $compat = $this->compatGate->check($manifest, $rawManifest, $existingRecords, $this->registry);
             if (!$compat['ok']) {
                 $pending = $compat['problems'];
@@ -1256,13 +1499,14 @@ final class PackageExecutor
                         'name' => $app,
                         'version' => $manifest->version,
                         'desired_state' => PluginState::Disabled,
+                        'manifest_sha256' => $manifestDigest,
                         'package_sha256' => is_string($packageDigest) ? $packageDigest : null,
-                        'publisher_key_id' => null,
+                        'publisher_key_id' => is_string($signature['key_id'] ?? null) ? $signature['key_id'] : null,
                         'database_requirements' => is_array($rawManifest['database_requirements'] ?? null) ? $rawManifest['database_requirements'] : [],
                         'migration_namespace' => $this->resolveMigrationNamespace($app, $rawManifest),
                         'last_request_id' => $task?->id,
                         'last_error_code' => null,
-                    ]);
+                    ], $guard->currentLease());
                 } else {
                     $resume = $previousRecord !== null && $previousRecord->state === PluginState::Enabled
                         ? PluginState::Enabled
@@ -1271,7 +1515,7 @@ final class PackageExecutor
                         'resume_state' => $resume,
                         'last_request_id' => $task?->id,
                         'last_error_code' => null,
-                    ]);
+                    ], $guard->currentLease());
                 }
             }
 
@@ -1284,7 +1528,10 @@ final class PackageExecutor
             }
             SafeFs::moveGuarded($staged, $pluginPath, [$this->workDir], [$this->pluginDir]);
             $digest = hash_file('sha256', $pluginPath . '/manifest.json');
-            $journal->recordFileStep($id, 'place', $pluginPath, 'committed', is_string($digest) ? $digest : null);
+            if (!is_string($digest) || preg_match('/^[a-f0-9]{64}$/', $digest) !== 1) {
+                throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'place', ['cannot calculate real manifest_sha256']);
+            }
+            $journal->recordFileStep($id, 'place', $pluginPath, 'committed', $digest);
             $journal->mark($id, 'placed');
 
             // L3 目标库迁移锁 -> 多命名空间迁移 -> 登记对象所有权 -> 释放 L3
@@ -1301,6 +1548,9 @@ final class PackageExecutor
                         'request_id' => $task?->id,
                     ]);
                     $journal->recordMigration($id, $migReceipt);
+                    if ($migReceipt->appliedVersions !== []) {
+                        $migrationCommitted = true;
+                    }
                     if (!$migReceipt->succeeded) {
                         $unconfirmedResidue = $migReceipt->unconfirmedResidue;
                         if ($unconfirmedResidue) {
@@ -1315,10 +1565,10 @@ final class PackageExecutor
                     }
                     if ($lifecycleRegistry !== null) {
                         if ($migReceipt->ownedObjects !== []) {
-                            $lifecycleRegistry->recordOwnership($app, $migReceipt->ownedObjects);
+                            $lifecycleRegistry->recordOwnership($app, $migReceipt->ownedObjects, $guard->currentLease());
                         }
                         if ($reinstallRetained) {
-                            $lifecycleRegistry->markObjectsState($app, OwnershipRecord::STATE_ACTIVE);
+                            $lifecycleRegistry->markObjectsState($app, OwnershipRecord::STATE_ACTIVE, $guard->currentLease());
                         }
                     }
                     if ($task !== null && $this->queue !== null) {
@@ -1332,7 +1582,7 @@ final class PackageExecutor
                     $guard->leaveMigration($migrationPort, $connectionName);
                 }
             } elseif ($reinstallRetained) {
-                $lifecycleRegistry->markObjectsState($app, OwnershipRecord::STATE_ACTIVE);
+                $lifecycleRegistry->markObjectsState($app, OwnershipRecord::STATE_ACTIVE, $guard->currentLease());
             }
 
             // L4 装配与受控发布（严禁持有 L3 迁移锁进入 L4；激活前强制复核 L2 租约）
@@ -1372,14 +1622,14 @@ final class PackageExecutor
                     'desired_state' => $targetState,
                     'active_release_id' => $activatedReleaseId,
                     'pending_release_id' => null,
-                    'manifest_sha256' => is_string($digest) ? $digest : '',
+                    'manifest_sha256' => $digest,
                     'package_sha256' => is_string($packageDigest) ? $packageDigest : null,
-                    'publisher_key_id' => null,
+                    'publisher_key_id' => is_string($signature['key_id'] ?? null) ? $signature['key_id'] : null,
                     'residue' => null,
                     'last_error_code' => null,
-                ]);
+                ], $guard->currentLease());
             } else {
-                $this->registry->recordInstall($app, $app, $manifest->version, is_string($digest) ? $digest : '');
+                $this->registry->recordInstall($app, $app, $manifest->version, $digest);
             }
             $registered = true;
             $journal->mark($id, 'registered');
@@ -1403,8 +1653,24 @@ final class PackageExecutor
             if ($error instanceof LifecycleException && $error->recoveryRequired) {
                 $unconfirmedResidue = true;
             }
-            $this->assemblyPort->rollbackTo($previousRelease);
-            $this->undoPlace($id, $app, $pluginPath, $registered, $current, $previousRecord, $unconfirmedResidue, $problems);
+            $leaseLost = $error instanceof LifecycleException && $error->errorCode === ErrorCodeRegistry::LIFECYCLE_LEASE_LOST;
+            if ($migrationCommitted) {
+                // 迁移账本已经提交后，任何后续失败都不能自称整体已回滚；
+                // 保留 journal 与现场证据，交给恢复流程按账本/装配指针权威核对。
+                $unconfirmedResidue = true;
+                $journal->markUnconfirmed($id, 'migration-committed-terminal-incomplete:' . $app);
+            }
+            if (!$leaseLost && !$this->leasePort->verify($lease)) {
+                $leaseLost = true;
+            }
+            if ($leaseLost) {
+                // 失租后禁止任何共享回写/回滚；只保留本地证据，等待新 fence 执行器接管。
+                $unconfirmedResidue = true;
+                $journal->markUnconfirmed($id, 'lease-lost:' . $app);
+            } else {
+                $this->assemblyPort->rollbackTo($previousRelease);
+                $this->undoPlace($id, $app, $pluginPath, $registered, $current, $previousRecord, $unconfirmedResidue, $problems, $lease);
+            }
 
             $failed = $this->fail(
                 $app,
@@ -1412,9 +1678,11 @@ final class PackageExecutor
                 $stage,
                 $problems,
                 $shaOk,
-                $unconfirmedResidue ? ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED : $errorCode,
+                $leaseLost ? ErrorCodeRegistry::LIFECYCLE_LEASE_LOST : ($unconfirmedResidue ? ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED : $errorCode),
             );
             $failed['recovery_required'] = $unconfirmedResidue;
+            $failed['migration_committed'] = $migrationCommitted;
+            $failed['rolled_back'] = !$migrationCommitted && !$unconfirmedResidue;
 
             return $failed;
         }
@@ -1516,6 +1784,7 @@ final class PackageExecutor
         ?PluginRecord $previousRecord,
         bool &$unconfirmedResidue,
         array &$problems,
+        ?LifecycleLease $lease = null,
     ): void {
         $outcome = $this->journal()->rollbackDetailed($id);
         if ($outcome['status'] === 'missing' || $outcome['status'] === 'unparseable') {
@@ -1542,11 +1811,11 @@ final class PackageExecutor
         try {
             if ($this->registry instanceof LifecycleRegistry) {
                 if ($previousRecord !== null) {
-                    $this->registry->saveRecord($previousRecord);
+                    $this->registry->saveRecord($previousRecord, $lease);
                 } else {
                     $existing = $this->registry->pluginRecord($app);
                     if ($existing !== null) {
-                        $this->registry->transitionState($app, PluginState::Uninstalled, ['last_error_code' => null]);
+                        $this->registry->transitionState($app, PluginState::Uninstalled, ['last_error_code' => null], $lease);
                     }
                 }
             } elseif ($current === null) {
@@ -1578,6 +1847,53 @@ final class PackageExecutor
         } catch (\Throwable $error) {
             $problems[] = '账本回写失败：' . $error->getMessage();
         }
+    }
+
+    private function ownershipEntryShapeValid(OwnershipRecord $entry): bool
+    {
+        return trim($entry->databaseIdentity) !== ''
+            && trim($entry->schemaName) !== ''
+            && preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,62}$/', $entry->schemaName) === 1
+            && in_array($entry->objectType, ['table', 'view', 'sequence', 'index'], true)
+            && preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,62}$/', $entry->objectName) === 1
+            && preg_match('/^[a-f0-9]{64}$/', $entry->definitionHash) === 1;
+    }
+
+    /** @return list<string> */
+    private function installedDependentsOf(string $app): array
+    {
+        return $this->dependentsOf($app, false);
+    }
+
+    /** @return list<string> */
+    private function dependentsOf(string $app, bool $executableOnly): array
+    {
+        if (!$this->registry instanceof LifecycleRegistry) {
+            return [];
+        }
+        $dependents = [];
+        foreach ($this->registry->allRecords() as $record) {
+            if ($record->code === $app) {
+                continue;
+            }
+            if ($executableOnly ? !$record->isExecutable() : !$record->state->isInstalled()) {
+                continue;
+            }
+            $manifestFile = $this->pluginDir . '/' . $record->code . '/manifest.json';
+            if (!is_file($manifestFile)) {
+                continue;
+            }
+            $raw = file_get_contents($manifestFile);
+            if (!is_string($raw)) {
+                continue;
+            }
+            $parsed = PluginPackageManifest::parse($raw);
+            if ($parsed['manifest'] !== null && array_key_exists($app, $parsed['manifest']->requires)) {
+                $dependents[] = $record->code;
+            }
+        }
+
+        return $dependents;
     }
 
     /**

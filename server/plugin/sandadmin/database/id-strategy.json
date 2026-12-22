@@ -119,7 +119,8 @@
       "write_strategy": "legacy_id_policy",
       "target_strategy": "application_snowflake",
       "writers": [
-        "Sandadmin\\Module\\Package\\PackageOps::enqueue"
+        "Sandadmin\\Module\\Package\\PackageOps::enqueue",
+        "Sandadmin\\Module\\Package\\DbalLifecycleQueue::enqueue"
       ],
       "cutover_gate": "leased_floor_with_target_recovery_and_approval"
     },

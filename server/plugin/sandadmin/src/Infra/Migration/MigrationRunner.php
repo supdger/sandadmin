@@ -38,9 +38,11 @@ final class MigrationRunner
         ?MigrationSchema $schema = null,
         ?MigrationDownPolicy $downPolicy = null,
         private readonly ?\Closure $onTableLocked = null,
+        ?MigrationLock $lock = null,
+        private readonly bool $releaseLock = true,
     ) {
         $this->ledger = new MigrationLedger($conn);
-        $this->lock = new MigrationLock($conn);
+        $this->lock = $lock ?? new MigrationLock($conn);
         $this->journal = new MigrationJournal($conn);
         $this->schema = $schema;
         $this->downPolicy = $downPolicy ?? MigrationDownPolicy::production();
@@ -56,6 +58,9 @@ final class MigrationRunner
      */
     private function releaseLockAfter(?\Throwable $primaryError): void
     {
+        if (!$this->releaseLock) {
+            return;
+        }
         try {
             $this->lock->release();
 

@@ -68,70 +68,59 @@ final class PackageContractLifecycleTest extends TestCase
         $this->actor = new OrgActor(0, '契约测试号', null, true, ['*']);
     }
 
-    public function testContractConflictFailsInstallAndRollsBack(): void
+    public function testContractConflictDoesNotExecuteInWebProcess(): void
     {
         $repo = $this->makeRepo();
         try {
             $this->writeFragment($repo, 'sand-bad', self::BAD_FRAGMENT);
             $this->withPackageOpsEnabled(function () use ($repo): void {
                 $owner = $this->ownerActor('13700088001', 'pkgconflict', '契约冲突人');
-                $ops = new PackageOps(self::$conn, $repo);
+                $ops = new PackageOps(self::$conn);
                 $accepted = $ops->install('flow', $owner, 'req-pkg-conflict');
                 $this->assertSame(200, $accepted['status']);
                 $requestId = $this->requestId($accepted);
-                $this->advanceToEnd($ops, $requestId);
+                $ops->advance($requestId);
 
                 $row = self::$conn->fetchAssociative(
-                    'SELECT state, stage, rolled_back, error_code, error_message'
+                    'SELECT state, stage, rolled_back, error_code, executor_id'
                     . ' FROM sand_system_lifecycle_request WHERE public_id = ?',
                     [$requestId],
                 );
                 $this->assertIsArray($row);
-                $this->assertSame('failed', $row['state']);
-                $this->assertSame('契约冲突', $row['stage']);
-                $this->assertSame('PLUGIN_CONTRACT_CONFLICT', $row['error_code']);
-                $message = OrgSql::str($row['error_message'] ?? '');
-                $this->assertStringContainsString('sand-bad', $message);
-                $this->assertStringContainsString('NOT_FOUND', $message);
-                $rolledBack = $row['rolled_back'];
-                $this->assertTrue($rolledBack === true || $rolledBack === 't' || $rolledBack === '1' || $rolledBack === 1);
-                // apply 没跑过：插件元数据一行都没有，临时仓也没落任何产物
+                $this->assertSame('queued', $row['state'], '网页只统一登记，契约判定归真实执行器');
+                $this->assertNull($row['error_code']);
+                $this->assertNull($row['executor_id']);
                 $this->assertSame(0, OrgSql::int(self::$conn->fetchOne(
                     "SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow'",
                 )));
                 $this->assertFileDoesNotExist($repo . '/server/plugin/sandadmin/config/route.generated.php');
-                $this->assertFileDoesNotExist($repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
-                $this->assertFileDoesNotExist($repo . '/server/plugin/sand-bad/config/route.generated.php');
             });
         } finally {
             self::removeTree($repo);
         }
     }
 
-    public function testCleanFragmentInstallSucceedsAndWritesPluginRoutes(): void
+    public function testCleanFragmentDoesNotExecuteInWebProcess(): void
     {
         $repo = $this->makeRepo();
         try {
             self::copyTree(self::fixtureDir('sand-hello'), $repo . '/server/plugin/sand-hello');
             $this->withPackageOpsEnabled(function () use ($repo): void {
                 $owner = $this->ownerActor('13700088002', 'pkgcontract', '契约通过人');
-                $ops = new PackageOps(self::$conn, $repo);
+                $ops = new PackageOps(self::$conn);
                 $accepted = $ops->install('flow', $owner, 'req-pkg-contract-ok');
                 $this->assertSame(200, $accepted['status']);
                 $requestId = $this->requestId($accepted);
-                $this->advanceToEnd($ops, $requestId);
+                $ops->advance($requestId);
 
-                $this->assertSame('succeeded', self::$conn->fetchOne(
+                $this->assertSame('queued', self::$conn->fetchOne(
                     'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
                     [$requestId],
                 ));
-                $this->assertSame('installed', self::$conn->fetchOne(
-                    "SELECT state FROM sand_system_plugin WHERE code = 'flow'",
-                ));
-                $list = file_get_contents($repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
-                $this->assertIsString($list);
-                $this->assertStringContainsString('plugin/sand-hello/config/route.php', $list);
-                $this->assertFileExists($repo . '/server/plugin/sand-hello/config/route.generated.php');
+                $this->assertSame(0, OrgSql::int(self::$conn->fetchOne(
+                    "SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow'",
+                )));
+                $this->assertFileDoesNotExist($repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
             });
         } finally {
             self::removeTree($repo);
@@ -148,21 +137,6 @@ final class PackageContractLifecycleTest extends TestCase
         $this->assertNotSame('', $id);
 
         return $id;
-    }
-
-    private function advanceToEnd(PackageOps $ops, string $requestId): void
-    {
-        for ($step = 0; $step < 10; $step++) {
-            $ops->advance($requestId);
-            $state = self::$conn->fetchOne(
-                'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
-                [$requestId],
-            );
-            if ($state === 'succeeded' || $state === 'failed') {
-                return;
-            }
-        }
-        $this->fail('生命周期没有走到终态');
     }
 
     private function ownerActor(string $phone, string $username, string $nickname): OrgActor

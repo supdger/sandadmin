@@ -278,7 +278,7 @@ final class SafeFs
         if (!is_link($path) && is_dir($path)) {
             throw SafeFsException::of(SafeFsException::REMOVE_FAILED, '目标是目录，应走 removeTree：' . $path);
         }
-        if (!unlink($path)) {
+        if (!@unlink($path)) {
             throw SafeFsException::of(SafeFsException::REMOVE_FAILED, '无法删除文件：' . $path);
         }
     }

@@ -12,6 +12,7 @@ use Sandadmin\Infra\Lock\DatabaseLease;
 use Sandadmin\Infra\Lock\DatabaseLeaseLock;
 use Sandadmin\Infra\Lock\LockResource;
 use Sandadmin\Infra\Lock\LockUnavailable;
+use Doctrine\DBAL\Connection;
 
 /**
  * 数据库版 L2 租约适配器：直连 N03 DatabaseLeaseLock（资源键 host.plugin.lifecycle）。
@@ -78,14 +79,27 @@ final class DbalLeasePort implements LifecycleLeasePort
         if ($this->bound === null || $this->bound->fenceToken() !== $lease->fenceToken) {
             return false;
         }
+        return $this->lock->verify($this->bound);
+    }
+
+    public function guard(LifecycleLease $lease, object $transaction): void
+    {
+        if (!$transaction instanceof Connection
+            || $this->bound === null
+            || $this->bound->fenceToken() !== $lease->fenceToken) {
+            throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, 'lease');
+        }
         try {
-            $this->bound = $this->lock->renew($this->bound);
-
-            return true;
-        } catch (LockUnavailable) {
+            $this->lock->guard($this->bound, $transaction);
+        } catch (LockUnavailable $error) {
             $this->bound = null;
-
-            return false;
+            throw new LifecycleException(
+                ErrorCodeRegistry::LIFECYCLE_LEASE_LOST,
+                'lease',
+                [$error->getMessage()],
+                false,
+                $error,
+            );
         }
     }
 

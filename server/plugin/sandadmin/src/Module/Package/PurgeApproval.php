@@ -21,8 +21,7 @@ final readonly class PurgeApproval
         public string $approvalRef,
         public string $actorRef,
         public array $confirmedObjects,
-        public bool $drainedVerified = false,
-        public bool $manifestVerified = false,
+        public ?string $manifestSha256 = null,
     ) {
     }
 }

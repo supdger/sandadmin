@@ -324,7 +324,8 @@ final class LifecycleExecutorFaultTest extends TestCase
     {
         $conn = $this->openExtendedSqliteDb();
         try {
-            $registry = new DbalPluginRegistry($conn);
+            $dbLease = new MemoryLeasePort();
+            $registry = new DbalPluginRegistry($conn, $dbLease);
             $queue = new DbalLifecycleQueue($conn);
             $zip = $this->zip('queued', 'sand-queued');
 
@@ -355,7 +356,7 @@ final class LifecycleExecutorFaultTest extends TestCase
                 'zip' => $zip,
                 'allow_unsigned' => true,
             ]);
-            $executor = $this->makeExecutor($registry, queue: $memQueue);
+            $executor = $this->makeExecutor($registry, queue: $memQueue, leasePort: $dbLease);
             $outcome = $executor->claimAndExecute($queued->publicId);
 
             self::assertTrue($outcome['claimed']);
@@ -370,13 +371,143 @@ final class LifecycleExecutorFaultTest extends TestCase
         }
     }
 
+    public function testRecoverCommittedTerminalOnlyCleansEvidenceAndNeverDeletesPlugin(): void
+    {
+        $registry = new MemoryPluginRegistry();
+        $work = $this->dir . '/work';
+        $plugin = $this->repoDir . '/server/plugin/sand-committed';
+        mkdir($plugin, 0755, true);
+        file_put_contents($plugin . '/manifest.json', '{"app":"sand-committed"}');
+        $sha = hash_file('sha256', $plugin . '/manifest.json');
+        self::assertIsString($sha);
+        $registry->recordInstall('sand-committed', 'sand-committed', '1.0.0', $sha);
+
+        $journal = new PackageJournal($work);
+        $id = $journal->begin('install', 'sand-committed', 'keep', $plugin);
+        $journal->recordFileStep($id, 'place', $plugin, 'committed', $sha);
+        $journal->mark($id, 'placed');
+        $journal->mark($id, 'registered');
+
+        $result = $this->makeExecutor($registry)->recover();
+
+        self::assertSame('ok', $result['result']);
+        self::assertDirectoryExists($plugin, '终态已提交时恢复绝不按 placed 反删当前插件目录');
+        self::assertSame([], $journal->pendingIds(), '无残留的终态 journal 收尾后应删除');
+    }
+
+    public function testRecoverMigrationCommittedWithoutTerminalRequiresRecovery(): void
+    {
+        $registry = new MemoryPluginRegistry();
+        $work = $this->dir . '/work';
+        $plugin = $this->repoDir . '/server/plugin/sand-migcommitted';
+        mkdir($plugin, 0755, true);
+        $journal = new PackageJournal($work);
+        $id = $journal->begin('install', 'sand-migcommitted', 'keep', $plugin);
+        $journal->mark($id, 'placed');
+        $journal->recordMigration($id, new MigrationReceipt(
+            namespace: 'sand_migcommitted',
+            batchId: 'batch-committed',
+            driver: 'mysql',
+            succeeded: true,
+            appliedVersions: ['0001'],
+        ));
+
+        $result = $this->makeExecutor($registry, dbDriver: 'mysql')->recover();
+
+        self::assertSame('failed', $result['result']);
+        self::assertTrue($result['recovery_required'] ?? false);
+        self::assertContains($id, $journal->pendingIds(), '迁移已提交而终态未提交时必须保留证据');
+        self::assertDirectoryExists($plugin, '无法证明安全回滚时不得删除现场');
+    }
+
+    public function testMigrationCommittedThenPublishFailurePreservesEvidence(): void
+    {
+        $assembly = new class implements AssemblyPort {
+            public function currentReleaseId(): ?string
+            {
+                return null;
+            }
+
+            public function buildCandidate(string $repoRoot): AssemblyReceipt
+            {
+                return new AssemblyReceipt(true, 'rel-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', null, str_repeat('a', 64));
+            }
+
+            public function activate(string $releaseId, ?string $expectedPrevious): AssemblyReceipt
+            {
+                return new AssemblyReceipt(false, null, $expectedPrevious, null, false, ['publish injected failure'], ErrorCodeRegistry::ASSEMBLY_MISMATCH);
+            }
+
+            public function rollbackTo(?string $previousReleaseId): AssemblyReceipt
+            {
+                return new AssemblyReceipt(true, $previousReleaseId, null, null, true);
+            }
+        };
+        $registry = new MemoryPluginRegistry();
+        $executor = $this->makeExecutor(
+            $registry,
+            migrationPort: $this->makeFakeMigration('mysql', 'db:mysql84'),
+            assemblyPort: $assembly,
+        );
+
+        $result = $executor->install($this->zip('pubfail', 'sand-pubfail'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('collect', $result['stage']);
+        self::assertTrue($result['migration_committed'] ?? false);
+        self::assertFalse($result['rolled_back'] ?? true, '迁移已提交后绝不得声称整体回滚');
+        self::assertTrue($result['recovery_required'] ?? false);
+        self::assertSame(PluginState::Broken, $registry->pluginRecord('sand-pubfail')?->state);
+        self::assertNotEmpty((new PackageJournal($this->dir . '/work'))->pendingIds(), '迁移后发布失败必须保留 journal 证据');
+    }
+
+    public function testClaimSettlesStaleRunningBeforeTakingNextQueued(): void
+    {
+        $conn = $this->openExtendedSqliteDb();
+        try {
+            foreach ([
+                [
+                    'public_id' => '11111111-1111-4111-8111-111111111111',
+                    'kind' => 'plugin_install', 'target_code' => 'sand-stale', 'source' => 'official',
+                    'purge_data' => 0, 'state' => 'running', 'progress' => 20, 'rolled_back' => 0,
+                    'request_id' => 'stale-running', 'request_hash' => hash('sha256', 'stale-running'),
+                    'actor_type' => 'cli', 'actor_ref' => 'cli:test', 'fence_token' => 1,
+                    'attempt_no' => 1, 'recovery_required' => 0, 'requested_by' => null,
+                ],
+                [
+                    'public_id' => '22222222-2222-4222-8222-222222222222',
+                    'kind' => 'plugin_enable', 'target_code' => 'sand-next', 'source' => 'official',
+                    'purge_data' => 0, 'state' => 'queued', 'progress' => 0, 'rolled_back' => 0,
+                    'request_id' => 'next-queued', 'request_hash' => hash('sha256', 'next-queued'),
+                    'actor_type' => 'cli', 'actor_ref' => 'cli:test', 'attempt_no' => 0,
+                    'recovery_required' => 0, 'requested_by' => null,
+                ],
+            ] as $row) {
+                $conn->insert('sand_system_lifecycle_request', $row);
+            }
+
+            $claimed = (new DbalLifecycleQueue($conn))->claim('executor-new', 9);
+
+            self::assertNotNull($claimed);
+            self::assertSame('sand-next', $claimed->targetCode);
+            $stale = $conn->fetchAssociative('SELECT state, recovery_required, error_code FROM sand_system_lifecycle_request WHERE request_id = ?', ['stale-running']);
+            self::assertIsArray($stale);
+            self::assertSame('recovering', $stale['state']);
+            self::assertTrue($stale['recovery_required'] === 1 || $stale['recovery_required'] === '1');
+            self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $stale['error_code']);
+        } finally {
+            $conn->close();
+        }
+    }
+
     public function testPurgeOfflineEnforcesOwnershipAndHandlesMidwayFailure(): void
     {
         $conn = $this->openExtendedSqliteDb();
         try {
-            $registry = new DbalPluginRegistry($conn);
+            $dbLease = new MemoryLeasePort();
+            $registry = new DbalPluginRegistry($conn, $dbLease);
             $migration = $this->makeFakeMigration('pgsql', 'db:pg-main');
-            $executor = $this->makeExecutor($registry, migrationPort: $migration);
+            $executor = $this->makeExecutor($registry, migrationPort: $migration, leasePort: $dbLease);
 
             self::assertSame('ok', $executor->install($this->zip('purge', 'sand-purge'), null, allowUnsigned: true)['result']);
             // 未卸载时禁止 purgeOffline
@@ -387,16 +518,30 @@ final class LifecycleExecutorFaultTest extends TestCase
                 approvalRef: 'appr-001',
                 actorRef: 'dba@host',
                 confirmedObjects: ['sand_purge_items'],
-                drainedVerified: true,
-                manifestVerified: true,
+                manifestSha256: $registry->pluginRecord('sand-purge')?->manifestSha256,
             ));
             self::assertSame('failed', $badState['result']);
             self::assertSame(ErrorCodeRegistry::PLUGIN_STATE_INVALID, $badState['error_code']);
 
-            // 正常卸载后，模拟物理删表失败 -> 不得删账本，必须置 broken + recovery_required
+            // 正常卸载后，审批未绑定登记账本 manifest 摘要时拒绝，任何布尔自报都不作为依据
             self::assertSame('ok', $executor->uninstall('sand-purge', 'keep')['result']);
+            $mismatchedApproval = $executor->purgeOffline('sand-purge', new PurgeApproval(
+                confirmApp: 'sand-purge',
+                databaseIdentity: 'db:pg-main',
+                recoveryPointRef: 'rp-2026-12-21',
+                approvalRef: 'appr-mismatch',
+                actorRef: 'dba@host',
+                confirmedObjects: ['sand_purge_items'],
+                manifestSha256: str_repeat('0', 64),
+            ));
+            self::assertSame('failed', $mismatchedApproval['result']);
+            self::assertSame(ErrorCodeRegistry::PLUGIN_PURGE_FORBIDDEN, $mismatchedApproval['error_code']);
+            self::assertSame(PluginState::Uninstalled, $registry->pluginRecord('sand-purge')?->state);
+
+            // 模拟物理删表失败 -> 不得删账本，必须置 broken + recovery_required
             $failDropMigration = $this->makeFakeMigration('pgsql', 'db:pg-main', dropSucceeds: false);
-            $executorFailDrop = $this->makeExecutor($registry, migrationPort: $failDropMigration);
+            $executorFailDrop = $this->makeExecutor($registry, migrationPort: $failDropMigration, leasePort: $dbLease);
+            $purgeRecord = $registry->pluginRecord('sand-purge');
             $failedPurge = $executorFailDrop->purgeOffline('sand-purge', new PurgeApproval(
                 confirmApp: 'sand-purge',
                 databaseIdentity: 'db:pg-main',
@@ -404,17 +549,18 @@ final class LifecycleExecutorFaultTest extends TestCase
                 approvalRef: 'appr-001',
                 actorRef: 'dba@host',
                 confirmedObjects: ['sand_purge_items'],
-                drainedVerified: true,
-                manifestVerified: true,
+                manifestSha256: $purgeRecord->manifestSha256,
             ));
             self::assertSame('failed', $failedPurge['result']);
             self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $failedPurge['error_code']);
             self::assertTrue($failedPurge['recovery_required']);
-            self::assertSame(PluginState::Broken, $registry->pluginRecord('sand-purge')?->state);
+            $brokenRecord = $registry->pluginRecord('sand-purge');
+            self::assertSame(PluginState::Broken, $brokenRecord->state);
             self::assertCount(1, $registry->ownedObjects('sand-purge'), '删表失败绝不得先删所有权账本');
 
             // 恢复为 uninstalled 后执行正常离线清理 -> 全部成功
             $registry->transitionState('sand-purge', PluginState::Uninstalled);
+            $purgeRecord = $registry->pluginRecord('sand-purge');
             $okPurge = $executor->purgeOffline('sand-purge', new PurgeApproval(
                 confirmApp: 'sand-purge',
                 databaseIdentity: 'db:pg-main',
@@ -422,8 +568,7 @@ final class LifecycleExecutorFaultTest extends TestCase
                 approvalRef: 'appr-002',
                 actorRef: 'dba@host',
                 confirmedObjects: ['sand_purge_items'],
-                drainedVerified: true,
-                manifestVerified: true,
+                manifestSha256: $purgeRecord->manifestSha256,
             ));
             self::assertSame('ok', $okPurge['result']);
             self::assertSame(['sand_purge_items'], $okPurge['purged_objects']);
@@ -439,7 +584,7 @@ final class LifecycleExecutorFaultTest extends TestCase
         $script = PackageKit::repoRoot() . '/tools/package-ops';
         $zip = $this->zip('cli-flow', 'sand-cli');
         $base = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script);
-        $opts = ' --registry memory --repo-root ' . escapeshellarg($this->repoDir)
+        $opts = ' --registry memory --db pgsql --repo-root ' . escapeshellarg($this->repoDir)
             . ' --plugin-dir ' . escapeshellarg($this->repoDir . '/server/plugin')
             . ' --work-dir ' . escapeshellarg($this->dir . '/work')
             . ' --trust-dir ' . escapeshellarg($this->dir . '/trust');
@@ -513,8 +658,31 @@ final class LifecycleExecutorFaultTest extends TestCase
             dbDriver: $dbDriver,
             buildManifest: $this->manifestPath(),
             queue: $queue,
-            leasePort: $leasePort,
-            migrationPort: $migrationPort,
+            leasePort: $leasePort ?? new MemoryLeasePort(),
+            migrationPort: $migrationPort ?? new class implements MigrationPort {
+                public function acquireLock(string $connectionName): void
+                {
+                }
+
+                public function releaseLock(string $connectionName): void
+                {
+                }
+
+                public function migrate(string $app, string $namespace, string $pluginPath, string $driver, array $context = []): MigrationReceipt
+                {
+                    return new MigrationReceipt($namespace, '', $driver, true);
+                }
+
+                public function verifyOwnership(string $app, string $databaseIdentity, array $entries): array
+                {
+                    return ['verified' => true, 'unconfirmed' => false, 'missing' => [], 'problems' => []];
+                }
+
+                public function dropOwnedObject(OwnershipRecord $entry): bool
+                {
+                    return true;
+                }
+            },
             assemblyPort: $assemblyPort ?? new ContractAssemblyPort(),
             compatGate: $compatGate,
         );
@@ -643,6 +811,11 @@ final class LifecycleExecutorFaultTest extends TestCase
             . ' from_version VARCHAR(32),'
             . ' to_version VARCHAR(32),'
             . ' source VARCHAR(16) NOT NULL,'
+            . ' items TEXT,'
+            . ' package_file_id INTEGER,'
+            . ' package_sha256 VARCHAR(64),'
+            . ' signature_key_id VARCHAR(64),'
+            . ' payload TEXT,'
             . ' purge_data INTEGER NOT NULL DEFAULT 0,'
             . ' state VARCHAR(16) NOT NULL,'
             . ' stage VARCHAR(64),'

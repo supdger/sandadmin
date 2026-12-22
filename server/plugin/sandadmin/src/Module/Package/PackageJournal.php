@@ -208,18 +208,59 @@ final class PackageJournal
         return $ids;
     }
 
-    public function finish(string $id): void
+    public function finish(string $id): bool
     {
         $file = $this->fileOf($id);
         if (!is_file($file)) {
-            return;
+            return true;
         }
         try {
             SafeFs::open($this->workDir)->removeFile(basename($file));
+
+            return true;
         } catch (\Throwable $error) {
             // 删不掉会在下次 recover 重放同一 journal，必须上报不能吞掉
             error_log('journal 清理失败 ' . $file . ' ' . $error::class . ': ' . $error->getMessage());
+
+            return false;
         }
+    }
+
+    /**
+     * 终态已经提交后的非破坏性收尾：只清暂存与备份，绝不动当前插件目录。
+     * 有未确认残留或 journal 删除失败时保留证据并返回 recovery_required。
+     *
+     * @return array{status: string, notes: list<string>, problems: list<string>, entry: ?array<string, mixed>}
+     */
+    public function completeCommitted(string $id): array
+    {
+        $entry = $this->read($id);
+        if ($entry === null) {
+            return ['status' => 'missing', 'notes' => [], 'problems' => [], 'entry' => null];
+        }
+        $notes = [];
+        $problems = [];
+        $staged = $entry['staged'];
+        $backup = $entry['backup'];
+        if (is_string($staged) && is_dir($staged)) {
+            $this->removeGuarded($staged, [$this->workDir], $notes, $problems, 'clean staged directory of committed operation ' . $staged);
+        }
+        if (is_string($backup) && is_dir($backup)) {
+            $this->removeGuarded($backup, [$this->workDir], $notes, $problems, 'clean leftover backup of committed operation ' . $backup);
+        }
+        if ($this->entryHasUnconfirmed($entry)) {
+            foreach ($entry['unconfirmed_residue'] as $residue) {
+                $problems[] = 'unconfirmed residue: ' . $residue;
+            }
+        }
+        if ($problems === [] && !$this->finish($id)) {
+            $problems[] = 'journal cleanup failed: ' . $this->fileOf($id);
+        }
+        if ($problems !== []) {
+            return ['status' => 'recovery_required', 'notes' => $notes, 'problems' => array_values(array_unique($problems)), 'entry' => $entry];
+        }
+
+        return ['status' => 'completed', 'notes' => $notes, 'problems' => [], 'entry' => $entry];
     }
 
     /**
@@ -343,7 +384,14 @@ final class PackageJournal
             ];
         }
 
-        $this->finish($id);
+        if (!$this->finish($id)) {
+            return [
+                'status' => 'recovery_required',
+                'notes' => $notes,
+                'problems' => ['journal cleanup failed: ' . $file],
+                'entry' => $entry,
+            ];
+        }
 
         return [
             'status' => 'rolled_back',

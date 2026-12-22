@@ -38,9 +38,10 @@ final class ContractBuild
      *   incomplete_operations: list<string>,
      *   named_connections: list<array{plugin: string, name: string, connections_per_process: int}>,
      *   source_hash: string,
+     *   artifact_contents?: array<string, string>,
      * }
      */
-    public static function build(string $repoRoot, bool $write = true): array
+    public static function build(string $repoRoot, bool $write = true, bool $compareExisting = true): array
     {
         $serverRoot = $repoRoot . '/server';
         $report = [
@@ -183,11 +184,13 @@ final class ContractBuild
                 }
             }
         } else {
-            $stale = self::compareArtifacts($repoRoot, $artifacts);
+            // 供生命周期装配构造不可变候选：只渲染内存字节，不触碰当前运行树。
+            $report['artifact_contents'] = $artifacts;
+            $stale = $compareExisting ? self::compareArtifacts($repoRoot, $artifacts) : [];
             foreach ($artifacts as $rel => $content) {
                 $report['artifacts'][] = [
                     'path' => $rel,
-                    'status' => in_array($rel, $stale, true) ? 'mismatch' : 'unchanged',
+                    'status' => !$compareExisting ? 'rendered' : (in_array($rel, $stale, true) ? 'mismatch' : 'unchanged'),
                 ];
             }
             foreach ($stale as $rel) {

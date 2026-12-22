@@ -53,14 +53,24 @@ final class LegacyIdFixture
         $drainFile = tempnam(sys_get_temp_dir(), 'legacy-drain-it-');
         Assert::assertIsString($drainFile);
         $tables = [];
+        $strategyRaw = file_get_contents(dirname(__DIR__, 3) . '/database/id-strategy.json');
+        $strategy = is_string($strategyRaw) ? json_decode($strategyRaw, true) : null;
+        Assert::assertIsArray($strategy);
+        $strategyTables = $strategy['tables'] ?? null;
+        Assert::assertIsArray($strategyTables);
         foreach ([
-            LegacyIdPolicy::TABLE_FILE => 3,
-            LegacyIdPolicy::TABLE_SESSION => 1,
-            LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST => 1,
-            LegacyIdPolicy::TABLE_AUDIT_LOG => 3,
-            LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY => 2,
-            LegacyIdPolicy::TABLE_TASK_RUN => 3,
-        ] as $table => $writerCount) {
+            LegacyIdPolicy::TABLE_FILE,
+            LegacyIdPolicy::TABLE_SESSION,
+            LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST,
+            LegacyIdPolicy::TABLE_AUDIT_LOG,
+            LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY,
+            LegacyIdPolicy::TABLE_TASK_RUN,
+        ] as $table) {
+            $tableStrategy = $strategyTables[$table] ?? null;
+            Assert::assertIsArray($tableStrategy);
+            $writersForTable = $tableStrategy['writers'] ?? null;
+            Assert::assertIsArray($writersForTable);
+            $writerCount = count($writersForTable);
             $tables[$table] = [
                 'max_id' => $actualWatermarks[$table]['max_id'],
                 'next_value' => $actualWatermarks[$table]['next_value'],

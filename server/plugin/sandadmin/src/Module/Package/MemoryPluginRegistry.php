@@ -168,7 +168,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
         }
     }
 
-    public function saveRecord(PluginRecord $record): PluginRecord
+    public function saveRecord(PluginRecord $record, ?LifecycleLease $lease = null, ?int $expectedStateVersion = null, ?PluginState $expectedState = null): PluginRecord
     {
         $existing = $this->records[$record->code] ?? null;
         $nextVer = $existing !== null ? max($existing->stateVersion + 1, $record->stateVersion) : max(1, $record->stateVersion);
@@ -198,7 +198,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
     }
 
     /** @param array<string, mixed> $patch */
-    public function transitionState(string $app, PluginState $target, array $patch = []): PluginRecord
+    public function transitionState(string $app, PluginState $target, array $patch = [], ?LifecycleLease $lease = null): PluginRecord
     {
         $existing = $this->records[$app] ?? null;
         if ($existing === null) {
@@ -230,7 +230,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
     }
 
     /** @param list<OwnershipRecord> $entries */
-    public function recordOwnership(string $app, array $entries): void
+    public function recordOwnership(string $app, array $entries, ?LifecycleLease $lease = null): void
     {
         foreach ($entries as $entry) {
             if ($entry->pluginCode !== $app) {
@@ -269,7 +269,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
         return $items;
     }
 
-    public function markObjectsState(string $app, string $ownershipState): void
+    public function markObjectsState(string $app, string $ownershipState, ?LifecycleLease $lease = null): void
     {
         foreach ($this->ownership as $key => $entry) {
             if ($entry->pluginCode === $app) {
@@ -279,7 +279,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
         $this->save();
     }
 
-    public function purgePlugin(string $app): void
+    public function purgePlugin(string $app, ?LifecycleLease $lease = null): void
     {
         $this->markObjectsState($app, OwnershipRecord::STATE_PURGED);
         unset($this->records[$app]);

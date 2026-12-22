@@ -147,15 +147,20 @@ final class PackageCompatGate
         if (is_array($dbReqs) && is_array($dbReqs[$this->dbDriver] ?? null)) {
             $driverReq = $dbReqs[$this->dbDriver];
             $minVersion = is_string($driverReq['min_version'] ?? null) ? $driverReq['min_version'] : null;
-            if ($minVersion !== null && $this->dbVersion !== null && version_compare($this->dbVersion, $minVersion, '<')) {
-                return [
-                    'ok' => false,
-                    'error_code' => ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE,
-                    'problems' => [
-                        ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE)
-                        . ': ' . $this->dbDriver . ' ' . $this->dbVersion . ' < ' . $minVersion,
-                    ],
-                ];
+            if ($minVersion !== null) {
+                $versionKnown = is_string($this->dbVersion)
+                    && preg_match('/^\d+(?:\.\d+){0,2}/', $this->dbVersion) === 1;
+                if (!$versionKnown || version_compare((string) $this->dbVersion, $minVersion, '<')) {
+                    return [
+                        'ok' => false,
+                        'error_code' => ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE,
+                        'problems' => [
+                            ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE)
+                            . ': ' . $this->dbDriver . ' ' . ($versionKnown ? (string) $this->dbVersion : 'unknown')
+                            . ' < ' . $minVersion,
+                        ],
+                    ];
+                }
             }
             $extensions = is_array($driverReq['extensions'] ?? null) ? $driverReq['extensions'] : [];
             $requiredExts = is_array($extensions['required'] ?? null) ? $extensions['required'] : [];

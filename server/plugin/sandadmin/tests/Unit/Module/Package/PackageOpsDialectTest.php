@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Package;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Driver\PDO\MySQL\Driver as MysqlDriver;
 use Doctrine\DBAL\Driver\PDO\PgSQL\Driver as PostgresqlDriver;
 use Doctrine\DBAL\Result;
@@ -27,8 +28,6 @@ use Sandadmin\Task\SystemClock;
 /** PackageOps 落到两库时的 SQL 形状；不建真实连接，只录下 DBAL 入参。 */
 final class PackageOpsDialectTest extends TestCase
 {
-    private const PUBLIC_ID = '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed';
-
     /** @var array<string, string|false> */
     private array $envBackup = [];
 
@@ -69,152 +68,72 @@ final class PackageOpsDialectTest extends TestCase
         SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
     }
 
-    public function testInstallPostgresqlUsesDialectInsert(): void
+    public function testInstallRegistersUnifiedLifecycleRequest(): void
     {
-        $connection = $this->mockConnection(false);
-        $connection->expects($this->exactly(2))
-            ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, false);
-        $result = $this->createMock(Result::class);
-        $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
-        $executed = null;
-        $connection->expects($this->once())
-            ->method('executeQuery')
-            ->willReturnCallback(function (string $sql, array $params) use (&$executed, $result): Result {
-                $executed = ['sql' => $sql, 'params' => $params];
-
-                return $result;
-            });
+        $connection = $this->sqliteConnection();
 
         $accepted = (new PackageOps($connection))->install('flow', $this->actor(), 'req-pg');
 
         self::assertSame(200, $accepted['status']);
         $data = $accepted['body']['data'] ?? null;
         self::assertIsArray($data);
-        self::assertSame(self::PUBLIC_ID, $data['request_id'] ?? null);
-        self::assertIsArray($executed);
-        self::assertStringContainsString('CAST(:items AS', $executed['sql']);
-        self::assertStringContainsString('(:purge <> 0), :package_file_id,', $executed['sql']);
-        self::assertStringEndsWith('"public_id"', $executed['sql']);
-        self::assertSame(0, $executed['params']['purge'] ?? null);
-        self::assertNull($executed['params']['items'] ?? null);
+        $publicId = $data['request_id'] ?? null;
+        self::assertIsString($publicId);
+        self::assertNotSame('', $publicId);
+        $row = $connection->fetchAssociative('SELECT * FROM sand_system_lifecycle_request WHERE public_id = ?', [$publicId]);
+        self::assertIsArray($row);
+        self::assertSame('plugin_install', $row['kind']);
+        self::assertSame('official', $row['source']);
+        self::assertSame('user', $row['actor_type']);
+        self::assertSame('user:7', $row['actor_ref']);
+        $requestHash = $row['request_hash'] ?? null;
+        self::assertIsString($requestHash);
+        self::assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $requestHash);
     }
 
-    public function testUpgradeAllPostgresqlBindsItemsAsJsonText(): void
+    public function testUpgradeAllPayloadPersistsInUnifiedQueue(): void
     {
-        $connection = $this->mockConnection(false);
-        $connection->expects($this->exactly(3))
-            ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, '1.0.0', false);
-        $result = $this->createMock(Result::class);
-        $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
-        $executed = null;
-        $connection->expects($this->once())
-            ->method('executeQuery')
-            ->willReturnCallback(function (string $sql, array $params) use (&$executed, $result): Result {
-                $executed = ['sql' => $sql, 'params' => $params];
-
-                return $result;
-            });
+        $connection = $this->sqliteConnection();
+        $connection->insert('sand_system_plugin', ['code' => 'flow', 'name' => '流程审批', 'version' => '1.0.0', 'state' => 'enabled']);
 
         $accepted = (new PackageOps($connection))->upgradeAll($this->actor(), 'req-batch');
 
         self::assertSame(200, $accepted['status']);
-        self::assertIsArray($executed);
+        $data = $accepted['body']['data'] ?? null;
+        self::assertIsArray($data);
+        $publicId = $data['request_id'] ?? null;
+        self::assertIsString($publicId);
+        $row = $connection->fetchAssociative('SELECT * FROM sand_system_lifecycle_request WHERE public_id = ?', [$publicId]);
+        self::assertIsArray($row);
+        self::assertSame('plugin_upgrade_batch', $row['kind']);
+        $rawPayload = $row['payload'] ?? null;
+        self::assertIsString($rawPayload);
+        $payload = json_decode($rawPayload, true);
+        self::assertIsArray($payload);
         self::assertSame(
             '[{"code":"flow","from_version":"1.0.0","to_version":"1.1.0","state":"queued"}]',
-            $executed['params']['items'] ?? null,
+            $payload['items'] ?? null,
         );
-        self::assertStringContainsString('CAST(:items AS', $executed['sql']);
     }
 
-    public function testUninstallMysqlReadsPublicIdBackByAutoId(): void
+    public function testUninstallPersistsRequestedPurgeWithoutExecutingInWeb(): void
     {
-        $connection = $this->mockConnection(true);
-        $connection->expects($this->exactly(3))
-            ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, '1.0.0', '1.0.0');
-        $insert = null;
-        $connection->expects($this->once())
-            ->method('executeStatement')
-            ->willReturnCallback(function (string $sql, array $params) use (&$insert): int {
-                $insert = ['sql' => $sql, 'params' => $params];
-
-                return 1;
-            });
-        $connection->expects($this->once())->method('lastInsertId')->willReturn(84);
-        $result = $this->createMock(Result::class);
-        $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
-        $readBack = null;
-        $connection->expects($this->once())
-            ->method('executeQuery')
-            ->willReturnCallback(function (string $sql, array $params) use (&$readBack, $result): Result {
-                $readBack = ['sql' => $sql, 'params' => $params];
-
-                return $result;
-            });
+        $connection = $this->sqliteConnection();
+        $connection->insert('sand_system_plugin', ['code' => 'flow', 'name' => '流程审批', 'version' => '1.0.0', 'state' => 'enabled']);
 
         $accepted = (new PackageOps($connection))->uninstall('flow', true, $this->actor(), 'req-mysql');
 
         self::assertSame(200, $accepted['status']);
         $data = $accepted['body']['data'] ?? null;
         self::assertIsArray($data);
-        self::assertSame(self::PUBLIC_ID, $data['request_id'] ?? null);
-        self::assertIsArray($insert);
-        self::assertStringContainsString('(:purge <> 0), :package_file_id, :items,', $insert['sql']);
-        self::assertSame(1, $insert['params']['purge'] ?? null);
-        self::assertIsArray($readBack);
-        self::assertSame(
-            'SELECT `public_id` FROM `sand_system_lifecycle_request` WHERE `id` = :__sand_key',
-            $readBack['sql'],
-        );
-        self::assertSame(['__sand_key' => 84], $readBack['params']);
-    }
-
-    public function testSystemUpgradeUpsertPostgresqlSql(): void
-    {
-        $executed = $this->upsertSql(false);
-
-        self::assertStringContainsString('INSERT INTO sand_system_setting ("key", "value", group_code)', $executed['sql']);
-        self::assertStringContainsString('CAST(:value AS', $executed['sql']);
-        self::assertStringContainsString('"value" = EXCLUDED."value"', $executed['sql']);
-        self::assertStringContainsString('"update_time" = CURRENT_TIMESTAMP', $executed['sql']);
-    }
-
-    public function testSystemUpgradeUpsertMysqlSql(): void
-    {
-        $executed = $this->upsertSql(true);
-
-        self::assertSame(
-            'INSERT INTO sand_system_setting (`key`, `value`, group_code) VALUES (\'host.version\', :value, \'basic\')'
-            . ' AS new ON DUPLICATE KEY UPDATE `value` = new.`value`, `update_time` = CURRENT_TIMESTAMP',
-            $executed['sql'],
-        );
-    }
-
-    /** @return array{sql: string, params: array<string, mixed>} */
-    private function upsertSql(bool $mysql): array
-    {
-        $connection = $this->mockConnection($mysql);
-        $executed = null;
-        $connection->expects($this->once())
-            ->method('executeStatement')
-            ->willReturnCallback(function (string $sql, array $params) use (&$executed): int {
-                $executed = ['sql' => $sql, 'params' => $params];
-
-                return 1;
-            });
-
-        self::invokePrivate(
-            new PackageOps($connection),
-            'apply',
-            [['kind' => 'system_upgrade', 'target_code' => 'host', 'to_version' => '1.2.0']],
-        );
-
-        self::assertIsArray($executed);
-        self::assertSame(['value' => '"1.2.0"'], $executed['params']);
-
-        return $executed;
+        $publicId = $data['request_id'] ?? null;
+        self::assertIsString($publicId);
+        $row = $connection->fetchAssociative('SELECT * FROM sand_system_lifecycle_request WHERE public_id = ?', [$publicId]);
+        self::assertIsArray($row);
+        self::assertSame('plugin_uninstall', $row['kind']);
+        self::assertSame('queued', $row['state']);
+        self::assertTrue($row['purge_data'] === 1 || $row['purge_data'] === '1');
+        self::assertSame('1.0.0', $row['from_version']);
     }
 
     #[DataProvider('publicIdTextCases')]
@@ -241,21 +160,6 @@ final class PackageOpsDialectTest extends TestCase
     {
         yield 'postgresql' => [false, 'public_id::text AS public_id'];
         yield 'mysql' => [true, 'CAST(public_id AS CHAR) AS public_id'];
-    }
-
-    public function testApplyUninstallReadsMysqlBooleanOne(): void
-    {
-        $connection = $this->mockConnection(true);
-        $connection->expects($this->once())
-            ->method('executeStatement')
-            ->with('DELETE FROM sand_system_plugin WHERE code = ?', ['flow'])
-            ->willReturn(1);
-
-        self::invokePrivate(
-            new PackageOps($connection),
-            'apply',
-            [['kind' => 'plugin_uninstall', 'target_code' => 'flow', 'purge_data' => 1]],
-        );
     }
 
     public function testStorePackageMysqlUsesSnowflakeId(): void
@@ -302,6 +206,30 @@ final class PackageOpsDialectTest extends TestCase
         self::assertStringNotContainsString('id, original_name', $insert['sql']);
         self::assertArrayNotHasKey('id', $insert['params']);
         self::assertStringEndsWith('"id"', $insert['sql']);
+    }
+
+    private function sqliteConnection(): Connection
+    {
+        $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $connection->executeStatement('CREATE TABLE sand_system_plugin ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(64) NOT NULL, name VARCHAR(128),'
+            . ' version VARCHAR(32), state VARCHAR(24) NOT NULL, manifest_sha256 VARCHAR(64),'
+            . ' update_time DATETIME, uninstall_time DATETIME)');
+        $connection->executeStatement('CREATE TABLE sand_system_lifecycle_request ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, public_id VARCHAR(36) NOT NULL UNIQUE,'
+            . ' kind VARCHAR(32) NOT NULL, target_code VARCHAR(64) NOT NULL, from_version VARCHAR(32),'
+            . ' to_version VARCHAR(32), source VARCHAR(16) NOT NULL, items TEXT, package_file_id INTEGER,'
+            . ' package_sha256 VARCHAR(64), signature_key_id VARCHAR(64), payload TEXT,'
+            . ' purge_data INTEGER NOT NULL DEFAULT 0, state VARCHAR(16) NOT NULL, stage VARCHAR(64),'
+            . ' stage_key VARCHAR(64), progress INTEGER NOT NULL DEFAULT 0, rolled_back INTEGER NOT NULL DEFAULT 0,'
+            . ' error_code VARCHAR(64), error_message TEXT, request_id VARCHAR(64) NOT NULL UNIQUE,'
+            . ' request_hash VARCHAR(64), actor_type VARCHAR(16), actor_ref VARCHAR(128), executor_id VARCHAR(128),'
+            . ' fence_token INTEGER, attempt_no INTEGER NOT NULL DEFAULT 0, release_id VARCHAR(64),'
+            . ' previous_release_id VARCHAR(64), migration_batch_id VARCHAR(64), recovery_ref VARCHAR(255),'
+            . ' recovery_required INTEGER NOT NULL DEFAULT 0, requested_by INTEGER,'
+            . ' start_time DATETIME, heartbeat_time DATETIME, finish_time DATETIME)');
+
+        return $connection;
     }
 
     /** @return Connection&MockObject */

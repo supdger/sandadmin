@@ -48,6 +48,9 @@ final readonly class LifecycleTask
         public ?string $errorCode = null,
         public ?string $errorMessage = null,
         public array $payload = [],
+        public ?int $packageFileId = null,
+        public ?string $packageSha256 = null,
+        public ?string $signatureKeyId = null,
     ) {
     }
 
@@ -82,6 +85,9 @@ final readonly class LifecycleTask
             'error_code' => $this->errorCode,
             'error_message' => $this->errorMessage,
             'payload' => $this->payload,
+            'package_file_id' => $this->packageFileId,
+            'package_sha256' => $this->packageSha256,
+            'signature_key_id' => $this->signatureKeyId,
         ];
     }
 }
