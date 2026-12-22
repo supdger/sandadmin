@@ -978,14 +978,23 @@ final class PackageOps
             : 'pkg_' . bin2hex(random_bytes(16));
         $requestHash = $scope->requestHash;
         $lockKey = hash('sha256', self::SINGLE_FLIGHT_LOCK_KEY, true);
-        $this->ensureSingleFlightLockRow($lockKey);
         $this->connection->beginTransaction();
         try {
-            $locked = $this->connection->fetchOne(
-                'SELECT id FROM sand_system_cache WHERE cache_key = :cache_key FOR UPDATE',
-                ['cache_key' => $lockKey],
-                ['cache_key' => ParameterType::BINARY],
-            );
+            try {
+                $approvalId = $this->sudoService->consumeApproval($sudoToken, $scope);
+            } catch (SudoException $error) {
+                $this->rollbackQuietly();
+
+                return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), [], $requestId);
+            }
+            $lockSql = 'SELECT id FROM sand_system_cache WHERE cache_key = :cache_key FOR UPDATE';
+            $lockParams = ['cache_key' => $lockKey];
+            $lockTypes = ['cache_key' => ParameterType::BINARY];
+            $locked = $this->connection->fetchOne($lockSql, $lockParams, $lockTypes);
+            if ($locked === false || $locked === null) {
+                $this->ensureSingleFlightLockRow($lockKey);
+                $locked = $this->connection->fetchOne($lockSql, $lockParams, $lockTypes);
+            }
             if ($locked === false || $locked === null) {
                 $this->rollbackQuietly();
 
@@ -1008,14 +1017,6 @@ final class PackageOps
 
                 return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_BUSY, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_BUSY), [], $requestId);
             }
-            try {
-                $approvalId = $this->sudoService->consumeApproval($sudoToken, $scope);
-            } catch (SudoException $error) {
-                $this->rollbackQuietly();
-
-                return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), [], $requestId);
-            }
-
             $dialect = $this->resolveDialect();
             if ($file !== null) {
                 $packageFileId = $this->recordQuarantinedFile(

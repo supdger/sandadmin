@@ -101,9 +101,9 @@ final class PackageOpsDialectTest extends TestCase
     public function testInstallPostgresqlEnqueuesWithZeroPurgeAndAuthzVersion(): void
     {
         $connection = $this->mockConnection(false);
-        $connection->expects($this->exactly(2))
+        $connection->expects($this->exactly(5))
             ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, false);
+            ->willReturnOnConsecutiveCalls(false, false, 1, false, false);
         $result = $this->createMock(Result::class);
         $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
         $executed = null;
@@ -136,9 +136,9 @@ final class PackageOpsDialectTest extends TestCase
     public function testUninstallMysqlEnqueuesKeepOnly(): void
     {
         $connection = $this->mockConnection(true);
-        $connection->expects($this->exactly(2))
+        $connection->expects($this->exactly(5))
             ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, '1.0.0');
+            ->willReturnOnConsecutiveCalls(false, '1.0.0', 1, false, false);
         $insert = null;
         $connection->expects($this->once())
             ->method('executeStatement')
@@ -265,9 +265,9 @@ final class PackageOpsDialectTest extends TestCase
 
         try {
             $connection = $this->mockConnection(true);
-            $connection->expects($this->exactly(2))
+            $connection->expects($this->exactly(5))
                 ->method('fetchOne')
-                ->willReturnOnConsecutiveCalls(false, false);
+                ->willReturnOnConsecutiveCalls(false, false, 1, false, false);
             $connection->expects($this->exactly(2))
                 ->method('executeStatement')
                 ->willReturn(1);
