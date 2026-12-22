@@ -83,6 +83,14 @@ docker compose -f deploy/docker/docker-compose.pg.yml --env-file deploy/docker/.
 
 无论哪种，`SAND_SITE_ORIGIN` 都填用户浏览器里的最终 HTTPS 地址。
 
+如果外层是独立负载均衡或 CDN，而不是同机宝塔/Nginx，还要把它连接编排入口时使用的精确出口地址写进 `deploy/docker/.env`：
+
+```dotenv
+SAND_DOCKER_EXTRA_TRUSTED_PROXIES=203.0.113.10/32
+```
+
+多个地址用英文逗号分隔。只填真实受控代理的地址，不要填 `0.0.0.0/0` 或整段私网；改完后重新 `up -d`。
+
 ## 6. 备份
 
 至少备份：

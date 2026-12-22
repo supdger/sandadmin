@@ -124,6 +124,7 @@ require_grep 'proxy_pass \$sandadmin_api;' deploy/nginx/docker.conf 'Docker Ngin
 require_grep 'pg_isready -h 127\.0\.0\.1' deploy/docker/docker-compose.pg.yml 'PostgreSQL 健康检查使用 TCP'
 require_grep 'pick_subnet' deploy/docker/init-env.sh 'Docker 初始化自动选择空闲内网段'
 require_grep 'SAND_DOCKER_PG_SUBNET' deploy/docker/init-env.sh 'Docker 初始化写入 PG 内网段'
+require_grep 'SAND_DOCKER_EXTRA_TRUSTED_PROXIES' deploy/docker/compose.env.example 'Docker 模板支持外部受控代理'
 
 # 在临时目录真实执行初始化脚本，确认能生成权限 0600 的环境文件与两套不同内网段。
 TMP_INIT_ENV_DIR=$(mktemp -d)
@@ -179,7 +180,7 @@ for file,db_service,db_image,env_prefix,default_base in [
     if not isinstance(web_internal,dict) or not web_internal.get('ipv4_address'):
         errors.append(f'{file} web 缺少固定内网地址，登录限流无法精确信任反代')
     trusted=str(env.get('SAND_TRUSTED_PROXIES') or '')
-    expected_proxy='${SAND_DOCKER_'+env_prefix+'_WEB_IP:-'+default_base+'.10}/32,${SAND_DOCKER_'+env_prefix+'_GATEWAY_IP:-'+default_base+'.1}/32'
+    expected_proxy='${SAND_DOCKER_'+env_prefix+'_WEB_IP:-'+default_base+'.10}/32,${SAND_DOCKER_'+env_prefix+'_GATEWAY_IP:-'+default_base+'.1}/32,${SAND_DOCKER_EXTRA_TRUSTED_PROXIES:-}'
     if trusted != expected_proxy:
         errors.append(f'{file} server 应精确信任编排内反代和宿主机网关')
     if env.get('DB_TLS_MODE') != 'disable' or env.get('DB_INSECURE_TRANSPORT_REF') != 'docker-compose-private-network':
