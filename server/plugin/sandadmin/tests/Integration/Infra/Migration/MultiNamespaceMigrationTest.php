@@ -444,7 +444,7 @@ final class MultiNamespaceMigrationTest extends TestCase
         }
         $specs['0041'] = [
             'name' => '0041_create_plugin_object.sql',
-            'up' => '-- 迁移版本（release_version）：1.0.0\n' . $this->objectRegistryTableSql($dialect),
+            'up' => "-- 迁移版本（release_version）：1.0.0\n" . $this->objectRegistryTableSql($dialect),
             'down' => 'DROP TABLE sand_system_plugin_object;',
         ];
 
