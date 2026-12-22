@@ -481,10 +481,12 @@ x-permissions:
   - {code: system:task:index,   title: 查看全部后台任务,   note: TaskActor.viewAll 等效码}
   - {code: system:plugin:index, title: 查看全部插件申请,   note: LifecycleActor viewAll 等效码}
   - {code: system:update:index, title: 查看全部更新申请,   note: LifecycleActor viewAll 等效码}
+# SAND-DEV-BEGIN
   - {code: mcp:dev:routes,      title: dev 路由检查工具,   note: MCP 凭据 scope，不进权限树}
   - {code: mcp:dev:errors,      title: dev 错误摘要工具,   note: MCP 凭据 scope，不进权限树}
   - {code: mcp:dev:phpunit,     title: dev 跑测试工具,     note: MCP 凭据 scope，不进权限树}
   - {code: mcp:dev:gate,        title: dev 跑门禁工具,     note: MCP 凭据 scope，不进权限树}
+# SAND-DEV-END
 
 # ── 权限树（顶掉 RoleService::MENUS；menu_key:action 拼成权限码）
 x-permission-tree:
@@ -637,6 +639,7 @@ x-admin-permissions:
   - system:role:permission:update
 
 # ── 独立 MCP 工具（不绑 v1 接口，只许 dev_only:true）
+# SAND-DEV-BEGIN
 x-mcp-tools:
   - name: dev_inspect_routes
     tier: read
@@ -679,6 +682,7 @@ x-mcp-tools:
       type: object
       properties: {}
       additionalProperties: false
+# SAND-DEV-END
 
 # dev 说明：开发构建私有的 5 条免登录路由不进 paths——
 # 契约面之外，继续在 route.php 哨兵段手写，由开发构建剔除。

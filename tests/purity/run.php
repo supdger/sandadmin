@@ -685,7 +685,11 @@ try {
         '发行包超扫描上限文件 fail-closed',
         static function (string $base) use ($cleanArtifact): string {
             purityTestCopyTree($cleanArtifact, $base . '/artifact');
-            purityTestWrite($base . '/artifact/server/public/oversize.bin', str_repeat('x', 5_000_001));
+            $oversize = fopen($base . '/artifact/server/public/oversize.bin', 'wb');
+            if ($oversize === false || ftruncate($oversize, 64_000_001) === false) {
+                throw new RuntimeException('超大文件夹具构造失败');
+            }
+            fclose($oversize);
             return $base . '/artifact';
         },
         $releaseScript,

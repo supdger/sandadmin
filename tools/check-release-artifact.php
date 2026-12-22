@@ -12,6 +12,7 @@ const RELEASE_TEXT_EXTENSIONS = [
     'php', 'phtml', 'ts', 'tsx', 'js', 'jsx', 'vue', 'json', 'yaml', 'yml', 'xml', 'sql', 'md', 'txt', 'env', 'ini', 'css', 'html', 'lock',
 ];
 
+const RELEASE_SCAN_MAX_BYTES = 64_000_000;
 const RELEASE_DEV_MCP_PATH = 'Infra/Mcp/' . 'Dev';
 const RELEASE_DEV_SENTINEL_BEGIN = 'SAND-' . 'DEV-BEGIN';
 const RELEASE_DEV_SENTINEL_END = 'SAND-' . 'DEV-END';
@@ -25,6 +26,7 @@ const RELEASE_DEV_CONTENT_PATTERNS = [
     'Window' . 'RateLimiter',
     'Log' . 'AuditSink',
     'SAND_MCP_' . 'DEV_TOKEN',
+    'mcp:' . 'dev',
     '/api/admin/' . 'mcp',
     'dev' . '_login',
     'dev' . '-login',
@@ -129,8 +131,8 @@ function releaseReadScannableFile(string $root, string $rel, array &$violations,
         releaseAdd($violations, 'RELEASE_FILE_UNREADABLE', $check, '发行包文件大小读取失败', $rel);
         return null;
     }
-    if ($size > 5_000_000) {
-        releaseAdd($violations, 'RELEASE_FILE_SCAN_LIMIT_EXCEEDED', $check, '发行包文件超过 5MB 扫描上限，禁止静默跳过', $rel);
+    if ($size > RELEASE_SCAN_MAX_BYTES) {
+        releaseAdd($violations, 'RELEASE_FILE_SCAN_LIMIT_EXCEEDED', $check, '发行包文件超过 64MB 扫描上限，禁止静默跳过', $rel);
         return null;
     }
     $content = file_get_contents($full);

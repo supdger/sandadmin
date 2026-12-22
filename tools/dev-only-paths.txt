@@ -65,6 +65,8 @@ rm tools/check-test-integrity.php
 rm tools/test-integrity-baseline.txt
 rm tools/check-core-purity.php
 rm tools/check-release-artifact.php
+rm tools/error-i18n-baseline.json
+rm tools/plugin-templates/tests
 # 离线包生命周期 CLI 是开发构建专用入口，生产只有查看/启用/停用
 rm tools/package-ops
 rm tools/accept-graceful-drain.php
@@ -86,6 +88,8 @@ rm admin-web/e2e
 rm admin-web/playwright.config.ts
 
 # ── 含哨兵块的生产文件（剔除块后随包发布）─────────────────────
+strip contract/openapi.yaml
+strip server/plugin/sandadmin/contract/openapi.yaml
 strip server/plugin/sandadmin/config/route.php
 strip server/support/bootstrap.php
 strip server/plugin/sandadmin/src/Bootstrap/IdGeneratorGuard.php

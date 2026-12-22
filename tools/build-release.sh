@@ -78,6 +78,11 @@ rm -f "$WORK/sand-webman"
 
 # 骨架发布脚本会回填 windows.php、插件前端测试文件等，需按清单宽容复剔
 php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
+# 契约内的独立 dev MCP 工具与 mcp:dev scope 已由哨兵从 openapi.yaml 剔除；
+# vendor 就绪后在制品内重跑契约构建，让 PHP/TS 注册表按生产契约重生成。
+( cd "$SRC" && php tools/contract-build )
+# contract-build 会按开发态全量产物重新铺测试骨架；复剔后再进 vendor/前端剔除链。
+php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
 
 echo "== 4/8 剔除第三方测试文件与 vendor 非运行文件"
 # 第三方包自带的测试文件（*.test.*、*.spec.*、__tests__、前端载荷内 tests/）
