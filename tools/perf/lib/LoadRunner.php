@@ -150,10 +150,7 @@ final class LoadRunner
         $buffer = '';
         $count = 0;
         while (microtime(true) < $deadline) {
-            if ($throttleFile !== null && $maxRate > 0.0) {
-                self::waitThrottleTurn($throttleFile, $maxRate);
-            }
-            if (microtime(true) >= $deadline) {
+            if ($throttleFile !== null && $maxRate > 0.0 && !self::waitThrottleTurn($throttleFile, $maxRate, $deadline)) {
                 break;
             }
             try {
@@ -187,6 +184,10 @@ final class LoadRunner
             fwrite($handle, $buffer);
         }
         fclose($handle);
+        $remainingMicroseconds = (int) max(0, ($deadline - microtime(true)) * 1000000);
+        if ($remainingMicroseconds > 0) {
+            usleep($remainingMicroseconds);
+        }
         file_put_contents($file . '.meta', json_encode([
             'iterations' => $count,
             'ended_at' => microtime(true),
@@ -194,17 +195,22 @@ final class LoadRunner
     }
 
     /** 用文件锁在多个 fork worker 间分配全局事务槽，等待时间不计入业务请求延迟。 */
-    private static function waitThrottleTurn(string $file, float $maxRate): void
+    private static function waitThrottleTurn(string $file, float $maxRate, float $deadline): bool
     {
         $interval = 1.0 / $maxRate;
         $handle = fopen($file, 'c+');
         if (!is_resource($handle)) {
-            return;
+            return true;
         }
         flock($handle, LOCK_EX);
         $raw = stream_get_contents($handle);
         $now = microtime(true);
         $slot = max($now, is_string($raw) && trim($raw) !== '' ? (float) trim($raw) : 0.0);
+        if ($slot >= $deadline) {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+            return false;
+        }
         rewind($handle);
         ftruncate($handle, 0);
         fwrite($handle, (string) ($slot + $interval));
@@ -215,6 +221,7 @@ final class LoadRunner
         if ($sleepMicroseconds > 0) {
             usleep($sleepMicroseconds);
         }
+        return true;
     }
 
     /**
