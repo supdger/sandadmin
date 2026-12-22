@@ -406,7 +406,7 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
             }
         }
     });
-    $previousSignalHandlers = installBenchExitSignalHandlers();
+    $previousSignalHandlers = installBenchSignals();
     try {
         usleep(700000);
         $reloadStarted = microtime(true);
@@ -433,7 +433,7 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
             throw new RuntimeException('reload 连续流量结果不可读');
         }
     } finally {
-        restoreBenchExitSignalHandlers($previousSignalHandlers);
+        restoreBenchSignals($previousSignalHandlers);
         if (!$childSettled) {
             $childSettled = terminateReloadChild($pid);
         }
@@ -460,7 +460,7 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
 }
 
 /** @return array<int,mixed> */
-function installBenchExitSignalHandlers(): array
+function installBenchSignals(): array
 {
     if (!function_exists('pcntl_signal') || !function_exists('pcntl_async_signals')) {
         return [];
@@ -478,7 +478,7 @@ function installBenchExitSignalHandlers(): array
 }
 
 /** @param array<int,mixed> $previous */
-function restoreBenchExitSignalHandlers(array $previous): void
+function restoreBenchSignals(array $previous): void
 {
     if (!function_exists('pcntl_signal')) {
         return;

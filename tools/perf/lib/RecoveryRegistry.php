@@ -46,7 +46,7 @@ final class RecoveryRegistry
             'drill' => $this->drill,
             'action' => $this->action,
             'pid' => getmypid(),
-            'updated_at' => gmdate('c'),
+            'update_time' => gmdate('c'),
         ]);
         $json = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n";
         $temporary = tempnam(dirname($this->path), '.recovery-write-');

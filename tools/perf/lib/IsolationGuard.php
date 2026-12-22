@@ -61,7 +61,7 @@ final class IsolationGuard
         self::assertServerDatabaseLoopback($root);
         $containers = [];
         if ($dbUrl !== null) {
-            self::assertDatabaseMatchesServerEnv($root, $dbUrl);
+            self::verifyDatabaseEnv($root, $dbUrl);
         }
         if ($dbContainer !== null) {
             $container = self::assertContainer($dbContainer, $token, 'database');
@@ -171,7 +171,7 @@ final class IsolationGuard
         }
     }
 
-    private static function assertDatabaseMatchesServerEnv(string $serverRoot, string $dbUrl): void
+    private static function verifyDatabaseEnv(string $serverRoot, string $dbUrl): void
     {
         $probe = new DbProbe($dbUrl);
         $endpoint = $probe->endpoint();
