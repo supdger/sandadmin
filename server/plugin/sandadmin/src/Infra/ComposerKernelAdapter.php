@@ -53,7 +53,7 @@ final class ComposerKernelAdapter implements KernelPackageAdapterInterface
             return $this->resolveInstalledPackagePath($vendorDir, $installedEntry);
         }
 
-        $impostorEntry = $this->findUnauthorizedSandadminPackageEntry($normalizedHost);
+        $impostorEntry = $this->findImpostorPackageEntry($normalizedHost);
         if ($impostorEntry !== null) {
             return $this->resolveInstalledPackagePath($vendorDir, $impostorEntry);
         }
@@ -71,7 +71,7 @@ final class ComposerKernelAdapter implements KernelPackageAdapterInterface
     public function readVersion(string $hostRoot, string $packageRoot): string
     {
         $normalizedHost = rtrim(str_replace('\\', '/', $hostRoot), '/');
-        $installedEntry = $this->findInstalledPackageEntry($normalizedHost) ?? $this->findUnauthorizedSandadminPackageEntry($normalizedHost);
+        $installedEntry = $this->findInstalledPackageEntry($normalizedHost) ?? $this->findImpostorPackageEntry($normalizedHost);
         if ($installedEntry !== null) {
             $pretty = $installedEntry['pretty_version'] ?? null;
             if (is_string($pretty) && $pretty !== '') {
@@ -106,7 +106,7 @@ final class ComposerKernelAdapter implements KernelPackageAdapterInterface
         }
         $vendorReal = rtrim(str_replace('\\', '/', $vendorReal), '/');
 
-        if ($this->findUnauthorizedSandadminPackageEntry($normalizedHost) !== null) {
+        if ($this->findImpostorPackageEntry($normalizedHost) !== null) {
             return '检测到非指定官方内核包登记或冒名 Sandadmin\\ 命名空间映射';
         }
 
@@ -207,7 +207,7 @@ final class ComposerKernelAdapter implements KernelPackageAdapterInterface
     }
 
     /** @return array<string, mixed>|null */
-    private function findUnauthorizedSandadminPackageEntry(string $hostRoot): ?array
+    private function findImpostorPackageEntry(string $hostRoot): ?array
     {
         foreach ($this->installedPackages($hostRoot) as $entry) {
             $name = $entry['name'] ?? null;
@@ -323,9 +323,9 @@ final class ComposerKernelAdapter implements KernelPackageAdapterInterface
         if (!is_string($mapped) && !is_array($mapped)) {
             return '正式内核安装记录缺少 Sandadmin\\ PSR-4 自动加载映射';
         }
-        $mappedList = is_string($mapped) ? [$mapped] : $mapped;
+        $mappings = is_string($mapped) ? [$mapped] : $mapped;
         $mapsToSrc = false;
-        foreach ($mappedList as $relative) {
+        foreach ($mappings as $relative) {
             if (!is_string($relative)) {
                 continue;
             }

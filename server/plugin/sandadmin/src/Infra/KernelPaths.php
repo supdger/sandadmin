@@ -246,10 +246,10 @@ final readonly class KernelPaths
         if (!$this->assemblyEnabled) {
             return null;
         }
-        self::assertSafeAssemblySubPath($sub);
+        self::assertSafeAssemblyPath($sub);
 
         if ($this->activeAssemblyOverride !== null) {
-            $resolvedOverride = $this->assertActiveAssemblyInsideRoot($this->activeAssemblyOverride, 'assembly override');
+            $resolvedOverride = $this->assertActiveInsideAssembly($this->activeAssemblyOverride, 'assembly override');
 
             return $this->joinActiveAssemblyPath($resolvedOverride, $sub);
         }
@@ -258,7 +258,7 @@ final readonly class KernelPaths
         if (!is_file($pointerFile)) {
             return null;
         }
-        $this->assertAssemblyFileInsideRoot($pointerFile);
+        $this->assertFileInsideAssembly($pointerFile);
         if (!is_readable($pointerFile)) {
             throw KernelLocationException::invalidAssemblyPointer($pointerFile, '指针文件不可读');
         }
@@ -275,7 +275,7 @@ final readonly class KernelPaths
         if (is_string($releaseId) && $releaseId !== '') {
             self::assertSafeReleaseId($releaseId, $pointerFile);
 
-            $resolvedRelease = $this->assertActiveAssemblyInsideRoot($this->assemblyRoot . '/releases/' . $releaseId, $pointerFile);
+            $resolvedRelease = $this->assertActiveInsideAssembly($this->assemblyRoot . '/releases/' . $releaseId, $pointerFile);
 
             return $this->joinActiveAssemblyPath($resolvedRelease, $sub);
         }
@@ -284,7 +284,7 @@ final readonly class KernelPaths
         if (is_string($activePath) && $activePath !== '') {
             $resolved = self::resolveAssemblySubPath($this->assemblyRoot, $activePath, $pointerFile);
 
-            $resolved = $this->assertActiveAssemblyInsideRoot($resolved, $pointerFile);
+            $resolved = $this->assertActiveInsideAssembly($resolved, $pointerFile);
 
             return $this->joinActiveAssemblyPath($resolved, $sub);
         }
@@ -335,12 +335,12 @@ final readonly class KernelPaths
     }
 
 
-    private static function resolveAssemblyEnabled(KernelPathOptions $options, bool $hasExplicitActiveOverride): bool
+    private static function resolveAssemblyEnabled(KernelPathOptions $options, bool $explicitOverride): bool
     {
         if ($options->assemblyEnabled !== null) {
             return $options->assemblyEnabled;
         }
-        if ($hasExplicitActiveOverride) {
+        if ($explicitOverride) {
             return true;
         }
         if (!function_exists('config')) {
@@ -358,7 +358,7 @@ final readonly class KernelPaths
     }
 
 
-    private function assertAssemblyFileInsideRoot(string $file): void
+    private function assertFileInsideAssembly(string $file): void
     {
         $rootReal = realpath($this->assemblyRoot);
         $fileReal = realpath($file);
@@ -372,7 +372,7 @@ final readonly class KernelPaths
         }
     }
 
-    private function assertActiveAssemblyInsideRoot(string $path, string $source): string
+    private function assertActiveInsideAssembly(string $path, string $source): string
     {
         $rootReal = realpath($this->assemblyRoot);
         if (!is_string($rootReal)) {
@@ -405,7 +405,7 @@ final readonly class KernelPaths
         return $joined;
     }
 
-    private static function assertSafeAssemblySubPath(string $sub): void
+    private static function assertSafeAssemblyPath(string $sub): void
     {
         if ($sub === '') {
             return;
