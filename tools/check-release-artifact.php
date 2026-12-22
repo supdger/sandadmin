@@ -244,6 +244,10 @@ const RELEASE_DEV_SCAN_WHITELIST = [
     'RELEASE-CHECKLIST.md',
     'admin-web/README.md',
     'tools/typephp-盘点.md',
+    'tools/contract-盘点.md',
+    'tools/contract-设计.md',
+    'contract/api-conventions.md',
+    'server/plugin/sandadmin/contract/kernel-api-surface.json',
     'admin-web/vite.config.ts',
     'admin-web/eslint.config.js',
 ];

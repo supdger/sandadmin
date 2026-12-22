@@ -291,6 +291,24 @@ try {
     );
 
     purityTestCase(
+        '契约设计文档提到 mcp:dev 不误判执行载荷',
+        static function (string $base) use ($cleanArtifact): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            purityTestWrite($base . '/artifact/contract/api-conventions.md', 'mcp:dev 是开发 scope 说明' . "\n");
+            purityTestWrite($base . '/artifact/server/plugin/sandadmin/contract/kernel-api-surface.json', '{"dev_crud_mcp_contract":{}}' . "\n");
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json'],
+        0,
+        true,
+        [],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
         'SandAI 文件残留被 strict 拦截',
         static function (string $base) use ($cleanCore): string {
             purityTestCopyTree($cleanCore, $base . '/root');
