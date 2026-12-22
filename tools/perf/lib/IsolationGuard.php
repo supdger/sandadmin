@@ -335,7 +335,7 @@ final class IsolationGuard
         };
         $hostConfig = is_array($container['HostConfig'] ?? null) ? $container['HostConfig'] : [];
         if (($hostConfig['NetworkMode'] ?? null) === 'host') {
-            self::assertHostNetworkEndpointOwnership($container, $endpoints);
+            self::assertHostPortOwnership($container, $endpoints);
             return;
         }
         $ports = is_array($container['NetworkSettings']['Ports'] ?? null) ? $container['NetworkSettings']['Ports'] : [];
@@ -359,7 +359,7 @@ final class IsolationGuard
     }
 
     /** host 网络没有端口发布表，必须反查监听 socket 的宿主进程确实属于该容器；查不清一律拒绝。 */
-    private static function assertHostNetworkEndpointOwnership(array $container, array $endpoints): void
+    private static function assertHostPortOwnership(array $container, array $endpoints): void
     {
         $containerId = trim((string) ($container['Id'] ?? ''));
         if ($containerId === '') {
@@ -371,13 +371,13 @@ final class IsolationGuard
         }
         $containerPid = (int) ($container['State']['Pid'] ?? 0);
         foreach ($endpoints as $endpoint) {
-            if (!self::hostNetworkEndpointOwnedByContainer($raw, $endpoint['host'], $endpoint['port'], $containerId, $containerPid)) {
+            if (!self::containerHostPortOwned($raw, $endpoint['host'], $endpoint['port'], $containerId, $containerPid)) {
                 throw new \RuntimeException('host 网络容器端口归属无法确认属于该隔离实例，拒绝故障注入');
             }
         }
     }
 
-    private static function hostNetworkEndpointOwnedByContainer(string $ssOutput, string $endpointHost, int $endpointPort, string $containerId, int $containerPid): bool
+    private static function containerHostPortOwned(string $ssOutput, string $endpointHost, int $endpointPort, string $containerId, int $containerPid): bool
     {
         foreach (preg_split('/\r?\n/', trim($ssOutput)) ?: [] as $line) {
             $fields = preg_split('/\s+/', trim((string) $line), 6);
