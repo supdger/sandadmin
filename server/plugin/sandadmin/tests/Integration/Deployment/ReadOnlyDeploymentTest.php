@@ -163,7 +163,7 @@ final class ReadOnlyDeploymentTest extends TestCase
         $body = @file_get_contents($url, false, $context);
         $status = 0;
         $firstHeader = $http_response_header[0] ?? '';
-        if (is_string($firstHeader) && preg_match('/\s(\d{3})(?:\s|$)/', $firstHeader, $matches) === 1) {
+        if (preg_match('/\s(\d{3})(?:\s|$)/', $firstHeader, $matches) === 1) {
             $status = (int) $matches[1];
         }
 
