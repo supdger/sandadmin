@@ -18,7 +18,7 @@ use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Log\RequestScope;
-use Sandadmin\Infra\Stream\AuthzStreamPermissionProbe;
+use Sandadmin\Infra\Stream\StreamAuthzProbe;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Task\PluginTaskBindingProvider;
@@ -338,9 +338,9 @@ final class PluginExecutionScope
     }
 
     /** 宿主权威会话权限探针；插件 SSE 开流不得接收调用方自带探针。 */
-    public function streamPermissionProbe(string $sessionId): AuthzStreamPermissionProbe
+    public function streamPermissionProbe(string $sessionId): StreamAuthzProbe
     {
-        return new AuthzStreamPermissionProbe($this->connections->host(), $sessionId);
+        return new StreamAuthzProbe($this->connections->host(), $sessionId);
     }
 
     private function kernelIdentityForHttp(string $pluginCode, int $stateVersion, Request $request): PluginKernelIdentity

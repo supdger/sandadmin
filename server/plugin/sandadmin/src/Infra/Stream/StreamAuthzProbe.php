@@ -13,7 +13,7 @@ use Sandadmin\Domain\Auth\SessionPolicy;
 use Sandadmin\Infra\Db\SqlDialect;
 
 /** 宿主会话权限版本探针：按权威会话与用户表复核当前 authz_version，异常或失效一律撤权。 */
-final readonly class AuthzStreamPermissionProbe implements StreamPermissionProbe
+final readonly class StreamAuthzProbe implements StreamPermissionProbe
 {
     public function __construct(private Connection $connection, private readonly string $sessionId)
     {

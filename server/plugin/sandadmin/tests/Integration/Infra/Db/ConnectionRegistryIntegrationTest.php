@@ -181,6 +181,11 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         $createdUserId = null;
 
         try {
+            $control->exec("DELETE FROM sand_system_plugin WHERE code = 'inventory'");
+            $control->exec(
+                "INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)"
+                . " VALUES ('inventory', 'inventory', '1.0.0', '^1.0', '" . str_repeat('a', 64) . "', 'enabled')",
+            );
             $userStmt = $control->query('SELECT id FROM sand_system_user ORDER BY id ASC LIMIT 1');
             $existingUserId = $userStmt instanceof \PDOStatement ? $userStmt->fetchColumn() : false;
             if (is_int($existingUserId) || (is_string($existingUserId) && ctype_digit($existingUserId))) {
@@ -396,6 +401,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             self::assertStringNotContainsString('sand_inventory_probe', $encoded, '观测事件不得泄露原始 SQL 或表名明文');
             self::assertStringNotContainsString('http-ok', $encoded, '观测事件不得泄露参数值');
         } finally {
+            $control->exec("DELETE FROM sand_system_plugin WHERE code = 'inventory'");
             if (is_string($taskPublicId)) {
                 $control->prepare('DELETE FROM sand_system_task_run WHERE public_id = ?')->execute([$taskPublicId]);
             }
@@ -585,6 +591,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             $control->exec('DELETE FROM sand_inventory_probe');
             $control->exec("GRANT SELECT, INSERT ON `{$database}`.`sand_tool_conn_probe` TO 'sand_conn_write'@'%'");
             $control->exec("GRANT SELECT, INSERT, UPDATE, DELETE ON `{$database}`.`sand_system_task_run` TO 'sand_conn_write'@'%'");
+            $control->exec("GRANT SELECT ON `{$database}`.`sand_system_plugin` TO 'sand_conn_write'@'%'");
             $control->exec("GRANT SELECT ON `{$database}`.`sand_tool_conn_probe` TO 'sand_conn_read'@'%'");
             $control->exec("GRANT SELECT, INSERT ON `{$database}`.`sand_inventory_probe` TO 'sand_conn_plugin'@'%'");
         } else {
@@ -598,6 +605,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             $control->exec('GRANT USAGE ON SCHEMA public TO sand_conn_write, sand_conn_read, sand_conn_plugin');
             $control->exec('GRANT SELECT, INSERT ON sand_tool_conn_probe TO sand_conn_write');
             $control->exec('GRANT SELECT, INSERT, UPDATE, DELETE ON sand_system_task_run TO sand_conn_write');
+            $control->exec('GRANT SELECT ON sand_system_plugin TO sand_conn_write');
             $control->exec('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO sand_conn_write');
             $control->exec('GRANT SELECT ON sand_tool_conn_probe TO sand_conn_read');
             $control->exec('GRANT SELECT, INSERT ON sand_inventory_probe TO sand_conn_plugin');
