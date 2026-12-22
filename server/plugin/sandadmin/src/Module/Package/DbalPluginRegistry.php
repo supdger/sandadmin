@@ -310,6 +310,9 @@ final class DbalPluginRegistry implements LifecycleRegistry
             $residueJson = $record->residue === null ? null : json_encode($record->residue, JSON_UNESCAPED_SLASHES);
             $uninstallTimeSql = $record->state === PluginState::Uninstalled ? 'CURRENT_TIMESTAMP' : 'NULL';
             if (!is_array($existing)) {
+                if ($expectedStateVersion !== null) {
+                    throw new LifecycleException(ErrorCodeRegistry::STALE_VERSION, 'state', [$record->code]);
+                }
                 $connection->executeStatement(
                     'INSERT INTO sand_system_plugin ('
                     . 'code, name, version, host_constraint, manifest_sha256, state,'

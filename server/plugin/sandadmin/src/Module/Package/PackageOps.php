@@ -884,7 +884,7 @@ final class PackageOps
         ?string $toVersion,
         ?string $packageHash,
         string $requestId,
-        ?string $requestHash = null,
+        string $requestHash,
     ): ?array {
         if ($idempotencyKey === null || $idempotencyKey === '') {
             return null;
@@ -907,7 +907,7 @@ final class PackageOps
             && ($existing['target_code'] ?? null) === $targetCode
             && ($existing['to_version'] ?? null) === $toVersion
             && ($existing['package_sha256'] ?? null) === $packageHash
-            && ($storedRequestHash === '' || $requestHash === null || hash_equals($storedRequestHash, $requestHash));
+            && hash_equals($storedRequestHash, $requestHash);
         if (!$same) {
             return ApiOutcome::fail(
                 409,
@@ -1168,7 +1168,7 @@ final class PackageOps
                 && ($existing['target_code'] ?? null) === $targetCode
                 && ($existing['to_version'] ?? null) === $toVersion
                 && ($existing['package_sha256'] ?? null) === $packageHash
-                && ($storedHash === '' || hash_equals($storedHash, $requestHash))) {
+                && hash_equals($storedHash, $requestHash)) {
                 return ApiOutcome::ok([
                     'request_id' => is_string($existing['public_id'] ?? null) ? $existing['public_id'] : '',
                     'state' => is_string($existing['state'] ?? null) ? $existing['state'] : 'queued',

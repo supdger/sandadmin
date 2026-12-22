@@ -172,6 +172,7 @@ final class PackageOpsDialectTest extends TestCase
             'target_code' => 'sand-ai',
             'to_version' => '1.0.0',
             'package_sha256' => null,
+            'request_hash' => SudoScope::hashPayload(['plugin_code' => 'sand-ai', 'target_version' => '1.0.0']),
             'state' => 'queued',
         ]);
 
