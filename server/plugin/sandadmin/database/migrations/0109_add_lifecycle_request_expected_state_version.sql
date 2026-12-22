@@ -3,5 +3,5 @@
 -- 目标数据库：PostgreSQL 15+；N09 网页申请通道安全绑定补齐。
 
 ALTER TABLE sand_system_lifecycle_request
-    ADD COLUMN expected_state_version integer NULL;
+    ADD COLUMN expected_state_version bigint NULL;
 COMMENT ON COLUMN sand_system_lifecycle_request.expected_state_version IS '启停操作获批时的插件状态版本前提';

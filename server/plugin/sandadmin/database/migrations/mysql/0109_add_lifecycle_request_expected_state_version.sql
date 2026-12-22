@@ -3,4 +3,4 @@
 -- 目标数据库：MySQL 8.4+；N09 网页申请通道安全绑定补齐。
 
 ALTER TABLE sand_system_lifecycle_request
-    ADD COLUMN expected_state_version int NULL COMMENT '启停操作获批时的插件状态版本前提';
+    ADD COLUMN expected_state_version bigint NULL COMMENT '启停操作获批时的插件状态版本前提';

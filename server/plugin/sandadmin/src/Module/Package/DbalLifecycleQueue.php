@@ -390,7 +390,7 @@ final class DbalLifecycleQueue implements LifecycleQueue
             errorCode: is_string($row['error_code'] ?? null) ? $row['error_code'] : null,
             errorMessage: is_string($row['error_message'] ?? null) ? $row['error_message'] : null,
             payload: self::decodePayload($row['payload'] ?? null),
-            sessionId: is_string($row['session_id'] ?? null) ? $row['session_id'] : null,
+            sessionId: is_numeric($row['session_id'] ?? null) ? (string) $row['session_id'] : null,
             authzVersion: is_numeric($row['authz_version'] ?? null) ? (int) $row['authz_version'] : 0,
             approvalId: is_numeric($row['approval_id'] ?? null) ? (int) $row['approval_id'] : null,
             expectedStateVersion: is_numeric($row['expected_state_version'] ?? null) ? (int) $row['expected_state_version'] : null,

@@ -185,9 +185,12 @@ final class MemoryPluginRegistry implements LifecycleRegistry
         }
     }
 
-    public function saveRecord(PluginRecord $record): PluginRecord
+    public function saveRecord(PluginRecord $record, ?int $expectedStateVersion = null): PluginRecord
     {
         $existing = $this->records[$record->code] ?? null;
+        if ($existing !== null && $expectedStateVersion !== null && $existing->stateVersion !== $expectedStateVersion) {
+            throw new LifecycleException(ErrorCodeRegistry::STALE_VERSION, 'state', [$record->code]);
+        }
         $nextVer = $existing !== null ? max($existing->stateVersion + 1, $record->stateVersion) : max(1, $record->stateVersion);
         $stored = new PluginRecord(
             code: $record->code,
@@ -215,7 +218,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
     }
 
     /** @param array<string, mixed> $patch */
-    public function transitionState(string $app, PluginState $target, array $patch = []): PluginRecord
+    public function transitionState(string $app, PluginState $target, array $patch = [], ?int $expectedStateVersion = null): PluginRecord
     {
         $existing = $this->records[$app] ?? null;
         if ($existing === null) {
@@ -241,6 +244,9 @@ final class MemoryPluginRegistry implements LifecycleRegistry
                 'state',
                 [$app . ': ' . $existing->state->value . ' -> ' . $target->value],
             );
+        }
+        if ($expectedStateVersion !== null && $existing->stateVersion !== $expectedStateVersion) {
+            throw new LifecycleException(ErrorCodeRegistry::STALE_VERSION, 'state', [$app]);
         }
 
         return $this->saveRecord($this->applyPatch($existing, $target, $patch));

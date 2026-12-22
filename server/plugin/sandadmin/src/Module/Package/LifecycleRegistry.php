@@ -29,15 +29,16 @@ interface LifecycleRegistry extends PluginRegistry
      */
     public function allRecords(): array;
 
-    /** 写入或更新完整插件记录并递增 state_version。 */
-    public function saveRecord(PluginRecord $record): PluginRecord;
+    /** 写入或更新完整插件记录并递增 state_version；提供预期版本时以其为写入前提。 */
+    public function saveRecord(PluginRecord $record, ?int $expectedStateVersion = null): PluginRecord;
 
     /**
      * 执行受控状态迁移并递增 state_version；非法状态跳转抛 LifecycleException。
+     * 提供 expectedStateVersion 时，数据库写入必须以该获批版本为乐观并发前提。
      *
      * @param array<string, mixed> $patch
      */
-    public function transitionState(string $app, PluginState $target, array $patch = []): PluginRecord;
+    public function transitionState(string $app, PluginState $target, array $patch = [], ?int $expectedStateVersion = null): PluginRecord;
 
     /**
      * 登记经验证迁移实际创建的数据库对象所有权；若唯一键已被其他插件占用则拒绝。

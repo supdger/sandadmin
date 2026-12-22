@@ -725,8 +725,8 @@ final class PackageExecutor implements LifecycleClaimExecutor
             'plugin_uninstall', 'uninstall' => $task->purgeRequested
                 ? $this->fail($task->targetCode, $task->fromVersion, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_PURGE_FORBIDDEN)], false, ErrorCodeRegistry::PLUGIN_PURGE_FORBIDDEN)
                 : $this->runUninstall($task->targetCode, $guard, $lease, $task),
-            'plugin_enable', 'enable' => $this->enableWithinLease($task->targetCode, $guard),
-            'plugin_disable', 'disable' => $this->disableWithinLease($task->targetCode, $guard),
+            'plugin_enable', 'enable' => $this->enableWithinLease($task->targetCode, $guard, $task),
+            'plugin_disable', 'disable' => $this->disableWithinLease($task->targetCode, $guard, $task),
             'plugin_recover', 'recover' => $this->runRecover($guard, $lease),
             default => $this->fail($task->targetCode, null, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN)], false, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN),
         };
@@ -750,7 +750,7 @@ final class PackageExecutor implements LifecycleClaimExecutor
     }
 
     /** @return array<string, mixed> */
-    private function enableWithinLease(string $app, LifecycleLockGuard $guard): array
+    private function enableWithinLease(string $app, LifecycleLockGuard $guard, LifecycleTask $task): array
     {
         if (!$this->registry instanceof LifecycleRegistry) {
             return $this->failState($app, null, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN)], ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN);
@@ -769,13 +769,13 @@ final class PackageExecutor implements LifecycleClaimExecutor
             return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_FILES_MISSING)], ErrorCodeRegistry::PLUGIN_FILES_MISSING);
         }
         $guard->assertLeaseValid();
-        $next = $this->registry->transitionState($app, PluginState::Enabled, ['desired_state' => PluginState::Enabled, 'last_error_code' => null]);
+        $next = $this->registry->transitionState($app, PluginState::Enabled, ['desired_state' => PluginState::Enabled, 'last_error_code' => null], $task->expectedStateVersion);
 
         return $this->okState($app, $next->version, $next->state->value);
     }
 
     /** @return array<string, mixed> */
-    private function disableWithinLease(string $app, LifecycleLockGuard $guard): array
+    private function disableWithinLease(string $app, LifecycleLockGuard $guard, LifecycleTask $task): array
     {
         if (!$this->registry instanceof LifecycleRegistry) {
             return $this->failState($app, null, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN)], ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN);
@@ -795,7 +795,7 @@ final class PackageExecutor implements LifecycleClaimExecutor
             return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED) . ': ' . implode(',', $blocked)], ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED);
         }
         $guard->assertLeaseValid();
-        $next = $this->registry->transitionState($app, PluginState::Disabled, ['desired_state' => PluginState::Disabled, 'last_error_code' => null]);
+        $next = $this->registry->transitionState($app, PluginState::Disabled, ['desired_state' => PluginState::Disabled, 'last_error_code' => null], $task->expectedStateVersion);
 
         return $this->okState($app, $next->version, $next->state->value);
     }

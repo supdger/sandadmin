@@ -59,8 +59,8 @@ final class IntegrationSudo
 
     public static function token(SudoService $service, SudoScope $scope): string
     {
-        // 发号租约窗口刚领取时可短暂落在未来几毫秒；这是发号器明示的可重试态。
-        $deadline = microtime(true) + 3.0;
+        // 发号租约窗口刚领取时可落在前次 10 秒安全水位内；这是发号器明示的可重试态。
+        $deadline = microtime(true) + 12.0;
         while (true) {
             try {
                 $challenge = $service->createChallenge($scope);

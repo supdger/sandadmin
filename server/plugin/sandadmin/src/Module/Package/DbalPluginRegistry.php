@@ -390,7 +390,7 @@ final class DbalPluginRegistry implements LifecycleRegistry
     }
 
     /** @param array<string, mixed> $patch */
-    public function transitionState(string $app, PluginState $target, array $patch = []): PluginRecord
+    public function transitionState(string $app, PluginState $target, array $patch = [], ?int $expectedStateVersion = null): PluginRecord
     {
         $existing = $this->pluginRecord($app);
         if ($existing === null) {
@@ -417,7 +417,7 @@ final class DbalPluginRegistry implements LifecycleRegistry
             );
         }
 
-        return $this->saveRecord($this->applyPatch($existing, $target, $patch), $existing->stateVersion);
+        return $this->saveRecord($this->applyPatch($existing, $target, $patch), $expectedStateVersion ?? $existing->stateVersion);
     }
 
     /** @param list<OwnershipRecord> $entries */

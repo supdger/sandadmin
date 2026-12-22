@@ -1025,7 +1025,7 @@ final class PackageOps
                 'package_sha256' => $packageHash,
                 'items' => $items,
                 'payload' => $payloadJson,
-                'session_id' => mb_substr($scope->sessionId, 0, 64),
+                'session_id' => ctype_digit($scope->sessionId) ? (int) $scope->sessionId : null,
                 'expected_state_version' => $expectedStateVersion,
                 'reason' => $reason === '' ? null : mb_substr($reason, 0, 480),
                 'request_hash' => $requestHash,

@@ -4055,12 +4055,12 @@
                     },
                     "up": {
                         "name": "0108_add_lifecycle_request_session_id.sql",
-                        "sha256": "a9185b02833474e6cb34e238baf8aea72897e57d01172e7c48b4cd2ad7d8be3a",
+                        "sha256": "0cffb45f5602ffaecbcbf11cd053339e61e8fccd5bad3277be0dd540cf5053cf",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "aa1a13b6048958f4527ab312a05d5ca01231ca5166176fd1e906df18565b7682"
+                                "sha256": "db743f3edf7f79a215c7f545a9b67fcee39f98b7fd4e28e016ebfec670496456"
                             },
                             {
                                 "kind": "comment",
@@ -4085,12 +4085,12 @@
                     },
                     "up": {
                         "name": "0109_add_lifecycle_request_expected_state_version.sql",
-                        "sha256": "8e3d5ad03894822e7d4a2cd67ad1946938f05df77bfc06f2150ed70acf5d0fb4",
+                        "sha256": "d9336317cac8e383a1b628c9103dc22f4b9a99f9190c865345f54de16ead1400",
                         "steps": [
                             {
                                 "kind": "alter_table",
                                 "seq": 1,
-                                "sha256": "83b4bbf711bc4f6eb2775720caa5171d2d6b2d5bbbd474a15f3014256a4e58aa"
+                                "sha256": "3137ef78558db431b7a0e9205f031b4c5d28b8678d86aa7de59a4ac1fa3139a8"
                             },
                             {
                                 "kind": "comment",
@@ -916271,13 +916271,13 @@
                                     "type": "boolean"
                                 },
                                 "session_id": {
-                                    "collation": "default",
+                                    "collation": null,
                                     "comment": "申请绑定的已认证数据库会话 ID，执行前复核撤销状态",
                                     "default": null,
                                     "generated": "",
                                     "identity": "",
                                     "nullable": true,
-                                    "type": "character varying(64)"
+                                    "type": "bigint"
                                 },
                                 "signature_key_id": {
                                     "collation": "default",
@@ -925594,7 +925594,7 @@
                                     "generated": "",
                                     "identity": "",
                                     "nullable": true,
-                                    "type": "integer"
+                                    "type": "bigint"
                                 },
                                 "fence_token": {
                                     "collation": null,
@@ -925795,13 +925795,13 @@
                                     "type": "boolean"
                                 },
                                 "session_id": {
-                                    "collation": "default",
+                                    "collation": null,
                                     "comment": "申请绑定的已认证数据库会话 ID，执行前复核撤销状态",
                                     "default": null,
                                     "generated": "",
                                     "identity": "",
                                     "nullable": true,
-                                    "type": "character varying(64)"
+                                    "type": "bigint"
                                 },
                                 "signature_key_id": {
                                     "collation": "default",
@@ -935118,7 +935118,7 @@
                                     "generated": "",
                                     "identity": "",
                                     "nullable": true,
-                                    "type": "integer"
+                                    "type": "bigint"
                                 },
                                 "fence_token": {
                                     "collation": null,
@@ -935328,13 +935328,13 @@
                                     "type": "boolean"
                                 },
                                 "session_id": {
-                                    "collation": "default",
+                                    "collation": null,
                                     "comment": "申请绑定的已认证数据库会话 ID，执行前复核撤销状态",
                                     "default": null,
                                     "generated": "",
                                     "identity": "",
                                     "nullable": true,
-                                    "type": "character varying(64)"
+                                    "type": "bigint"
                                 },
                                 "signature_key_id": {
                                     "collation": "default",
@@ -944662,7 +944662,7 @@
                                     "generated": "",
                                     "identity": "",
                                     "nullable": true,
-                                    "type": "integer"
+                                    "type": "bigint"
                                 },
                                 "fence_token": {
                                     "collation": null,
@@ -944872,13 +944872,13 @@
                                     "type": "boolean"
                                 },
                                 "session_id": {
-                                    "collation": "default",
+                                    "collation": null,
                                     "comment": "申请绑定的已认证数据库会话 ID，执行前复核撤销状态",
                                     "default": null,
                                     "generated": "",
                                     "identity": "",
                                     "nullable": true,
-                                    "type": "character varying(64)"
+                                    "type": "bigint"
                                 },
                                 "signature_key_id": {
                                     "collation": "default",
@@ -954351,7 +954351,7 @@
                                     "generated": "",
                                     "identity": "",
                                     "nullable": true,
-                                    "type": "integer"
+                                    "type": "bigint"
                                 },
                                 "fence_token": {
                                     "collation": null,
@@ -954561,13 +954561,13 @@
                                     "type": "boolean"
                                 },
                                 "session_id": {
-                                    "collation": "default",
+                                    "collation": null,
                                     "comment": "申请绑定的已认证数据库会话 ID，执行前复核撤销状态",
                                     "default": null,
                                     "generated": "",
                                     "identity": "",
                                     "nullable": true,
-                                    "type": "character varying(64)"
+                                    "type": "bigint"
                                 },
                                 "signature_key_id": {
                                     "collation": "default",

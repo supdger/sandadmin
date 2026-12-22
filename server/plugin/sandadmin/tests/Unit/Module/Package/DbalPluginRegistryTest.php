@@ -11,7 +11,10 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\LifecycleException;
+use Sandadmin\Module\Package\PluginState;
 
 /**
  * DBAL 账本的启停口径，以及与 PluginResidue 的联动：keep 卸载 suspend
@@ -83,6 +86,23 @@ final class DbalPluginRegistryTest extends TestCase
         self::assertSame(['sand-hello' => '0.1.0'], $this->registry->installedVersions());
         self::assertSame(['disabled', 'disabled'], $this->states());
         self::assertFalse($this->registry->isExecutable(self::APP));
+    }
+
+    public function testExpectedStateVersionConstrainsTransitionWrite(): void
+    {
+        $this->registry->recordInstall(self::APP, 'Hello', '0.1.0', 'x');
+        $beforeState = $this->pluginState();
+        $beforeVersion = $this->stateVersion();
+
+        try {
+            $this->registry->transitionState(self::APP, PluginState::Enabled, [], 999);
+            self::fail('预期状态版本不符时必须拒绝写入');
+        } catch (LifecycleException $error) {
+            self::assertSame(ErrorCodeRegistry::STALE_VERSION, $error->errorCode);
+        }
+
+        self::assertSame($beforeState, $this->pluginState());
+        self::assertSame($beforeVersion, $this->stateVersion());
     }
 
     public function testRecordUninstallSuspendsResidue(): void
