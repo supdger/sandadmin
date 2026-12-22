@@ -65,8 +65,16 @@ fi
 if ! cp -al server/vendor "$sandbox/source/server/vendor" 2>/dev/null; then
   cp -a server/vendor "$sandbox/source/server/vendor"
 fi
+# 冒烟只需要 HTTP 进程；关掉插件后台 worker，避免沙盒借用真实 .env 时认领任务或清理外部缓存。
+cat >"$sandbox/source/server/plugin/sandadmin/config/process.php" <<'PHP'
+<?php
+
+declare(strict_types=1);
+
+return [];
+PHP
 expect_db=0
-if [ -f server/.env ]; then
+if [ "${SAND_MCP_SELFHOST_USE_ENV:-0}" = "1" ] && [ -f server/.env ]; then
   install -m 600 server/.env "$sandbox/source/server/.env"
   expect_db=1
 fi
