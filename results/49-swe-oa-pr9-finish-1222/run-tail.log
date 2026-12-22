@@ -1,0 +1,102 @@
+## 完成结果
+
+PR #9 已在原分支追加提交、更新说明并转为 Ready for review：
+
+- PR：<https://github.com/supdger/sand-oa/pull/9>
+- 状态：`OPEN`，`draft=false`
+- 分支：`feat/oa-03b051-03b053-project-preliminary-and-roles-1221`
+- 目标分支：`release/sand-oa-1x-ready-1219`
+- 新提交：`b207eaebb68c1f6fe9979c52b82d2711c658b987`
+- 提交已推送，带 DCO `Signed-off-by`
+
+## 本轮追加修复
+
+1. 前期资料 `collected_date_from/to` 增加真实日期校验，非法格式、空值、非字符串、不存在日期均返回 422。
+2. 宿主用户核验端口缺席时统一返回 503 `DEPENDENCY_UNAVAILABLE`；用户不存在/停用仍返回 422。
+3. 修复资料编辑附件竞态：详情附件未加载成功时禁止增删附件和提交，避免误清空既有附件。
+4. 无角色读取权限时，成员页明确提示并禁用新建、编辑和角色筛选，不再发送必然 403 的角色列表请求。
+5. 同步契约错误码与 `config/route.generated.php` 源哈希。
+6. 补齐后端集成测试与前端组件测试。
+
+迁移编号最终保留为 `0036–0041`：这是原任务要求的并行 PR #4–#8 后续编号预留，未擅自改成 0007–0012。
+
+## 功能清单
+
+### 新增表
+
+- `sand_oa_project_profiles`
+- `sand_oa_project_files`
+- `sand_oa_material_records`
+- `sand_oa_material_files`
+- `sand_oa_project_roles`
+- `sand_oa_project_members`
+
+### 新增接口
+
+统一前缀 `/api/admin/v1/plugin/sand-oa`，三条业务共 22 个端点：
+
+- 项目前期档案：`project-profiles` CRUD、档案附件列表/登记
+- 前期资料补录：`project-materials` CRUD
+- 项目角色成员：`project-roles`、`project-members` CRUD
+
+插件整体 contract、manifest、生成路由共 35 条接口并机械比对一致。
+
+### 页面
+
+- 项目前期档案
+- 前期资料补录
+- 项目角色管理
+
+## 验证结果
+
+### 后端
+
+- PHPUnit：**PASS，75 tests / 786 assertions**
+- PHPStan：**PASS，0 errors**
+- `manifest.json`：PASS
+- `git diff --check` / staged check：PASS
+- PostgreSQL/MySQL 迁移文件 basename：双方言各 24 个 SQL 文件完全配对
+- 契约路由 35 条与 manifest 35 条一致
+
+### PostgreSQL 真实迁移
+
+使用本机已有 PostgreSQL 18.4 临时库执行实际序列 `0001–0006、0036–0041`：
+
+- up：12/12 PASS
+- down：12/12 PASS，回退后 0 表/0 索引/0 sequence/0 constraint
+- 再 up：12/12 PASS
+- 结果：10 表、53 索引、10 PK、9 UNIQUE、22 CHECK
+- 内置角色 seed：6/6 启用
+- 临时库已删除并确认不存在
+
+### 前端与契约 overlay
+
+在临时 SandAdmin 1.x 宿主 + sand-spatial + sand-oa overlay 中：
+
+- contract-build / `--check`：PASS
+- TypeScript `pnpm typecheck`：PASS
+- ESLint `pnpm lint`：PASS
+- Vitest：**155/155 files，724 passed，2 skipped，0 failed**
+- 插件专项：**18/18 files，131/131 tests PASS**
+- 生产构建 `pnpm build`：PASS
+- Playwright 页面冒烟：**3/3 PASS**
+
+## 仍需评审注意的外部边界
+
+我没有把这些写成“已完成”：
+
+- PR #4–#8 未全部合入前，迁移号 0007–0035 仍依赖 release 合并顺序闭合。
+- 未做宿主正式签名包安装、启用、菜单/权限 seed 全生命周期验收。
+- MySQL 8.4 本机服务未运行，未做真实 MySQL 联调。
+- `sand-spatial` 当前只声明 MySQL，不能宣称组合全栈 PostgreSQL 端到端可用。
+- 宿主 file usage authorizer 未接通，同项目非上传者的私有附件协作下载仍不是完整闭环。
+- Playwright 冒烟是 MSW 页面冒烟，不是真后端联调。
+- 外部单位当前实现独立填写单位/联系人/电话快照；关联 03B045 往来单位主数据需待 PR #5 合入后另接。
+
+## 清理
+
+临时 `repo/`、`host/`、`sand-spatial/`、PR body 草稿、overlay 报告和检查日志均已删除；任务目录只留下原有启动文件与任务文件。
+
+本轮使用的子代理档案：`dv-scout`、`dv-implementer`、`dv-implementer-sonnet`、`dv-verifier-swe`、`dv-escalation`；均为免费 SWE 路线，未调用收费模型。
+
+=== RUN COMPLETE ===
