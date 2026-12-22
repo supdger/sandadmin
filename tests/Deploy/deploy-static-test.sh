@@ -119,6 +119,9 @@ require_grep 'tools/strip-dev.php' deploy/docker/Dockerfile.web '前端镜像复
 require_grep '127\.0\.0\.1:8791' deploy/nginx/sandadmin.conf '通用 Nginx 反代 8791'
 require_grep '127\.0\.0\.1:8791' deploy/bt-panel/nginx-bt.conf '宝塔 Nginx 反代 8791'
 require_grep 'server:8791' deploy/nginx/docker.conf 'Docker Nginx 反代后端 8791'
+require_grep 'resolver 127\.0\.0\.11' deploy/nginx/docker.conf 'Docker Nginx 使用内嵌 DNS'
+require_grep 'proxy_pass \$sandadmin_api;' deploy/nginx/docker.conf 'Docker Nginx 运行时再解析后端'
+require_grep 'pg_isready -h 127\.0\.0\.1' deploy/docker/docker-compose.pg.yml 'PostgreSQL 健康检查使用 TCP'
 require_grep 'EXPOSE 8791' deploy/docker/Dockerfile.server '后端镜像声明 8791'
 
 # Nginx 关键指令。
@@ -159,6 +162,10 @@ for file,db_service,db_image in [
     env=services.get('server',{}).get('environment') or {}
     if str(env.get('SANDADMIN_SERVER_PORT')) != '8791':
         errors.append(f'{file} server 端口不是 8791')
+    web_internal=((services.get('web',{}).get('networks') or {}).get('internal') or {})
+    proxy_ip=web_internal.get('ipv4_address')
+    if not proxy_ip or env.get('SAND_TRUSTED_PROXIES') != proxy_ip + '/32':
+        errors.append(f'{file} server 未精确信任 web 反代地址')
     if env.get('DB_TLS_MODE') != 'disable' or env.get('DB_INSECURE_TRANSPORT_REF') != 'docker-compose-private-network':
         errors.append(f'{file} server 缺少 Compose 私网数据库传输例外')
     for name in ['server',db_service,'redis-cache','redis-session']:

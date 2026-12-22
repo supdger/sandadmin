@@ -37,6 +37,7 @@ services:
       SANDADMIN_INSTANCES: "1"
       SAND_IDGEN_ALLOCATION_MODE: ${SAND_IDGEN_ALLOCATION_MODE:-standalone}
       SAND_SITE_ORIGIN: ${SAND_SITE_ORIGIN:-http://localhost:8080}
+      SAND_TRUSTED_PROXIES: "172.31.250.10/32"
       DB_CURSOR_HMAC_KEY: ${DB_CURSOR_HMAC_KEY:?DB_CURSOR_HMAC_KEY must be set}
       SAND_CRYPTO_KEY: ${SAND_CRYPTO_KEY:?SAND_CRYPTO_KEY must be set}
     volumes:
@@ -98,7 +99,8 @@ services:
       server:
         condition: service_healthy
     networks:
-      - internal
+      internal:
+        ipv4_address: 172.31.250.10
 
   postgres:
     image: postgres:17-alpine
@@ -110,7 +112,7 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U sandadmin -d sandadmin"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sandadmin -d sandadmin"]
       interval: 10s
       timeout: 5s
       retries: 10
@@ -154,6 +156,9 @@ services:
 networks:
   internal:
     driver: bridge
+    ipam:
+      config:
+        - subnet: 172.31.250.0/24
 
 volumes:
   server-runtime:
