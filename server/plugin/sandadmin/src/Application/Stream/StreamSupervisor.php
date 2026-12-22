@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Application\Stream;
 
 use Sandadmin\Domain\Plugin\PluginDisabledException;
+use Sandadmin\Domain\Plugin\PluginKernelIdentity;
+use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
 use Sandadmin\Domain\Stream\ProcessProfileInterface;
 use Sandadmin\Domain\Stream\StreamCloseReason;
 use Sandadmin\Domain\Stream\StreamExecutionContext;
@@ -17,7 +19,9 @@ use Sandadmin\Domain\Stream\StreamPermissionProbe;
 use Sandadmin\Domain\Stream\StreamPluginProbe;
 use Sandadmin\Domain\Stream\StreamTicker;
 use Sandadmin\Domain\Stream\StreamWriterInterface;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\PluginExecutionScope;
+use Sandadmin\Infra\Stream\RuntimeStreamProbe;
 
 /**
  * 每进程一路的流式账本：按 ProcessProfileInterface 限路（超限抛
@@ -61,15 +65,30 @@ final class StreamSupervisor
         ?StreamPluginProbe $pluginProbe = null,
         ?PluginExecutionScope $executionScope = null,
     ): StreamSession {
-        if ($context instanceof StreamExecutionContext && $context->pluginCode !== null && $pluginProbe instanceof StreamPluginProbe) {
-            if (!$pluginProbe->isExecutable($context->pluginCode)) {
-                throw new PluginDisabledException($context->pluginCode);
+        $identity = $context?->identity;
+        if ($identity instanceof PluginKernelIdentity) {
+            if (!$pluginProbe instanceof StreamPluginProbe) {
+                throw new PluginDisabledException($identity->pluginCode);
             }
-            if ($context->pluginStateVersion > 0) {
-                $currentVersion = $pluginProbe->stateVersion($context->pluginCode);
-                if ($currentVersion === null || $currentVersion !== $context->pluginStateVersion) {
-                    throw new PluginDisabledException($context->pluginCode);
-                }
+            if (!$executionScope instanceof PluginExecutionScope) {
+                throw new ConnectionAccessException('plugin stream lacks trusted host execution scope');
+            }
+            if (!$identity->matchesSession($subject, $authzVersion)) {
+                throw new ConnectionAccessException('plugin stream identity does not match session subject or authz version');
+            }
+            $activeReleaseId = $executionScope->assemblyReleaseId();
+            if ($activeReleaseId === '' || $identity->assemblyReleaseId !== $activeReleaseId) {
+                throw new PluginDisabledException($identity->pluginCode);
+            }
+            if (!$pluginProbe->isExecutable($identity->pluginCode)) {
+                throw new PluginDisabledException($identity->pluginCode);
+            }
+            if ($identity->pluginStateVersion <= 0) {
+                throw new PluginDisabledException($identity->pluginCode);
+            }
+            $currentVersion = $pluginProbe->stateVersion($identity->pluginCode);
+            if ($currentVersion === null || $currentVersion !== $identity->pluginStateVersion) {
+                throw new PluginDisabledException($identity->pluginCode);
             }
         }
         if ($this->activeCount() >= $this->profile->streamLimit()) {
@@ -95,6 +114,57 @@ final class StreamSupervisor
         $this->metrics->streamOpened();
 
         return $session;
+    }
+
+
+    /**
+     * 宿主统一签发插件流上下文并开流：调用方只提供会话主体与 writer，
+     * 插件探针由宿主从权威运行状态服务现场装配，状态版本与活动装配代次
+     * 也在此方法内一次冻结，外部不能省略、替换或混配这些字段。
+     */
+    public function openPlugin(
+        string $pluginCode,
+        string $actorId,
+        int $orgId,
+        int $authzVersion,
+        string $requestId,
+        StreamWriterInterface $writer,
+        StreamPermissionProbe $probe,
+        PluginRuntimeStatusInterface $runtimeStatus,
+        PluginExecutionScope $executionScope,
+        ?float $deadline = null,
+    ): StreamSession {
+        $pluginProbe = new RuntimeStreamProbe($runtimeStatus);
+        if (!$pluginProbe->isExecutable($pluginCode)) {
+            throw new PluginDisabledException($pluginCode);
+        }
+        $stateVersion = $pluginProbe->stateVersion($pluginCode);
+        if ($stateVersion === null || $stateVersion <= 0) {
+            throw new PluginDisabledException($pluginCode);
+        }
+        $releaseId = $executionScope->assemblyReleaseId();
+        if ($releaseId === '') {
+            throw new PluginDisabledException($pluginCode);
+        }
+        $identity = new PluginKernelIdentity(
+            $pluginCode,
+            $actorId,
+            $orgId,
+            $authzVersion,
+            $stateVersion,
+            $releaseId,
+            $requestId,
+        );
+
+        return $this->open(
+            $actorId,
+            $authzVersion,
+            $writer,
+            $probe,
+            StreamExecutionContext::forPlugin($identity, $deadline),
+            $pluginProbe,
+            $executionScope,
+        );
     }
 
     /** 撤权即断开该主体全部流式连接；返回断开的路数。 */

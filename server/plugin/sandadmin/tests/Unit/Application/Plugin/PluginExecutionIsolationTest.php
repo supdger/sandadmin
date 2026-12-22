@@ -90,6 +90,33 @@ final class PluginExecutionIsolationTest extends TestCase
         }
     }
 
+
+    public function testHttpHandlerIsNotEnteredWhenAuthoritativeAssemblyReleaseIsMissingOrStale(): void
+    {
+        $store = new SharedStateStore([
+            'sand-ai' => new PluginRuntimeSnapshot('sand-ai', 'enabled', '1.0.0', 1),
+        ]);
+        $bus = new MemoryInvalidationBus();
+        $worker = $this->makeWorkerKernel($store, $bus);
+        // 权威快照没有装配代次：即使状态仍是 enabled，也不能进入插件处理器。
+        $store->put(new PluginRuntimeSnapshot('sand-ai', 'enabled', '1.0.0', 2, ''));
+
+        try {
+            $worker['kernel']->dispatchPluginHttp('GET', '/sand-ai/ping', self::HANDLER_KEY, $this->makeRequest(), 'req_missing_release');
+            self::fail('缺权威装配代次必须在进入处理器前拒绝');
+        } catch (PluginDisabledException) {
+            self::assertNull(IsolationProbeController::$lastIdentity);
+        }
+
+        $store->put(new PluginRuntimeSnapshot('sand-ai', 'enabled', '1.0.0', 3, 'old-release'));
+        try {
+            $worker['kernel']->dispatchPluginHttp('GET', '/sand-ai/ping', self::HANDLER_KEY, $this->makeRequest(), 'req_stale_release');
+            self::fail('旧装配代次必须在进入处理器前拒绝');
+        } catch (PluginDisabledException) {
+            self::assertNull(IsolationProbeController::$lastIdentity);
+        }
+    }
+
     public function testPluginCannotAccessHostDefaultConnection(): void
     {
         $store = new SharedStateStore([
@@ -131,6 +158,11 @@ final class PluginExecutionIsolationTest extends TestCase
         ]]);
 
         $kernel = BizKernel::fromRegistry($registry, $pluginLedger, $catalog);
+        // 测试账本与生产事件表一样，必须把当前权威快照绑定到冻结装配代次。
+        $current = $store->snapshot('sand-ai');
+        if ($current instanceof PluginRuntimeSnapshot && $current->isExecutable()) {
+            $store->put(new PluginRuntimeSnapshot('sand-ai', $current->state, $current->version, $current->stateVersion, $catalog->releaseId()));
+        }
 
         return ['kernel' => $kernel, 'registry' => $registry, 'status' => $status];
     }
@@ -228,15 +260,21 @@ final class SharedStateStore implements PluginStateStoreInterface
     /** @var array<string, PluginRuntimeSnapshot> */
     private array $rows;
 
+    private int $globalVersion = 0;
+
     /** @param array<string, PluginRuntimeSnapshot> $rows */
     public function __construct(array $rows)
     {
         $this->rows = $rows;
+        if ($rows !== []) {
+            $this->globalVersion = 1;
+        }
     }
 
     public function put(PluginRuntimeSnapshot $snapshot): void
     {
         $this->rows[$snapshot->code] = $snapshot;
+        $this->globalVersion++;
     }
 
     public function snapshot(string $pluginCode): ?PluginRuntimeSnapshot
@@ -246,12 +284,7 @@ final class SharedStateStore implements PluginStateStoreInterface
 
     public function globalStateVersion(): int
     {
-        $total = 0;
-        foreach ($this->rows as $row) {
-            $total += $row->stateVersion;
-        }
-
-        return $total;
+        return $this->globalVersion;
     }
 }
 
@@ -284,6 +317,11 @@ final readonly class RuntimePluginLedger implements PluginRegistry, PluginRuntim
     public function globalStateVersion(): int
     {
         return $this->status->globalStateVersion();
+    }
+
+    public function runtimeSnapshot(string $pluginCode): ?\Sandadmin\Domain\Plugin\PluginRuntimeSnapshot
+    {
+        return $this->status->runtimeSnapshot($pluginCode);
     }
 
     /** @return array<string, string> */

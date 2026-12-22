@@ -22,6 +22,7 @@ use Sandadmin\Domain\Plugin\InvalidExtensionException;
 use Sandadmin\Domain\Plugin\NotificationSource;
 use Sandadmin\Domain\Plugin\OptionGroup;
 use Sandadmin\Domain\Plugin\PersonalSettingsCategory;
+use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
 use Sandadmin\Domain\Plugin\SearchSource;
 use Sandadmin\Domain\Plugin\SettingsCategory;
 use Sandadmin\Domain\Plugin\UserDisableCheck;
@@ -43,6 +44,7 @@ final readonly class ExtensionRegistry
     public function __construct(
         private PluginExtensionRepository $extensions,
         private ExtensionCatalog $catalog,
+        private PluginRuntimeStatusInterface $runtimeStatus,
     ) {
         $this->callbacks = new ExtensionCallbacks();
     }
@@ -231,7 +233,14 @@ final readonly class ExtensionRegistry
     /** @return list<EffectiveExtension> */
     private function resolve(ExtensionKind $kind): array
     {
-        return ExtensionResolver::resolve($kind, $this->catalog->plugins(), $this->extensions->listByKind($kind));
+        $executable = [];
+        foreach ($this->catalog->plugins() as $plugin) {
+            if ($this->runtimeStatus->isExecutable($plugin->pluginCode)) {
+                $executable[] = $plugin;
+            }
+        }
+
+        return ExtensionResolver::resolve($kind, $executable, $this->extensions->listByKind($kind));
     }
 
     private function assertDeclared(string $pluginCode, ExtensionKind $kind, string $extensionKey): void

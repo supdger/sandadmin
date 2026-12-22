@@ -10,6 +10,7 @@ namespace Sandadmin\Infra\Db\Connection;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Application\Plugin\PluginRuntimeStateWriter;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\Observation\SqlLogObserver;
@@ -185,8 +186,15 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
                 throw new ConnectionAccessException('宿主插件执行装配在启动冻结前已被绑定，疑似预绑攻击，拒绝启动');
             }
             $this->resolvePluginScope(new DeferredPluginRegistry($this));
-            $this->resolveExecutionCatalog($this->hostExecutionCatalog());
+            $catalog = $this->resolveExecutionCatalog($this->hostExecutionCatalog());
             $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory());
+            if ($catalog instanceof PluginExecutionCatalog) {
+                try {
+                    (new PluginRuntimeStateWriter($this->host()))->publishAssemblyRelease($catalog->releaseId());
+                } catch (\Throwable) {
+                    // 装配事件账本不可用时不放行执行：运行态快照会缺权威代次并在签发前拒绝。
+                }
+            }
             $this->hostExecutionFrozen = true;
 
             return;
@@ -200,9 +208,11 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
     private function hostExecutionCatalog(): PluginExecutionCatalog
     {
         $fileConfig = function_exists('config') ? config('plugin.sandadmin.file') : [];
+        $streamConfig = function_exists('config') ? config('plugin.sandadmin.stream') : [];
 
         return PluginExecutionCatalog::fromDefaultFile(
             PluginExecutionCatalog::resolveFileUsages(is_array($fileConfig) ? $fileConfig : []),
+            PluginExecutionCatalog::resolveStreamOperations(is_array($streamConfig) ? $streamConfig : []),
         );
     }
 

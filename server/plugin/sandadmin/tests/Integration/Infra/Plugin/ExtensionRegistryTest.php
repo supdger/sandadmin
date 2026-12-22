@@ -21,6 +21,8 @@ use Sandadmin\Domain\Plugin\ExtensionOverride;
 use Sandadmin\Domain\Plugin\FileUsageAuthorizer;
 use Sandadmin\Domain\Plugin\InvalidExtensionException;
 use Sandadmin\Domain\Plugin\PluginExtensions;
+use Sandadmin\Domain\Plugin\PluginRuntimeSnapshot;
+use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
 use Sandadmin\Domain\Plugin\ScheduleFreq;
 use Sandadmin\Domain\Plugin\SettingsCategory;
 use Sandadmin\Domain\Plugin\UserDisableCheck;
@@ -61,6 +63,7 @@ final class ExtensionRegistryTest extends TestCase
         $this->registry = new ExtensionRegistry(
             $this->repository,
             ExtensionCatalog::fromManifests(self::manifests()),
+            new AlwaysExecutableRuntimeStatus(),
         );
     }
 
@@ -217,7 +220,7 @@ final class ExtensionRegistryTest extends TestCase
         self::assertNotContains('acme:general', $keys);
         self::assertNotContains('acme:hidden', $keys);
 
-        $fresh = new ExtensionRegistry($this->repository, ExtensionCatalog::fromManifests(self::manifests()));
+        $fresh = new ExtensionRegistry($this->repository, ExtensionCatalog::fromManifests(self::manifests()), new AlwaysExecutableRuntimeStatus());
         self::assertCount(4, $fresh->settingsCategories());
         self::assertSame(
             3,
@@ -429,6 +432,22 @@ final class ExtensionRegistryTest extends TestCase
         $this->registry->registerFileUsageAuthorizer('article.cover', $authorizer);
     }
 
+    public function testRealResolveEntryFiltersDisabledPlugins(): void
+    {
+        $status = new AlwaysExecutableRuntimeStatus();
+        $registry = new ExtensionRegistry($this->repository, ExtensionCatalog::fromManifests(self::manifests()), $status);
+        self::assertContains('acme:general', array_map(
+            static fn (SettingsCategory $category): string => $category->pluginCode . ':' . $category->key,
+            $registry->settingsCategories(),
+        ));
+
+        $status->disable('acme');
+        self::assertNotContains('acme:general', array_map(
+            static fn (SettingsCategory $category): string => $category->pluginCode . ':' . $category->key,
+            $registry->settingsCategories(),
+        ));
+    }
+
     public function testScheduleDefinitionRoundTripsThroughManifest(): void
     {
         $drafts = ExtensionManifest::drafts([
@@ -440,9 +459,53 @@ final class ExtensionRegistryTest extends TestCase
         self::assertCount(2, $drafts);
         /** @var list<ExtensionDraft> $drafts */
         $catalog = new ExtensionCatalog([new PluginExtensions('solo', $drafts)]);
-        $tasks = (new ExtensionRegistry($this->repository, $catalog))->cronTasks();
+        $tasks = (new ExtensionRegistry($this->repository, $catalog, new AlwaysExecutableRuntimeStatus()))->cronTasks();
         self::assertCount(2, $tasks);
         self::assertSame(5, $tasks[0]->schedule->interval);
         self::assertSame(1, $tasks[1]->schedule->weekday);
+    }
+}
+
+
+final class AlwaysExecutableRuntimeStatus implements PluginRuntimeStatusInterface
+{
+    /** @var array<string, true> */
+    private array $disabled = [];
+
+    public function disable(string $pluginCode): void
+    {
+        $this->disabled[$pluginCode] = true;
+    }
+
+    public function installedVersion(string $pluginCode): string
+    {
+        return '1.0.0';
+    }
+
+    public function enabledVersion(string $pluginCode): ?string
+    {
+        return isset($this->disabled[$pluginCode]) ? null : '1.0.0';
+    }
+
+    public function isExecutable(string $pluginCode): bool
+    {
+        return !isset($this->disabled[$pluginCode]);
+    }
+
+    public function stateVersion(string $pluginCode): int
+    {
+        return 1;
+    }
+
+    public function globalStateVersion(): int
+    {
+        return 1;
+    }
+
+    public function runtimeSnapshot(string $pluginCode): PluginRuntimeSnapshot
+    {
+        $state = isset($this->disabled[$pluginCode]) ? 'disabled' : 'enabled';
+
+        return new PluginRuntimeSnapshot($pluginCode, $state, '1.0.0', 1, 'test-assembly');
     }
 }

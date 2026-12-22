@@ -72,6 +72,22 @@ final class PluginRuntimeStatusServiceTest extends TestCase
         $workerBeta->assertExecutable('sand-ai');
     }
 
+    public function testStaleBusVersionCannotProveCachedSnapshotFresh(): void
+    {
+        $store = new MemoryStateStore([
+            'sand-ai' => new PluginRuntimeSnapshot('sand-ai', 'enabled', '1.2.0', 1),
+        ]);
+        $bus = new MemoryInvalidationBus();
+        $bus->publishInvalidation('sand-ai', 1);
+        $workerBeta = new PluginRuntimeStatusService($store, $bus);
+        self::assertTrue($workerBeta->isExecutable('sand-ai'));
+
+        // 停用事务已提交但广播失败：共享总线仍停在 1，不能证明 Worker Beta 旧缓存新鲜。
+        $store->put(new PluginRuntimeSnapshot('sand-ai', 'disabled', '1.2.0', 2));
+
+        self::assertFalse($workerBeta->isExecutable('sand-ai'));
+    }
+
     public function testFailsClosedWhenStoreOrBusIsUnavailable(): void
     {
         $store = new MemoryStateStore([

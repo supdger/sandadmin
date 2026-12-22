@@ -7,11 +7,11 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\Plugin;
 
-use Sandadmin\Domain\Plugin\HostAuditQueryInterface;
-use Sandadmin\Domain\Plugin\HostHealthQueryInterface;
-use Sandadmin\Domain\Plugin\HostOrgQueryInterface;
+use Sandadmin\Domain\Plugin\HostAuditSummaryQueryInterface;
+use Sandadmin\Domain\Plugin\HostHealthSummaryQueryInterface;
+use Sandadmin\Domain\Plugin\HostOrgStatsQueryInterface;
 use Sandadmin\Domain\Plugin\HostPermissionProbeInterface;
-use Sandadmin\Domain\Plugin\HostTaskQueryInterface;
+use Sandadmin\Domain\Plugin\HostTaskSummaryQueryInterface;
 use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
 use Sandadmin\Domain\Plugin\SnowflakeIdGeneratorInterface;
 
@@ -24,10 +24,10 @@ final readonly class PluginSdk
     public function __construct(
         private PluginRuntimeStatusInterface $runtimeStatus,
         private HostPermissionProbeInterface $permissionProbe,
-        private HostOrgQueryInterface $orgStats,
-        private HostTaskQueryInterface $taskSummary,
-        private HostAuditQueryInterface $auditSummary,
-        private HostHealthQueryInterface $healthSummary,
+        private HostOrgStatsQueryInterface $orgStats,
+        private HostTaskSummaryQueryInterface $taskSummary,
+        private HostAuditSummaryQueryInterface $auditSummary,
+        private HostHealthSummaryQueryInterface $healthSummary,
         private SnowflakeIdGeneratorInterface $idGenerator,
     ) {
     }
@@ -42,22 +42,22 @@ final readonly class PluginSdk
         return $this->permissionProbe;
     }
 
-    public function orgStats(): HostOrgQueryInterface
+    public function orgStats(): HostOrgStatsQueryInterface
     {
         return $this->orgStats;
     }
 
-    public function taskSummary(): HostTaskQueryInterface
+    public function taskSummary(): HostTaskSummaryQueryInterface
     {
         return $this->taskSummary;
     }
 
-    public function auditSummary(): HostAuditQueryInterface
+    public function auditSummary(): HostAuditSummaryQueryInterface
     {
         return $this->auditSummary;
     }
 
-    public function healthSummary(): HostHealthQueryInterface
+    public function healthSummary(): HostHealthSummaryQueryInterface
     {
         return $this->healthSummary;
     }

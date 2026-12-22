@@ -10,6 +10,7 @@ namespace Sandadmin\Application\Stream;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Plugin\PluginDisabledException;
+use Sandadmin\Domain\Plugin\PluginKernelIdentity;
 use Sandadmin\Domain\Stream\ProcessProfileInterface;
 use Sandadmin\Domain\Stream\StreamCancellationState;
 use Sandadmin\Domain\Stream\StreamCloseReason;
@@ -78,15 +79,7 @@ final class StreamSession
             ? min($context->deadline, $profileDeadline)
             : $profileDeadline;
         $this->deadline = $resolvedDeadline;
-        $this->context = $context ?? new StreamExecutionContext(
-            pluginCode: null,
-            actorId: $subject,
-            authzVersion: $authzVersion,
-            pluginStateVersion: 0,
-            releaseId: '',
-            requestId: '',
-            deadline: $resolvedDeadline,
-        );
+        $this->context = $context ?? new StreamExecutionContext(null, $resolvedDeadline);
     }
 
     /** 挂载定时器与断开感知；开流后必须调一次。 */
@@ -104,8 +97,9 @@ final class StreamSession
 
             return;
         }
-        if ($this->context->pluginCode !== null && $this->pluginProbe instanceof StreamPluginProbe) {
-            if (!$this->isPluginStillValid($this->context->pluginCode)) {
+        $initialPluginCode = $this->context->identity?->pluginCode;
+        if ($initialPluginCode !== null) {
+            if (!$this->pluginProbe instanceof StreamPluginProbe || !$this->isPluginStillValid($initialPluginCode)) {
                 $this->close(StreamCloseReason::PluginDisabled);
 
                 return;
@@ -168,11 +162,12 @@ final class StreamSession
             $this->close(StreamCloseReason::Revoked);
             throw new ConnectionAccessException('stream session authz version drifted');
         }
-        $pluginCode = $this->context->pluginCode;
-        if ($pluginCode === null) {
+        $identity = $this->context->identity;
+        $pluginCode = $identity?->pluginCode;
+        if (!$identity instanceof PluginKernelIdentity || $pluginCode === null) {
             throw new ConnectionAccessException('stream session is not bound to a plugin');
         }
-        if ($this->pluginProbe instanceof StreamPluginProbe && !$this->isPluginStillValid($pluginCode)) {
+        if (!$this->isPluginStillValid($pluginCode)) {
             $this->close(StreamCloseReason::PluginDisabled);
             throw new PluginDisabledException($pluginCode);
         }
@@ -183,9 +178,7 @@ final class StreamSession
         try {
             return $this->executionScope->dispatchStreamOperation(
                 $operationKey,
-                $pluginCode,
-                $this->context->pluginStateVersion,
-                $this->context->releaseId,
+                $identity,
                 $payload,
             );
         } catch (PluginDisabledException $error) {
@@ -242,12 +235,14 @@ final class StreamSession
 
     public function pluginCode(): ?string
     {
-        return $this->context->pluginCode;
+        return $this->context->identity?->pluginCode;
     }
 
     public function actorId(): string
     {
-        return $this->context->actorId;
+        $identity = $this->context->identity;
+
+        return $identity instanceof PluginKernelIdentity ? $identity->actorId : $this->subject;
     }
 
     public function authzVersion(): int
@@ -255,19 +250,32 @@ final class StreamSession
         return $this->authzVersion;
     }
 
+    public function orgId(): int
+    {
+        $identity = $this->context->identity;
+
+        return $identity instanceof PluginKernelIdentity ? $identity->orgId : 0;
+    }
+
     public function pluginStateVersion(): int
     {
-        return $this->context->pluginStateVersion;
+        $identity = $this->context->identity;
+
+        return $identity instanceof PluginKernelIdentity ? $identity->pluginStateVersion : 0;
     }
 
     public function releaseId(): string
     {
-        return $this->context->releaseId;
+        $identity = $this->context->identity;
+
+        return $identity instanceof PluginKernelIdentity ? $identity->assemblyReleaseId : '';
     }
 
     public function requestId(): string
     {
-        return $this->context->requestId;
+        $identity = $this->context->identity;
+
+        return $identity instanceof PluginKernelIdentity ? $identity->requestId : '';
     }
 
     public function deadline(): float
@@ -346,10 +354,11 @@ final class StreamSession
 
     private function tickPluginProbe(): void
     {
-        if ($this->closed || $this->context->pluginCode === null) {
+        $pluginCode = $this->context->identity?->pluginCode;
+        if ($this->closed || $pluginCode === null) {
             return;
         }
-        if (!$this->isPluginStillValid($this->context->pluginCode)) {
+        if (!$this->isPluginStillValid($pluginCode)) {
             $this->close(StreamCloseReason::PluginDisabled);
         }
     }
@@ -357,20 +366,28 @@ final class StreamSession
     private function isPluginStillValid(string $pluginCode): bool
     {
         if (!$this->pluginProbe instanceof StreamPluginProbe) {
-            return true;
+            return false;
         }
         try {
             if (!$this->pluginProbe->isExecutable($pluginCode)) {
                 return false;
             }
-            if ($this->context->pluginStateVersion > 0) {
+            $identity = $this->context->identity;
+            if (!$identity instanceof PluginKernelIdentity) {
+                return false;
+            }
+            $expectedVersion = $identity->pluginStateVersion;
+            if ($expectedVersion > 0) {
                 $currentVersion = $this->pluginProbe->stateVersion($pluginCode);
-                if ($currentVersion === null || $currentVersion !== $this->context->pluginStateVersion) {
+                if ($currentVersion === null || $currentVersion !== $expectedVersion) {
                     return false;
                 }
             }
+            if (!$this->executionScope instanceof PluginExecutionScope) {
+                return false;
+            }
 
-            return true;
+            return $this->executionScope->isStreamIdentityCurrent($identity);
         } catch (\Throwable) {
             return false;
         }

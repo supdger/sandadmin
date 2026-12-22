@@ -8,10 +8,14 @@ declare(strict_types=1);
 namespace Sandadmin\Application\Plugin;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Domain\Plugin\HostOrgQueryInterface;
+use Sandadmin\Domain\Plugin\HostOrgStatsQueryInterface;
+use Sandadmin\Domain\Plugin\PluginTrustedIdentityInterface;
+use Sandadmin\Domain\Tenancy\SingleOrgContext;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
+use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 
 /** 宿主受控组织统计查询服务：仅返回聚合计数与当前操作人角色摘要，不返回成员明细。 */
-final readonly class HostOrgQueryService implements HostOrgQueryInterface
+final readonly class HostOrgQueryService implements HostOrgStatsQueryInterface
 {
     public function __construct(private Connection $connection)
     {
@@ -26,8 +30,13 @@ final readonly class HostOrgQueryService implements HostOrgQueryInterface
      *     actor_roles: list<array{id: string, name: string, code: string}>
      * }
      */
-    public function summary(int $orgId, int $actorId): array
+    public function summary(PluginTrustedIdentityInterface $identity, int $orgId = SingleOrgContext::DEFAULT_ORG_ID): array
     {
+        $identity = $this->trustedIdentity($identity);
+        if ($orgId !== SingleOrgContext::DEFAULT_ORG_ID || $identity->orgId() !== SingleOrgContext::DEFAULT_ORG_ID) {
+            throw new ConnectionAccessException('single-org host rejects external org id');
+        }
+        $actorId = is_numeric($identity->actorId()) ? (int) $identity->actorId() : 0;
         $users = $this->connection->fetchOne(
             'SELECT COUNT(*) FROM sand_system_user WHERE delete_time IS NULL AND status = :status',
             ['status' => 1],
@@ -56,11 +65,20 @@ final readonly class HostOrgQueryService implements HostOrgQueryInterface
         }
 
         return [
-            'org_id' => (string) $orgId,
+            'org_id' => (string) SingleOrgContext::DEFAULT_ORG_ID,
             'active_user_count' => is_numeric($users) ? (int) $users : 0,
             'active_role_count' => is_numeric($roles) ? (int) $roles : 0,
             'actor_role_count' => is_numeric($bindings) ? (int) $bindings : 0,
             'actor_roles' => $items,
         ];
     }
+    private function trustedIdentity(PluginTrustedIdentityInterface $identity): PluginConnectionIdentity
+    {
+        if (!$identity instanceof PluginConnectionIdentity || !$identity->isCurrentExecution() || !$identity->isExecutable()) {
+            throw new ConnectionAccessException('org stats require a current kernel-issued execution identity');
+        }
+
+        return $identity;
+    }
+
 }

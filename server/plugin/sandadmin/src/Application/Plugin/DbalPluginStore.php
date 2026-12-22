@@ -19,8 +19,11 @@ final class DbalPluginStore implements PluginStateStoreInterface
 {
     private ?bool $hasVersionColumn = null;
 
+    private readonly PluginRuntimeStateWriter $stateWriter;
+
     public function __construct(private readonly Connection $connection)
     {
+        $this->stateWriter = new PluginRuntimeStateWriter($connection);
     }
 
     public function snapshot(string $pluginCode): ?PluginRuntimeSnapshot
@@ -42,21 +45,16 @@ final class DbalPluginStore implements PluginStateStoreInterface
         $code = is_string($row['code'] ?? null) ? $row['code'] : $pluginCode;
         $state = is_string($row['state'] ?? null) ? $row['state'] : 'uninstalled';
         $version = is_string($row['version'] ?? null) && $row['version'] !== '' ? $row['version'] : null;
-        $stateVersion = is_numeric($row['state_version'] ?? null) ? max(0, (int) $row['state_version']) : 1;
+        $stateVersion = is_numeric($row['state_version'] ?? null) ? max(0, (int) $row['state_version']) : 0;
 
-        return new PluginRuntimeSnapshot($code, $state, $version, $stateVersion);
+        return new PluginRuntimeSnapshot($code, $state, $version, $stateVersion, $this->stateWriter->currentAssemblyRelease());
     }
 
     public function globalStateVersion(): int
     {
-        if ($this->supportsStateVersion()) {
-            $value = $this->connection->fetchOne('SELECT COALESCE(SUM(state_version), 0) FROM sand_system_plugin');
-
-            return is_numeric($value) ? max(0, (int) $value) : 0;
-        }
-        $count = $this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_plugin');
-
-        return is_numeric($count) ? max(0, (int) $count) : 0;
+        // 只有单行计数器在状态事务内原子推进的值才是持久单调全局代次；
+        // 老库的 COUNT/SUM 或事件自增号会受删除、重装与提交顺序影响，不能充当缓存新鲜证明。
+        return $this->stateWriter->globalStateVersion() ?? 0;
     }
 
     private function supportsStateVersion(): bool

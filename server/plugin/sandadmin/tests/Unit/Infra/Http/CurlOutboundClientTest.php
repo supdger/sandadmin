@@ -13,7 +13,9 @@ use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Domain\Http\TraceContextResolver;
 use Sandadmin\Infra\Http\CurlOutboundClient;
 use Sandadmin\Infra\Http\OutboundAddressGate;
+use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Http\RequestTraceResolver;
+use Sandadmin\Tests\Support\Ai\ArrayContextStore;
 use Sandadmin\Tests\Support\FakeHttpServer;
 use Webman\Http\Request;
 
@@ -123,7 +125,8 @@ final class CurlOutboundClientTest extends TestCase
             . 'traceparent: 00-' . $traceId . '-' . str_repeat('b', 16) . '-03' . "\r\n"
             . 'tracestate: vendor=abc' . "\r\n"
             . 'x-request-id: req-inbound-1' . "\r\n\r\n");
-        $traces = new RequestTraceResolver(null, null, null, static fn (): Request => $inbound);
+        // 显式隔离上下文仓库：本用例验证的是入站头解析，不能吃前序用例留下的全局请求态。
+        $traces = new RequestTraceResolver(new RequestContextStore(new ArrayContextStore()), null, null, static fn (): Request => $inbound);
         $this->client([], $traces)->request(new OutboundRequest('GET', $this->url($server)));
 
         $head = $server->requests()[0]['head'];

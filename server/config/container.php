@@ -81,7 +81,7 @@ $container->addDefinitions([
 
         return new Sandadmin\Application\Plugin\HostPermissionProbeService($registry->host());
     },
-    Sandadmin\Domain\Plugin\HostOrgQueryInterface::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Plugin\HostOrgQueryInterface {
+    Sandadmin\Domain\Plugin\HostOrgStatsQueryInterface::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Plugin\HostOrgStatsQueryInterface {
         $registry = $container->get(Sandadmin\Infra\Db\Connection\ConnectionRegistry::class);
         if (!$registry instanceof Sandadmin\Infra\Db\Connection\ConnectionRegistry) {
             throw new RuntimeException('命名连接注册表容器实例类型非法');
@@ -89,7 +89,7 @@ $container->addDefinitions([
 
         return new Sandadmin\Application\Plugin\HostOrgQueryService($registry->host());
     },
-    Sandadmin\Domain\Plugin\HostTaskQueryInterface::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Plugin\HostTaskQueryInterface {
+    Sandadmin\Domain\Plugin\HostTaskSummaryQueryInterface::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Plugin\HostTaskSummaryQueryInterface {
         $registry = $container->get(Sandadmin\Infra\Db\Connection\ConnectionRegistry::class);
         if (!$registry instanceof Sandadmin\Infra\Db\Connection\ConnectionRegistry) {
             throw new RuntimeException('命名连接注册表容器实例类型非法');
@@ -97,7 +97,7 @@ $container->addDefinitions([
 
         return new Sandadmin\Application\Plugin\HostTaskQueryService($registry->host());
     },
-    Sandadmin\Domain\Plugin\HostAuditQueryInterface::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Plugin\HostAuditQueryInterface {
+    Sandadmin\Domain\Plugin\HostAuditSummaryQueryInterface::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Plugin\HostAuditSummaryQueryInterface {
         $registry = $container->get(Sandadmin\Infra\Db\Connection\ConnectionRegistry::class);
         if (!$registry instanceof Sandadmin\Infra\Db\Connection\ConnectionRegistry) {
             throw new RuntimeException('命名连接注册表容器实例类型非法');
@@ -105,7 +105,7 @@ $container->addDefinitions([
 
         return new Sandadmin\Application\Plugin\HostAuditQueryService($registry->host());
     },
-    Sandadmin\Domain\Plugin\HostHealthQueryInterface::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Plugin\HostHealthQueryInterface {
+    Sandadmin\Domain\Plugin\HostHealthSummaryQueryInterface::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Domain\Plugin\HostHealthSummaryQueryInterface {
         $registry = $container->get(Sandadmin\Infra\Db\Connection\ConnectionRegistry::class);
         if (!$registry instanceof Sandadmin\Infra\Db\Connection\ConnectionRegistry) {
             throw new RuntimeException('命名连接注册表容器实例类型非法');
@@ -117,18 +117,18 @@ $container->addDefinitions([
     Sandadmin\Application\Plugin\PluginSdk::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Application\Plugin\PluginSdk {
         $runtimeStatus = $container->get(Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface::class);
         $permissionProbe = $container->get(Sandadmin\Domain\Plugin\HostPermissionProbeInterface::class);
-        $orgStats = $container->get(Sandadmin\Domain\Plugin\HostOrgQueryInterface::class);
-        $taskSummary = $container->get(Sandadmin\Domain\Plugin\HostTaskQueryInterface::class);
-        $auditSummary = $container->get(Sandadmin\Domain\Plugin\HostAuditQueryInterface::class);
-        $healthSummary = $container->get(Sandadmin\Domain\Plugin\HostHealthQueryInterface::class);
+        $orgStats = $container->get(Sandadmin\Domain\Plugin\HostOrgStatsQueryInterface::class);
+        $taskSummary = $container->get(Sandadmin\Domain\Plugin\HostTaskSummaryQueryInterface::class);
+        $auditSummary = $container->get(Sandadmin\Domain\Plugin\HostAuditSummaryQueryInterface::class);
+        $healthSummary = $container->get(Sandadmin\Domain\Plugin\HostHealthSummaryQueryInterface::class);
         $idGenerator = $container->get(Sandadmin\Domain\Plugin\SnowflakeIdGeneratorInterface::class);
         if (
             !$runtimeStatus instanceof Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface
             || !$permissionProbe instanceof Sandadmin\Domain\Plugin\HostPermissionProbeInterface
-            || !$orgStats instanceof Sandadmin\Domain\Plugin\HostOrgQueryInterface
-            || !$taskSummary instanceof Sandadmin\Domain\Plugin\HostTaskQueryInterface
-            || !$auditSummary instanceof Sandadmin\Domain\Plugin\HostAuditQueryInterface
-            || !$healthSummary instanceof Sandadmin\Domain\Plugin\HostHealthQueryInterface
+            || !$orgStats instanceof Sandadmin\Domain\Plugin\HostOrgStatsQueryInterface
+            || !$taskSummary instanceof Sandadmin\Domain\Plugin\HostTaskSummaryQueryInterface
+            || !$auditSummary instanceof Sandadmin\Domain\Plugin\HostAuditSummaryQueryInterface
+            || !$healthSummary instanceof Sandadmin\Domain\Plugin\HostHealthSummaryQueryInterface
             || !$idGenerator instanceof Sandadmin\Domain\Plugin\SnowflakeIdGeneratorInterface
         ) {
             throw new RuntimeException('插件 SDK 容器绑定类型非法');

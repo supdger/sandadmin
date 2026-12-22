@@ -9,10 +9,10 @@ namespace Sandadmin\Application\Plugin;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Application\Error\ErrorText;
-use Sandadmin\Domain\Plugin\HostHealthQueryInterface;
+use Sandadmin\Domain\Plugin\HostHealthSummaryQueryInterface;
 
 /** 宿主受控健康摘要查询服务：只读检查数据库连通与宿主迁移账本状态。 */
-final readonly class HostHealthQueryService implements HostHealthQueryInterface
+final readonly class HostHealthQueryService implements HostHealthSummaryQueryInterface
 {
     public function __construct(private Connection $connection)
     {

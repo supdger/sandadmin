@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Domain\Plugin;
 
 /** 宿主受控任务队列摘要查询接口（controlled_service），替代插件直查 sand_system_task_run。 */
-interface HostTaskQueryInterface
+interface HostTaskSummaryQueryInterface
 {
     /**
      * @return array{

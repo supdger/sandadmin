@@ -9,7 +9,7 @@ namespace Sandadmin\Module\Package;
 
 /**
  * 插件登记账本：sand_system_plugin 表的读写口。安装闸查已装版本
- * 与依赖，生命周期收尾写状态；state 只有 installed/uninstalled 两值。
+ * 与依赖，生命周期收尾写状态；已装口径覆盖 N08 七态与历史 installed。
  */
 interface PluginRegistry
 {

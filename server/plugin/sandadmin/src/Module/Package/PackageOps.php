@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Application\Plugin\PluginRuntimeStateWriter;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Http\ApiOutcome;
@@ -518,6 +519,12 @@ final class PackageOps
         return OrgSql::int($inserted['id'] ?? null);
     }
 
+
+    private function runtimeStateWriter(): PluginRuntimeStateWriter
+    {
+        return new PluginRuntimeStateWriter($this->connection);
+    }
+
     /**
      * @param array<string, mixed> $row
      */
@@ -541,13 +548,17 @@ final class PackageOps
         if ($kind === 'plugin_uninstall') {
             $purge = ($row['purge_data'] ?? null) === true || ($row['purge_data'] ?? null) === 1
                 || ($row['purge_data'] ?? null) === 't' || ($row['purge_data'] ?? null) === '1';
+            $writer = $this->runtimeStateWriter();
+            $releaseId = $writer->currentAssemblyRelease();
             if ($purge) {
+                $writer->advanceState($code, $releaseId);
                 $this->connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$code]);
             } else {
                 $this->connection->executeStatement(
                     'UPDATE sand_system_plugin SET state = \'uninstalled\', uninstall_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP WHERE code = ?',
                     [$code],
                 );
+                $writer->advanceState($code, $releaseId);
                 (new PluginResidue($this->connection))->suspend($code, new \DateTimeImmutable());
             }
 
@@ -561,6 +572,8 @@ final class PackageOps
                         'UPDATE sand_system_plugin SET version = :version, update_time = CURRENT_TIMESTAMP WHERE code = :code',
                         ['version' => $entry['latest_version'], 'code' => $entry['code']],
                     );
+                    $writer = $this->runtimeStateWriter();
+                    $writer->advanceState($entry['code'], $writer->currentAssemblyRelease());
                 }
             }
 
@@ -577,8 +590,8 @@ final class PackageOps
         $kept = $this->connection->fetchOne('SELECT id FROM sand_system_plugin WHERE code = ?', [$code]);
         if ($kept === false && $kind === 'plugin_install') {
             $this->connection->executeStatement(
-                'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
-                . ' VALUES (:code, :name, :version, :host, :sha, \'installed\')',
+                'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state, state_version)'
+                . ' VALUES (:code, :name, :version, :host, :sha, \'installed\', 0)',
                 [
                     'code' => $code,
                     'name' => $entry['name'],
@@ -593,6 +606,8 @@ final class PackageOps
                 ['version' => $version, 'code' => $code],
             );
         }
+        $writer = $this->runtimeStateWriter();
+        $writer->advanceState($code, $writer->currentAssemblyRelease());
         if ($kind === 'plugin_install') {
             (new PluginResidue($this->connection))->resume($code, new \DateTimeImmutable());
         }

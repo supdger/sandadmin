@@ -13,4 +13,5 @@ enum PluginExecutionEntrypoint: string
     case Http = 'http';
     case Task = 'task';
     case File = 'file';
+    case Stream = 'stream';
 }

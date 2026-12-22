@@ -9,10 +9,13 @@ namespace Sandadmin\Application\Plugin;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
-use Sandadmin\Domain\Plugin\HostAuditQueryInterface;
+use Sandadmin\Domain\Plugin\HostAuditSummaryQueryInterface;
+use Sandadmin\Domain\Plugin\PluginTrustedIdentityInterface;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
+use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 
 /** 宿主受控审计摘要查询服务：参数边界钳制，只返回聚合采样与高频动作统计。 */
-final readonly class HostAuditQueryService implements HostAuditQueryInterface
+final readonly class HostAuditQueryService implements HostAuditSummaryQueryInterface
 {
     private const MAX_HOURS = 168;
 
@@ -31,8 +34,12 @@ final readonly class HostAuditQueryService implements HostAuditQueryInterface
      *     items: list<array{id: string, actor_name: string, module: string, action: string, action_text: string, succeeded: bool, create_time: string}>
      * }
      */
-    public function summary(int $hours = 24, int $limit = 10): array
+    public function summary(PluginTrustedIdentityInterface $identity, string $capability, int $hours = 24, int $limit = 10): array
     {
+        $this->trustedIdentity($identity);
+        if ($capability !== HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ) {
+            throw new ConnectionAccessException('missing explicit capability for global audit summary');
+        }
         $safeHours = max(1, min(self::MAX_HOURS, $hours));
         $safeLimit = max(1, min(self::MAX_LIMIT, $limit));
         $since = date('Y-m-d H:i:s', time() - $safeHours * 3600);
@@ -94,4 +101,13 @@ final readonly class HostAuditQueryService implements HostAuditQueryInterface
     {
         return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
     }
+    private function trustedIdentity(PluginTrustedIdentityInterface $identity): PluginConnectionIdentity
+    {
+        if (!$identity instanceof PluginConnectionIdentity || !$identity->isCurrentExecution() || !$identity->isExecutable()) {
+            throw new ConnectionAccessException('audit summary requires a current kernel-issued execution identity');
+        }
+
+        return $identity;
+    }
+
 }

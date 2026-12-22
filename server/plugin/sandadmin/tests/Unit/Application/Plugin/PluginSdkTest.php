@@ -22,9 +22,37 @@ use Sandadmin\Application\Plugin\PluginSdk;
 use Sandadmin\Application\Plugin\SnowflakeIdService;
 use Sandadmin\Domain\Plugin\ExtensionCatalog;
 use Sandadmin\Domain\Plugin\ExtensionKind;
+use Sandadmin\Domain\Plugin\HostAuditSummaryQueryInterface;
+use Sandadmin\Domain\Plugin\PluginRuntimeSnapshot;
+use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
+use Sandadmin\Domain\Auth\AuthenticatedUser;
+use Sandadmin\Domain\Auth\RequestContext;
+use Sandadmin\Http\BizKernel;
+use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
+use Sandadmin\Module\Package\PluginRegistry;
+use Webman\Http\Request;
+use Webman\Http\Response;
 
 final class PluginSdkTest extends TestCase
 {
+    private static string $caFile = '';
+
+    public static function setUpBeforeClass(): void
+    {
+        self::$caFile = sys_get_temp_dir() . '/sand-sdk-ca-' . getmypid() . '.pem';
+        file_put_contents(self::$caFile, "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----\n");
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        if (self::$caFile !== '' && is_file(self::$caFile)) {
+            @unlink(self::$caFile);
+        }
+    }
+
     public function testControlledQueryServicesAndSdkWorkAgainstAuthoritativeHostTables(): void
     {
         $connection = $this->createHostSqlite();
@@ -48,17 +76,21 @@ final class PluginSdkTest extends TestCase
         self::assertFalse($sdk->permissionProbe()->hasPermission(1, 10, 'system:user:delete'));
         self::assertSame(4, $sdk->permissionProbe()->authzVersion(10));
 
-        $org = $sdk->orgStats()->summary(1, 10);
+        $controlled = $this->runInsidePluginExecution($connection, $sdk);
+        $org = $controlled['org'];
         self::assertSame(1, $org['active_user_count']);
         self::assertSame(1, $org['active_role_count']);
         self::assertSame(1, $org['actor_role_count']);
+        self::assertSame('1', $org['org_id']);
+        self::assertTrue($controlled['external_org_rejected']);
+        self::assertTrue($controlled['missing_audit_capability_rejected']);
 
         $tasks = $sdk->taskSummary()->summary(5);
         self::assertSame(1, $tasks['running_count']);
         self::assertSame(1, $tasks['failed_count']);
         self::assertSame(1, $tasks['dead_letter_count']);
 
-        $audit = $sdk->auditSummary()->summary(24, 10);
+        $audit = $controlled['audit'];
         self::assertSame(1, $audit['total_count']);
         self::assertSame(0, $audit['failed_count']);
 
@@ -99,6 +131,157 @@ final class PluginSdkTest extends TestCase
         self::assertSame([], $extensions->effective(ExtensionKind::WorkbenchCard));
     }
 
+
+    /**
+     * 在真实插件 HTTP 执行域内调用 controlled_service，证明组织/审计查询只接受内核当前身份。
+     *
+     * @return array{org: array<string, mixed>, audit: array<string, mixed>, external_org_rejected: bool, missing_audit_capability_rejected: bool}
+     */
+    private function runInsidePluginExecution(Connection $connection, PluginSdk $sdk): array
+    {
+        $result = [
+            'org' => [],
+            'audit' => [],
+            'external_org_rejected' => false,
+            'missing_audit_capability_rejected' => false,
+        ];
+        $invoker = new class($result, $sdk) implements \Sandadmin\Application\Plugin\PluginHttpInvokerInterface {
+            /** @param array<string, mixed> $seed */
+            public function __construct(private array $seed, private PluginSdk $sdk)
+            {
+            }
+
+            public function invoke(
+                string $handlerKey,
+                Request $request,
+                PluginConnectionIdentity $identity,
+                ConnectionRegistry $registry,
+                array $routeParams = [],
+            ): Response {
+                $this->seed['org'] = $this->sdk->orgStats()->summary($identity, 1);
+                try {
+                    $this->sdk->orgStats()->summary($identity, 2);
+                } catch (ConnectionAccessException) {
+                    $this->seed['external_org_rejected'] = true;
+                }
+                try {
+                    $this->sdk->auditSummary()->summary($identity, 'missing-capability', 24, 10);
+                } catch (ConnectionAccessException) {
+                    $this->seed['missing_audit_capability_rejected'] = true;
+                }
+                $this->seed['audit'] = $this->sdk->auditSummary()->summary(
+                    $identity,
+                    HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ,
+                    24,
+                    10,
+                );
+
+                $encoded = json_encode($this->seed, JSON_UNESCAPED_UNICODE);
+                if (!is_string($encoded)) {
+                    throw new \RuntimeException('sdk probe response encode failed');
+                }
+
+                return new Response(200, [], $encoded);
+            }
+        };
+        $handlerKey = SdkProbeController::class . '::handle';
+        $catalog = new \Sandadmin\Application\Plugin\PluginExecutionCatalog([[
+            'method' => 'GET',
+            'path' => '/sand-ai/sdk-probe',
+            'handler' => $handlerKey,
+            'plugin' => 'sand-ai',
+            'invoker' => $invoker,
+        ]]);
+        // sqlite 测试库走正式单行指针发布：当前权威快照绑定本进程冻结装配代次。
+        (new \Sandadmin\Application\Plugin\PluginRuntimeStateWriter($connection))->publishAssemblyRelease($catalog->releaseId());
+
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $status = new PluginRuntimeStatusService(new DbalPluginStore($connection));
+        $kernel = BizKernel::fromRegistry($registry, new SdkPluginLedger($status), $catalog);
+        $request = new Request("GET /api/admin/v1/plugin/sand-ai/sdk-probe HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        $contexts = new RequestContextStore();
+        $anonymous = $contexts->ensure($request);
+        $contexts->set(new RequestContext(new AuthenticatedUser('10', 4), $anonymous->requestId, $anonymous->traceId, $anonymous->traceState, $anonymous->traceFlags));
+        $response = $kernel->dispatchPluginHttp(
+            'GET',
+            '/sand-ai/sdk-probe',
+            $handlerKey,
+            $request,
+            'req_sdk_probe',
+        );
+        $contexts->clear();
+        $decoded = json_decode($response->rawBody(), true);
+        if (!is_array($decoded)) {
+            throw new \RuntimeException('sdk probe response must be a JSON object');
+        }
+
+        return [
+            'org' => self::stringKeyedArray($decoded['org'] ?? null),
+            'audit' => self::stringKeyedArray($decoded['audit'] ?? null),
+            'external_org_rejected' => ($decoded['external_org_rejected'] ?? false) === true,
+            'missing_audit_capability_rejected' => ($decoded['missing_audit_capability_rejected'] ?? false) === true,
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private static function stringKeyedArray(mixed $value): array
+    {
+        if (!is_array($value)) {
+            throw new \RuntimeException('sdk probe response section missing');
+        }
+        $normalized = [];
+        foreach ($value as $key => $item) {
+            if (!is_string($key)) {
+                throw new \RuntimeException('sdk probe response section key must be string');
+            }
+            $normalized[$key] = $item;
+        }
+
+        return $normalized;
+    }
+
+    /** @return array<string, mixed> */
+    private static function databaseConfig(): array
+    {
+        return [
+            'connections' => [
+                'default' => [
+                    'write' => self::connectionConfig('host_write'),
+                    'read' => self::connectionConfig('host_read'),
+                ],
+            ],
+            'migration_connections' => [
+                'default' => self::connectionConfig('migration_db'),
+            ],
+            'external_configs' => [],
+            'connection_definitions' => [[
+                'name' => 'default',
+                'owner' => 'host',
+                'owner_plugin' => null,
+                'driver' => 'pdo_pgsql',
+                'usage' => 'runtime_write',
+                'runtime_config_key' => 'database.connections.default.write',
+                'migration_config_key' => null,
+                'migration_target_key' => 'pgsql://db.example:5432/host_write/public',
+                'connections_per_process' => 1,
+            ]],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    private static function connectionConfig(string $database): array
+    {
+        return [
+            'driver' => 'pgsql',
+            'host' => 'db.example',
+            'port' => 5432,
+            'database' => $database,
+            'username' => 'appuser',
+            'password' => 'pass',
+            'tls' => ['mode' => 'verify-full', 'ca' => self::$caFile],
+        ];
+    }
+
     private function createHostSqlite(): Connection
     {
         $connection = DriverManager::getConnection([
@@ -106,6 +289,8 @@ final class PluginSdkTest extends TestCase
             'memory' => true,
         ]);
         $connection->executeStatement('CREATE TABLE sand_system_plugin (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT UNIQUE, state TEXT, version TEXT, state_version INTEGER DEFAULT 1)');
+        $connection->executeStatement('CREATE TABLE sand_system_plugin_state_event (id INTEGER PRIMARY KEY AUTOINCREMENT, event_type TEXT, plugin_code TEXT, state_version INTEGER, release_id TEXT, create_time TEXT)');
+        $connection->executeStatement('CREATE TABLE sand_system_plugin_runtime_state (id INTEGER PRIMARY KEY, global_state_version INTEGER DEFAULT 0, assembly_release_id TEXT DEFAULT \'\', previous_assembly_release_id TEXT DEFAULT \'\', update_time TEXT)');
         $connection->executeStatement("INSERT INTO sand_system_plugin (code, state, version, state_version) VALUES ('sand-ai', 'enabled', '1.0.0', 1)");
         $connection->executeStatement("INSERT INTO sand_system_plugin (code, state, version, state_version) VALUES ('sand-disabled', 'disabled', '1.0.0', 1)");
 
@@ -132,5 +317,66 @@ final class PluginSdkTest extends TestCase
         $connection->executeStatement("INSERT INTO sand_system_schema_migration (status, release_version) VALUES ('applied', '1.0.0')");
 
         return $connection;
+    }
+}
+
+
+
+final class SdkProbeController
+{
+    public static function handle(): Response
+    {
+        return new Response(200);
+    }
+}
+
+final readonly class SdkPluginLedger implements PluginRegistry, PluginRuntimeStatusInterface
+{
+    public function __construct(private PluginRuntimeStatusService $status)
+    {
+    }
+
+    public function installedVersion(string $app): ?string
+    {
+        return $this->status->installedVersion($app);
+    }
+
+    public function enabledVersion(string $pluginCode): ?string
+    {
+        return $this->status->enabledVersion($pluginCode);
+    }
+
+    public function isExecutable(string $pluginCode): bool
+    {
+        return $this->status->isExecutable($pluginCode);
+    }
+
+    public function stateVersion(string $pluginCode): int
+    {
+        return $this->status->stateVersion($pluginCode);
+    }
+
+    public function globalStateVersion(): int
+    {
+        return $this->status->globalStateVersion();
+    }
+
+    public function runtimeSnapshot(string $pluginCode): ?PluginRuntimeSnapshot
+    {
+        return $this->status->runtimeSnapshot($pluginCode);
+    }
+
+    /** @return array<string, string> */
+    public function installedVersions(): array
+    {
+        return [];
+    }
+
+    public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
+    {
+    }
+
+    public function recordUninstall(string $app, bool $purge): void
+    {
     }
 }

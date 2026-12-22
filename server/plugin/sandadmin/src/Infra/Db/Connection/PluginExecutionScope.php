@@ -12,7 +12,10 @@ use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Application\Stream\StreamSession;
 use Sandadmin\Contract\Generated\PluginHttpInvoker;
 use Sandadmin\Domain\Plugin\PluginDisabledException;
+use Sandadmin\Domain\Plugin\PluginKernelIdentity;
 use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
+use Sandadmin\Domain\Tenancy\SingleOrgContext;
+use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Task\PluginTaskBindingProvider;
@@ -89,6 +92,7 @@ final class PluginExecutionScope
         $grant = new PluginExecutionGrant();
         $this->activeGrants->attach($grant, true);
         try {
+            $kernelIdentity = $this->kernelIdentityForHttp($pluginCode, $stateVersion, $request);
             $identity = PluginConnectionIdentity::issueFromKernel(
                 $pluginCode,
                 PluginExecutionEntrypoint::Http,
@@ -97,6 +101,7 @@ final class PluginExecutionScope
                 $this,
                 $grant,
                 $stateVersion,
+                $kernelIdentity,
             );
 
             $invoker = $catalog->httpInvoker($method, $path, $handlerKey) ?? new PluginHttpInvoker();
@@ -126,6 +131,7 @@ final class PluginExecutionScope
         $grant = new PluginExecutionGrant();
         $this->activeGrants->attach($grant, true);
         try {
+            $kernelIdentity = $this->kernelIdentityForSystem($pluginCode, $stateVersion, 'file:' . $usageKey);
             $identity = PluginConnectionIdentity::issueFromKernel(
                 $pluginCode,
                 PluginExecutionEntrypoint::File,
@@ -134,6 +140,7 @@ final class PluginExecutionScope
                 $this,
                 $grant,
                 $stateVersion,
+                $kernelIdentity,
             );
             $closure = $handler instanceof \Closure ? $handler : \Closure::fromCallable($handler);
 
@@ -170,6 +177,7 @@ final class PluginExecutionScope
         $grant = new PluginExecutionGrant();
         $this->activeGrants->attach($grant, true);
         try {
+            $kernelIdentity = $this->kernelIdentityForSystem($pluginCode, $stateVersion, 'task:' . $type);
             $identity = PluginConnectionIdentity::issueFromKernel(
                 $pluginCode,
                 PluginExecutionEntrypoint::Task,
@@ -178,6 +186,7 @@ final class PluginExecutionScope
                 $this,
                 $grant,
                 $stateVersion,
+                $kernelIdentity,
             );
 
             return $handler->handleForPlugin($task, $progress, $identity);
@@ -196,20 +205,31 @@ final class PluginExecutionScope
      */
     public function dispatchStreamOperation(
         string $operationKey,
-        string $expectedPlugin,
-        int $expectedVersion,
-        string $releaseId,
+        PluginKernelIdentity $streamIdentity,
         array $payload = [],
     ): mixed {
         self::assertEntrypointCaller([StreamSession::class]);
         $catalog = $this->connections->executionCatalog() ?? PluginExecutionCatalog::empty();
         $pluginCode = $catalog->pluginForStreamOperation($operationKey);
         $handler = $catalog->streamOperationHandler($operationKey);
-        if ($pluginCode === null || $handler === null || $pluginCode !== $expectedPlugin) {
+        if ($pluginCode === null || $handler === null || $pluginCode !== $streamIdentity->pluginCode) {
             throw new ConnectionAccessException('流式短期操作未在宿主冻结登记表绑定目标插件主体');
         }
+        if ($streamIdentity->assemblyReleaseId !== $this->assemblyReleaseId()) {
+            throw new PluginDisabledException($pluginCode);
+        }
+        if ($this->plugins instanceof PluginRuntimeStatusInterface) {
+            $authoritative = $this->plugins->runtimeSnapshot($pluginCode);
+            if (
+                !$authoritative instanceof \Sandadmin\Domain\Plugin\PluginRuntimeSnapshot
+                || $authoritative->releaseId === ''
+                || $authoritative->releaseId !== $this->assemblyReleaseId()
+            ) {
+                throw new PluginDisabledException($pluginCode);
+            }
+        }
         $stateVersion = $this->assertExecutable($pluginCode);
-        if ($expectedVersion > 0 && $stateVersion > 0 && $stateVersion !== $expectedVersion) {
+        if ($streamIdentity->pluginStateVersion <= 0 || $stateVersion <= 0 || $stateVersion !== $streamIdentity->pluginStateVersion) {
             throw new PluginDisabledException($pluginCode);
         }
 
@@ -221,13 +241,13 @@ final class PluginExecutionScope
         try {
             $identity = PluginConnectionIdentity::issueFromKernel(
                 $pluginCode,
-                PluginExecutionEntrypoint::Http,
+                PluginExecutionEntrypoint::Stream,
                 $this->plugins,
                 $state,
                 $this,
                 $grant,
                 $stateVersion,
-                $releaseId,
+                $streamIdentity,
             );
             $closure = $handler instanceof \Closure ? $handler : \Closure::fromCallable($handler);
 
@@ -268,9 +288,74 @@ final class PluginExecutionScope
         return $this->activeGrants->contains($grant);
     }
 
+
+
+    /**
+     * 流式周期复核用的权威身份一致性判定：装配代次、状态版本、执行资格必须
+     * 同时与本进程冻结装配和主库快照一致；任一证据缺失或异常都按失效处理。
+     */
+    public function isStreamIdentityCurrent(PluginKernelIdentity $identity): bool
+    {
+        if ($identity->assemblyReleaseId === '' || $identity->assemblyReleaseId !== $this->assemblyReleaseId()) {
+            return false;
+        }
+        if (!$this->plugins instanceof PluginRuntimeStatusInterface) {
+            return false;
+        }
+        try {
+            $snapshot = $this->plugins->runtimeSnapshot($identity->pluginCode);
+        } catch (\Throwable) {
+            return false;
+        }
+
+        return $snapshot instanceof \Sandadmin\Domain\Plugin\PluginRuntimeSnapshot
+            && $snapshot->isExecutable()
+            && $identity->pluginStateVersion > 0
+            && $snapshot->stateVersion === $identity->pluginStateVersion
+            && $snapshot->releaseId !== ''
+            && $snapshot->releaseId === $identity->assemblyReleaseId
+            && $snapshot->releaseId === $this->assemblyReleaseId();
+    }
+
+    /** 当前冻结执行装配代次；只从注册表内已验证装配读取，绝不接受调用方输入。 */
+    public function assemblyReleaseId(): string
+    {
+        return ($this->connections->executionCatalog() ?? PluginExecutionCatalog::empty())->releaseId();
+    }
+
     public function usesRegistry(PluginRegistry $registry): bool
     {
         return $this->plugins === $registry;
+    }
+
+
+    private function kernelIdentityForHttp(string $pluginCode, int $stateVersion, Request $request): PluginKernelIdentity
+    {
+        $context = (new RequestContextStore())->ensure($request);
+        $user = $context->user;
+
+        return new PluginKernelIdentity(
+            $pluginCode,
+            $user instanceof \Sandadmin\Domain\Auth\AuthenticatedUser ? $user->id : 'anonymous',
+            SingleOrgContext::DEFAULT_ORG_ID,
+            $user instanceof \Sandadmin\Domain\Auth\AuthenticatedUser ? $user->authzVersion : 0,
+            $stateVersion,
+            $this->assemblyReleaseId(),
+            $context->requestId,
+        );
+    }
+
+    private function kernelIdentityForSystem(string $pluginCode, int $stateVersion, string $requestId): PluginKernelIdentity
+    {
+        return new PluginKernelIdentity(
+            $pluginCode,
+            'system',
+            SingleOrgContext::DEFAULT_ORG_ID,
+            0,
+            $stateVersion,
+            $this->assemblyReleaseId(),
+            $requestId,
+        );
     }
 
     private function assertExecutable(string $pluginCode): int
@@ -279,10 +364,16 @@ final class PluginExecutionScope
             throw new ConnectionAccessException("插件标识 {$pluginCode} 非法");
         }
         if ($this->plugins instanceof PluginRuntimeStatusInterface) {
-            if ($this->plugins->isExecutable($pluginCode)) {
-                return $this->plugins->stateVersion($pluginCode);
+            $snapshot = $this->plugins->runtimeSnapshot($pluginCode);
+            if ($snapshot instanceof \Sandadmin\Domain\Plugin\PluginRuntimeSnapshot && $snapshot->isExecutable()) {
+                // 每次签发前都把权威快照与本进程冻结装配代次对齐；缺代次或旧代次不得进入处理器。
+                if ($snapshot->releaseId === '' || $snapshot->releaseId !== $this->assemblyReleaseId()) {
+                    throw new PluginDisabledException($pluginCode);
+                }
+
+                return $snapshot->stateVersion;
             }
-            if ($this->plugins->installedVersion($pluginCode) !== null) {
+            if ($snapshot instanceof \Sandadmin\Domain\Plugin\PluginRuntimeSnapshot && $snapshot->isInstalled()) {
                 throw new PluginDisabledException($pluginCode);
             }
             throw new ConnectionAccessException("插件 {$pluginCode} 未处于内核可运行状态，不能签发连接身份");

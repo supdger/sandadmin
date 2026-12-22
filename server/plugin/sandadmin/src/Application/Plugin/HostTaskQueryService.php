@@ -10,10 +10,10 @@ namespace Sandadmin\Application\Plugin;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
-use Sandadmin\Domain\Plugin\HostTaskQueryInterface;
+use Sandadmin\Domain\Plugin\HostTaskSummaryQueryInterface;
 
 /** 宿主受控任务队列摘要查询服务：替代插件直接读取 sand_system_task_run。 */
-final readonly class HostTaskQueryService implements HostTaskQueryInterface
+final readonly class HostTaskQueryService implements HostTaskSummaryQueryInterface
 {
     private const MAX_RECENT = 20;
 

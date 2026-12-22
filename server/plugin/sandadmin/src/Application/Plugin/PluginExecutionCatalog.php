@@ -84,8 +84,9 @@ final readonly class PluginExecutionCatalog
      *
      * @param array<string, string> $taskBindings
      * @param array<array-key, mixed> $fileUsageBindings
+     * @param array<array-key, mixed> $streamOperationBindings
      */
-    public static function fromGeneratedFile(string $file, array $taskBindings = [], array $fileUsageBindings = []): self
+    public static function fromGeneratedFile(string $file, array $taskBindings = [], array $fileUsageBindings = [], array $streamOperationBindings = []): self
     {
         $raw = is_file($file) ? file_get_contents($file) : false;
         $decoded = is_string($raw) ? json_decode($raw, true) : null;
@@ -109,7 +110,7 @@ final readonly class PluginExecutionCatalog
             ];
         }
 
-        return new self($bindings, $taskBindings, $fileUsageBindings);
+        return new self($bindings, $taskBindings, $fileUsageBindings, $streamOperationBindings);
     }
 
     /**
@@ -117,10 +118,11 @@ final readonly class PluginExecutionCatalog
      * 文件用途回调只能由宿主配置显式登记，不能由调用方现场自报。
      *
      * @param array<array-key, mixed> $fileUsageBindings
+     * @param array<array-key, mixed> $streamOperationBindings
      */
-    public static function fromDefaultFile(array $fileUsageBindings = []): self
+    public static function fromDefaultFile(array $fileUsageBindings = [], array $streamOperationBindings = []): self
     {
-        return self::fromGeneratedFile(dirname(__DIR__, 3) . '/config/plugin-routes.generated.json', [], $fileUsageBindings);
+        return self::fromGeneratedFile(dirname(__DIR__, 3) . '/config/plugin-routes.generated.json', [], $fileUsageBindings, $streamOperationBindings);
     }
 
     /**
@@ -135,6 +137,22 @@ final readonly class PluginExecutionCatalog
         $bindings = $fileConfig['plugin_file_usages'] ?? [];
         if (!is_array($bindings)) {
             throw new \InvalidArgumentException('invalid host plugin file usage binding table shape');
+        }
+
+        return $bindings;
+    }
+
+    /**
+     * 宿主流式配置里的插件短期操作绑定表；键非法或不是数组时 fail-closed。
+     *
+     * @param array<array-key, mixed> $streamConfig
+     * @return array<array-key, mixed>
+     */
+    public static function resolveStreamOperations(array $streamConfig): array
+    {
+        $bindings = $streamConfig['plugin_stream_operations'] ?? [];
+        if (!is_array($bindings)) {
+            throw new \InvalidArgumentException('invalid host plugin stream operation binding table shape');
         }
 
         return $bindings;
@@ -205,6 +223,80 @@ final readonly class PluginExecutionCatalog
         }
 
         return $normalized;
+    }
+
+    /**
+     * 当前冻结装配代次。覆盖 HTTP、任务、文件与流式四段绑定；
+     * 闭包按进程内对象身份参与摘要，任何预绑/替换都会改变代次。
+     */
+    public function releaseId(): string
+    {
+        $http = [];
+        foreach ($this->httpRoutes as $route => $binding) {
+            $http[$route] = [
+                'handler' => $binding['handler'],
+                'plugin' => $binding['plugin'],
+                'invoker' => $binding['invoker'] === null ? null : $binding['invoker']::class,
+            ];
+        }
+        $callbacks = self::bindingFingerprints($this->fileUsages);
+        $streamCallbacks = self::bindingFingerprints($this->streamOperations);
+        ksort($http);
+        $tasks = $this->taskTypes;
+        ksort($tasks);
+        $encoded = json_encode([
+            'http' => $http,
+            'tasks' => $tasks,
+            'files' => $callbacks,
+            'streams' => $streamCallbacks,
+        ], JSON_UNESCAPED_SLASHES);
+        if (!is_string($encoded)) {
+            throw new \RuntimeException('plugin execution catalog release fingerprint encode failed');
+        }
+
+        return hash('sha256', $encoded);
+    }
+
+
+    /**
+     * @param array<string, array{plugin: string, handler: callable}> $bindings
+     * @return array<string, array{plugin: string, handler: string}>
+     */
+    private static function bindingFingerprints(array $bindings): array
+    {
+        $rows = [];
+        foreach ($bindings as $key => $binding) {
+            $rows[$key] = [
+                'plugin' => $binding['plugin'],
+                'handler' => self::callbackFingerprint($binding['handler']),
+            ];
+        }
+        ksort($rows);
+
+        return $rows;
+    }
+
+    /** @param callable $handler */
+    private static function callbackFingerprint(callable $handler): string
+    {
+        if ($handler instanceof \Closure) {
+            $reflection = new \ReflectionFunction($handler);
+            $file = $reflection->getFileName();
+
+            return 'closure:' . (is_string($file) ? $file : 'internal') . ':' . $reflection->getStartLine() . '-' . $reflection->getEndLine();
+        }
+        if (is_string($handler)) {
+            return 'string:' . $handler;
+        }
+        if (is_array($handler)) {
+            $target = $handler[0];
+            $method = $handler[1];
+            $targetText = is_object($target) ? 'object:' . $target::class : 'class:' . (string) $target;
+
+            return $targetText . '::' . (string) $method;
+        }
+
+        return 'unknown';
     }
 
     public function pluginForHttp(string $method, string $path, string $handler): ?string

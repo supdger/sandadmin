@@ -7,33 +7,32 @@ declare(strict_types=1);
 
 namespace Sandadmin\Domain\Stream;
 
+use Sandadmin\Domain\Plugin\PluginKernelIdentity;
+
 /**
  * 受控流式执行会话上下文（P0-13）。
- * 记录插件标识、操作人、授权版本、插件状态版本、装配代次、请求编号与硬截止时间；
- * 绝不持有已撤销的数据库连接或原始连接身份。
+ * 插件流的身份只携带内核统一签发的 PluginKernelIdentity，禁止把操作者、
+ * 授权版本、状态版本与装配代次拆散成可由调用方混配的独立输入。
+ * 上下文绝不持有已撤销的数据库连接或原始连接身份。
  */
 final readonly class StreamExecutionContext
 {
     public function __construct(
-        public ?string $pluginCode,
-        public string $actorId,
-        public int $authzVersion,
-        public int $pluginStateVersion = 0,
-        public string $releaseId = '',
-        public string $requestId = '',
+        public ?PluginKernelIdentity $identity = null,
         public ?float $deadline = null,
     ) {
-        if ($pluginCode !== null && preg_match('/^[a-z][a-z0-9\-]{0,63}$/', $pluginCode) !== 1) {
-            throw new \InvalidArgumentException('invalid plugin code in stream execution context');
-        }
-        if ($actorId === '') {
-            throw new \InvalidArgumentException('actor id must not be empty');
-        }
-        if ($pluginStateVersion < 0) {
-            throw new \InvalidArgumentException('plugin state version must be non-negative');
-        }
         if ($deadline !== null && $deadline <= 0.0) {
             throw new \InvalidArgumentException('stream deadline must be positive');
         }
+    }
+
+    public static function forPlugin(PluginKernelIdentity $identity, ?float $deadline = null): self
+    {
+        return new self($identity, $deadline);
+    }
+
+    public function pluginCode(): ?string
+    {
+        return $this->identity?->pluginCode;
     }
 }

@@ -27,4 +27,7 @@ interface PluginRuntimeStatusInterface
 
     /** 全局插件状态版本号（供运行时清单刷新与缓存失效判断）。 */
     public function globalStateVersion(): int;
+
+    /** 当前权威运行态快照；未知、未安装或存储异常返回 null（fail-closed）。 */
+    public function runtimeSnapshot(string $pluginCode): ?PluginRuntimeSnapshot;
 }

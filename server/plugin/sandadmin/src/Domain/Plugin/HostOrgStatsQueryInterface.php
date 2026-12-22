@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Domain\Plugin;
 
 /** 宿主受控组织统计查询接口（controlled_service），只返回聚合统计与当前操作人角色摘要。 */
-interface HostOrgQueryInterface
+interface HostOrgStatsQueryInterface
 {
     /**
      * @return array{
@@ -19,5 +19,5 @@ interface HostOrgQueryInterface
      *     actor_roles: list<array{id: string, name: string, code: string}>
      * }
      */
-    public function summary(int $orgId, int $actorId): array;
+    public function summary(PluginTrustedIdentityInterface $identity, int $orgId = 1): array;
 }

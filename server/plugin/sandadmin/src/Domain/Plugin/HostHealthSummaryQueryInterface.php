@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Domain\Plugin;
 
 /** 宿主受控健康摘要查询接口（controlled_service），替代插件直查迁移账本与宿主连接。 */
-interface HostHealthQueryInterface
+interface HostHealthSummaryQueryInterface
 {
     /**
      * @return array{

@@ -11,6 +11,9 @@ declare(strict_types=1);
  * 不在这里重复配置。
  */
 return [
+    // 宿主登记的插件流式短期操作绑定表，形状为 operation => ['plugin' => 插件标识, 'handler' => 受信任回调]。
+    // 只能由宿主装配显式写入；启动冻结时原样进入执行登记表，运行期禁止调用方替换。
+    'plugin_stream_operations' => [],
     'profiles' => [
         // 普通 Web 请求进程组（MCP 请求也进这一组，U-3/M-03）。
         // 两项留环境变量口子：压测要单进程挂 100 路与 30 秒慢上游窗口，

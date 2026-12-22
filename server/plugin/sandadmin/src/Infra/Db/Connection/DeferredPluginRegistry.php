@@ -10,6 +10,7 @@ namespace Sandadmin\Infra\Db\Connection;
 use Sandadmin\Application\Plugin\DbalPluginStore;
 use Sandadmin\Application\Plugin\PluginRuntimeStatusService;
 use Sandadmin\Domain\Plugin\PluginInvalidationBusInterface;
+use Sandadmin\Domain\Plugin\PluginRuntimeSnapshot;
 use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
@@ -54,6 +55,11 @@ final class DeferredPluginRegistry implements PluginRegistry, PluginRuntimeStatu
         return $this->statusService()->globalStateVersion();
     }
 
+    public function runtimeSnapshot(string $pluginCode): ?PluginRuntimeSnapshot
+    {
+        return $this->statusService()->runtimeSnapshot($pluginCode);
+    }
+
     /** @return array<string, string> */
     public function installedVersions(): array
     {
@@ -63,13 +69,13 @@ final class DeferredPluginRegistry implements PluginRegistry, PluginRuntimeStatu
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
         $this->hostLedger()->recordInstall($app, $name, $version, $manifestSha256);
-        $this->statusService()->notifyStateChanged($app, $this->statusService()->stateVersion($app) + 1);
+        $this->statusService()->notifyStateChanged($app, $this->statusService()->stateVersion($app));
     }
 
     public function recordUninstall(string $app, bool $purge): void
     {
         $this->hostLedger()->recordUninstall($app, $purge);
-        $this->statusService()->notifyStateChanged($app, $this->statusService()->stateVersion($app) + 1);
+        $this->statusService()->notifyStateChanged($app, $this->statusService()->stateVersion($app));
     }
 
     public function notifyStateChanged(string $pluginCode, int $stateVersion): void
