@@ -3,6 +3,7 @@
 
 import argparse
 import json
+import os
 import sys
 import urllib.error
 import urllib.parse
@@ -332,11 +333,14 @@ def run_checks(mode: str, url: str, token: str, expect_db: bool) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", required=True)
-    parser.add_argument("--token", required=True)
+    parser.add_argument("--token-env", default="MCP_SELFHOST_TOKEN")
     parser.add_argument("--mode", choices=["readonly", "write"], required=True)
     parser.add_argument("--expect-db", action="store_true")
     args = parser.parse_args()
-    return run_checks(args.mode, args.url, args.token, args.expect_db)
+    token = os.environ.get(args.token_env, "")
+    if token == "":
+        parser.error(f"环境变量 {args.token_env} 不能为空")
+    return run_checks(args.mode, args.url, token, args.expect_db)
 
 
 if __name__ == "__main__":

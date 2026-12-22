@@ -141,9 +141,8 @@ run_client() {
   if [ "$expect_db" = "1" ]; then
     extra+=(--expect-db)
   fi
-  python3 tests/McpSelfhost/bin/mcp-selfhost-client.py \
+  MCP_SELFHOST_TOKEN="$MCP_TOKEN_VALUE" python3 tests/McpSelfhost/bin/mcp-selfhost-client.py \
     --url "http://127.0.0.1:${MCP_PORT}/api/admin/mcp" \
-    --token "$MCP_TOKEN_VALUE" \
     --mode "$mode" \
     "${extra[@]}"
 }
