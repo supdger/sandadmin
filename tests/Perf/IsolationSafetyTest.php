@@ -138,6 +138,22 @@ final class IsolationSafetyTest extends TestCase
         }
     }
 
+    public function testRedisContainerMustPublishConfiguredLoopbackAddress(): void
+    {
+        $fixture = $this->startIsolationFixture('ready', false);
+        try {
+            $env = $fixture['env'];
+            $env['FAKE_DOCKER_BIND_IP'] = '127.0.0.2';
+            $run = perfRunCommand($this->chaosCommand($fixture), $env);
+            self::assertSame(1, $run['code'], $run['output']);
+            self::assertStringContainsString('容器发布地址或端口', $run['output']);
+            $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
+            self::assertStringNotContainsString('stop sand-perf-ci-redis', $dockerLog);
+        } finally {
+            $this->stopIsolationFixture($fixture);
+        }
+    }
+
     public function testDatabaseContainerAcceptsUrlOnlyServerConfiguration(): void
     {
         $fixture = $this->startIsolationFixture('ready', false);
@@ -173,6 +189,15 @@ final class IsolationSafetyTest extends TestCase
     {
         $fixture = $this->startIsolationFixture('ready', false);
         try {
+            file_put_contents($fixture['server_root'] . '/.env', implode("\n", [
+                'APP_ENV=test',
+                'DB_HOST=localhost',
+                'DB_PORT=5432',
+                'DB_NAME=sand_test',
+                'REDIS_HOST=127.0.0.1',
+                'REDIS_PORT=6379',
+                '',
+            ]));
             $command = [
                 PHP_BINARY,
                 perfRepoRoot() . '/tools/perf/chaos-orchestrator.php',
@@ -186,10 +211,30 @@ final class IsolationSafetyTest extends TestCase
             ];
             $env = $fixture['env'];
             $env['SAND_PERF_SESSION_COOKIE'] = str_repeat('a', 64);
+            $env['SAND_PERF_DB_URL'] = 'pgsql://sand_test:x@127.0.0.1:5432/sand_test';
+            $matching = perfRunCommand($command, $env);
+            self::assertSame(1, $matching['code'], $matching['output']);
+            self::assertStringNotContainsString('数据库目标不一致', $matching['output']);
+
             $env['SAND_PERF_DB_URL'] = 'pgsql://sand_test:x@127.0.0.2:5432/sand_test';
-            $run = perfRunCommand($command, $env);
-            self::assertSame(1, $run['code'], $run['output']);
-            self::assertStringContainsString('数据库目标不一致', $run['output']);
+            $mismatched = perfRunCommand($command, $env);
+            self::assertSame(1, $mismatched['code'], $mismatched['output']);
+            self::assertStringContainsString('数据库目标不一致', $mismatched['output']);
+
+            file_put_contents($fixture['server_root'] . '/.env', implode("\n", [
+                'APP_ENV=test',
+                'DB_TYPE=mysql',
+                'DB_HOST=localhost',
+                'DB_PORT=3306',
+                'DB_NAME=sand_test',
+                'REDIS_HOST=127.0.0.1',
+                'REDIS_PORT=6379',
+                '',
+            ]));
+            $env['SAND_PERF_DB_URL'] = 'mysql://sand_test:x@127.0.0.1:3306/sand_test';
+            $mysql = perfRunCommand($command, $env);
+            self::assertSame(1, $mysql['code'], $mysql['output']);
+            self::assertStringContainsString('数据库目标不一致', $mysql['output']);
         } finally {
             $this->stopIsolationFixture($fixture);
         }
@@ -278,8 +323,9 @@ PHP);
 printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "${1:-}" in
   inspect)
-    cat <<'JSON'
-[{"Name":"/sand-perf-ci-redis","Config":{"Labels":{"sandadmin.perf.instance":"ci-test"},"Env":["DB_PASSWORD=supersecret","SAND_PERF_SESSION_COOKIE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]},"HostConfig":{"NetworkMode":"bridge"},"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"0.0.0.0","HostPort":"6379"}],"5432/tcp":[{"HostIp":"0.0.0.0","HostPort":"5432"}]}}}]
+    HOST_IP="${FAKE_DOCKER_BIND_IP:-0.0.0.0}"
+    cat <<JSON
+[{"Name":"/sand-perf-ci-redis","Config":{"Labels":{"sandadmin.perf.instance":"ci-test"},"Env":["DB_PASSWORD=supersecret","SAND_PERF_SESSION_COOKIE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]},"HostConfig":{"NetworkMode":"bridge"},"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"$HOST_IP","HostPort":"6379"}],"5432/tcp":[{"HostIp":"$HOST_IP","HostPort":"5432"}]}}}]
 JSON
     ;;
   stop)

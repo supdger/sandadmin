@@ -67,7 +67,7 @@ final class IsolationGuard
             $container = self::assertContainer($dbContainer, $token, 'database');
             $env = self::serverEnv($root);
             $dbEndpoint = self::databaseEnvEndpoint($env, self::databaseEnvDriver($env, 'pgsql'));
-            self::assertContainerPort($container, $dbEndpoint['port'], $dbEndpoint['driver']);
+            self::assertContainerEndpoints($container, [['host' => $dbEndpoint['host'], 'port' => $dbEndpoint['port']]], $dbEndpoint['driver']);
             $containers['database'] = $dbContainer;
         }
         if ($redisContainer !== null) {
@@ -78,7 +78,7 @@ final class IsolationGuard
                     throw new \RuntimeException('隔离实例 server/.env 的 Redis 目标必须全部指向本机 loopback 测试 Redis');
                 }
             }
-            self::assertContainerPorts($container, array_values(array_unique(array_map(static fn (array $endpoint): int => $endpoint['port'], $redisEndpoints))), 'redis');
+            self::assertContainerEndpoints($container, $redisEndpoints, 'redis');
             $containers['redis'] = $redisContainer;
         }
 
@@ -187,8 +187,9 @@ final class IsolationGuard
             $expectedValue = $expected[$key] ?? null;
             $actualValue = $endpoint[$key];
             if ($key === 'host') {
-                $expectedValue = self::hostIdentity((string) $expectedValue);
-                $actualValue = self::hostIdentity((string) $actualValue);
+                $localhostIsTcp = $endpoint['driver'] === 'pgsql';
+                $expectedValue = self::hostIdentity((string) $expectedValue, $localhostIsTcp);
+                $actualValue = self::hostIdentity((string) $actualValue, $localhostIsTcp);
             }
             if ($expectedValue !== $actualValue) {
                 throw new \RuntimeException('SAND_PERF_DB_URL 与隔离实例 server/.env 数据库目标不一致');
@@ -255,17 +256,10 @@ final class IsolationGuard
         return $container;
     }
 
-    /** @param array<string,mixed> $container */
-    private static function assertContainerPort(array $container, int $expectedHostPort, string $driver): void
+    /** @param array<string,mixed> $container @param list<array{host:string,port:int}> $endpoints */
+    private static function assertContainerEndpoints(array $container, array $endpoints, string $driver): void
     {
-        self::assertContainerPorts($container, [$expectedHostPort], $driver);
-    }
-
-    /** @param array<string,mixed> $container @param list<int> $expectedHostPorts */
-    private static function assertContainerPorts(array $container, array $expectedHostPorts, string $driver): void
-    {
-        $expectedHostPorts = array_values(array_unique(array_filter($expectedHostPorts, static fn (int $port): bool => $port > 0)));
-        if ($expectedHostPorts === []) {
+        if ($endpoints === []) {
             throw new \RuntimeException('隔离实例端口配置不可核验');
         }
         $containerPort = match ($driver) {
@@ -280,11 +274,31 @@ final class IsolationGuard
         $ports = is_array($container['NetworkSettings']['Ports'] ?? null) ? $container['NetworkSettings']['Ports'] : [];
         $bindings = is_array($ports[$containerPort . '/tcp'] ?? null) ? $ports[$containerPort . '/tcp'] : [];
         foreach ($bindings as $binding) {
-            if (is_array($binding) && in_array((int) ($binding['HostPort'] ?? 0), $expectedHostPorts, true)) {
-                return;
+            if (!is_array($binding)) {
+                continue;
+            }
+            foreach ($endpoints as $endpoint) {
+                if ((int) ($binding['HostPort'] ?? 0) === $endpoint['port']
+                    && self::endpointHostMatches((string) ($binding['HostIp'] ?? ''), $endpoint['host'])) {
+                    return;
+                }
             }
         }
-        throw new \RuntimeException('容器发布端口与隔离实例 server/.env 端口不一致');
+        throw new \RuntimeException('容器发布地址或端口与隔离实例 server/.env 目标不一致');
+    }
+
+    private static function endpointHostMatches(string $bindingHost, string $endpointHost): bool
+    {
+        $bindingHost = self::hostIdentity($bindingHost);
+        $endpointHost = self::hostIdentity($endpointHost);
+        if ($bindingHost === $endpointHost) {
+            return true;
+        }
+        if (in_array($bindingHost, ['', '0.0.0.0'], true) && filter_var($endpointHost, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+            return str_starts_with($endpointHost, '127.');
+        }
+
+        return $bindingHost === '::' && $endpointHost === '::1';
     }
 
     /** @return array<string,string> */
@@ -339,9 +353,12 @@ final class IsolationGuard
         return strtolower(trim($host, "[] \t\n\r\0\x0B"));
     }
 
-    private static function hostIdentity(string $host): string
+    private static function hostIdentity(string $host, bool $localhostAsIpv4 = true): string
     {
         $host = self::normalizeHost($host);
+        if ($localhostAsIpv4 && in_array($host, ['localhost', 'localhost.localdomain'], true)) {
+            return '127.0.0.1';
+        }
         $packed = @inet_pton($host);
         if (is_string($packed)) {
             $canonical = @inet_ntop($packed);
