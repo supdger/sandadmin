@@ -187,6 +187,27 @@ function releaseGlobMatch(string $pattern, string $path): bool
     return preg_match('#^' . $regex . '$#', $path) === 1;
 }
 
+function releaseDevVendorPackage(string $rel): bool
+{
+    if (!str_starts_with($rel, 'server/vendor/')) {
+        return false;
+    }
+    $parts = explode('/', substr($rel, strlen('server/vendor/')));
+    if (count($parts) < 2) {
+        return false;
+    }
+    $package = $parts[0] . '/' . $parts[1];
+    if (in_array($package, ['phpstan/phpstan', 'deptrac/deptrac', 'mockery/mockery', 'fakerphp/faker'], true)) {
+        return true;
+    }
+    foreach (['phpunit/', 'sebastian/', 'phar-io/', 'theseer/', 'myclabs/'] as $namespace) {
+        if (str_starts_with($package, $namespace)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 function releaseWithinRoot(string $path, string $root): bool
 {
     $normalizedPath = rtrim(str_replace('\\', '/', $path), '/');
@@ -302,7 +323,7 @@ function releaseScanProductionSafety(string $root, array $files, array &$violati
         }
     }
     foreach ($files as $rel) {
-        if (preg_match('#^server/vendor/(phpunit|phpstan|deptrac|mockery|fakerphp|sebastian|phar-io|theseer|myclabs)(/|$)#', $rel) === 1) {
+        if (releaseDevVendorPackage($rel)) {
             releaseAdd($violations, 'RELEASE_DEV_VENDOR_PACKAGE_RESIDUE', 'dev_crud_mcp_zero', '发行包 vendor 混入开发测试依赖', $rel);
         }
     }
