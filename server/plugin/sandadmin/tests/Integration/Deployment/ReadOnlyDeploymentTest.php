@@ -153,14 +153,19 @@ final class ReadOnlyDeploymentTest extends TestCase
     /** @return array{int, string} */
     private static function httpGet(string $url): array
     {
-        $handle = curl_init($url);
-        self::assertNotFalse($handle);
-        curl_setopt($handle, CURLOPT_RETURNTRANSFER, true);
-        curl_setopt($handle, CURLOPT_CONNECTTIMEOUT, 1);
-        curl_setopt($handle, CURLOPT_TIMEOUT, 3);
-        $body = curl_exec($handle);
-        $status = (int) curl_getinfo($handle, CURLINFO_RESPONSE_CODE);
-        curl_close($handle);
+        $context = stream_context_create([
+            'http' => [
+                'method' => 'GET',
+                'timeout' => 2,
+                'ignore_errors' => true,
+            ],
+        ]);
+        $body = @file_get_contents($url, false, $context);
+        $status = 0;
+        $firstHeader = $http_response_header[0] ?? '';
+        if (is_string($firstHeader) && preg_match('/\s(\d{3})(?:\s|$)/', $firstHeader, $matches) === 1) {
+            $status = (int) $matches[1];
+        }
 
         return [$status, is_string($body) ? $body : ''];
     }
