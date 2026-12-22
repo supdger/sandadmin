@@ -48,6 +48,8 @@ VERSION="${VERSION:-$(git -C "$ROOT" describe --tags --always 2>/dev/null || dat
 PKG="sandadmin-$VERSION"
 WORK="$DIST/build-$PKG"
 OUT="$DIST/$PKG.tar.gz"
+TMP_RELEASE_DIR=""
+trap 'if [ -n "${TMP_RELEASE_DIR:-}" ]; then rm -rf "$TMP_RELEASE_DIR"; fi' EXIT
 
 echo "== 1/8 导出 HEAD 到 $WORK"
 rm -rf "$WORK"
@@ -256,15 +258,22 @@ if [ "$SELF_CHECK" = "1" ]; then
     exit 0
 fi
 
-rm -f "$OUT"
-COPYFILE_DISABLE=1 tar -czf "$OUT" -C "$WORK" "$PKG"
-# 归档后再检查最终交付物本身，避免只验证目录而被压缩/打包差异绕过。
+TMP_RELEASE_DIR="$DIST/.release-$PKG.$$"
+rm -rf "$TMP_RELEASE_DIR"
+mkdir -p "$TMP_RELEASE_DIR"
+# 临时归档沿用正式 basename，provenance subject 与最终制品同名；
+# 先完成门禁与元数据，再同文件系统原子替换，拒绝的重建不覆盖旧回退包。
+TMP_OUT="$TMP_RELEASE_DIR/$PKG.tar.gz"
+COPYFILE_DISABLE=1 tar -czf "$TMP_OUT" -C "$WORK" "$PKG"
 php "$ROOT/tools/check-release-artifact.php" \
-    --artifact="$OUT" \
+    --artifact="$TMP_OUT" \
     --strip-manifest="$ROOT/tools/dev-only-paths.txt"
 # subjects 含 tar.gz 与 sbom 的 sha256，须在 $WORK 清理前生成
 # （SBOM 读剥离副本内的 lockfile，口径与制品内容一致）
-php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION" --artifact "$OUT"
+php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION" --artifact "$TMP_OUT"
+mv -f "$TMP_OUT" "$OUT"
+rm -rf "$TMP_RELEASE_DIR"
+TMP_RELEASE_DIR=""
 rm -rf "$WORK"
 
 # 制品登记：追加不覆盖；previous 写本版之前的最后一版，回退脚本据此取目标
