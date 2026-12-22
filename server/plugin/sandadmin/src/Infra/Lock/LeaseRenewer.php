@@ -176,7 +176,8 @@ final class LeaseRenewer
         return $renewed;
     }
 
-    private function markLost(string $reason): void
+    /** 权威存储已证明失权后永久标记，防止调用方捕获异常后继续用旧许可重试。 */
+    public function markLost(string $reason): void
     {
         $this->lost = true;
         $this->lostReason = $reason;

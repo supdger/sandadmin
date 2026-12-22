@@ -7,14 +7,17 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Lock;
 
+use Doctrine\DBAL\Connection;
+
 /**
  * L4 发布切换锁：单一发布者身份、独占候选目录检查、预期旧版本 CAS 与 fence 校验。
- * 严禁多个执行器直接写入同一套公开装配目录，也严禁失权旧执行器激活制品。
+ * 发布切换和当前执行租约复核必须在同一数据库临界区内完成；严禁先独立验租、释放行锁后再切换。
  */
 final class ReleaseSwitchLock
 {
     public function __construct(
         private readonly ReleaseSwitchStoreInterface $store,
+        private readonly LeaseBackendInterface $leaseBackend,
         private readonly string $publisherId,
         private readonly string $publicAssemblyDir,
     ) {
@@ -32,7 +35,7 @@ final class ReleaseSwitchLock
     }
 
     /**
-     * 校验独占候选目录并执行单发布者版本条件切换。
+     * 校验独占候选目录，并在租约行锁仍持有的事务内执行单发布者版本/fence 条件切换。
      *
      * @throws LockUnavailable
      */
@@ -47,25 +50,18 @@ final class ReleaseSwitchLock
         }
         $this->assertIsolatedCandidate($candidateDir);
 
-        $currentFence = $this->store->currentFenceToken();
-        if ($lease->fenceToken() < $currentFence) {
-            throw new LockUnavailable(
-                'stale_fence',
-                sprintf(
-                    '旧执行器 fence(%d) 落后于已激活代次(%d)，禁止激活制品 %s',
-                    $lease->fenceToken(),
-                    $currentFence,
+        $this->leaseBackend->runInTransaction(
+            $lease,
+            function (Connection $transaction) use ($candidateDir, $expectedReleaseId, $targetReleaseId, $lease): void {
+                $this->store->compareAndSwitch(
+                    $this->publisherId,
+                    $candidateDir,
+                    $expectedReleaseId,
                     $targetReleaseId,
-                ),
-            );
-        }
-
-        $this->store->compareAndSwitch(
-            $this->publisherId,
-            $candidateDir,
-            $expectedReleaseId,
-            $targetReleaseId,
-            $lease->fenceToken(),
+                    $lease->fenceToken(),
+                    $transaction,
+                );
+            },
         );
     }
 

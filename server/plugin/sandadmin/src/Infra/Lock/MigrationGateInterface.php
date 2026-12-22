@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Lock;
 
+use Sandadmin\Infra\Migration\MigrationDialect;
+
 /**
  * 迁移锁协作接口（L3）：通过冻结接口与 N02 拥有的 MigrationLock 协作，
  * 严禁修改 MigrationLock.php，也不允许绕过固定物理会话持有权复核。
@@ -15,6 +17,9 @@ interface MigrationGateInterface
 {
     /** 目标库唯一标识（用于多目标字典序加锁校验）。 */
     public function targetIdentity(): string;
+
+    /** 由固定物理会话直接判定的数据库方言；调用方传入的方言一律不作为授权依据。 */
+    public function dialect(): MigrationDialect;
 
     /** 获取目标库迁移锁（非阻塞，不排队）。 */
     public function acquire(): void;

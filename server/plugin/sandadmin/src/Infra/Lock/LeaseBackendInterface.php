@@ -23,6 +23,34 @@ interface LeaseBackendInterface
     public function acquire(LockResource $resource, int $ttlMs): ?DatabaseLease;
 
     /**
+     * 在同一权威事务内领取租约并执行绑定写入；任一步失败必须整体回滚或明确补偿，
+     * 调用方看到的只能是「租约 + 绑定」同时成立或同时不成立。
+     * 接管场景传入期望旧 owner/fence；不匹配时抛 LockUnavailable，不得抢占他人新租约。
+     *
+     * @param callable(DatabaseLease, Connection): void $beforeCommit 生产实现必须传活跃授予事务连接
+     * @throws LockUnavailable
+     */
+    public function acquireAtomically(
+        LockResource $resource,
+        int $ttlMs,
+        callable $beforeCommit,
+        ?string $expectedOwnerId = null,
+        ?int $expectedFenceToken = null,
+    ): ?DatabaseLease;
+
+    /**
+     * 在租约保护事务内执行业务临界区：进入后先 SELECT ... FOR UPDATE 核验三件套与未过期，
+     * 业务写完成后、提交前再次核验；任一失权立即回滚并抛 LockUnavailable。
+     * 事务必须由后端拥有，调用时已有外层事务则拒绝，避免把最终提交前复核责任推给调用方。
+     *
+     * @template T
+     * @param callable(Connection): T $criticalSection
+     * @return T
+     * @throws LockUnavailable
+     */
+    public function runInTransaction(DatabaseLease $lease, callable $criticalSection): mixed;
+
+    /**
      * 续租：匹配三件套且未过期才延长；过期或易主抛 LockUnavailable。
      *
      * @throws LockUnavailable
@@ -42,11 +70,4 @@ interface LeaseBackendInterface
      * @throws LockUnavailable
      */
     public function guard(DatabaseLease $lease, Connection $transaction): void;
-
-    /**
-     * 核验租约当前是否仍由权威存储认可（供非 DBAL 事务阶段的失权快速检查）。
-     *
-     * @throws LockUnavailable
-     */
-    public function verify(DatabaseLease $lease): void;
 }

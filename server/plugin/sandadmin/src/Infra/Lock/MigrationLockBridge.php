@@ -7,30 +7,44 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Lock;
 
+use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationLock;
 
 /**
  * N02 MigrationLock 的只读组合桥接：零侵入复用固定物理会话迁移锁，
  * 在会话失权后锁定为损坏状态，禁止通过自动重连继续使用已丢失的迁移会话。
+ * 方言只能从传入的固定物理会话判定，不接受调用方另行声明。
  */
 final class MigrationLockBridge implements MigrationGateInterface
 {
+    private readonly MigrationLock $migrationLock;
+
+    private readonly MigrationDialect $dialect;
+
     private bool $held = false;
 
     private bool $sessionBroken = false;
 
     public function __construct(
-        private readonly MigrationLock $migrationLock,
+        Connection $conn,
         private readonly string $targetId,
     ) {
         if ($targetId === '') {
             throw new \InvalidArgumentException('迁移锁目标标识不能为空');
         }
+        $this->migrationLock = new MigrationLock($conn);
+        $this->dialect = MigrationDialect::fromConnection($conn);
     }
 
     public function targetIdentity(): string
     {
         return $this->targetId;
+    }
+
+    public function dialect(): MigrationDialect
+    {
+        return $this->dialect;
     }
 
     public function acquire(): void

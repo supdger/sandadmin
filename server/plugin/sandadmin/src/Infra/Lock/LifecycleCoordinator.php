@@ -11,8 +11,8 @@ use Doctrine\DBAL\Connection;
 
 /**
  * 生命周期执行权协调器：统一编排 L0→L1→L2→L3→L4 执行权与锁顺序。
- * 通过 MigrationGateInterface 与迁移锁协作；MySQL DDL 必须具备物理迁移锁与开放意图；
- * 租约失效后即便 DDL 已落库也严禁激活制品或提交成功状态。
+ * 终态与发布切换不做“先独立验租、后提交”的 TOCTOU 检查；统一由租约保护事务
+ * 在同一临界区内完成写前核验、业务条件写、提交前复核。
  */
 final class LifecycleCoordinator
 {
@@ -55,6 +55,7 @@ final class LifecycleCoordinator
 
     /**
      * L0 + L1 + L2：登记单飞申请并领取全局生命周期执行租约（不排队）。
+     * 幂等命中只返回原申请凭证，绝不重复领取租约。
      *
      * @throws LockUnavailable
      */
@@ -63,23 +64,53 @@ final class LifecycleCoordinator
         string $requestHash,
         string $source,
         string $actorRef,
-    ): ExecutionGrant {
+        string $kind = 'system_upgrade',
+        string $targetCode = 'host',
+        ?int $packageFileId = null,
+    ): LifecycleClaim {
         $this->orderGuard->assertCanAcquire(LockLevel::L0Idempotency, $requestId);
-        $ticket = $this->singleFlight->claim($requestId, $requestHash, $source, $actorRef);
+        $ticket = $this->singleFlight->claim($requestId, $requestHash, $source, $actorRef, $kind, $targetCode, $packageFileId);
         $this->orderGuard->enter(LockLevel::L0Idempotency, $requestId);
         $this->orderGuard->enter(LockLevel::L1SingleFlight, $requestId);
 
+        if ($ticket->idempotentHit) {
+            $this->orderGuard->leave(LockLevel::L1SingleFlight, $requestId);
+            $this->orderGuard->leave(LockLevel::L0Idempotency, $requestId);
+
+            return LifecycleClaim::replay($ticket);
+        }
+
         try {
             $this->orderGuard->assertCanAcquire(LockLevel::L2LifecycleLease, $this->lifecycleResource->key());
-            $lease = $this->leaseBackend->acquire($this->lifecycleResource, $this->policy->ttlMs);
+            $lease = $this->leaseBackend->acquireAtomically(
+                $this->lifecycleResource,
+                $this->policy->ttlMs,
+                function (DatabaseLease $candidate, Connection $transaction) use ($ticket): void {
+                    $this->singleFlight->bindFence($ticket, $candidate->fenceToken(), $candidate->ownerId(), $transaction);
+                },
+            );
             if (!$lease instanceof DatabaseLease) {
                 throw new LockUnavailable('lease_busy', '生命周期执行租约已被其他执行器持有，不排队');
             }
-            $this->singleFlight->bindFence($ticket, $lease->fenceToken());
             $this->orderGuard->enter(LockLevel::L2LifecycleLease, $this->lifecycleResource->key());
         } catch (\Throwable $error) {
+            $compensationFailure = null;
+            try {
+                // 申请插入发生在租约授予事务之前；授予失败必须做条件补偿，
+                // 但 commit_unknown 下若绑定实际已落库，条件删除会因 running/fence/executor 存在而拒绝误删。
+                $this->singleFlight->discardUnboundClaim($ticket);
+            } catch (\Throwable $failure) {
+                $compensationFailure = $failure;
+            }
             $this->orderGuard->leave(LockLevel::L1SingleFlight, $requestId);
             $this->orderGuard->leave(LockLevel::L0Idempotency, $requestId);
+            if ($compensationFailure instanceof \Throwable) {
+                throw new LockUnavailable(
+                    'compensation_failed',
+                    '租约授予失败且未绑定申请单补偿失败，已拒绝继续：' . $error->getMessage(),
+                    $compensationFailure,
+                );
+            }
             throw $error;
         }
 
@@ -91,12 +122,12 @@ final class LifecycleCoordinator
             $this->clock,
         );
 
-        return new ExecutionGrant($ticket, $renewer);
+        return LifecycleClaim::granted($ticket, new ExecutionGrant($ticket, $renewer));
     }
 
     /**
-     * 过期执行器接管：必须通过四信号联合核验（旧会话、进程、迁移锁、发布记录），
-     * 严禁仅凭心跳过期判定死亡；接管成功后获得严格递增的新 fence_token。
+     * 过期执行器接管：四信号核验后，按旧 owner、原申请与 fence 在同一授予事务内原子认领；
+     * 绑定失败会随事务整体回滚，绝不在本地退守卫后留下裸租约。
      *
      * @throws LockUnavailable
      */
@@ -110,20 +141,30 @@ final class LifecycleCoordinator
                 '拒绝接管旧执行器（' . implode(',', $verdict->reasons) . '）',
             );
         }
+        $active = $this->singleFlight->activeTicket();
+        if (!$active instanceof SingleFlightTicket || $active->requestId !== $ticket->requestId) {
+            throw new LockUnavailable('takeover_conflict', '接管目标不是当前持久活动申请，拒绝接管');
+        }
 
         $this->orderGuard->enter(LockLevel::L0Idempotency, $ticket->requestId);
         $this->orderGuard->enter(LockLevel::L1SingleFlight, $ticket->requestId);
         try {
             $this->orderGuard->assertCanAcquire(LockLevel::L2LifecycleLease, $this->lifecycleResource->key());
-            $lease = $this->leaseBackend->acquire($this->lifecycleResource, $this->policy->ttlMs);
+            $lease = $this->leaseBackend->acquireAtomically(
+                $this->lifecycleResource,
+                $this->policy->ttlMs,
+                function (DatabaseLease $candidate, Connection $transaction) use ($ticket, $probe): void {
+                    if ($candidate->fenceToken() <= $probe->fenceToken) {
+                        throw new LockUnavailable('stale_fence', '接管获得的 fence_token 未严格递增，拒绝继续');
+                    }
+                    $this->singleFlight->bindFence($ticket, $candidate->fenceToken(), $candidate->ownerId(), $transaction);
+                },
+                $probe->ownerId,
+                $probe->fenceToken,
+            );
             if (!$lease instanceof DatabaseLease) {
                 throw new LockUnavailable('lease_busy', '接管期间执行租约已被其他执行器抢占');
             }
-            if ($lease->fenceToken() <= $probe->fenceToken) {
-                $this->leaseBackend->release($lease);
-                throw new LockUnavailable('stale_fence', '接管获得的 fence_token 未严格递增，拒绝继续');
-            }
-            $this->singleFlight->bindFence($ticket, $lease->fenceToken());
             $this->orderGuard->enter(LockLevel::L2LifecycleLease, $this->lifecycleResource->key());
         } catch (\Throwable $error) {
             $this->orderGuard->leave(LockLevel::L1SingleFlight, $ticket->requestId);
@@ -144,7 +185,8 @@ final class LifecycleCoordinator
 
     /**
      * L3：在持有 L2 租约的前提下获取目标库迁移锁并执行迁移。
-     * 明确边界：MySQL DDL 绝不把数据库租约当事务替代品，必须同时具备物理迁移锁与已持久化开放意图。
+     * 方言只从迁移锁固定物理会话读取；取得 L3 后先从主库复核 L2 与持久开放意图，
+     * DDL 返回后再次复核。MySQL 隐式提交不能把失效授权伪装成持续有效。
      *
      * @template T
      * @param callable(): T $operation
@@ -155,24 +197,16 @@ final class LifecycleCoordinator
         ExecutionGrant $grant,
         MigrationGateInterface $migrationGate,
         callable $operation,
-        string $dialect = 'postgres',
-        ?string $openIntentId = null,
     ): mixed {
-        $lease = $grant->renewer->assertAlive();
-        $this->leaseBackend->verify($lease);
-
-        if ($dialect === 'mysql' && ($openIntentId === null || trim($openIntentId) === '')) {
-            throw new LockUnavailable(
-                'mysql_ddl_unprotected',
-                '数据库租约不是 MySQL DDL 事务替代品：MySQL 迁移必须先登记开放迁移意图并配合固定物理会话迁移锁',
-            );
-        }
-
+        $grant->renewer->assertAlive();
+        $dialect = $migrationGate->dialect();
         $targetId = $migrationGate->targetIdentity();
         $this->orderGuard->enter(LockLevel::L3MigrationLock, $targetId);
         try {
             $migrationGate->acquire();
             $migrationGate->assertOwnership();
+            $this->assertLeaseAndOpenIntent($grant, 'L3 获取后（' . $dialect->value . '）');
+
             $work = \Closure::fromCallable($operation);
             $result = $grant->renewer->runProtected(static function () use ($migrationGate, $work): mixed {
                 $output = $work->__invoke();
@@ -180,6 +214,13 @@ final class LifecycleCoordinator
 
                 return $output;
             });
+
+            $this->assertLeaseAndOpenIntent($grant, 'DDL 返回后（' . $dialect->value . '）');
+
+            return $result;
+        } catch (LockUnavailable $error) {
+            $this->markLostWhenFenceBroken($grant, $error);
+            throw $error;
         } finally {
             try {
                 $migrationGate->release();
@@ -187,12 +228,6 @@ final class LifecycleCoordinator
                 $this->orderGuard->leave(LockLevel::L3MigrationLock, $targetId);
             }
         }
-
-        // DDL 完成后再次核验租约：若阻塞期间租约失效，严禁继续激活制品或写成功状态
-        $afterLease = $grant->renewer->assertAlive();
-        $this->leaseBackend->verify($afterLease);
-
-        return $result;
     }
 
     /**
@@ -232,18 +267,24 @@ final class LifecycleCoordinator
     }
 
     /**
-     * 同库业务事务内 fencing 核验（申请更新、插件状态更新、发布意图与同库审计）。
+     * 同库业务写事务：进入事务先锁租约行核验，业务写后、提交前再核验；
+     * 失权即整体回滚并抛明确 LockUnavailable。
      *
+     * @template T
+     * @param callable(Connection): T $write
+     * @return T
      * @throws LockUnavailable
      */
-    public function guardTransaction(ExecutionGrant $grant, Connection $transaction): void
+    public function runGuardedTransaction(ExecutionGrant $grant, callable $write): mixed
     {
         $lease = $grant->renewer->assertAlive();
-        $this->leaseBackend->guard($lease, $transaction);
+
+        return $this->leaseBackend->runInTransaction($lease, $write);
     }
 
     /**
      * L4：释放 L3 迁移锁后，在有效 L2 租约保护下执行单一发布者版本条件切换。
+     * ReleaseSwitchLock 自己持有发布临界区，协作者不做先验后放再切。
      *
      * @throws LockUnavailable
      */
@@ -254,29 +295,38 @@ final class LifecycleCoordinator
         ?string $expectedReleaseId,
         string $targetReleaseId,
     ): void {
-        $lease = $grant->renewer->assertAlive();
-        $this->leaseBackend->verify($lease);
+        $grant->renewer->assertAlive();
 
         $this->orderGuard->enter(LockLevel::L4ReleaseSwitch, $targetReleaseId);
         try {
-            $releaseLock->activate($lease, $candidateDir, $expectedReleaseId, $targetReleaseId);
+            $releaseLock->activate($grant->lease(), $candidateDir, $expectedReleaseId, $targetReleaseId);
+        } catch (LockUnavailable $error) {
+            $this->markLostWhenFenceBroken($grant, $error);
+            throw $error;
         } finally {
             $this->orderGuard->leave(LockLevel::L4ReleaseSwitch, $targetReleaseId);
         }
     }
 
     /**
-     * 核验执行权后提交最终状态并按逆序释放 L2/L1/L0。
+     * 在租约保护事务内提交最终状态并按逆序释放 L2/L1/L0。
      *
      * @throws LockUnavailable
      */
     public function complete(ExecutionGrant $grant, string $targetState): void
     {
         $lease = $grant->renewer->assertAlive();
-        $this->leaseBackend->verify($lease);
 
         try {
-            $this->singleFlight->settle($grant->ticket, $lease->fenceToken(), $targetState);
+            $this->leaseBackend->runInTransaction(
+                $lease,
+                function (Connection $transaction) use ($grant, $lease, $targetState): void {
+                    $this->singleFlight->settle($grant->ticket, $lease->fenceToken(), $targetState, $transaction);
+                },
+            );
+        } catch (LockUnavailable $error) {
+            $this->markLostWhenFenceBroken($grant, $error);
+            throw $error;
         } finally {
             $this->releaseGrant($grant);
         }
@@ -286,6 +336,29 @@ final class LifecycleCoordinator
     public function abort(ExecutionGrant $grant): void
     {
         $this->releaseGrant($grant);
+    }
+
+    /** 在租约行锁持有期间复核开放迁移意图；供 L3 前后 fail-closed 使用。 */
+    private function assertLeaseAndOpenIntent(ExecutionGrant $grant, string $phase): void
+    {
+        $lease = $grant->renewer->assertAlive();
+        try {
+            $this->leaseBackend->runInTransaction(
+                $lease,
+                function (Connection $transaction) use ($grant, $lease): void {
+                    $this->singleFlight->assertOpenIntent($grant->ticket, $lease->fenceToken(), $transaction);
+                },
+            );
+        } catch (LockUnavailable $error) {
+            throw new LockUnavailable($error->reason(), $phase . '：' . $error->getMessage(), $error);
+        }
+    }
+
+    private function markLostWhenFenceBroken(ExecutionGrant $grant, LockUnavailable $error): void
+    {
+        if (in_array($error->reason(), ['expired', 'fence_mismatch', 'session_mismatch', 'stale_fence'], true)) {
+            $grant->renewer->markLost($error->reason());
+        }
     }
 
     private function releaseGrant(ExecutionGrant $grant): void
