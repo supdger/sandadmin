@@ -112,7 +112,7 @@ final class LifecycleSchemaN01Test extends TestCase
         $this->assertPluginTableContract($objects['table:public.sand_system_plugin'] ?? null);
         $this->assertLifecycleRequestContract($objects['table:public.sand_system_lifecycle_request'] ?? null);
         $this->assertPluginObjectContract($objects['table:public.sand_system_plugin_object'] ?? null);
-        $this->assertAddedForeignKeySupportIndexes($objects, 'table:public.');
+        $this->assertFkSupportIndexes($objects, 'table:public.');
     }
 
     public function testMysqlSchemaContractCoversN01TablesAndColumns(): void
@@ -126,7 +126,7 @@ final class LifecycleSchemaN01Test extends TestCase
         $this->assertPluginTableContract($objects['table:mysql.sand_system_plugin'] ?? null);
         $this->assertLifecycleRequestContract($objects['table:mysql.sand_system_lifecycle_request'] ?? null);
         $this->assertPluginObjectContract($objects['table:mysql.sand_system_plugin_object'] ?? null);
-        $this->assertAddedForeignKeySupportIndexes($objects, 'table:mysql.');
+        $this->assertFkSupportIndexes($objects, 'table:mysql.');
     }
 
     public function testEveryForeignKeyColumnHasLeadingSupportIndexInBothContracts(): void
@@ -428,7 +428,7 @@ final class LifecycleSchemaN01Test extends TestCase
     }
 
     /** @param array<string, mixed> $objects */
-    private function assertAddedForeignKeySupportIndexes(array $objects, string $prefix): void
+    private function assertFkSupportIndexes(array $objects, string $prefix): void
     {
         foreach ([
             'sand_system_announcement' => [

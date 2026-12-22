@@ -751,12 +751,12 @@ final class MigrationRunner
                 }
                 if ($direction === 'up' && $file->hasBackfill()) {
                     foreach (SqlStatementSplitter::split($file->backfillSql()) as $backfillStatement) {
-                        $this->executeMysqlDataStatement($backfillStatement, $attempt, $completed);
+                        $this->executeMysqlBackfillStatement($backfillStatement, $attempt, $completed);
                     }
                 }
                 foreach (SqlStatementSplitter::split($sql) as $statement) {
                     if ($this->isMysqlDataStatement($statement)) {
-                        $this->executeMysqlDataStatement($statement, $attempt, $completed);
+                        $this->executeMysqlBackfillStatement($statement, $attempt, $completed);
                     } else {
                         $this->execNative($statement);
                         $this->assertMysqlNoWarnings();
@@ -850,7 +850,7 @@ final class MigrationRunner
         return max(1, $count);
     }
 
-    private function executeMysqlDataStatement(string $statement, MigrationAttempt $attempt, int &$completed): void
+    private function executeMysqlBackfillStatement(string $statement, MigrationAttempt $attempt, int &$completed): void
     {
         $this->conn->beginTransaction();
         try {

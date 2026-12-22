@@ -1057,11 +1057,11 @@ final class MigrationRunnerTest extends TestCase
         self::assertIsArray($row);
         self::assertSame($state, $row['state'] ?? null);
         self::assertSame($desiredState, $row['desired_state'] ?? null);
-        $actualStateVersion = $row['state_version'] ?? null;
-        if (!is_int($actualStateVersion) && !(is_string($actualStateVersion) && ctype_digit($actualStateVersion))) {
+        $persistedStateVersion = $row['state_version'] ?? null;
+        if (!is_int($persistedStateVersion) && !(is_string($persistedStateVersion) && ctype_digit($persistedStateVersion))) {
             self::fail('插件状态版本必须是整数');
         }
-        self::assertSame($stateVersion, (int) $actualStateVersion);
+        self::assertSame($stateVersion, (int) $persistedStateVersion);
         if ($state !== 'uninstalled') {
             self::assertSame($code, $row['migration_namespace'] ?? null);
         }
