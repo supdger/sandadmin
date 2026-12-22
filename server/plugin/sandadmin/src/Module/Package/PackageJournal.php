@@ -13,19 +13,21 @@ use Sandadmin\Infra\File\SafeFs;
  * 插件操作的失败恢复 journal：工作目录下一操作一 JSON，
  * 记 kind、app、已完成步骤与 staged/backup/plugin 三个路径。
  * 进程中断后由 recoverPending 按已完成步骤反推回滚：
- * 清掉半成品目录、把 backup 挪回 plugin。账本状态 journal 管不着，
- * 所以卸载只恢复文件：账本未记卸载就把目录挪回去，
- * 账本已记卸载就把遗留 backup 向前删完，不留「已装但文件没了」的中间态。
+ * 清掉半成品目录、把 backup 挪回 plugin。卸载动作开始前的账本快照
+ * 一并持久化在 journal 里；目录回滚结案时同步把账本恢复到动作前
+ * 启停状态。账本已明确记完卸载（unregistered 已落盘）才把遗留 backup
+ * 向前删完，不留「已装但文件没了」或「文件恢复但账本仍卸载」的中间态。
  */
 final class PackageJournal
 {
     public function __construct(
         private readonly string $workDir,
         private readonly ?string $pluginDir = null,
+        private readonly ?PluginRegistry $registry = null,
     ) {
     }
 
-    public function begin(string $kind, string $app, string $dataPolicy, string $plugin): string
+    public function begin(string $kind, string $app, string $dataPolicy, string $plugin, ?PluginSnapshot $registrySnapshot = null): string
     {
         // 工作目录即登记根：创建/解析失败（含被同名文件占位）在这里抛出
         SafeFs::open($this->workDir);
@@ -38,6 +40,7 @@ final class PackageJournal
             'staged' => null,
             'backup' => null,
             'plugin' => $plugin,
+            'registry_snapshot' => self::encodeSnapshot($registrySnapshot),
         ]);
 
         return $id;
@@ -102,21 +105,42 @@ final class PackageJournal
         if (is_string($staged) && is_dir($staged)) {
             $this->removeGuarded($staged, [$this->workDir], $notes, '清掉暂存目录 ' . $staged);
         }
+        $canFinish = true;
         if ($data['kind'] === 'uninstall') {
             if (in_array('purged', $data['steps'], true)) {
                 // 卸载已收尾，无文件遗留
             } elseif (in_array('unregistered', $data['steps'], true)) {
-                // 账本已记卸载，只能向前把遗留备份删完
+                // 账本已明确记完卸载，只能向前把遗留备份删完
                 if (is_string($backup) && is_dir($backup)) {
                     $this->removeGuarded($backup, [$this->workDir], $notes, '清掉已卸载插件的遗留备份 ' . $backup);
                 }
-            } elseif (is_string($backup) && is_dir($backup) && is_string($plugin)) {
-                // 账本还没记卸载，目录挪回去
-                $restored = !is_dir($plugin) && self::ensureParent($plugin) && $this->moveGuarded($backup, $plugin, $notes);
-                if ($restored) {
-                    $notes[] = '恢复插件目录 ' . $plugin;
-                } else {
-                    $notes[] = '无法恢复插件目录 ' . $plugin;
+            } else {
+                // unregistered 没落盘时，账本是否已提交不可知：目录先回滚，
+                // 再按动作前快照幂等校准账本；快照相同则不写，失败保留下次恢复。
+                $directoryReady = false;
+                if (is_string($backup) && is_dir($backup) && is_string($plugin)) {
+                    if (is_dir($plugin)) {
+                        $directoryReady = true;
+                    } else {
+                        $directoryReady = self::ensureParent($plugin) && $this->moveGuarded($backup, $plugin, $notes);
+                        if ($directoryReady) {
+                            $notes[] = '恢复插件目录 ' . $plugin;
+                        } else {
+                            $notes[] = '无法恢复插件目录 ' . $plugin;
+                        }
+                    }
+                } elseif (is_string($plugin) && is_dir($plugin)) {
+                    $directoryReady = true;
+                }
+                $snapshot = self::decodeSnapshot($data['registry_snapshot'] ?? null);
+                if ($directoryReady) {
+                    if ($snapshot === null) {
+                        $notes[] = PackageText::message('journal_registry_snapshot_missing');
+                    } elseif (!$this->restoreRegistrySnapshot($data['app'], $snapshot, $notes)) {
+                        $canFinish = false;
+                    }
+                } elseif ($snapshot !== null) {
+                    $notes[] = PackageText::message('journal_registry_restore_deferred');
                 }
             }
         } else {
@@ -131,7 +155,11 @@ final class PackageJournal
                 }
             }
         }
-        $this->finish($id);
+        if ($canFinish) {
+            $this->finish($id);
+        } else {
+            $notes[] = PackageText::message('journal_retained', ['id' => $id]);
+        }
 
         return $notes === [] ? 'journal ' . $id . ' 无文件遗留' : implode('；', $notes);
     }
@@ -160,6 +188,88 @@ final class PackageJournal
         }
 
         return $notes;
+    }
+
+    /**
+     * @return array{name: string, version: string, manifest_sha256: string, state: string, desired_state: string, uninstall_time: string|null}|null
+     */
+    private static function encodeSnapshot(?PluginSnapshot $snapshot): ?array
+    {
+        if ($snapshot === null) {
+            return null;
+        }
+
+        return [
+            'name' => $snapshot->name,
+            'version' => $snapshot->version,
+            'manifest_sha256' => $snapshot->manifestSha256,
+            'state' => $snapshot->state,
+            'desired_state' => $snapshot->desiredState,
+            'uninstall_time' => $snapshot->uninstallTime,
+        ];
+    }
+
+    private static function decodeSnapshot(mixed $data): ?PluginSnapshot
+    {
+        if (!is_array($data)) {
+            return null;
+        }
+        foreach (['name', 'version', 'manifest_sha256', 'state', 'desired_state'] as $key) {
+            if (!is_string($data[$key] ?? null)) {
+                return null;
+            }
+        }
+        $uninstallTime = $data['uninstall_time'] ?? null;
+        if ($uninstallTime !== null && !is_string($uninstallTime)) {
+            return null;
+        }
+
+        return new PluginSnapshot(
+            $data['name'],
+            $data['version'],
+            $data['manifest_sha256'],
+            $data['state'],
+            $data['desired_state'],
+            $uninstallTime,
+        );
+    }
+
+    /** @param list<string> $notes */
+    private function restoreRegistrySnapshot(string $app, PluginSnapshot $snapshot, array &$notes): bool
+    {
+        if ($this->registry === null) {
+            $notes[] = PackageText::message('journal_registry_restore_missing', ['app' => $app]);
+
+            return false;
+        }
+        try {
+            $current = $this->registry->snapshot($app);
+            if ($current === null) {
+                $notes[] = PackageText::message('journal_registry_row_missing', ['app' => $app]);
+
+                return false;
+            }
+            if (!self::sameSnapshot($current, $snapshot)) {
+                $this->registry->restore($app, $snapshot);
+                $notes[] = PackageText::message('journal_registry_restored', ['app' => $app]);
+            }
+
+            return true;
+        } catch (\Throwable $error) {
+            $notes[] = PackageText::message('journal_registry_restore_failed', ['app' => $app, 'message' => $error->getMessage()]);
+
+            return false;
+        }
+    }
+
+    private static function sameSnapshot(PluginSnapshot $left, PluginSnapshot $right): bool
+    {
+        return $left->name === $right->name
+            && $left->version === $right->version
+            && $left->manifestSha256 === $right->manifestSha256
+            && $left->state === $right->state
+            && $left->desiredState === $right->desiredState
+            && $left->uninstallTime === $right->uninstallTime;
     }
 
     /**
@@ -228,7 +338,7 @@ final class PackageJournal
         return $this->workDir . '/' . $id . '.json';
     }
 
-    /** @return ?array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string} */
+    /** @return ?array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed} */
     private function read(string $id): ?array
     {
         $file = $this->fileOf($id);
@@ -255,10 +365,11 @@ final class PackageJournal
             'staged' => is_string($data['staged'] ?? null) ? $data['staged'] : null,
             'backup' => is_string($data['backup'] ?? null) ? $data['backup'] : null,
             'plugin' => is_string($data['plugin'] ?? null) ? $data['plugin'] : null,
+            'registry_snapshot' => $data['registry_snapshot'] ?? null,
         ];
     }
 
-    /** @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string} $data */
+    /** @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed} $data */
     private function write(string $id, array $data): void
     {
         $json = json_encode($data, JSON_UNESCAPED_SLASHES);

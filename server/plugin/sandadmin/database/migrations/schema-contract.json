@@ -3340,17 +3340,12 @@
                 "0081": {
                     "backfill": {
                         "name": "backfill/legacy_plugin_state_to_enabled.sql",
-                        "sha256": "6584c4825576278de092c2f8dd84590995d678e58e19e704f67f648a667d70c1",
+                        "sha256": "bddb3376c1d6d61df2deca735175427f999aef7871be22f110deeef5f7e653bb",
                         "steps": [
                             {
                                 "kind": "data_update_up",
                                 "seq": 1,
-                                "sha256": "d0477c66d439fa48c838a04ccca9d5d66e82dc0281fe753a954b717d8847058c"
-                            },
-                            {
-                                "kind": "data_update_up",
-                                "seq": 2,
-                                "sha256": "2d2db006996e787de1ed72c0c792b158ed145e8dce86417fab48bc6f2d30b868"
+                                "sha256": "01ab07d5642ed7552768c03acf6b581f64e73617b139ae5566f291bfcb196612"
                             }
                         ]
                     },

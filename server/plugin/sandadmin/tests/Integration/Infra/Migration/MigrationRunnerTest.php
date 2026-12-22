@@ -610,6 +610,7 @@ final class MigrationRunnerTest extends TestCase
         $this->insertLegacyPlugin('removed', 'uninstalled');
         $this->insertLegacyRequest('removed', 'plugin_uninstall', $userId);
         $this->insertLegacyPlugin('half-removed', 'installed');
+        $this->insertLegacyRequest('half-removed', 'plugin_uninstall', $userId);
         $this->insertLegacySchedule('half-removed', 'tick', true);
         $this->assertCheckViolation(
             fn () => $this->insertLegacyRequest('stopped', 'plugin_disable', $userId),
@@ -618,11 +619,12 @@ final class MigrationRunnerTest extends TestCase
 
         $runner = $this->runner();
         $runner->adoptLegacyBaseline('integration-baseline-recovery', 'integration-baseline-evidence');
-        // 0040 是扩容前最后一版结构，suspend_time 由卸载停用逻辑自己写入
+        // 0040 是扩容前最后一版结构。half-removed 按旧版真实卸载流程在同一事务里
+        // 写入 uninstalled 与残留 suspend_time；不拿 suspend() 单独伪造成 installed 停用样本。
         $runner->upgrade('0040');
-        (new PluginResidue($this->conn()))->suspend('half-removed', new \DateTimeImmutable('2026-01-01 00:00:00'));
+        $this->uninstallLegacyPlugin('half-removed');
         $runner->upgrade('0080');
-        self::assertSame(7, $this->countRows("SELECT COUNT(*) FROM sand_system_plugin WHERE state = 'installed'"));
+        self::assertSame(6, $this->countRows("SELECT COUNT(*) FROM sand_system_plugin WHERE state = 'installed'"));
 
         // 另一连接的未结束读事务挡住 0081 的加约束，让迁移在回填之后真实中断
         $reader = DriverManager::getConnection(self::dbParams(self::scratchName()));
@@ -640,7 +642,7 @@ final class MigrationRunnerTest extends TestCase
         self::assertInstanceOf(MigrationFailedException::class, $interrupted, '0081 必须在加约束时中断');
         // PostgreSQL 整体回滚；MySQL 回填已逐条提交，只差约束
         self::assertSame(
-            self::dialect() === MigrationDialect::Mysql ? 0 : 7,
+            self::dialect() === MigrationDialect::Mysql ? 0 : 6,
             $this->countRows("SELECT COUNT(*) FROM sand_system_plugin WHERE state = 'installed'"),
         );
 
@@ -672,13 +674,14 @@ final class MigrationRunnerTest extends TestCase
 
         $registry = new DbalPluginRegistry($this->conn());
         self::assertTrue($registry->isExecutable('running'));
-        self::assertFalse($registry->isExecutable('stopped'));
+        self::assertTrue($registry->isExecutable('menu-hidden'), '旧版只隐藏菜单不等于整插件停用');
+        self::assertTrue($registry->isExecutable('tasks-off'), '旧版只关闭定时任务不等于整插件停用');
+        self::assertTrue($registry->isExecutable('stopped'), '旧版隐藏菜单兼关任务也不作停用证据');
         self::assertFalse($registry->isExecutable('half-removed'));
         self::assertNull($registry->installedVersion('removed'));
-        $registry->recordEnable('half-removed');
-        self::assertSame(0, $this->countRows(
+        self::assertSame(1, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_schedule WHERE plugin_code = 'half-removed' AND suspend_time IS NOT NULL"
-        ), '人工启用后任务恢复调度');
+        ), '真实卸载残留保持停用，不被回填成可执行');
     }
 
     public function testPluginObjectIdentityRejectsTrailingSpaceAndHasRequestIndex(): void
@@ -1134,6 +1137,18 @@ final class MigrationRunnerTest extends TestCase
         );
     }
 
+    /** 旧版卸载的真实收尾形状：账本行与残留停用写在同一事务里。 */
+    private function uninstallLegacyPlugin(string $code): void
+    {
+        $this->conn()->transactional(function (Connection $connection) use ($code): void {
+            $connection->executeStatement(
+                'UPDATE sand_system_plugin SET state = \'uninstalled\', uninstall_time = CURRENT_TIMESTAMP WHERE code = ?',
+                [$code],
+            );
+            (new PluginResidue($connection))->suspend($code, new \DateTimeImmutable('2026-01-01 00:00:00'));
+        });
+    }
+
     private function hideLegacyMenu(string $code): void
     {
         $this->conn()->executeStatement(
@@ -1150,12 +1165,12 @@ final class MigrationRunnerTest extends TestCase
             'menu-hidden' => 'enabled',
             'tasks-off' => 'enabled',
             'partly-off' => 'enabled',
-            'stopped' => 'disabled',
-            'half-removed' => 'disabled',
+            'stopped' => 'enabled',
         ] as $code => $state) {
             $this->assertPluginRow($code, $state, $state, 2, $code);
         }
         $this->assertPluginRow('removed', 'uninstalled', 'disabled', 1, null);
+        $this->assertPluginRow('half-removed', 'uninstalled', 'disabled', 1, null);
     }
 
     private function assertPluginRow(string $code, string $state, string $desiredState, int $version, ?string $namespace): void

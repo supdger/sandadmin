@@ -7,16 +7,19 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Module\Package;
 
+use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PackageExecutor;
+use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Tests\Support\FakePluginRegistry;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
 use Sandadmin\Tests\Support\PackageSigningKit;
 
 /**
- * 离线包生命周期闭环（无库）：临时目录拼迷你仓 + 内存账本。
+ * 离线包生命周期闭环：临时目录拼迷你仓 + 内存账本；中断恢复回归用 sqlite 真库账本。
  * 覆盖验签各条拒绝理由、安装闸、落位/记账/契约收集顺序、失败回滚与 journal 恢复。
  * 迷你仓写入 development 构建清单才放行执行器；测试结束恢复环境变量。
  * 固定 official-test 签名种子只服务 development 测试钥，不代表生产密钥。
@@ -446,6 +449,75 @@ final class PackageExecutorTest extends TestCase
         $notes = implode("\n", $result['notes']);
         self::assertStringContainsString('恢复插件目录', $notes);
         self::assertStringNotContainsString('无文件遗留', $notes);
+    }
+
+    public function testRecoverInterruptedUninstallRestoresLedgerSnapshot(): void
+    {
+        // 真实中断点：目录已挪走、sqlite 真库账本已提交 uninstalled，但
+        // unregistered journal 还没落盘。recover 必须同时恢复目录与动作前 enabled 账本。
+        $this->installAs('enabled');
+        $conn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        foreach ([
+            'CREATE TABLE sand_system_plugin ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(64) NOT NULL UNIQUE, name VARCHAR(64) NOT NULL,'
+            . ' version VARCHAR(32) NOT NULL, host_constraint VARCHAR(32), manifest_sha256 VARCHAR(64),'
+            . ' state VARCHAR(16) NOT NULL, desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\','
+            . ' state_version INTEGER NOT NULL DEFAULT 1, migration_namespace VARCHAR(64), uninstall_time DATETIME, update_time DATETIME)',
+            'CREATE TABLE sand_system_schedule ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(128) NOT NULL, plugin_code VARCHAR(64),'
+            . ' suspend_time DATETIME, update_time DATETIME)',
+            'CREATE TABLE sand_system_plugin_extension ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, plugin_code VARCHAR(64), suspend_time DATETIME, update_time DATETIME)',
+        ] as $sql) {
+            $conn->executeStatement($sql);
+        }
+        $registry = new DbalPluginRegistry($conn);
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $registry->recordEnable('sand-hello');
+        $conn->executeStatement(
+            'INSERT INTO sand_system_schedule (code, plugin_code) VALUES (?, ?)',
+            ['sand-hello.tick', 'sand-hello'],
+        );
+
+        $work = $this->dir . '/work';
+        $plugin = $this->pluginPath('sand-hello');
+        $writer = new PackageJournal($work, $this->repoDir . '/server/plugin', $registry);
+        $snapshot = $registry->snapshot('sand-hello');
+        self::assertNotNull($snapshot);
+        $id = $writer->begin('uninstall', 'sand-hello', 'keep', $plugin, $snapshot);
+        $backup = $work . '/backup-sand-hello-' . $id;
+        $writer->setPaths($id, backup: $backup);
+        self::assertTrue(rename($plugin, $backup));
+        $writer->mark($id, 'removed');
+        $registry->recordUninstall('sand-hello', false);
+        self::assertSame('uninstalled', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
+        self::assertSame(1, $conn->fetchOne('SELECT COUNT(*) FROM sand_system_schedule WHERE suspend_time IS NOT NULL'));
+        self::assertDirectoryDoesNotExist($plugin);
+        $executor = new PackageExecutor(
+            $registry,
+            $this->repoDir,
+            $this->repoDir . '/server/plugin',
+            $work,
+            'pgsql',
+            $this->manifestPath(),
+        );
+
+        $result = $executor->recover();
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        self::assertFileExists($plugin . '/manifest.json');
+        self::assertDirectoryDoesNotExist($backup);
+        self::assertSame('enabled', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
+        self::assertSame('enabled', $conn->fetchOne('SELECT desired_state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
+        self::assertTrue($registry->isExecutable('sand-hello'));
+        self::assertSame(0, $conn->fetchOne('SELECT COUNT(*) FROM sand_system_schedule WHERE suspend_time IS NOT NULL'));
+        self::assertFileDoesNotExist($work . '/' . $id . '.json');
+        self::assertStringContainsString('恢复插件账本动作前状态', implode("\n", $result['notes']));
+
+        $again = $executor->recover();
+        self::assertSame('enabled', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
+        self::assertSame('ok', $again['result'], implode("\n", $again['problems']));
+        $conn->close();
     }
 
     public function testRecoverRestoresOrphanBackupWithoutJournal(): void

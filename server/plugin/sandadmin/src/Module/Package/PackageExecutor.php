@@ -59,9 +59,9 @@ final class PackageExecutor
     }
 
     /**
-     * backup 路径先于 rename 写进 journal：进程死在挪文件前后，恢复都能
-     * 按 backup 目录是否存在区分「账本未卸+文件该挪回去」与
-     * 「账本已卸+文件待删」两种状态。
+     * 动作前账本快照与 backup 路径先于 rename 写进 journal：进程死在挪文件、
+     * 写账本或写 unregistered 的任一间隙，recover 都按 journal 恢复目录并
+     * 幂等还原动作前启停状态；只有 unregistered 已落盘才按卸载完成向前收尾。
      * dataPolicy 只影响结果报告：删数据要连库，留给迁移执行器另行执行。
      *
      * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
@@ -83,15 +83,18 @@ final class PackageExecutor
             return $this->fail($app, $current, 'gate', ['插件有安装记录但运行目录缺失：' . $pluginPath], false);
         }
 
+        $snapshot = $this->registry->snapshot($app);
+        if ($snapshot === null) {
+            return $this->fail($app, $current, 'gate', [PackageText::message('executor_registry_row_missing', ['app' => $app])], false);
+        }
         $journal = $this->journal();
         try {
-            $id = $journal->begin('uninstall', $app, $dataPolicy, $pluginPath);
+            $id = $journal->begin('uninstall', $app, $dataPolicy, $pluginPath, $snapshot);
         } catch (\Throwable $error) {
             // journal 写不进时按失败报告返回，不把未捕获异常抛给调用方
             return $this->fail($app, $current, 'journal', ['操作中断：' . $error->getMessage()], false);
         }
         $backup = $this->workDir . '/backup-' . $app . '-' . $id;
-        $snapshot = null;
         $unregistered = false;
         $stage = 'remove';
         $pending = [];
@@ -100,7 +103,6 @@ final class PackageExecutor
             // 跨根改名经 SafeFs：两端根内限定 + 拒软链，失败显式报错不降级复制
             SafeFs::moveGuarded($pluginPath, $backup, [$this->pluginDir], [$this->workDir]);
             $journal->mark($id, 'removed');
-            $snapshot = $this->registry->snapshot($app);
             $this->registry->recordUninstall($app, false);
             $unregistered = true;
             $journal->mark($id, 'unregistered');
@@ -133,7 +135,7 @@ final class PackageExecutor
             if (!$restored) {
                 $problems[] = '插件目录未能恢复，需人工核查 ' . $pluginPath;
             }
-            if ($unregistered && $snapshot !== null) {
+            if ($unregistered) {
                 $this->revertRegistry($app, $snapshot, $problems);
             }
             $journal->finish($id);
@@ -502,7 +504,7 @@ final class PackageExecutor
 
     private function journal(): PackageJournal
     {
-        return new PackageJournal($this->workDir, $this->pluginDir);
+        return new PackageJournal($this->workDir, $this->pluginDir, $this->registry);
     }
 
     /**
