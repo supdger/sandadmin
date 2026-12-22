@@ -84,12 +84,12 @@ final class ConnectionRegistryTest extends TestCase
         $readAgain = $registry->host('default', ConnectionUsage::RuntimeRead);
         $write = $registry->host();
         $writeAgain = $registry->host('default', ConnectionUsage::RuntimeWrite);
-        $readAfterWrite = $registry->host('default', ConnectionUsage::RuntimeRead);
+        $thirdRead = $registry->host('default', ConnectionUsage::RuntimeRead);
 
         self::assertSame($read, $readAgain, '同一 owner:name:usage 在进程内必须复用');
         self::assertSame($write, $writeAgain, '同一 owner:name:usage 在进程内必须复用');
         self::assertNotSame($write, $read, '写/读用途不得共用同一连接对象');
-        self::assertSame('host_write', $readAfterWrite->getParams()['dbname'] ?? null, '写后读必须粘滞主库，禁止读到副本延迟');
+        self::assertSame('host_read', $thirdRead->getParams()['dbname'] ?? null, '只取写连接不算真实写操作，不得错误粘滞主库');
         self::assertSame('host_write', $write->getParams()['dbname'] ?? null);
         self::assertSame('host_read', $read->getParams()['dbname'] ?? null);
     }

@@ -147,12 +147,9 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         return $this->replicaRouter($name)->read($strong);
     }
 
-    /** 写连接恒走主库，并把当前执行单元标记为写后读粘滞。 */
+    /** 写连接恒具备主库能力；是否发生写后读粘滞由真实写操作触发，取连接本身不算写。 */
     public function hostWrite(string $name = 'default'): Connection
     {
-        // 显式读分流器仍要记录写后读粘滞；返回对象本身则按 executeQuery/executeStatement 透明分流。
-        $this->replicaRouter($name)->write();
-
         return $this->routedHostConnection($name);
     }
 

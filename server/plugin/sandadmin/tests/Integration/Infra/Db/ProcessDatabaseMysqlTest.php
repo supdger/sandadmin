@@ -130,7 +130,7 @@ final class ProcessDatabaseMysqlTest extends TestCase
             $read->pdo();
             self::fail('同一进程第二个真实物理连接超过预算时必须拒绝');
         } catch (ConnectionAccessException) {
-            self::assertStringContainsString('sandadmin_db_connection_budget_rejections_total', $metrics->render());
+            self::assertStringContainsString('sandadmin_db_budget_rejected_total', $metrics->render());
         }
         $write->close();
         self::assertSame(1, self::one($read->dbal()->fetchOne('SELECT 1')), '释放主库物理连接后读副本必须能占用空出的预算槽');
