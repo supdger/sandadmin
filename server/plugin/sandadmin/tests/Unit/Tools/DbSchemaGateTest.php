@@ -23,15 +23,19 @@ final class DbSchemaGateTest extends TestCase
         mkdir($this->dir . '/pg', 0o700, true);
         mkdir($this->dir . '/mysql', 0o700, true);
         foreach (glob($root . '/server/plugin/sandadmin/database/migrations/*.sql') ?: [] as $file) {
-            if (preg_match('/^000[1-7]_/', basename($file)) === 1) {
+            if (preg_match('/^00(0[1-7]|09|[1-3]\d|40)_/', basename($file)) === 1) {
                 copy($file, $this->dir . '/pg/' . basename($file));
             }
         }
         foreach (glob($root . '/server/plugin/sandadmin/database/migrations/mysql/*.sql') ?: [] as $file) {
-            if (preg_match('/^000[1-7]_/', basename($file)) === 1) {
+            if (preg_match('/^00(0[1-7]|09|[1-3]\d|40)_/', basename($file)) === 1) {
                 copy($file, $this->dir . '/mysql/' . basename($file));
             }
         }
+        copy(
+            $root . '/server/plugin/sandadmin/database/migrations/retired-host-migrations.json',
+            $this->dir . '/pg/retired-host-migrations.json',
+        );
     }
 
     protected function tearDown(): void
@@ -605,5 +609,44 @@ final class DbSchemaGateTest extends TestCase
             '0009_drop_gate_unique.sql' => $dropConcurrent,
         ]));
     }
+
+    public function testMissingRetiredMigrationFileFailsClosed(): void
+    {
+        unlink($this->dir . '/pg/0015_create_ai_usage.sql');
+        self::assertContains('FROZEN_FILE_MISSING', $this->reasons());
+    }
+
+    public function testMissingRetiredManifestFailsClosed(): void
+    {
+        unlink($this->dir . '/pg/retired-host-migrations.json');
+        self::assertContains('RETIRED_MANIFEST_MISSING', $this->reasons());
+    }
+
+    public function testCorruptRetiredManifestFailsClosed(): void
+    {
+        file_put_contents($this->dir . '/pg/retired-host-migrations.json', '{broken json');
+        self::assertContains('RETIRED_MANIFEST_INVALID', $this->reasons());
+    }
+
+    public function testIncompleteRetiredManifestFailsClosed(): void
+    {
+        $raw = file_get_contents(dirname(__DIR__, 6) . '/server/plugin/sandadmin/database/migrations/retired-host-migrations.json');
+        self::assertIsString($raw);
+        $decoded = json_decode($raw, true);
+        self::assertIsArray($decoded);
+        $frozenFiles = $decoded['frozen_files'] ?? null;
+        self::assertIsArray($frozenFiles);
+        $pgFiles = $frozenFiles['pgsql'] ?? null;
+        self::assertIsArray($pgFiles);
+        array_shift($pgFiles);
+        $frozenFiles['pgsql'] = $pgFiles;
+        $decoded['frozen_files'] = $frozenFiles;
+        file_put_contents(
+            $this->dir . '/pg/retired-host-migrations.json',
+            json_encode($decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        );
+        self::assertContains('RETIRED_MANIFEST_INVALID', $this->reasons());
+    }
+
 
 }

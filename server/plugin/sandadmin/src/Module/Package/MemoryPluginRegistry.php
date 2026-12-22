@@ -71,7 +71,7 @@ final class MemoryPluginRegistry implements PluginRegistry
     {
         $row = $this->rows[$app] ?? null;
 
-        return $row !== null && $row['state'] === 'installed' ? $row['version'] : null;
+        return $row !== null && $row['state'] !== 'uninstalled' ? $row['version'] : null;
     }
 
     /** @return array<string, string> */
@@ -79,7 +79,7 @@ final class MemoryPluginRegistry implements PluginRegistry
     {
         $versions = [];
         foreach ($this->rows as $app => $row) {
-            if ($row['state'] === 'installed') {
+            if ($row['state'] !== 'uninstalled') {
                 $versions[$app] = $row['version'];
             }
         }
@@ -87,10 +87,38 @@ final class MemoryPluginRegistry implements PluginRegistry
         return $versions;
     }
 
+    public function enabledVersion(string $app): ?string
+    {
+        $row = $this->rows[$app] ?? null;
+
+        return $row !== null && $row['state'] === 'enabled' ? $row['version'] : null;
+    }
+
+    public function isExecutable(string $app): bool
+    {
+        return $this->enabledVersion($app) !== null;
+    }
+
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
-        $this->rows[$app] = ['version' => $version, 'state' => 'installed'];
+        $this->rows[$app] = ['version' => $version, 'state' => 'enabled'];
         $this->save();
+    }
+
+    public function recordEnable(string $app): void
+    {
+        if (isset($this->rows[$app])) {
+            $this->rows[$app]['state'] = 'enabled';
+            $this->save();
+        }
+    }
+
+    public function recordDisable(string $app): void
+    {
+        if (isset($this->rows[$app])) {
+            $this->rows[$app]['state'] = 'disabled';
+            $this->save();
+        }
     }
 
     public function recordUninstall(string $app, bool $purge): void

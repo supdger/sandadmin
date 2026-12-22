@@ -89,7 +89,7 @@ final class PackageOpsTest extends TestCase
         putenv('SAND_PACKAGE_OPS=1');
     }
 
-    private function installPlugin(string $code = 'flow', string $version = '1.0.0', string $state = 'installed'): void
+    private function installPlugin(string $code = 'flow', string $version = '1.0.0', string $state = 'enabled'): void
     {
         self::$conn->insert('sand_system_plugin', [
             'code' => $code,

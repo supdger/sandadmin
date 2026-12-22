@@ -6,10 +6,10 @@ CREATE TABLE sand_system_plugin_object (
     id                  int          NOT NULL AUTO_INCREMENT COMMENT '对象所有权登记自增主键',
     plugin_code         varchar(64)  NOT NULL COMMENT '对象归属插件标识',
     connection_name     varchar(64)  NOT NULL COMMENT '目标数据库连接名',
-    database_identity   varchar(128) NOT NULL COMMENT '目标数据库物理身份标识',
-    schema_name         varchar(64)  NOT NULL COMMENT '对象所属 schema 名称',
-    object_type         varchar(24)  NOT NULL COMMENT '对象类型（table/index/sequence/view/constraint/type）',
-    object_name         varchar(128) NOT NULL COMMENT '数据库规范化对象名称',
+    database_identity   varchar(128) NOT NULL COLLATE utf8mb4_0900_bin COMMENT '目标数据库物理身份标识',
+    schema_name         varchar(64)  NOT NULL COLLATE utf8mb4_0900_bin COMMENT '对象所属 schema 名称',
+    object_type         varchar(24)  NOT NULL COLLATE utf8mb4_0900_bin COMMENT '对象类型（table/index/sequence/view/constraint/type）',
+    object_name         varchar(128) NOT NULL COLLATE utf8mb4_0900_bin COMMENT '数据库规范化对象名称',
     migration_namespace varchar(64)  NOT NULL COMMENT '创建该对象的迁移命名空间',
     migration_version   char(4)      NOT NULL COMMENT '创建该对象的 4 位迁移版本号',
     definition_hash     char(64)     NOT NULL COMMENT '审定结构定义 SHA-256 摘要',
@@ -24,6 +24,11 @@ CREATE TABLE sand_system_plugin_object (
         CHECK (ownership_state IN ('active', 'retained', 'purged')),
     CONSTRAINT ck_sand_system_plugin_object_type
         CHECK (object_type IN ('table', 'index', 'sequence', 'view', 'constraint', 'type')),
+    CONSTRAINT ck_sand_system_plugin_object_identity_trim
+        CHECK (database_identity = TRIM(TRAILING ' ' FROM database_identity)
+               AND schema_name = TRIM(TRAILING ' ' FROM schema_name)
+               AND object_type = TRIM(TRAILING ' ' FROM object_type)
+               AND object_name = TRIM(TRAILING ' ' FROM object_name)),
     CONSTRAINT ck_sand_system_plugin_object_version
         CHECK (REGEXP_LIKE(migration_version, '^[0-9]{4}$')),
     CONSTRAINT ck_sand_system_plugin_object_hash

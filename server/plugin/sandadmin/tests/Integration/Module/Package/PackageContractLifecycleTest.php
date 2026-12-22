@@ -125,7 +125,7 @@ final class PackageContractLifecycleTest extends TestCase
                     'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
                     [$requestId],
                 ));
-                $this->assertSame('installed', self::$conn->fetchOne(
+                $this->assertSame('enabled', self::$conn->fetchOne(
                     "SELECT state FROM sand_system_plugin WHERE code = 'flow'",
                 ));
                 $list = file_get_contents($repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json');

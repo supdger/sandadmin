@@ -502,6 +502,11 @@ function dbgateApplyAlter(array &$schema, string $statement, string $dialect, bo
             }
             if (preg_match('/\bCHECK\b/i', $am[1]) === 1) { continue; }
         }
+        if (preg_match('/^RENAME\s+INDEX\s+\S+\s+TO\s+\S+$/i', $action) === 1) {
+            // InnoDB 外键自动支撑索引的定名不改动列、唯一性或表结构语义；N01 用它
+            // 把自动索引固定为与 PostgreSQL 对等的显式名称。列/表改名仍按 DIRECT_RENAME 禁止。
+            continue;
+        }
         if (preg_match('/^DROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?(\S+)/i', $action, $dm) === 1) {
             dbgateDropColumnRefs($table, dbgateIdent($dm[1]));
             continue;
@@ -787,28 +792,78 @@ function dbgateSqlNames(string $dir): array
     return $names;
 }
 
-/** @return array{ranges:list<array{from:int,to:int}>,frozen:array<string,array<string,string>>}|null */
-function dbgateLoadRetired(string $pgDir): ?array
+/**
+ * 退役清单是冻结证据，缺失或损坏必须 fail-closed；不得静默省略检查。
+ *
+ * @param list<array<string,mixed>> $issues
+ * @return array{ranges:list<array{from:int,to:int}>,frozen:array<string,array<string,string>>}|null
+ */
+function dbgateLoadRetired(string $pgDir, array &$issues): ?array
 {
     $path = $pgDir . '/retired-host-migrations.json';
-    if (!is_file($path)) { return null; }
+    $invalid = static function (string $detail) use (&$issues): null {
+        dbgateAdd($issues, 'RETIRED_MANIFEST_INVALID', ['file' => 'retired-host-migrations.json', 'detail' => $detail]);
+        return null;
+    };
+    if (!is_file($path)) {
+        dbgateAdd($issues, 'RETIRED_MANIFEST_MISSING', ['file' => 'retired-host-migrations.json']);
+        return null;
+    }
     $raw = file_get_contents($path);
-    $decoded = is_string($raw) ? json_decode($raw, true) : null;
-    if (!is_array($decoded)) { return null; }
+    if (!is_string($raw)) { return $invalid('文件不可读'); }
+    $decoded = json_decode($raw, true);
+    if (!is_array($decoded)) { return $invalid('JSON 解析失败或顶层不是对象'); }
+    if (($decoded['decision'] ?? null) !== 'D01' || ($decoded['namespace'] ?? null) !== 'host') {
+        return $invalid('decision/namespace 不是 D01/host');
+    }
+    $rangeItems = $decoded['retired_ranges'] ?? null;
+    if (!is_array($rangeItems) || $rangeItems === []) { return $invalid('retired_ranges 缺失或为空'); }
     $ranges = [];
-    foreach (($decoded['retired_ranges'] ?? []) as $item) {
-        if (is_array($item) && isset($item['from'], $item['to'])) {
-            $ranges[] = ['from' => (int) $item['from'], 'to' => (int) $item['to']];
+    foreach ($rangeItems as $item) {
+        if (!is_array($item) || !isset($item['from'], $item['to'], $item['next_host_version'])) {
+            return $invalid('retired_ranges 条目不完整');
         }
+        foreach (['from', 'to', 'next_host_version'] as $key) {
+            if (!is_string($item[$key]) || preg_match('/^\d{4}$/', $item[$key]) !== 1) {
+                return $invalid("retired_ranges.{$key} 必须是四位版本号");
+            }
+        }
+        $from = (int) $item['from'];
+        $to = (int) $item['to'];
+        if ($from > $to || (int) $item['next_host_version'] !== $to + 1) {
+            return $invalid('retired_ranges 版本边界不连续');
+        }
+        $ranges[] = ['from' => $from, 'to' => $to];
     }
     $frozen = ['pgsql' => [], 'mysql' => []];
     foreach (['pgsql', 'mysql'] as $dialect) {
-        $entries = $decoded['frozen_files'][$dialect] ?? [];
-        if (is_array($entries)) {
-            foreach ($entries as $name => $hash) {
-                if (is_string($name) && is_string($hash)) { $frozen[$dialect][$name] = $hash; }
+        $entries = $decoded['frozen_files'][$dialect] ?? null;
+        if (!is_array($entries) || $entries === []) { return $invalid("frozen_files.{$dialect} 缺失或为空"); }
+        $versions = [];
+        foreach ($entries as $name => $hash) {
+            if (!is_string($name) || !is_string($hash) || preg_match('/^[0-9a-f]{64}$/', $hash) !== 1) {
+                return $invalid("frozen_files.{$dialect} 存在非法文件名或摘要");
+            }
+            if (preg_match('/^(\d{4})_[a-z0-9_]+(\.down)?\.sql$/', $name, $match) !== 1) {
+                return $invalid("frozen_files.{$dialect} 文件名不合规范：{$name}");
+            }
+            $version = (int) $match[1];
+            if (!dbgateInRetired($version, $ranges)) {
+                return $invalid("frozen_files.{$dialect} 包含退役区外文件：{$name}");
+            }
+            $versions[$version][str_ends_with($name, '.down.sql') ? 'down' : 'up'] = true;
+            $frozen[$dialect][$name] = $hash;
+        }
+        foreach ($ranges as $range) {
+            for ($version = $range['from']; $version <= $range['to']; $version++) {
+                if (!isset($versions[$version]['up'], $versions[$version]['down'])) {
+                    return $invalid("frozen_files.{$dialect} 缺少 " . sprintf('%04d', $version) . ' 的 up/down 冻结条目');
+                }
             }
         }
+    }
+    if (array_keys($frozen['pgsql']) !== array_keys($frozen['mysql'])) {
+        return $invalid('双库 frozen_files 条目不一致');
     }
     return ['ranges' => $ranges, 'frozen' => $frozen];
 }
@@ -827,7 +882,7 @@ function dbgateValidateMigrationFiles(string $pgDir, string $mysqlDir): array
     $issues = [];
     $pgNames = dbgateSqlNames($pgDir); $myNames = dbgateSqlNames($mysqlDir);
     if ($pgNames !== $myNames) { dbgateAdd($issues, 'DUAL_FILE_PAIR_MISMATCH', ['pgsql' => implode(',', $pgNames), 'mysql' => implode(',', $myNames)]); }
-    $retired = dbgateLoadRetired($pgDir);
+    $retired = dbgateLoadRetired($pgDir, $issues);
     $retiredRanges = $retired['ranges'] ?? [];
     $ups = [];
     foreach ($pgNames as $name) {
@@ -900,13 +955,11 @@ function dbgateValidateMigrationFiles(string $pgDir, string $mysqlDir): array
                     }
                 }
             }
-            if ($present !== []) {
-                foreach ($frozenMap as $name => $expectedHash) {
-                    $path = $dir . '/' . $name;
-                    if (!is_file($path)) { dbgateAdd($issues, 'FROZEN_FILE_MISSING', ['dialect' => $dialect, 'file' => $name]); continue; }
-                    $fileHash = hash_file('sha256', $path);
-                    if ($fileHash !== $expectedHash) { dbgateAdd($issues, 'FROZEN_BYTES_CHANGED', ['dialect' => $dialect, 'file' => $name, 'expected' => $expectedHash, 'actual' => $fileHash]); }
-                }
+            foreach ($frozenMap as $name => $expectedHash) {
+                $path = $dir . '/' . $name;
+                if (!is_file($path)) { dbgateAdd($issues, 'FROZEN_FILE_MISSING', ['dialect' => $dialect, 'file' => $name]); continue; }
+                $fileHash = hash_file('sha256', $path);
+                if ($fileHash !== $expectedHash) { dbgateAdd($issues, 'FROZEN_BYTES_CHANGED', ['dialect' => $dialect, 'file' => $name, 'expected' => $expectedHash, 'actual' => $fileHash]); }
             }
         }
     }
