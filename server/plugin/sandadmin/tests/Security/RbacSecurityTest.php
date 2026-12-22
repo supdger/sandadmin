@@ -210,8 +210,8 @@ final class RbacSecurityTest extends SecurityCase
         }
         $highRoleId = $this->addRole('安测高权角色', 'self');
         $this->grant($highRoleId, PermissionRegistry::USER_DELETE);
-        $disabledHighRoleId = $this->addRole('安测停用高权角色', 'self', false, 2);
-        $this->grant($disabledHighRoleId, PermissionRegistry::USER_DELETE);
+        $offRoleId = $this->addRole('安测停用高权角色', 'self', false, 2);
+        $this->grant($offRoleId, PermissionRegistry::USER_DELETE);
         $superRoleId = $this->addRole('安测超管角色', 'all', true);
         $leadId = $this->addUser($deptId, '13800121201', '安测授权管理员');
         $targetId = $this->addUser($deptId, '13800121202', '安测授权目标');
@@ -231,7 +231,7 @@ final class RbacSecurityTest extends SecurityCase
             self::assertSame(403, $error->status);
         }
         try {
-            $this->kernel->users->assignRoles($targetId, [$disabledHighRoleId], $lead, 'req-sec-disabled-high', '127.0.0.1', 'phpunit');
+            $this->kernel->users->assignRoles($targetId, [$offRoleId], $lead, 'req-sec-disabled-high', '127.0.0.1', 'phpunit');
             self::fail('停用角色也不能绕过权限边界');
         } catch (OrgException $error) {
             self::assertSame(403, $error->status);

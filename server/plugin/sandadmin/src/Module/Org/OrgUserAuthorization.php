@@ -46,7 +46,7 @@ final class OrgUserAuthorization
     {
         $this->assertDeptVisible($deptId, $actor);
         if (!$actor->isSuper) {
-            $this->assertRoleSetWithinActor($roleIds, $actor, $deptId);
+            $this->assertRolesWithinActor($roleIds, $actor, $deptId);
             return;
         }
         $this->lockRoleRows($roleIds);
@@ -76,8 +76,8 @@ final class OrgUserAuthorization
             $this->lockRoleRows(array_values(array_unique(array_merge($currentRoleIds, $afterRoleIds))));
             return;
         }
-        $this->assertRoleSetWithinActor($currentRoleIds, $actor, $currentDeptId);
-        $this->assertRoleSetWithinActor($afterRoleIds, $actor, $afterDeptId);
+        $this->assertRolesWithinActor($currentRoleIds, $actor, $currentDeptId);
+        $this->assertRolesWithinActor($afterRoleIds, $actor, $afterDeptId);
     }
 
     /** @return list<int> */
@@ -116,7 +116,7 @@ final class OrgUserAuthorization
      *
      * @param list<int> $roleIds
      */
-    private function assertRoleSetWithinActor(array $roleIds, OrgActor $actor, ?int $targetDeptId): void
+    private function assertRolesWithinActor(array $roleIds, OrgActor $actor, ?int $targetDeptId): void
     {
         if ($roleIds === []) {
             return;
