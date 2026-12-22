@@ -8,14 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\ParameterType;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
-use Sandadmin\Infra\Id\SnowflakeRuntime;
 use Sandadmin\Module\Lifecycle\PackageQuarantine;
 use Sandadmin\Module\Lifecycle\SudoException;
 use Sandadmin\Module\Lifecycle\SudoOperation;
@@ -35,7 +33,7 @@ final class PackageOps
 
     private const PLUGIN_CODE_PATTERN = '/\A[a-z0-9]+(?:-[a-z0-9]+)*\z/';
 
-    private const SINGLE_FLIGHT_LOCK_KEY = 'package:lifecycle:single-flight';
+    private const SINGLE_FLIGHT_LOCK_KEY = 'host.package.enqueue';
 
     private const ACTIVE_STATES = ['enabled', 'installed'];
 
@@ -980,7 +978,7 @@ final class PackageOps
             ? $idempotencyKey
             : 'pkg_' . bin2hex(random_bytes(16));
         $requestHash = $scope->requestHash;
-        $lockKey = hash('sha256', self::SINGLE_FLIGHT_LOCK_KEY, true);
+        $lockKey = self::SINGLE_FLIGHT_LOCK_KEY;
         $this->connection->beginTransaction();
         try {
             try {
@@ -990,13 +988,12 @@ final class PackageOps
 
                 return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), [], $requestId);
             }
-            $lockSql = 'SELECT id FROM sand_system_cache WHERE cache_key = :cache_key FOR UPDATE';
-            $lockParams = ['cache_key' => $lockKey];
-            $lockTypes = ['cache_key' => ParameterType::BINARY];
-            $locked = $this->connection->fetchOne($lockSql, $lockParams, $lockTypes);
+            $lockSql = 'SELECT id FROM sand_system_lock WHERE lock_key = :lock_key FOR UPDATE';
+            $lockParams = ['lock_key' => $lockKey];
+            $locked = $this->connection->fetchOne($lockSql, $lockParams);
             if ($locked === false || $locked === null) {
                 $this->ensureSingleFlightLockRow($lockKey);
-                $locked = $this->connection->fetchOne($lockSql, $lockParams, $lockTypes);
+                $locked = $this->connection->fetchOne($lockSql, $lockParams);
             }
             if ($locked === false || $locked === null) {
                 $this->rollbackQuietly();
@@ -1120,22 +1117,14 @@ final class PackageOps
         $utc = new \DateTimeZone('UTC');
         $format = $dialect->isMysql() ? 'Y-m-d H:i:s.v' : 'Y-m-d H:i:s.vP';
         $now = (new \DateTimeImmutable('now', $utc))->format($format);
-        $expire = (new \DateTimeImmutable('2999-12-31 23:59:59.999', $utc))->format($format);
         $this->connection->executeStatement(
-            'INSERT INTO sand_system_cache (id, cache_key, payload, expire_time, create_time, update_time)'
-            . ' VALUES (:id, :cache_key, :payload, :expire_time, :create_time, :update_time) '
-            . $dialect->upsertNothingClause(['cache_key']),
+            'INSERT INTO sand_system_lock (lock_key, fence_token, create_time, update_time)'
+            . ' VALUES (:lock_key, 0, :create_time, :update_time) '
+            . $dialect->upsertNothingClause(['lock_key']),
             [
-                'id' => SnowflakeRuntime::next(),
-                'cache_key' => $lockKey,
-                'payload' => '1',
-                'expire_time' => $expire,
+                'lock_key' => $lockKey,
                 'create_time' => $now,
                 'update_time' => $now,
-            ],
-            [
-                'cache_key' => ParameterType::BINARY,
-                'payload' => ParameterType::BINARY,
             ],
         );
     }
