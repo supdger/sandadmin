@@ -27,6 +27,7 @@ usage() {
   --db-container=名称       显式指定测试数据库容器做 docker restart
   --redis-container=名称    显式指定测试 Redis 容器做 docker stop/start
   --username=账号；口令用 SAND_PERF_PASSWORD，或会话用 SAND_PERF_SESSION_COOKIE
+  --isolation-token=令牌          隔离实例令牌；也可用 SAND_PERF_ISOLATION_TOKEN
   --only=database,redis,worker     只跑指定演练
   --quick / --full          快档/全档等待口径
   --self-test               dry-run 验证脚本链路和报告格式，临时产物自动清理
@@ -43,7 +44,7 @@ for arg in "$@"; do
     --self-test) SELF_TEST=1 ;;
     --output=*) OUTPUT=${arg#--output=} ;;
     --db-type=*) DB_TYPE=${arg#--db-type=}; ARGS+=("$arg") ;;
-    --base-url=*|--db-version=*|--db-container=*|--redis-container=*|--redis-down-cmd=*|--redis-up-cmd=*|--username=*|--server-root=*|--recovery-timeout=*|--hold-ms=*|--only=*|--quick|--full|--dry-run)
+    --base-url=*|--db-version=*|--db-container=*|--redis-container=*|--username=*|--server-root=*|--recovery-timeout=*|--hold-ms=*|--only=*|--isolation-token=*|--quick|--full|--dry-run)
       ARGS+=("$arg") ;;
     *)
       echo "未知或不支持的参数（参数值已隐藏）" >&2
@@ -127,11 +128,20 @@ if [ -f "$OUTPUT/benchmark-result.json" ]; then
   fi
 fi
 CHAOS_STATUS=0
-php "$ROOT/tools/perf/chaos-orchestrator.php" --output="$STAGE" "${ARGS[@]}" >/dev/null || CHAOS_STATUS=$?
+SAND_PERF_RECOVERY_DIR="$OUTPUT" php "$ROOT/tools/perf/chaos-orchestrator.php" --output="$STAGE" "${ARGS[@]}" >/dev/null || CHAOS_STATUS=$?
 REPORT_STATUS=0
 if [ -s "$STAGE/chaos-result.json" ]; then
   php "$ROOT/tools/perf/generate-report.php" --input="$STAGE" --db-type="$DB_TYPE" >/dev/null || REPORT_STATUS=$?
 fi
+shopt -s nullglob
+RECOVERY_MARKERS=("$STAGE"/recovery-*.json)
+if [ "${#RECOVERY_MARKERS[@]}" -gt 0 ]; then
+  cp "${RECOVERY_MARKERS[@]}" "$OUTPUT/" || {
+    echo "恢复标记复制失败，未替换正式审计产物" >&2
+    exit 1
+  }
+fi
+shopt -u nullglob
 if [ -s "$STAGE/chaos-result.json" ] && [ -s "$STAGE/report.json" ] && [ -s "$STAGE/report.md" ]; then
   cp "$STAGE/chaos-result.json" "$OUTPUT/chaos-result.json"
   cp "$STAGE/report.json" "$OUTPUT/report.json"

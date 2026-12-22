@@ -4,10 +4,12 @@
 
 ## 1. 边界与安全前提
 
-- 默认服务地址是 `http://127.0.0.1:8791`；在运行 SandAdmin 的同一台机器上执行，内存采样和 Worker 故障演练才能看到本机进程。
+- 服务地址强制是本机 loopback 的 `http://127.0.0.1:8791`；非 8791 或非 loopback 目标会在发起请求前直接拒绝。必须在运行 SandAdmin 的同一台机器上执行，内存采样、Worker 识别和故障演练才能看到本机进程。
 - 只在专用测试环境执行。不要在存有真实账号、真实业务数据或生产 `.env` 的实例上执行。
+- 实测前必须给隔离实例登记同一个令牌：在 `server/.sand-perf-isolation` 写入令牌，并通过 `SAND_PERF_ISOLATION_TOKEN` 或 `--isolation-token` 传给套件。worker master 必须能从该 `server/` 目录识别出来。
+- 数据库连接必须与该实例 `server/.env` 的 DB 目标一致；Docker 故障注入容器必须带 label `sandadmin.perf.instance=<令牌>`，或命名为 `sand-perf-<令牌>-...`，并且发布端口与实例配置一致。
 - 套件不会擅自启动新的 MySQL、PostgreSQL 或 Redis 容器，也不会安装/重置 SandAdmin。数据库、Redis 与 SandAdmin 必须由外部按正常流程先准备好。
-- 故障注入只作用于显式传入的容器名或命令。脚本不会猜测生产容器。
+- 故障注入只作用于显式传入且通过隔离核验的容器名，动作固定为 Docker `restart/stop/start` 白名单；脚本不会猜测生产容器，也不再执行自定义 shell 命令。
 - 真实登录压测会走完整验证码、登录和 Cookie 会话链；验证码坐标只从显式传入的专用测试库读取，用于自动化点击答案，不绕过服务端校验。
 - `--self-test` 和 `--dry-run` 只验证脚本链路、参数、阈值和报告形状；产生的不是性能实测数据，报告里会明确标注 dry-run。
 - 自测临时目录会自动删除。正式运行输出的 `benchmark-result.json`、`chaos-result.json`、`report.json`、`report.md` 是有意保留的审计产物；不再需要时由运维人员按输出去处统一清理。
@@ -102,7 +104,16 @@ php start.php reload -g
    ```
 
 2. 准备一个专用管理员账号。不要用生产账号。
-3. 准备数据库管理连接 URL，用于读取验证码坐标；口令里有 `@`、`/`、`#` 等字符时必须 URL 编码。口令、连接 URL 和会话 token 只走环境变量，不放进命令行参数，避免被本机其他用户从进程列表看到。
+3. 登记隔离实例令牌（示例用 `ci-test`，实际可换成随机小写令牌）：
+
+   ```bash
+   printf '%s\n' ci-test > server/.sand-perf-isolation
+   export SAND_PERF_ISOLATION_TOKEN=ci-test
+   ```
+
+   `server/.sand-perf-isolation` 是本机隔离标记，不含密钥，但也不能提交进仓库。
+
+4. 准备数据库管理连接 URL，用于读取验证码坐标并核验数据库会话确实属于这套隔离实例；即使复用会话 Cookie 跳过登录压测，也必须提供。口令里有 `@`、`/`、`#` 等字符时必须 URL 编码。口令、连接 URL 和会话 token 只走环境变量，不放进命令行参数，避免被本机其他用户从进程列表看到。
 
    ```bash
    printf '测试账号口令：'; read -rs SAND_PERF_PASSWORD; echo
@@ -112,7 +123,7 @@ php start.php reload -g
 
    PostgreSQL 15/17 连接形如 `pgsql://postgres:口令@127.0.0.1:5432/sand_test`；MySQL 8.4 连接形如 `mysql://root:口令@127.0.0.1:3306/sand_test`。
 
-4. Redis 故障演练需要提前知道测试 Redis 容器名，或准备一对受控停用/恢复命令。
+5. Redis 故障演练需要提前知道已登记同一隔离令牌的测试 Redis 容器名。容器创建时加 `--label sandadmin.perf.instance=ci-test`，或命名为 `sand-perf-ci-test-redis` 这类 `sand-perf-<令牌>-` 前缀。
 
 ## 5. 快速自测（不需要真实服务）
 
@@ -120,10 +131,10 @@ php start.php reload -g
 tools/perf/run-benchmark.sh --self-test
 tools/perf/run-chaos.sh --self-test
 php tools/perf/generate-report.php --self-test
-server/vendor/bin/phpunit --bootstrap tests/Perf/bootstrap.php tests/Perf
+server/vendor/bin/phpunit tests/Perf --colors=never
 ```
 
-预期全部 PASS。自测只证明套件本身工作，不代表 SandAdmin 实测达标。
+预期全部 PASS。`server/vendor/bin/phpunit tests/Perf --colors=never` 已接入合并阻断 CI；自测只证明套件本身工作，不代表 SandAdmin 实测达标。
 
 ## 6. 快档实测（目标 60 秒内）
 
@@ -139,7 +150,8 @@ tools/perf/run-benchmark.sh \
   --base-url=http://127.0.0.1:8791 \
   --db-type=pgsql \
   --db-version=17 \
-  --username=bench_admin
+  --username=bench_admin \
+  --isolation-token=ci-test
 
 tools/perf/run-chaos.sh \
   --quick \
@@ -148,7 +160,8 @@ tools/perf/run-chaos.sh \
   --db-type=pgsql \
   --db-version=17 \
   --username=bench_admin \
-  --redis-container=sand-test-redis
+  --isolation-token=ci-test \
+  --redis-container=sand-perf-ci-test-redis
 ```
 
 MySQL 8.4 只需要改：
@@ -243,15 +256,10 @@ tools/perf/run-benchmark.sh \
 推荐方式：
 
 ```bash
---redis-container=sand-test-redis
+--redis-container=sand-perf-ci-test-redis
 ```
 
-自定义方式：
-
-```bash
---redis-down-cmd='systemctl --user stop sand-test-redis' \
---redis-up-cmd='systemctl --user start sand-test-redis'
-```
+只允许容器白名单方式；自定义 shell 停用/恢复命令已禁用，避免误打真实服务或注入任意命令。
 
 通过标准：
 
@@ -273,6 +281,8 @@ tools/perf/run-benchmark.sh \
 - Worker 数恢复；
 - `/api/admin/v1/auth/me` 连续 3 次成功；
 - 恢复前后用户身份指纹一致。
+
+恢复标记：`recovery-<演练>-<进程号>-<随机号>.json` 会在故障注入前先写入输出目录；只有恢复探测成功后才会删除。恢复失败或进程中断时标记保留，套件返回非零退出码，运维人员可按标记确认待恢复动作。
 
 ## 10. 报告判读
 

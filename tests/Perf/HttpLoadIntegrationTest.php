@@ -11,19 +11,17 @@ require_once __DIR__ . '/bootstrap.php';
 
 use PHPUnit\Framework\TestCase;
 use SandadminPerf\HttpClient;
+use SandadminPerf\WorkerProcess;
 
 final class HttpLoadIntegrationTest extends TestCase
 {
     public function testHttpLoadDriverRunsAgainstFixtureServer(): void
     {
         $root = perfRepoRoot();
-        $socket = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
-        self::assertIsResource($socket);
-        $name = stream_socket_get_name($socket, false);
+        $port = 8791;
+        $socket = @stream_socket_server('tcp://127.0.0.1:' . $port, $errno, $error);
+        self::assertIsResource($socket, '8791 隔离测试端口被占用：' . $error);
         fclose($socket);
-        self::assertIsString($name);
-        $port = (int) substr($name, (int) strrpos($name, ':') + 1);
-        self::assertGreaterThan(1024, $port);
 
         $serverLog = sys_get_temp_dir() . '/sand-perf-fixture-' . $port . '.log';
         $process = proc_open(
@@ -32,6 +30,34 @@ final class HttpLoadIntegrationTest extends TestCase
             $pipes,
         );
         self::assertIsResource($process);
+        $fixtureBase = sys_get_temp_dir() . '/sand-perf-http-load-fixture-' . bin2hex(random_bytes(4));
+        $fixtureServerRoot = $fixtureBase . '/server';
+        mkdir($fixtureServerRoot, 0775, true);
+        file_put_contents($fixtureServerRoot . '/.sand-perf-isolation', "ci-test\n");
+        file_put_contents($fixtureServerRoot . '/.env', "DB_HOST=127.0.0.1\nDB_PORT=5432\nDB_NAME=sand_test\n");
+        file_put_contents($fixtureServerRoot . '/start.php', <<<'PHP'
+<?php
+$child = pcntl_fork();
+if ($child === 0) {
+    cli_set_process_title('WorkerMan: worker process  webman http://127.0.0.1:8791');
+    while (true) { sleep(1); }
+}
+if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
+    pcntl_async_signals(true);
+    pcntl_signal(SIGTERM, static function () use ($child): void {
+        if ($child > 0 && function_exists('posix_kill')) { @posix_kill($child, SIGTERM); }
+        exit(0);
+    });
+}
+while (true) { sleep(1); }
+PHP);
+        $master = proc_open(
+            [PHP_BINARY, 'start.php'],
+            [0 => ['pipe', 'r'], 1 => ['file', $fixtureBase . '/master.log', 'a'], 2 => ['file', $fixtureBase . '/master.log', 'a']],
+            $masterPipes,
+            $fixtureServerRoot,
+        );
+        self::assertIsResource($master);
         $planFile = sys_get_temp_dir() . '/sand-perf-plan-' . $port . '.json';
         $resultFile = sys_get_temp_dir() . '/sand-perf-result-' . $port . '.json';
         try {
@@ -45,6 +71,15 @@ final class HttpLoadIntegrationTest extends TestCase
                 usleep(100000);
             }
             self::assertTrue($ready, 'fixture server 未就绪');
+            $workers = [];
+            for ($index = 0; $index < 20; $index++) {
+                $workers = WorkerProcess::snapshot($port, '127.0.0.1');
+                if ($workers !== []) {
+                    break;
+                }
+                usleep(100000);
+            }
+            self::assertNotSame([], $workers, 'fixture Webman worker 未就绪');
 
             file_put_contents($planFile, json_encode([
                 'base_url' => 'http://127.0.0.1:' . $port,
@@ -61,6 +96,8 @@ final class HttpLoadIntegrationTest extends TestCase
                 '--concurrency=2',
                 '--duration=1',
                 '--output=' . $resultFile,
+                '--server-root=' . $fixtureServerRoot,
+                '--isolation-token=ci-test',
             ]);
             self::assertSame(0, $run['code'], $run['output']);
             self::assertFileExists($resultFile);
@@ -75,6 +112,19 @@ final class HttpLoadIntegrationTest extends TestCase
         } finally {
             proc_terminate($process);
             proc_close($process);
+            proc_terminate($master);
+            proc_close($master);
+            usleep(100000);
+            $ps = (string) shell_exec('ps -axo pid=,args= 2>/dev/null');
+            foreach (explode("\n", $ps) as $line) {
+                if (str_contains($line, 'WorkerMan: worker process  webman http://127.0.0.1:8791')) {
+                    $pid = (int) trim($line);
+                    if ($pid > 0 && function_exists('posix_kill')) {
+                        @posix_kill($pid, SIGTERM);
+                    }
+                }
+            }
+            perfRemoveTree($fixtureBase);
             @unlink($planFile);
             @unlink($resultFile);
             @unlink($serverLog);

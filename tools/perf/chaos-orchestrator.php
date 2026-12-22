@@ -9,7 +9,11 @@ declare(strict_types=1);
 use SandadminPerf\AuthLogin;
 use SandadminPerf\DbProbe;
 use SandadminPerf\HttpClient;
+use SandadminPerf\IsolationGuard;
+use SandadminPerf\RecoveryRegistry;
+use SandadminPerf\Redactor;
 use SandadminPerf\ReportGenerator;
+use SandadminPerf\WhitelistCommand;
 use SandadminPerf\WorkerProcess;
 
 if (PHP_SAPI !== 'cli') {
@@ -21,6 +25,10 @@ require_once __DIR__ . '/lib/DbProbe.php';
 require_once __DIR__ . '/lib/AuthLogin.php';
 require_once __DIR__ . '/lib/WorkerProcess.php';
 require_once __DIR__ . '/lib/ReportGenerator.php';
+require_once __DIR__ . '/lib/Redactor.php';
+require_once __DIR__ . '/lib/WhitelistCommand.php';
+require_once __DIR__ . '/lib/RecoveryRegistry.php';
+require_once __DIR__ . '/lib/IsolationGuard.php';
 
 if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
     pcntl_async_signals(true);
@@ -40,7 +48,7 @@ foreach ($argv as $argument) {
 
 $options = getopt('', [
     'base-url::', 'output:', 'db-type::', 'db-version::', 'db-container::', 'redis-container::',
-    'redis-down-cmd::', 'redis-up-cmd::', 'username::',
+    'redis-down-cmd::', 'redis-up-cmd::', 'username::', 'isolation-token::',
     'server-root::', 'recovery-timeout::', 'hold-ms::', 'only::', 'quick', 'full', 'dry-run', 'help',
 ]);
 
@@ -59,9 +67,8 @@ if (isset($options['help'])) {
   --db-version=15|17|8.4      数据库版本标注；pgsql 支持 15/17，mysql84 固定 8.4
   SAND_PERF_DB_URL=URL          数据库管理连接；无 --db-container 时用于切断客户端连接
   --db-container=名称         用 docker restart 注入数据库重启
-  --redis-container=名称      用 docker stop/start 注入 Redis 瞬断
-  --redis-down-cmd=命令       自定义 Redis 停用命令（与 --redis-up-cmd 成对）
-  --redis-up-cmd=命令         自定义 Redis 恢复命令
+  --redis-container=名称      用 docker stop/start 注入 Redis 瞬断（禁止自定义 shell 命令）
+  --isolation-token=令牌      隔离实例令牌；也可用 SAND_PERF_ISOLATION_TOKEN
   --username=账号               真实登录账号；需配合 SAND_PERF_PASSWORD/SAND_PERF_DB_URL
   SAND_PERF_SESSION_COOKIE=token 复用已有 64 位会话 token
   --recovery-timeout=秒       恢复等待上限，默认快档 10 秒、全档 30 秒
@@ -75,6 +82,16 @@ TEXT;
 }
 
 $baseUrl = rtrim((string) ($options['base-url'] ?? 'http://127.0.0.1:8791'), '/');
+if (stringValue($options, 'redis-down-cmd') !== null || stringValue($options, 'redis-up-cmd') !== null) {
+    fwrite(STDERR, "自定义 redis-down/up 命令已禁用；故障注入只允许 --redis-container 走 docker stop/start 白名单\n");
+    exit(2);
+}
+try {
+    $endpoint = IsolationGuard::endpoint($baseUrl);
+} catch (Throwable $error) {
+    fwrite(STDERR, $error->getMessage() . "\n");
+    exit(2);
+}
 $dbType = (string) ($options['db-type'] ?? 'pgsql');
 if (!in_array($dbType, ['pgsql', 'mysql84'], true)) {
     fwrite(STDERR, "--db-type 只支持 pgsql|mysql84\n");
@@ -96,6 +113,13 @@ if (!is_dir($output) && !mkdir($output, 0775, true) && !is_dir($output)) {
     fwrite(STDERR, "无法创建输出目录：{$output}\n");
     exit(2);
 }
+$recoveryOutput = is_string(getenv('SAND_PERF_RECOVERY_DIR')) && trim((string) getenv('SAND_PERF_RECOVERY_DIR')) !== ''
+    ? trim((string) getenv('SAND_PERF_RECOVERY_DIR'))
+    : $output;
+if (!is_dir($recoveryOutput) && !mkdir($recoveryOutput, 0775, true) && !is_dir($recoveryOutput)) {
+    fwrite(STDERR, "无法创建恢复登记目录：{$recoveryOutput}\n");
+    exit(2);
+}
 $recoveryTimeout = boundedInt($options, 'recovery-timeout', $full ? 30 : 10, 1, 300);
 $holdMs = boundedInt($options, 'hold-ms', $full ? 3000 : 1200, 100, 60000);
 $only = parseOnly((string) ($options['only'] ?? 'database,redis,worker'));
@@ -113,7 +137,9 @@ foreach (['password' => 'SAND_PERF_PASSWORD', 'db-url' => 'SAND_PERF_DB_URL', 's
         $options[$secretKey] = $envValue;
     }
 }
-$port = chaosUrlPort($baseUrl);
+$port = $endpoint['port'];
+$serverRoot = (string) ($options['server-root'] ?? dirname(__DIR__, 2) . '/server');
+$isolationToken = stringValue($options, 'isolation-token') ?? (is_string(getenv('SAND_PERF_ISOLATION_TOKEN')) ? (string) getenv('SAND_PERF_ISOLATION_TOKEN') : '');
 
 if (array_key_exists('dry-run', $options)) {
     $raw = ReportGenerator::dryRunChaos();
@@ -131,7 +157,22 @@ if (array_key_exists('dry-run', $options)) {
 
 try {
     $needsAuthenticatedProbe = in_array('database', $only, true) || in_array('worker', $only, true);
+    $dbUrl = stringValue($options, 'db-url');
+    $dbContainer = stringValue($options, 'db-container');
+    $redisContainer = stringValue($options, 'redis-container');
+    if (in_array('redis', $only, true) && $redisContainer === null) {
+        throw new InvalidArgumentException('redis 演练必须显式提供已登记隔离实例的 --redis-container；自定义 shell 命令已禁用');
+    }
+    $isolation = IsolationGuard::verifyRun(
+        $baseUrl,
+        $serverRoot,
+        $isolationToken,
+        in_array('database', $only, true) ? $dbUrl : null,
+        in_array('database', $only, true) ? $dbContainer : null,
+        in_array('redis', $only, true) ? $redisContainer : null,
+    );
     $cookie = $needsAuthenticatedProbe ? resolveCookie($options, $baseUrl) : '';
+    assertChaosBaseline($baseUrl, $cookie, $needsAuthenticatedProbe);
     $environment = [
         'base_url' => $baseUrl,
         'port' => $port,
@@ -141,20 +182,20 @@ try {
         'os' => PHP_OS_FAMILY . ' ' . php_uname('r'),
         'machine' => php_uname('m'),
         'time_utc' => gmdate('c'),
+        'worker_count' => $isolation['worker_count'],
     ];
-    $workers = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
-    if ($workers !== []) {
-        $environment['worker_count'] = count($workers);
+    if (($isolation['containers'] ?? []) !== []) {
+        $environment['isolation_containers'] = implode(',', array_values($isolation['containers']));
     }
     $drills = [];
     if (in_array('database', $only, true)) {
-        $drills['database_restart'] = drillDatabase($baseUrl, $cookie, $options, $recoveryTimeout);
+        $drills['database_restart'] = drillDatabase($baseUrl, $cookie, $options, $recoveryTimeout, $recoveryOutput);
     }
     if (in_array('redis', $only, true)) {
-        $drills['redis_degradation'] = drillRedis($baseUrl, $options, $recoveryTimeout, $holdMs);
+        $drills['redis_degradation'] = drillRedis($baseUrl, $options, $recoveryTimeout, $holdMs, $recoveryOutput);
     }
     if (in_array('worker', $only, true)) {
-        $drills['worker_restart'] = drillWorker($baseUrl, $cookie, $port, $recoveryTimeout);
+        $drills['worker_restart'] = drillWorker($baseUrl, $cookie, $port, $recoveryTimeout, $recoveryOutput);
     }
     $raw = [
         'kind' => 'chaos',
@@ -166,7 +207,17 @@ try {
         'drills' => $drills,
     ];
     writeChaosJson($output . '/chaos-result.json', $raw);
-    echo json_encode(['output' => $output, 'drills' => array_keys($drills)], JSON_UNESCAPED_SLASHES) . "\n";
+    $failedDrills = [];
+    foreach ($drills as $name => $drill) {
+        if (($drill['pass'] ?? false) !== true) {
+            $failedDrills[] = (string) $name;
+        }
+    }
+    echo json_encode(['output' => $output, 'drills' => array_keys($drills), 'pass' => $failedDrills === []], JSON_UNESCAPED_SLASHES) . "\n";
+    if ($failedDrills !== []) {
+        fwrite(STDERR, '故障演练未通过：' . implode(',', $failedDrills) . "\n");
+        exit(1);
+    }
     exit(0);
 } catch (Throwable $error) {
     $raw = [
@@ -176,10 +227,10 @@ try {
         'environment' => ['base_url' => $baseUrl, 'port' => $port, 'db_type' => $dbType],
         'expected_drills' => $expected,
         'drills' => [],
-        'error' => $error::class . ': ' . $error->getMessage(),
+        'error' => $error::class . ': ' . Redactor::string($error->getMessage()),
     ];
     writeChaosJson($output . '/chaos-result.json', $raw);
-    fwrite(STDERR, "故障演练执行失败：" . $error->getMessage() . "\n");
+    fwrite(STDERR, "故障演练执行失败：" . Redactor::string($error->getMessage()) . "\n");
     exit(1);
 }
 
@@ -224,18 +275,6 @@ function chaosNormalizeDbVersion(string $dbType, ?string $version): ?string
     return $version;
 }
 
-function chaosUrlPort(string $baseUrl): int
-{
-    $parts = parse_url($baseUrl);
-    if (!is_array($parts) || !is_string($parts['host'] ?? null)) {
-        fwrite(STDERR, "--base-url 不可解析\n");
-        exit(2);
-    }
-    if (isset($parts['port'])) {
-        return (int) $parts['port'];
-    }
-    return (($parts['scheme'] ?? '') === 'https') ? 443 : 80;
-}
 
 /** @param array<string,mixed> $options */
 function resolveCookie(array $options, string $baseUrl): string
@@ -263,36 +302,66 @@ function resolveCookie(array $options, string $baseUrl): string
     return $login['cookie'];
 }
 
+function assertChaosBaseline(string $baseUrl, string $cookie, bool $needsAuthenticatedProbe): void
+{
+    $live = HttpClient::request('GET', $baseUrl . '/health/live', [], null, 5.0);
+    if (!HttpClient::healthOk($live, 200, 'ok')) {
+        throw new RuntimeException('基线 /health/live 不健康，拒绝进入任何故障注入步骤');
+    }
+    $ready = HttpClient::request('GET', $baseUrl . '/health/ready', [], null, 5.0);
+    if (!HttpClient::healthOk($ready, 200, 'ready')) {
+        throw new RuntimeException('基线 /health/ready 不健康，拒绝进入任何故障注入步骤');
+    }
+    if ($needsAuthenticatedProbe) {
+        $me = HttpClient::request('GET', $baseUrl . '/api/admin/v1/auth/me', ['Cookie' => 'sandadmin_session=' . $cookie], null, 5.0);
+        if (!HttpClient::envelopeOk($me)) {
+            throw new RuntimeException('基线 /auth/me 不健康，拒绝进入任何故障注入步骤');
+        }
+    }
+}
+
 /** @param array<string,mixed> $options @return array<string,mixed> */
-function drillDatabase(string $baseUrl, string $cookie, array $options, int $recoveryTimeout): array
+function drillDatabase(string $baseUrl, string $cookie, array $options, int $recoveryTimeout, string $outputDir): array
 {
     $headers = ['Cookie' => 'sandadmin_session=' . $cookie];
     $before = HttpClient::request('GET', $baseUrl . '/api/admin/v1/auth/me', $headers, null, 5.0);
     $beforeOk = HttpClient::envelopeOk($before);
-    $errors = [];
     if (!$beforeOk) {
-        $errors[] = '故障前 /auth/me 基线失败';
+        return [
+            'pass' => false,
+            'errors' => ['故障前 /auth/me 基线失败；未注入故障'],
+            'action' => 'not_injected',
+            'before' => HttpClient::sample('before_auth_me', $before, false),
+        ];
     }
+    $errors = [];
     $action = '';
     $killed = 0;
     $actionCode = 0;
-    $started = microtime(true);
     $dbContainer = stringValue($options, 'db-container');
+    $dbUrl = stringValue($options, 'db-url');
     if ($dbContainer !== null) {
-        assertSafeContainerName($dbContainer);
+        WhitelistCommand::assertContainerName($dbContainer);
         $action = 'docker_restart';
-        $command = runShell('docker restart --time 1 ' . escapeshellarg($dbContainer) . ' 2>&1');
+        $actionPayload = ['type' => 'docker_restart', 'container' => $dbContainer];
+    } else {
+        if ($dbUrl === null) {
+            throw new InvalidArgumentException('database 演练需要 SAND_PERF_DB_URL；或用 --db-container 指定测试容器');
+        }
+        $action = 'terminate_client_connections';
+        $actionPayload = ['type' => 'terminate_client_connections'];
+    }
+    $registry = RecoveryRegistry::register($outputDir, 'database_restart', $actionPayload);
+    $registry->persist('fault_injection_started');
+    $started = microtime(true);
+    if ($dbContainer !== null) {
+        $command = WhitelistCommand::dockerContainerAction('restart', $dbContainer);
         $actionCode = $command['code'];
         if ($actionCode !== 0) {
             $errors[] = '数据库容器重启命令失败：' . implode(' ', array_slice($command['output'], -2));
         }
     } else {
-        $dbUrl = stringValue($options, 'db-url');
-        if ($dbUrl === null) {
-            throw new InvalidArgumentException('database 演练需要 SAND_PERF_DB_URL；或用 --db-container 指定测试容器');
-        }
-        $action = 'terminate_client_connections';
-        $killed = (new DbProbe($dbUrl))->terminateClientConnections();
+        $killed = (new DbProbe((string) $dbUrl))->terminateClientConnections();
         if ($killed === 0) {
             $errors[] = '未切断任何数据库客户端连接，演练没有真实注入故障';
         }
@@ -308,9 +377,16 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
     if (($recovery['server_errors'] ?? 0) > 0) {
         $errors[] = '恢复窗口出现非受控 5xx，可能连接池未安全重连';
     }
+    $faultInjected = $dbContainer !== null ? $actionCode === 0 : $killed > 0;
+    $recoveryConfirmed = $faultInjected && $recovery['recovery_ms'] !== null && ($recovery['consecutive_successes'] ?? 0) >= 3 && $actionCode === 0;
+    if ($recoveryConfirmed) {
+        $registry->complete();
+    } else {
+        $registry->persist('recovery_failed');
+    }
 
     return [
-        'pass' => $errors === [],
+        'pass' => $errors === [] && $recoveryConfirmed,
         'errors' => $errors,
         'action' => $action,
         'action_exit_code' => $actionCode,
@@ -319,45 +395,43 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
         'recovery_ms' => $recovery['recovery_ms'],
         'consecutive_successes' => $recovery['consecutive_successes'],
         'server_errors' => $recovery['server_errors'],
+        'recovery_marker_retained' => !$recoveryConfirmed,
         'samples' => $recovery['samples'],
     ];
 }
 
 /** @param array<string,mixed> $options @return array<string,mixed> */
-function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $holdMs): array
+function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $holdMs, string $outputDir): array
 {
     $container = stringValue($options, 'redis-container');
-    $downCmd = stringValue($options, 'redis-down-cmd');
-    $upCmd = stringValue($options, 'redis-up-cmd');
-    $useContainer = $container !== null;
-    if (!$useContainer && ($downCmd === null || $upCmd === null)) {
-        throw new InvalidArgumentException('redis 演练需要 --redis-container，或成对提供 --redis-down-cmd/--redis-up-cmd');
+    if ($container === null) {
+        throw new InvalidArgumentException('redis 演练必须显式提供 --redis-container；自定义 shell 命令已禁用');
     }
-    if ($useContainer) {
-        assertSafeContainerName($container);
-        $down = 'docker stop ' . escapeshellarg($container) . ' >/dev/null 2>&1';
-        $up = 'docker start ' . escapeshellarg($container) . ' >/dev/null 2>&1';
-    } else {
-        $down = (string) $downCmd;
-        $up = (string) $upCmd;
-    }
+    WhitelistCommand::assertContainerName($container);
 
     $errors = [];
     $pre = HttpClient::request('GET', $baseUrl . '/health/ready', [], null, 5.0);
     $preReady = HttpClient::healthOk($pre, 200, 'ready');
     if (!$preReady) {
-        $errors[] = '故障前 /health/ready 不是 ready；请确认 Redis 已启用且服务健康';
+        return [
+            'pass' => false,
+            'errors' => ['故障前 /health/ready 不是 ready；未注入 Redis 故障'],
+            'pre_ready' => false,
+            'action' => 'not_injected',
+        ];
     }
-    $downResult = runShell($down);
-    $downCode = $downResult['code'];
-    $faultActive = true;
-    register_shutdown_function(static function () use (&$faultActive, $up): void {
-        if ($faultActive) {
-            runShell($up);
-            $faultActive = false;
+
+    $registry = RecoveryRegistry::register($outputDir, 'redis_degradation', ['type' => 'docker_stop_start', 'container' => $container]);
+    $ownerPid = getmypid();
+    register_shutdown_function(static function () use ($registry, $container, $ownerPid): void {
+        if (getmypid() === $ownerPid && is_file($registry->path)) {
+            WhitelistCommand::dockerContainerAction('start', $container);
         }
     });
-    $upResult = ['code' => 0, 'output' => []];
+    $registry->persist('fault_injection_started');
+    $downResult = WhitelistCommand::dockerContainerAction('stop', $container);
+    $downCode = $downResult['code'];
+    $upResult = ['code' => 1, 'output' => []];
     $degraded = false;
     $liveDuring = true;
     $serverErrorDuring = false;
@@ -384,8 +458,7 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
             usleep(200000);
         }
     } finally {
-        $upResult = runShell($up);
-        $faultActive = false;
+        $upResult = WhitelistCommand::dockerContainerAction('start', $container);
     }
     if ($downCode !== 0) {
         $errors[] = 'Redis 停用命令失败';
@@ -421,9 +494,15 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
     if ($recoveryMs === null) {
         $errors[] = 'Redis 恢复后 /health/ready 超时未回到 ready';
     }
+    $recoveryConfirmed = $recoveryMs !== null && ($upResult['code'] ?? 1) === 0;
+    if ($recoveryConfirmed) {
+        $registry->complete();
+    } else {
+        $registry->persist('recovery_failed');
+    }
 
     return [
-        'pass' => $errors === [],
+        'pass' => $errors === [] && $recoveryConfirmed,
         'errors' => $errors,
         'pre_ready' => $preReady,
         'degraded_ready_observed' => $degraded,
@@ -431,13 +510,14 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
         'live_during_fault' => $liveDuring,
         'controlled_5xx_only' => !$serverErrorDuring,
         'recovery_ms' => $recoveryMs,
+        'recovery_marker_retained' => !$recoveryConfirmed,
         'down_exit_code' => $downCode,
         'up_exit_code' => $upResult['code'] ?? 1,
     ];
 }
 
 /** @return array<string,mixed> */
-function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTimeout): array
+function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTimeout, string $outputDir): array
 {
     $beforeWorkers = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
     if ($beforeWorkers === []) {
@@ -447,18 +527,24 @@ function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTi
     $headers = ['Cookie' => 'sandadmin_session=' . $cookie];
     $before = HttpClient::request('GET', $baseUrl . '/api/admin/v1/auth/me', $headers, null, 5.0);
     $beforeOk = HttpClient::envelopeOk($before);
+    if (!$beforeOk) {
+        return [
+            'pass' => false,
+            'errors' => ['kill 前 /auth/me 基线失败；未注入 worker 故障'],
+            'action' => 'not_injected',
+        ];
+    }
+    if (!function_exists('posix_kill')) {
+        throw new RuntimeException('缺少 posix_kill，无法在固定白名单内执行 worker 故障注入');
+    }
     $beforeState = responseStateFingerprint($before);
     $victim = (int) $beforeWorkers[0]['pid'];
-    if (function_exists('posix_kill')) {
-        $killSent = posix_kill($victim, 9);
-        if (!$killSent) {
-            throw new RuntimeException('无法 kill 目标 worker：' . $victim);
-        }
-    } else {
-        $killResult = runShell('kill -9 ' . $victim);
-        if ($killResult['code'] !== 0) {
-            throw new RuntimeException('无法 kill 目标 worker：' . $victim);
-        }
+    $registry = RecoveryRegistry::register($outputDir, 'worker_restart', ['type' => 'worker_sigkill', 'worker_pid' => $victim]);
+    $registry->persist('fault_injection_started');
+    $killSent = posix_kill($victim, 9);
+    if (!$killSent) {
+        $registry->persist('fault_injection_failed');
+        throw new RuntimeException('无法 kill 目标 worker：' . $victim);
     }
 
     $started = microtime(true);
@@ -510,9 +596,15 @@ function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTi
     if (!$stateConsistent) {
         $errors[] = 'worker 恢复后会话身份状态不一致';
     }
+    $recoveryConfirmed = $newPid !== null && $successes >= 3 && $stateConsistent;
+    if ($recoveryConfirmed) {
+        $registry->complete();
+    } else {
+        $registry->persist('recovery_failed');
+    }
 
     return [
-        'pass' => $errors === [],
+        'pass' => $errors === [] && $recoveryConfirmed,
         'errors' => $errors,
         'killed_worker_pid' => $victim,
         'new_worker_pid' => $newPid,
@@ -521,6 +613,7 @@ function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTi
         'worker_count_after' => count($afterWorkers),
         'consecutive_successes' => $successes,
         'state_consistent' => $stateConsistent,
+        'recovery_marker_retained' => !$recoveryConfirmed,
         'samples' => $samples,
     ];
 }
@@ -596,16 +689,6 @@ function responseStateFingerprint(array $response): string
     return 'sha256:' . hash('sha256', $response['body']);
 }
 
-/** @return array{code:int,output:list<string>} */
-function runShell(string $command): array
-{
-    $output = [];
-    $code = 1;
-    exec($command, $output, $code);
-
-    return ['code' => $code, 'output' => $output];
-}
-
 /** @param array<string,mixed> $options */
 function stringValue(array $options, string $key): ?string
 {
@@ -613,16 +696,10 @@ function stringValue(array $options, string $key): ?string
     return is_string($value) && $value !== '' ? $value : null;
 }
 
-function assertSafeContainerName(string $name): void
-{
-    if (preg_match('/\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z/', $name) !== 1) {
-        throw new InvalidArgumentException('容器名只允许字母数字、点、下划线、短横线');
-    }
-}
-
 /** @param array<string,mixed> $data */
 function writeChaosJson(string $file, array $data): void
 {
+    $data = Redactor::data($data);
     if (file_put_contents($file, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n") === false) {
         throw new RuntimeException('无法写入：' . $file);
     }

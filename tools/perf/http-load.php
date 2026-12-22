@@ -7,7 +7,9 @@ declare(strict_types=1);
 // SPDX-License-Identifier: MIT
 
 use SandadminPerf\HttpClient;
+use SandadminPerf\IsolationGuard;
 use SandadminPerf\LoadRunner;
+use SandadminPerf\Redactor;
 
 if (PHP_SAPI !== 'cli') {
     exit(2);
@@ -15,8 +17,10 @@ if (PHP_SAPI !== 'cli') {
 
 require_once __DIR__ . '/lib/HttpClient.php';
 require_once __DIR__ . '/lib/LoadRunner.php';
+require_once __DIR__ . '/lib/Redactor.php';
+require_once __DIR__ . '/lib/IsolationGuard.php';
 
-$options = getopt('', ['plan:', 'concurrency::', 'duration::', 'output::', 'help']);
+$options = getopt('', ['plan:', 'concurrency::', 'duration::', 'output::', 'server-root::', 'isolation-token::', 'help']);
 if (isset($options['help'])) {
     echo <<<'TEXT'
 用法：php tools/perf/http-load.php --plan=计划.json [--concurrency=4] [--duration=10] [--output=result.json]
@@ -32,6 +36,8 @@ if (isset($options['help'])) {
 }
 
 expect 可取 envelope（契约 code=OK）、health（status 字段为 ok/ready）、status（只看 HTTP 状态）。
+
+正式压测前会用 --isolation-token（或 SAND_PERF_ISOLATION_TOKEN）与 --server-root 核验 8791 上的 Webman worker 属于已登记隔离实例。
 TEXT;
     exit(0);
 }
@@ -48,6 +54,19 @@ if (!is_array($plan) || !is_string($plan['base_url'] ?? null) || !is_array($plan
     exit(2);
 }
 $baseUrl = rtrim($plan['base_url'], '/');
+try {
+    IsolationGuard::endpoint($baseUrl);
+    $serverRoot = is_string($options['server-root'] ?? null) && $options['server-root'] !== ''
+        ? (string) $options['server-root']
+        : dirname(__DIR__, 2) . '/server';
+    $isolationToken = is_string($options['isolation-token'] ?? null) && $options['isolation-token'] !== ''
+        ? (string) $options['isolation-token']
+        : (is_string(getenv('SAND_PERF_ISOLATION_TOKEN')) ? (string) getenv('SAND_PERF_ISOLATION_TOKEN') : '');
+    IsolationGuard::verifyRun($baseUrl, $serverRoot, $isolationToken);
+} catch (Throwable $error) {
+    fwrite(STDERR, Redactor::string($error->getMessage()) . "\n");
+    exit(2);
+}
 $globalHeaders = is_array($plan['headers'] ?? null) ? $plan['headers'] : [];
 $requests = [];
 foreach ($plan['requests'] as $index => $request) {
@@ -85,7 +104,7 @@ $result = LoadRunner::run('http_load', $concurrency, $duration, static function 
 if (is_string($options['output'] ?? null) && $options['output'] !== '') {
     $output = (string) $options['output'];
     @mkdir(dirname($output), 0775, true);
-    file_put_contents($output, json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n");
+    file_put_contents($output, json_encode(Redactor::data($result), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n");
 }
 echo json_encode([
     'requests' => $result['requests'],

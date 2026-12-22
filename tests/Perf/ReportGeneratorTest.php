@@ -73,4 +73,51 @@ final class ReportGeneratorTest extends TestCase
         self::assertStringContainsString('RSS 斜率：0 KiB/轮', $markdown);
         self::assertStringContainsString('dry-run', $markdown);
     }
+
+    public function testWrongMetricTypeFailsClosed(): void
+    {
+        $benchmark = ReportGenerator::dryRunBenchmark();
+        $benchmark['scenarios']['health_light']['qps'] = '200';
+        $report = ReportGenerator::build($benchmark, null, 'pgsql', true);
+        self::assertFalse($report['gate']['pass']);
+        self::assertStringContainsString('benchmark.health_light.qps: 类型错误', implode("\n", $report['gate']['failures']));
+    }
+
+    public function testNonArrayScenarioAndDrillFailClosed(): void
+    {
+        $benchmark = ReportGenerator::dryRunBenchmark();
+        $benchmark['scenarios']['auth_reads'] = 'broken';
+        $chaos = ReportGenerator::dryRunChaos();
+        $chaos['drills']['redis_degradation'] = 'broken';
+        $report = ReportGenerator::build($benchmark, $chaos, 'pgsql', true);
+        self::assertFalse($report['gate']['pass']);
+        $failures = implode("\n", $report['gate']['failures']);
+        self::assertStringContainsString('benchmark.auth_reads: 记录类型错误', $failures);
+        self::assertStringContainsString('chaos.redis_degradation: 记录类型错误', $failures);
+    }
+
+    public function testEnvironmentMismatchFailsClosed(): void
+    {
+        $benchmark = ReportGenerator::dryRunBenchmark();
+        $chaos = ReportGenerator::dryRunChaos();
+        $chaos['environment']['worker_count'] = 3;
+        $report = ReportGenerator::build($benchmark, $chaos, 'pgsql', true);
+        self::assertFalse($report['gate']['pass']);
+        self::assertStringContainsString('environment.worker_count', implode("\n", $report['gate']['failures']));
+    }
+
+    public function testSecretsAreRedactedFromReportAndMarkdown(): void
+    {
+        $benchmark = ReportGenerator::dryRunBenchmark();
+        $benchmark['error'] = 'db_url=pgsql://user:supersecret@127.0.0.1:5432/sand cookie sandadmin_session=0123456789abcdef0123456789abcdef password=supersecret';
+        $benchmark['scenarios']['health_light']['qps'] = 1.0;
+        $report = ReportGenerator::build($benchmark, null, 'pgsql', true);
+        $encoded = json_encode($report, JSON_UNESCAPED_SLASHES);
+        self::assertIsString($encoded);
+        self::assertStringNotContainsString('supersecret', $encoded);
+        self::assertStringNotContainsString('0123456789abcdef0123456789abcdef', $encoded);
+        self::assertStringContainsString('<redacted>', $encoded);
+        $markdown = ReportGenerator::renderMarkdown($report);
+        self::assertStringNotContainsString('supersecret', $markdown);
+    }
 }

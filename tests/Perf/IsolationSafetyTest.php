@@ -1,0 +1,296 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace SandadminPerf\Tests;
+
+require_once __DIR__ . '/bootstrap.php';
+
+use PHPUnit\Framework\TestCase;
+use SandadminPerf\HttpClient;
+use SandadminPerf\WorkerProcess;
+
+final class IsolationSafetyTest extends TestCase
+{
+    public function testNon8791TargetsAreRejectedBeforeAnyProbe(): void
+    {
+        $root = perfRepoRoot();
+        foreach (['bench-orchestrator.php', 'chaos-orchestrator.php'] as $script) {
+            foreach (['http://127.0.0.1:8999', 'http://192.0.2.10:8791'] as $target) {
+                $run = perfRunCommand([
+                    PHP_BINARY,
+                    $root . '/tools/perf/' . $script,
+                    '--output=' . sys_get_temp_dir(),
+                    '--dry-run',
+                    '--base-url=' . $target,
+                ]);
+                self::assertSame(2, $run['code'], $script . ' 输出：' . $run['output']);
+                self::assertStringContainsString(str_contains($target, '192.0.2.10') ? 'loopback' : '8791', $run['output']);
+            }
+        }
+
+        $plan = sys_get_temp_dir() . '/sand-perf-non8791-plan-' . bin2hex(random_bytes(3)) . '.json';
+        file_put_contents($plan, json_encode(['base_url' => 'http://127.0.0.1:8999', 'requests' => [['path' => '/health/live']]], JSON_UNESCAPED_SLASHES));
+        try {
+            $httpLoad = perfRunCommand([PHP_BINARY, $root . '/tools/perf/http-load.php', '--plan=' . $plan, '--duration=1']);
+            self::assertSame(2, $httpLoad['code']);
+            self::assertStringContainsString('8791', $httpLoad['output']);
+        } finally {
+            @unlink($plan);
+        }
+    }
+
+    public function testCustomRedisShellCommandsAreRejectedWithoutExecuting(): void
+    {
+        $root = perfRepoRoot();
+        $sentinel = sys_get_temp_dir() . '/sand-perf-shell-sentinel-' . bin2hex(random_bytes(3));
+        $run = perfRunCommand([
+            PHP_BINARY,
+            $root . '/tools/perf/chaos-orchestrator.php',
+            '--output=' . sys_get_temp_dir(),
+            '--dry-run',
+            '--redis-down-cmd=touch ' . $sentinel,
+            '--redis-up-cmd=true',
+        ]);
+        self::assertSame(2, $run['code']);
+        self::assertStringContainsString('自定义', $run['output']);
+        self::assertFileDoesNotExist($sentinel);
+    }
+
+    public function testUnhealthyBaselineRefusesRedisInjection(): void
+    {
+        $fixture = $this->startIsolationFixture('not_ready', false);
+        try {
+            $run = perfRunCommand($this->chaosCommand($fixture), $fixture['env']);
+            self::assertSame(1, $run['code'], $run['output']);
+            self::assertStringContainsString('基线 /health/ready 不健康', $run['output']);
+            $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
+            self::assertStringContainsString('inspect', $dockerLog);
+            self::assertStringNotContainsString('stop sand-perf-ci-redis', $dockerLog);
+            self::assertSame([], glob($fixture['output'] . '/recovery-redis_degradation-*.json') ?: []);
+        } finally {
+            $this->stopIsolationFixture($fixture);
+        }
+    }
+
+    public function testNonLoopbackDatabaseEnvironmentIsRejectedBeforeContainerInspection(): void
+    {
+        $fixture = $this->startIsolationFixture('ready', false);
+        try {
+            file_put_contents($fixture['server_root'] . '/.env', "DB_HOST=192.0.2.10\nDB_PORT=5432\nDB_NAME=sand_test\nREDIS_HOST=127.0.0.1\nREDIS_PORT=6379\n");
+            $run = perfRunCommand($this->chaosCommand($fixture), $fixture['env']);
+            self::assertSame(1, $run['code'], $run['output']);
+            self::assertStringContainsString('数据库目标必须是本机 loopback', $run['output']);
+            $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
+            self::assertStringNotContainsString('inspect', $dockerLog);
+        } finally {
+            $this->stopIsolationFixture($fixture);
+        }
+    }
+
+    public function testFailedRecoveryRetainsMarkerAndReturnsNonZero(): void
+    {
+        $fixture = $this->startIsolationFixture('ready', true);
+        try {
+            $run = perfRunCommand($this->chaosWrapperCommand($fixture), $fixture['env']);
+            self::assertSame(1, $run['code'], $run['output']);
+            $markers = glob($fixture['output'] . '/recovery-redis_degradation-*.json') ?: [];
+            self::assertCount(1, $markers, '恢复失败必须保留恢复标记；输出：' . $run['output']);
+            $marker = json_decode((string) file_get_contents($markers[0]), true);
+            self::assertIsArray($marker);
+            self::assertSame('recovery_failed', $marker['state']);
+            $artifactText = '';
+            foreach (glob($fixture['output'] . '/*.json') ?: [] as $artifact) {
+                $artifactText .= (string) file_get_contents($artifact);
+            }
+            self::assertStringNotContainsString('supersecret', $artifactText);
+            self::assertStringNotContainsString('0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef', $artifactText);
+        } finally {
+            $this->stopIsolationFixture($fixture);
+        }
+    }
+
+    /** @return list<string> */
+    private function chaosCommand(array $fixture): array
+    {
+        return [
+            PHP_BINARY,
+            perfRepoRoot() . '/tools/perf/chaos-orchestrator.php',
+            '--output=' . $fixture['output'],
+            '--base-url=http://127.0.0.1:8791',
+            '--only=redis',
+            '--redis-container=sand-perf-ci-redis',
+            '--server-root=' . $fixture['server_root'],
+            '--isolation-token=ci-test',
+            '--hold-ms=100',
+            '--recovery-timeout=1',
+        ];
+    }
+
+    /** @return list<string> */
+    private function chaosWrapperCommand(array $fixture): array
+    {
+        return [
+            'bash',
+            perfRepoRoot() . '/tools/perf/run-chaos.sh',
+            '--output=' . $fixture['output'],
+            '--base-url=http://127.0.0.1:8791',
+            '--only=redis',
+            '--redis-container=sand-perf-ci-redis',
+            '--server-root=' . $fixture['server_root'],
+            '--isolation-token=ci-test',
+            '--hold-ms=100',
+            '--recovery-timeout=1',
+        ];
+    }
+
+    /** @return array<string,mixed> */
+    private function startIsolationFixture(string $readyState, bool $startFails): array
+    {
+        $root = perfRepoRoot();
+        $id = bin2hex(random_bytes(4));
+        $base = sys_get_temp_dir() . '/sand-perf-isolation-test-' . $id;
+        $serverRoot = $base . '/server';
+        $fakeBin = $base . '/bin';
+        $output = $base . '/out';
+        mkdir($serverRoot, 0775, true);
+        mkdir($fakeBin, 0775, true);
+        mkdir($output, 0775, true);
+        file_put_contents($serverRoot . '/.sand-perf-isolation', "ci-test\n");
+        file_put_contents($serverRoot . '/.env', implode("\n", [
+            'APP_ENV=test',
+            'DB_HOST=127.0.0.1',
+            'DB_PORT=5432',
+            'DB_NAME=sand_test',
+            'DB_USER=sand_test',
+            'DB_PASSWORD=x',
+            'REDIS_HOST=127.0.0.1',
+            'REDIS_PORT=6379',
+            '',
+        ]));
+        file_put_contents($serverRoot . '/start.php', <<<'PHP'
+<?php
+$child = pcntl_fork();
+if ($child === 0) {
+    cli_set_process_title('WorkerMan: worker process  webman http://127.0.0.1:8791');
+    while (true) { sleep(1); }
+}
+if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
+    pcntl_async_signals(true);
+    pcntl_signal(SIGTERM, static function () use ($child): void {
+        if ($child > 0 && function_exists('posix_kill')) { @posix_kill($child, SIGTERM); }
+        exit(0);
+    });
+}
+while (true) { sleep(1); }
+PHP);
+        $readyFile = $base . '/ready-state';
+        file_put_contents($readyFile, $readyState);
+        $dockerLog = $base . '/docker.log';
+        file_put_contents($fakeBin . '/docker', <<<'BASH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
+case "${1:-}" in
+  inspect)
+    cat <<'JSON'
+[{"Name":"/sand-perf-ci-redis","Config":{"Labels":{"sandadmin.perf.instance":"ci-test"},"Env":["DB_PASSWORD=supersecret","SAND_PERF_SESSION_COOKIE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]},"HostConfig":{"NetworkMode":"bridge"},"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"0.0.0.0","HostPort":"6379"}]}}}]
+JSON
+    ;;
+  stop)
+    exit 0
+    ;;
+  start)
+    if [ "${FAKE_DOCKER_START_FAILS:-0}" = "1" ]; then
+      exit 1
+    fi
+    exit 0
+    ;;
+esac
+exit 0
+BASH);
+        chmod($fakeBin . '/docker', 0755);
+
+        $serverLog = $base . '/fixture-server.log';
+        $http = proc_open(
+            [PHP_BINARY, '-S', '127.0.0.1:8791', $root . '/tools/perf/fixture/selftest-server.php'],
+            [0 => ['pipe', 'r'], 1 => ['file', $serverLog, 'a'], 2 => ['file', $serverLog, 'a']],
+            $httpPipes,
+            null,
+            ['SAND_PERF_FIXTURE_READY_FILE' => $readyFile, 'PATH' => (string) getenv('PATH')],
+        );
+        self::assertIsResource($http);
+        $master = proc_open(
+            [PHP_BINARY, 'start.php'],
+            [0 => ['pipe', 'r'], 1 => ['file', $base . '/master.log', 'a'], 2 => ['file', $base . '/master.log', 'a']],
+            $masterPipes,
+            $serverRoot,
+        );
+        self::assertIsResource($master);
+        $fixture = [
+            'base' => $base,
+            'server_root' => $serverRoot,
+            'output' => $output,
+            'ready_file' => $readyFile,
+            'docker_log' => $dockerLog,
+            'http' => $http,
+            'master' => $master,
+            'env' => [
+                'PATH' => $fakeBin . ':' . (string) getenv('PATH'),
+                'FAKE_DOCKER_LOG' => $dockerLog,
+                'FAKE_DOCKER_START_FAILS' => $startFails ? '1' : '0',
+            ],
+        ];
+        try {
+            $ready = false;
+            for ($index = 0; $index < 30; $index++) {
+                $response = HttpClient::request('GET', 'http://127.0.0.1:8791/health/live', [], null, 0.4);
+                if ($response['status'] === 200) {
+                    $ready = true;
+                    break;
+                }
+                usleep(100000);
+            }
+            self::assertTrue($ready, '8791 fixture HTTP 未就绪');
+            $workers = [];
+            for ($index = 0; $index < 20; $index++) {
+                $workers = WorkerProcess::snapshot(8791, '127.0.0.1');
+                if ($workers !== []) {
+                    break;
+                }
+                usleep(100000);
+            }
+            self::assertNotSame([], $workers, 'fixture Webman worker 未就绪');
+        } catch (\Throwable $error) {
+            $this->stopIsolationFixture($fixture);
+            throw $error;
+        }
+
+        return $fixture;
+    }
+
+    /** @param array<string,mixed> $fixture */
+    private function stopIsolationFixture(array $fixture): void
+    {
+        foreach (['master', 'http'] as $key) {
+            $process = $fixture[$key] ?? null;
+            if (is_resource($process)) {
+                proc_terminate($process);
+                proc_close($process);
+            }
+        }
+        usleep(100000);
+        $ps = (string) shell_exec('ps -axo pid=,args= 2>/dev/null');
+        foreach (explode("\n", $ps) as $line) {
+            if (str_contains($line, 'WorkerMan: worker process  webman http://127.0.0.1:8791')) {
+                $pid = (int) trim($line);
+                if ($pid > 0 && function_exists('posix_kill')) {
+                    @posix_kill($pid, SIGTERM);
+                }
+            }
+        }
+        perfRemoveTree((string) $fixture['base']);
+    }
+}

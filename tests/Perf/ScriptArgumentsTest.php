@@ -192,4 +192,43 @@ final class ScriptArgumentsTest extends TestCase
         self::assertSame(0, $help['code']);
         self::assertStringContainsString('--plan=计划.json', $help['output']);
     }
+
+    public function testCorruptRawRecordNeverPasses(): void
+    {
+        $root = perfRepoRoot();
+        $dir = sys_get_temp_dir() . '/sand-perf-damaged-' . bin2hex(random_bytes(4));
+        mkdir($dir, 0775, true);
+        try {
+            file_put_contents($dir . '/benchmark-result.json', 'not-json');
+            $corrupt = perfRunCommand([PHP_BINARY, $root . '/tools/perf/generate-report.php', '--input=' . $dir]);
+            self::assertSame(2, $corrupt['code']);
+            self::assertFileDoesNotExist($dir . '/report.json');
+
+        } finally {
+            perfRemoveTree($dir);
+        }
+    }
+
+    public function testTypeDamagedRawRecordReturnsFailureGate(): void
+    {
+        $root = perfRepoRoot();
+        $dir = sys_get_temp_dir() . '/sand-perf-type-damaged-' . bin2hex(random_bytes(4));
+        mkdir($dir, 0775, true);
+        try {
+            $dry = perfRunCommand([PHP_BINARY, $root . '/tools/perf/bench-orchestrator.php', '--output=' . $dir, '--dry-run']);
+            self::assertSame(0, $dry['code'], $dry['output']);
+            $benchmark = json_decode((string) file_get_contents($dir . '/benchmark-result.json'), true);
+            self::assertIsArray($benchmark);
+            $benchmark['scenarios']['health_light']['qps'] = '200';
+            file_put_contents($dir . '/benchmark-result.json', json_encode($benchmark, JSON_UNESCAPED_SLASHES));
+            $reportRun = perfRunCommand([PHP_BINARY, $root . '/tools/perf/generate-report.php', '--input=' . $dir]);
+            self::assertSame(1, $reportRun['code'], $reportRun['output']);
+            $report = json_decode((string) file_get_contents($dir . '/report.json'), true);
+            self::assertIsArray($report);
+            self::assertFalse($report['gate']['pass']);
+            self::assertStringContainsString('类型错误', implode("\n", $report['gate']['failures']));
+        } finally {
+            perfRemoveTree($dir);
+        }
+    }
 }

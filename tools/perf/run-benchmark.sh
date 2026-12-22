@@ -28,10 +28,11 @@ usage() {
   --db-version=15|17|8.4   数据库版本标注
   --duration=秒 --concurrency=数 --rounds=数 --login-rate=次/秒
   --threshold=场景.键=值  覆盖门禁阈值，可重复
+  --isolation-token=令牌  隔离实例令牌；也可用 SAND_PERF_ISOLATION_TOKEN
   --self-test             用 dry-run 夹具验证脚本链路与报告格式，临时产物自动清理
   --help                  显示帮助
 
-真实鉴权压测：传 --username，并用 SAND_PERF_PASSWORD/SAND_PERF_DB_URL 环境变量；或 SAND_PERF_SESSION_COOKIE + --skip-login。
+真实鉴权压测：传 --username，并用 SAND_PERF_PASSWORD/SAND_PERF_DB_URL 环境变量；或 SAND_PERF_SESSION_COOKIE + --skip-login。SAND_PERF_DB_URL 始终必需，用于隔离数据库归属核验。
 完整参数：php tools/perf/bench-orchestrator.php --help
 EOF
 }
@@ -42,7 +43,7 @@ for arg in "$@"; do
     --self-test) SELF_TEST=1 ;;
     --output=*) OUTPUT=${arg#--output=} ;;
     --db-type=*) DB_TYPE=${arg#--db-type=}; ARGS+=("$arg") ;;
-    --base-url=*|--db-version=*|--duration=*|--concurrency=*|--rounds=*|--login-rate=*|--username=*|--server-root=*|--threshold=*|--quick|--full|--skip-login|--dry-run)
+    --base-url=*|--db-version=*|--duration=*|--concurrency=*|--rounds=*|--login-rate=*|--username=*|--server-root=*|--threshold=*|--isolation-token=*|--quick|--full|--skip-login|--dry-run)
       ARGS+=("$arg") ;;
     *)
       echo "未知或不支持的参数（参数值已隐藏）" >&2

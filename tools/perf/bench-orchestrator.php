@@ -9,9 +9,12 @@ declare(strict_types=1);
 use SandadminPerf\AuthLogin;
 use SandadminPerf\DbProbe;
 use SandadminPerf\HttpClient;
+use SandadminPerf\IsolationGuard;
 use SandadminPerf\LoadRunner;
 use SandadminPerf\PerfMath;
+use SandadminPerf\Redactor;
 use SandadminPerf\ReportGenerator;
+use SandadminPerf\WhitelistCommand;
 use SandadminPerf\WorkerProcess;
 
 if (PHP_SAPI !== 'cli') {
@@ -25,6 +28,9 @@ require_once __DIR__ . '/lib/PerfMath.php';
 require_once __DIR__ . '/lib/LoadRunner.php';
 require_once __DIR__ . '/lib/ReportGenerator.php';
 require_once __DIR__ . '/lib/WorkerProcess.php';
+require_once __DIR__ . '/lib/Redactor.php';
+require_once __DIR__ . '/lib/WhitelistCommand.php';
+require_once __DIR__ . '/lib/IsolationGuard.php';
 
 foreach ($argv as $argument) {
     if (preg_match('/\A--(?:password|db-url|session-cookie)(?:=|\z)/', (string) $argument) === 1) {
@@ -35,7 +41,7 @@ foreach ($argv as $argument) {
 
 $options = getopt('', [
     'base-url::', 'output:', 'db-type::', 'db-version::', 'quick', 'full', 'duration::', 'concurrency::', 'rounds::', 'login-rate::',
-    'username::', 'server-root::', 'threshold::',
+    'username::', 'server-root::', 'threshold::', 'isolation-token::',
     'skip-login', 'dry-run', 'help',
 ]);
 
@@ -54,13 +60,14 @@ if (isset($options['help'])) {
   --rounds=数             内存泄漏检测轮次
   --login-rate=次/秒      登录事务全局限速，默认 0.12；匹配默认验证码/登录安全限速
   --server-root=目录      Webman server 目录，默认仓库 server/
+  --isolation-token=令牌  隔离实例令牌；也可用 SAND_PERF_ISOLATION_TOKEN
   --threshold=场景.键=值  覆盖阈值，可重复；键用 min_/max_/equals_ 前缀
 
 真实鉴权压测参数（二选一，密钥只走环境变量，避免进入进程参数）：
   1. --username=账号，并设置 SAND_PERF_PASSWORD、SAND_PERF_DB_URL
      从专用测试库读取验证码坐标，走完整验证码 + 登录链；
   2. 设置 SAND_PERF_SESSION_COOKIE=64位会话token，并传 --skip-login
-     复用已有会话，跳过登录事务场景，只压鉴权读取/reload/内存。
+     复用已有会话，跳过登录事务场景，只压鉴权读取/reload/内存；仍需 SAND_PERF_DB_URL 做隔离数据库归属核验。
 
   --dry-run               不访问服务，产出明确标注的形状自测结果。
 TEXT;
@@ -68,6 +75,12 @@ TEXT;
 }
 
 $baseUrl = rtrim((string) ($options['base-url'] ?? 'http://127.0.0.1:8791'), '/');
+try {
+    $endpoint = IsolationGuard::endpoint($baseUrl);
+} catch (Throwable $error) {
+    fwrite(STDERR, $error->getMessage() . "\n");
+    exit(2);
+}
 $dbType = (string) ($options['db-type'] ?? 'pgsql');
 if (!in_array($dbType, ['pgsql', 'mysql84'], true)) {
     fwrite(STDERR, "--db-type 只支持 pgsql|mysql84\n");
@@ -101,7 +114,8 @@ foreach (['password' => 'SAND_PERF_PASSWORD', 'db-url' => 'SAND_PERF_DB_URL', 's
     }
 }
 $thresholds = parseThresholds($options['threshold'] ?? []);
-$port = urlPort($baseUrl);
+$port = $endpoint['port'];
+$isolationToken = stringOption($options, 'isolation-token') ?? (is_string(getenv('SAND_PERF_ISOLATION_TOKEN')) ? (string) getenv('SAND_PERF_ISOLATION_TOKEN') : '');
 $expected = ['health_light', 'auth_login', 'auth_reads', 'smooth_reload', 'memory_resident'];
 if (array_key_exists('skip-login', $options)) {
     $expected = array_values(array_diff($expected, ['auth_login']));
@@ -130,15 +144,16 @@ try {
     if (!is_file($serverRoot . '/start.php')) {
         throw new RuntimeException('server-root 缺少 start.php：' . $serverRoot);
     }
-    $environment = environmentFingerprint($baseUrl, $port, $dbType, $dbVersion);
-    $workerCount = count(WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl)));
-    if ($workerCount > 0) {
-        $environment['worker_count'] = $workerCount;
+    $dbUrl = stringOption($options, 'db-url');
+    if ($dbUrl === null) {
+        throw new InvalidArgumentException('实测必须提供 SAND_PERF_DB_URL，用于核验数据库会话属于同一 8791 隔离测试实例');
     }
+    $isolation = IsolationGuard::verifyRun($baseUrl, $serverRoot, $isolationToken, $dbUrl);
+    $environment = environmentFingerprint($baseUrl, $port, $dbType, $dbVersion);
+    $environment['worker_count'] = $isolation['worker_count'];
 
     $username = stringOption($options, 'username');
     $password = stringOption($options, 'password');
-    $dbUrl = stringOption($options, 'db-url');
     $sessionCookie = stringOption($options, 'session-cookie');
     $skipLogin = array_key_exists('skip-login', $options);
     $probe = null;
@@ -163,7 +178,15 @@ try {
 
     $live = HttpClient::request('GET', $baseUrl . '/health/live', [], null, 5.0);
     if (!HttpClient::healthOk($live, 200, 'ok')) {
-        throw new RuntimeException('/health/live 预检失败，HTTP ' . $live['status'] . ' ' . $live['error']);
+        throw new RuntimeException('基线 /health/live 不健康，拒绝开始压测，HTTP ' . $live['status'] . ' ' . $live['error']);
+    }
+    $ready = HttpClient::request('GET', $baseUrl . '/health/ready', [], null, 5.0);
+    if (!HttpClient::healthOk($ready, 200, 'ready')) {
+        throw new RuntimeException('基线 /health/ready 不健康，拒绝开始压测，HTTP ' . $ready['status'] . ' ' . $ready['error']);
+    }
+    $me = HttpClient::request('GET', $baseUrl . '/api/admin/v1/auth/me', ['Cookie' => 'sandadmin_session=' . $cookie], null, 5.0);
+    if (!HttpClient::envelopeOk($me)) {
+        throw new RuntimeException('基线 /auth/me 不健康，拒绝开始压测');
     }
 
     $scenarios = [];
@@ -248,10 +271,10 @@ try {
         'thresholds' => $thresholds,
         'expected_scenarios' => $expected,
         'scenarios' => [],
-        'error' => $error::class . ': ' . $error->getMessage(),
+        'error' => $error::class . ': ' . Redactor::string($error->getMessage()),
     ];
     writeJson($output . '/benchmark-result.json', $raw);
-    fwrite(STDERR, "压测执行失败：" . $error->getMessage() . "\n");
+    fwrite(STDERR, "压测执行失败：" . Redactor::string($error->getMessage()) . "\n");
     exit(1);
 }
 
@@ -359,6 +382,10 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
     }
     $endpoints = authReadEndpoints();
     $pid = pcntl_fork();
+    if ($pid === -1) {
+        @unlink($loadFile);
+        throw new RuntimeException('reload 压测子进程 fork 失败');
+    }
     if ($pid === 0) {
         $load = LoadRunner::run('smooth_reload', $concurrency, max(3, $duration), static function (int $worker, int $iteration) use ($baseUrl, $endpoints, $cookie): array {
             $endpointIndex = ($worker + $iteration) % count($endpoints);
@@ -369,15 +396,50 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
         file_put_contents($loadFile, json_encode($load, JSON_UNESCAPED_SLASHES));
         exit(0);
     }
-    usleep(700000);
-    $reloadStarted = microtime(true);
-    exec('cd ' . escapeshellarg($serverRoot) . ' && php start.php reload -g 2>&1', $reloadOutput, $reloadCode);
-    $reloadMs = round((microtime(true) - $reloadStarted) * 1000, 3);
-    pcntl_waitpid($pid, $status);
-    $decoded = json_decode((string) file_get_contents($loadFile), true);
-    @unlink($loadFile);
-    if (!is_array($decoded)) {
-        throw new RuntimeException('reload 连续流量结果不可读');
+    $childSettled = false;
+    $ownerPid = getmypid();
+    register_shutdown_function(static function () use (&$childSettled, &$pid, &$loadFile, $ownerPid): void {
+        if (!$childSettled && getmypid() === $ownerPid && is_int($pid) && $pid > 0) {
+            $childSettled = terminateReloadChild($pid);
+            if ($childSettled) {
+                @unlink($loadFile);
+            }
+        }
+    });
+    $previousSignalHandlers = installBenchExitSignalHandlers();
+    try {
+        usleep(700000);
+        $reloadStarted = microtime(true);
+        $reloadResult = WhitelistCommand::webmanReload($serverRoot);
+        $reloadOutput = $reloadResult['output'];
+        $reloadCode = $reloadResult['code'];
+        $reloadMs = round((microtime(true) - $reloadStarted) * 1000, 3);
+        while (true) {
+            $waited = pcntl_waitpid($pid, $status, WNOHANG);
+            if ($waited === $pid || $waited === -1) {
+                break;
+            }
+            usleep(1000);
+        }
+        if ($waited !== $pid) {
+            throw new RuntimeException('reload 压测子进程回收失败');
+        }
+        $childSettled = true;
+        $decoded = json_decode((string) file_get_contents($loadFile), true);
+        if ($childSettled) {
+            @unlink($loadFile);
+        }
+        if (!is_array($decoded)) {
+            throw new RuntimeException('reload 连续流量结果不可读');
+        }
+    } finally {
+        restoreBenchExitSignalHandlers($previousSignalHandlers);
+        if (!$childSettled) {
+            $childSettled = terminateReloadChild($pid);
+        }
+        if ($childSettled) {
+            @unlink($loadFile);
+        }
     }
     $replacement = waitForWorkerReplacement($port, $host, $beforeWorkers, 10);
     $readyAfter = HttpClient::request('GET', $baseUrl . '/health/ready', [], null, 5.0);
@@ -395,6 +457,62 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
         $decoded['error_rate'] = round($decoded['errors'] / max(1, (int) ($decoded['requests'] ?? 1)), 6);
     }
     return $decoded;
+}
+
+/** @return array<int,mixed> */
+function installBenchExitSignalHandlers(): array
+{
+    if (!function_exists('pcntl_signal') || !function_exists('pcntl_async_signals')) {
+        return [];
+    }
+    pcntl_async_signals(true);
+    $previous = [];
+    foreach ([defined('SIGTERM') ? SIGTERM : 15, defined('SIGINT') ? SIGINT : 2] as $signal) {
+        $previous[$signal] = pcntl_signal_get_handler($signal);
+        pcntl_signal($signal, static function (int $signalNumber): void {
+            exit(128 + $signalNumber);
+        });
+    }
+
+    return $previous;
+}
+
+/** @param array<int,mixed> $previous */
+function restoreBenchExitSignalHandlers(array $previous): void
+{
+    if (!function_exists('pcntl_signal')) {
+        return;
+    }
+    foreach ($previous as $signal => $handler) {
+        pcntl_signal((int) $signal, $handler);
+    }
+}
+
+function terminateReloadChild(int $pid): bool
+{
+    if (!function_exists('posix_kill')) {
+        return false;
+    }
+    @posix_kill($pid, defined('SIGTERM') ? SIGTERM : 15);
+    $deadline = microtime(true) + 2.0;
+    while (microtime(true) < $deadline) {
+        $waited = pcntl_waitpid($pid, $status, WNOHANG);
+        if ($waited === $pid || $waited === -1) {
+            return true;
+        }
+        usleep(20000);
+    }
+    @posix_kill($pid, defined('SIGKILL') ? SIGKILL : 9);
+    $killDeadline = microtime(true) + 1.0;
+    while (microtime(true) < $killDeadline) {
+        $waited = pcntl_waitpid($pid, $status, WNOHANG);
+        if ($waited === $pid || $waited === -1) {
+            return true;
+        }
+        usleep(10000);
+    }
+
+    return false;
 }
 
 /**
@@ -524,6 +642,7 @@ function memoryMib(): int
 /** @param array<string,mixed> $data */
 function writeJson(string $file, array $data): void
 {
+    $data = Redactor::data($data);
     if (file_put_contents($file, json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) . "\n") === false) {
         throw new RuntimeException('无法写入：' . $file);
     }

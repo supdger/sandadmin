@@ -47,6 +47,24 @@ final class LoadRunner
             }
         }
 
+        $childrenSettled = true;
+        $ownerPid = getmypid();
+        register_shutdown_function(static function () use (&$children, &$childrenSettled, &$files, &$throttleFile, $ownerPid): void {
+            if (!$childrenSettled && getmypid() === $ownerPid) {
+                $childrenSettled = self::terminateAndReapChildren($children);
+                if ($childrenSettled) {
+                    foreach ($files as $file) {
+                        @unlink($file);
+                        @unlink($file . '.meta');
+                    }
+                    if ($throttleFile !== null) {
+                        @unlink($throttleFile);
+                    }
+                }
+            }
+        });
+        $previousSignalHandlers = self::installExitSignalHandlers();
+
         try {
             for ($worker = 0; $worker < $runningWorkers; $worker++) {
                 $file = tempnam(sys_get_temp_dir(), 'sand-perf-load-');
@@ -67,21 +85,108 @@ final class LoadRunner
                     exit(0);
                 }
                 $children[] = $pid;
+                $childrenSettled = false;
             }
             foreach ($children as $pid) {
-                pcntl_waitpid($pid, $status);
+                while (true) {
+                    $waited = pcntl_waitpid($pid, $status, WNOHANG);
+                    if ($waited === $pid || $waited === -1) {
+                        break;
+                    }
+                    usleep(1000);
+                }
+                if ($waited <= 0) {
+                    throw new \RuntimeException('压测子进程回收失败：' . $pid);
+                }
             }
+            $childrenSettled = true;
 
             return self::aggregateFiles($label, $files, $measureStart, $runningWorkers, $workers, $canFork);
         } finally {
-            foreach ($files as $file) {
-                @unlink($file);
-                @unlink($file . '.meta');
+            self::restoreSignalHandlers($previousSignalHandlers);
+            if (!$childrenSettled) {
+                $childrenSettled = self::terminateAndReapChildren($children);
             }
-            if ($throttleFile !== null) {
-                @unlink($throttleFile);
+            if ($childrenSettled) {
+                foreach ($files as $file) {
+                    @unlink($file);
+                    @unlink($file . '.meta');
+                }
+                if ($throttleFile !== null) {
+                    @unlink($throttleFile);
+                }
             }
         }
+    }
+
+    /** @return array<int,mixed> */
+    private static function installExitSignalHandlers(): array
+    {
+        if (!function_exists('pcntl_signal') || !function_exists('pcntl_async_signals')) {
+            return [];
+        }
+        pcntl_async_signals(true);
+        $previous = [];
+        foreach ([defined('SIGTERM') ? SIGTERM : 15, defined('SIGINT') ? SIGINT : 2] as $signal) {
+            $previous[$signal] = pcntl_signal_get_handler($signal);
+            pcntl_signal($signal, static function (int $signalNumber): void {
+                exit(128 + $signalNumber);
+            });
+        }
+
+        return $previous;
+    }
+
+    /** @param array<int,mixed> $previous */
+    private static function restoreSignalHandlers(array $previous): void
+    {
+        if (!function_exists('pcntl_signal')) {
+            return;
+        }
+        foreach ($previous as $signal => $handler) {
+            pcntl_signal((int) $signal, $handler);
+        }
+    }
+
+    /** @param list<int> $children */
+    private static function terminateAndReapChildren(array $children): bool
+    {
+        if ($children === []) {
+            return true;
+        }
+        if (!function_exists('posix_kill')) {
+            return false;
+        }
+        foreach ($children as $pid) {
+            @posix_kill($pid, defined('SIGTERM') ? SIGTERM : 15);
+        }
+        $remaining = array_fill_keys($children, true);
+        $deadline = microtime(true) + 2.0;
+        while ($remaining !== [] && microtime(true) < $deadline) {
+            foreach (array_keys($remaining) as $pid) {
+                $waited = pcntl_waitpid((int) $pid, $status, WNOHANG);
+                if ($waited === (int) $pid || $waited === -1) {
+                    unset($remaining[$pid]);
+                }
+            }
+            if ($remaining !== []) {
+                usleep(20000);
+            }
+        }
+        foreach (array_keys($remaining) as $pid) {
+            @posix_kill((int) $pid, defined('SIGKILL') ? SIGKILL : 9);
+            $killDeadline = microtime(true) + 1.0;
+            while (microtime(true) < $killDeadline) {
+                $waited = pcntl_waitpid((int) $pid, $status, WNOHANG);
+                if ($waited === (int) $pid || $waited === -1) {
+                    unset($remaining[$pid]);
+                    break;
+                }
+                usleep(10000);
+            }
+        }
+
+        return $remaining === [];
     }
 
     /**

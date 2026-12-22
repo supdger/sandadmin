@@ -14,6 +14,13 @@ if ($path === '/health/live') {
     return;
 }
 if ($path === '/health/ready') {
+    $stateFile = getenv('SAND_PERF_FIXTURE_READY_FILE');
+    $state = is_string($stateFile) && is_file($stateFile) ? trim((string) file_get_contents($stateFile)) : 'ready';
+    if ($state === 'not_ready') {
+        http_response_code(503);
+        echo json_encode(['status' => 'not_ready', 'message' => 'not ready', 'checks' => []], JSON_UNESCAPED_SLASHES);
+        return;
+    }
     echo json_encode(['status' => 'ready', 'message' => 'ready', 'checks' => []], JSON_UNESCAPED_SLASHES);
     return;
 }

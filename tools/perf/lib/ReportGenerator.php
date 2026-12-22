@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace SandadminPerf;
 
+require_once __DIR__ . '/Redactor.php';
+
 /** 统一基准报告：读取压测/故障演练原始 JSON，做阈值门禁并输出 JSON + Markdown。 */
 final class ReportGenerator
 {
@@ -45,6 +47,18 @@ final class ReportGenerator
 
         $scenarioRows = [];
         $failures = [];
+        if ($benchmark === null && $chaos === null) {
+            $failures[] = 'report: 没有 benchmark/chaos 输入记录';
+        }
+        foreach (self::rawRecordFailures($benchmark, 'benchmark') as $failure) {
+            $failures[] = $failure;
+        }
+        foreach (self::rawRecordFailures($chaos, 'chaos') as $failure) {
+            $failures[] = $failure;
+        }
+        foreach (self::environmentConsistencyFailures($benchmark, $chaos, $dbType) as $failure) {
+            $failures[] = $failure;
+        }
         if (is_array($benchmark)) {
             $scenarios = is_array($benchmark['scenarios'] ?? null) ? $benchmark['scenarios'] : [];
             if ($scenarios === []) {
@@ -113,7 +127,7 @@ final class ReportGenerator
             }
         }
 
-        return [
+        return Redactor::data([
             'schema_version' => 1,
             'generated_at' => gmdate('c'),
             'mode' => $dryRun ? 'dry-run' : (string) ($benchmark['mode'] ?? $chaos['mode'] ?? 'measured'),
@@ -127,12 +141,13 @@ final class ReportGenerator
                 'executed_benchmark_scenarios' => count($scenarioRows),
                 'executed_chaos_drills' => count($drillRows),
             ],
-        ];
+        ]);
     }
 
     /** @param array<string,mixed> $report */
     public static function renderMarkdown(array $report): string
     {
+        $report = Redactor::data($report);
         $environment = is_array($report['environment'] ?? null) ? $report['environment'] : [];
         $gate = is_array($report['gate'] ?? null) ? $report['gate'] : [];
         $lines = [
@@ -307,6 +322,165 @@ final class ReportGenerator
             'cpu_cores' => 2,
             'memory_mib' => 4096,
         ];
+    }
+
+    /** @param array<string,mixed>|null $raw @return list<string> */
+    private static function rawRecordFailures(?array $raw, string $label): array
+    {
+        if ($raw === null) {
+            return [];
+        }
+        $failures = [];
+        $expectedKind = $label;
+        if (($raw['kind'] ?? null) !== $expectedKind) {
+            $failures[] = $label . ': kind 缺失或不是 ' . $expectedKind;
+        }
+        foreach (['mode', 'generated_at'] as $key) {
+            if (!is_string($raw[$key] ?? null) || $raw[$key] === '') {
+                $failures[] = $label . '.' . $key . ': 缺失或类型错误';
+            }
+        }
+        $environment = $raw['environment'] ?? null;
+        if (!is_array($environment)) {
+            $failures[] = $label . '.environment: 缺失或类型错误';
+        } else {
+            foreach (self::environmentShapeFailures($environment, $label, ($raw['mode'] ?? null) === 'dry-run') as $failure) {
+                $failures[] = $failure;
+            }
+        }
+
+        if ($label === 'benchmark') {
+            $expected = $raw['expected_scenarios'] ?? null;
+            if (!is_array($expected) || $expected === [] || array_filter($expected, 'is_string') !== $expected) {
+                $failures[] = 'benchmark.expected_scenarios: 缺失、损坏或类型错误';
+            }
+            $scenarios = $raw['scenarios'] ?? null;
+            if (!is_array($scenarios)) {
+                $failures[] = 'benchmark.scenarios: 缺失、损坏或类型错误';
+                return $failures;
+            }
+            $requiredMetrics = ['requests', 'errors', 'error_rate', 'qps', 'p50_ms', 'p95_ms', 'p99_ms', 'transport_errors', 'server_errors'];
+            foreach ($scenarios as $name => $metrics) {
+                if (!is_array($metrics)) {
+                    $failures[] = 'benchmark.' . $name . ': 记录类型错误';
+                    continue;
+                }
+                foreach ($requiredMetrics as $metric) {
+                    if (!array_key_exists($metric, $metrics)) {
+                        $failures[] = 'benchmark.' . $name . '.' . $metric . ': 必需记录缺失';
+                    } elseif (!is_int($metrics[$metric]) && !is_float($metrics[$metric])) {
+                        $failures[] = 'benchmark.' . $name . '.' . $metric . ': 类型错误';
+                    }
+                }
+                foreach ((self::DEFAULT_TARGETS[(string) $name] ?? []) as $targetKey => $_target) {
+                    $metricKey = preg_replace('/\A(?:min|max|equals)_/', '', (string) $targetKey) ?? (string) $targetKey;
+                    if (!array_key_exists($metricKey, $metrics)) {
+                        $failures[] = 'benchmark.' . $name . '.' . $metricKey . ': 阈值必需记录缺失';
+                    } elseif (!is_int($metrics[$metricKey]) && !is_float($metrics[$metricKey])) {
+                        $failures[] = 'benchmark.' . $name . '.' . $metricKey . ': 阈值记录类型错误';
+                    }
+                }
+                $workerErrors = $metrics['worker_errors'] ?? [];
+                if (!is_array($workerErrors) || $workerErrors !== []) {
+                    $failures[] = 'benchmark.' . $name . '.worker_errors: 压测子进程记录不完整';
+                }
+            }
+
+            return $failures;
+        }
+
+        $expected = $raw['expected_drills'] ?? null;
+        if (!is_array($expected) || $expected === [] || array_filter($expected, 'is_string') !== $expected) {
+            $failures[] = 'chaos.expected_drills: 缺失、损坏或类型错误';
+        }
+        $drills = $raw['drills'] ?? null;
+        if (!is_array($drills)) {
+            $failures[] = 'chaos.drills: 缺失、损坏或类型错误';
+            return $failures;
+        }
+        foreach ($drills as $name => $drill) {
+            if (!is_array($drill)) {
+                $failures[] = 'chaos.' . $name . ': 记录类型错误';
+                continue;
+            }
+            if (!array_key_exists('pass', $drill) || !is_bool($drill['pass'])) {
+                $failures[] = 'chaos.' . $name . '.pass: 必需记录缺失或类型错误';
+            }
+            if (array_key_exists('errors', $drill) && (!is_array($drill['errors']) || array_filter($drill['errors'], 'is_string') !== $drill['errors'])) {
+                $failures[] = 'chaos.' . $name . '.errors: 类型错误';
+            }
+        }
+
+        return $failures;
+    }
+
+    /** @param array<string,mixed> $environment @return list<string> */
+    private static function environmentShapeFailures(array $environment, string $label, bool $dryRun): array
+    {
+        $failures = [];
+        if (!array_key_exists('port', $environment) || $environment['port'] !== 8791) {
+            $failures[] = $label . '.environment.port: 缺失或不是隔离端口 8791';
+        }
+        $baseUrl = $environment['base_url'] ?? null;
+        if (!is_string($baseUrl) || !self::isLoopback8791Url($baseUrl)) {
+            $failures[] = $label . '.environment.base_url: 缺失、损坏或不是 loopback:8791';
+        }
+        if (!$dryRun) {
+            if (!array_key_exists('time_utc', $environment) || !is_string($environment['time_utc'])) {
+                $failures[] = $label . '.environment.time_utc: 实测环境记录缺失';
+            }
+            if (!is_string($environment['db_type'] ?? null) || !in_array($environment['db_type'], ['pgsql', 'mysql84'], true)) {
+                $failures[] = $label . '.environment.db_type: 实测环境记录缺失或非法';
+            }
+            if (!is_string($environment['db_version'] ?? null) || $environment['db_version'] === '') {
+                $failures[] = $label . '.environment.db_version: 实测环境记录缺失';
+            }
+            if (!is_int($environment['worker_count'] ?? null) || $environment['worker_count'] < 1) {
+                $failures[] = $label . '.environment.worker_count: 实测环境记录缺失或非法';
+            }
+        }
+
+        return $failures;
+    }
+
+    /** @param array<string,mixed>|null $benchmark @param array<string,mixed>|null $chaos @return list<string> */
+    private static function environmentConsistencyFailures(?array $benchmark, ?array $chaos, string $dbType): array
+    {
+        $failures = [];
+        $environments = [];
+        foreach (['benchmark' => $benchmark, 'chaos' => $chaos] as $label => $raw) {
+            if (is_array($raw) && is_array($raw['environment'] ?? null)) {
+                $environments[$label] = $raw['environment'];
+                if (array_key_exists('db_type', $raw['environment']) && $raw['environment']['db_type'] !== $dbType) {
+                    $failures[] = $label . '.environment.db_type 与报告参数不一致';
+                }
+            }
+        }
+        if (isset($environments['benchmark'], $environments['chaos'])) {
+            foreach (['base_url', 'port', 'db_version', 'worker_count'] as $key) {
+                $leftExists = array_key_exists($key, $environments['benchmark']);
+                $rightExists = array_key_exists($key, $environments['chaos']);
+                if ($leftExists && $rightExists && $environments['benchmark'][$key] !== $environments['chaos'][$key]) {
+                    $failures[] = 'environment.' . $key . ': benchmark 与 chaos 不一致';
+                }
+            }
+        }
+
+        return $failures;
+    }
+
+    private static function isLoopback8791Url(string $url): bool
+    {
+        $parts = parse_url($url);
+        if (!is_array($parts) || !is_string($parts['host'] ?? null) || (int) ($parts['port'] ?? 0) !== 8791) {
+            return false;
+        }
+        $host = strtolower(trim((string) $parts['host'], "[] \t\n\r\0\x0B"));
+        if (in_array($host, ['localhost', 'localhost.localdomain', '::1'], true)) {
+            return true;
+        }
+
+        return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false && str_starts_with($host, '127.');
     }
 
     /** @param array<string,mixed> $metrics @return array<string,int|float> */
