@@ -990,7 +990,7 @@ final class PackageExecutor
             if ($before !== null && $this->journalTerminalCommitted($before)) {
                 // 先核对权威终态：终态已提交的 journal 只允许清临时证据，绝不按 placed 反删当前插件目录。
                 $outcome = $journal->completeCommitted($id);
-            } elseif ($before !== null && $this->journalMigrationCommittedWithoutTerminal($before)) {
+            } elseif ($before !== null && $this->journalMigrationIncomplete($before)) {
                 // 迁移账本显示 DDL 已提交而终态未提交时，无法证明安全回滚（MySQL 8.4 更会隐式提交）；
                 // 保留 journal、标 recovery_required，等待持有效 fence 的执行器做权威前滚/人工核查。
                 $outcome = [
@@ -1163,7 +1163,7 @@ final class PackageExecutor
     }
 
     /** @param array<string, mixed> $entry */
-    private function journalMigrationCommittedWithoutTerminal(array $entry): bool
+    private function journalMigrationIncomplete(array $entry): bool
     {
         if ($this->journalTerminalCommitted($entry)) {
             return false;
