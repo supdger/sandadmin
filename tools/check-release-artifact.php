@@ -372,8 +372,10 @@ function releaseScanLayout(string $root, array $files, array &$violations): void
             releaseAdd($violations, 'RELEASE_LAYOUT_MISSING', 'webman_layout', "发行包缺少 Webman 标准目录 {$dir}", $dir);
         }
     }
-    if (!is_file($root . '/server/start.php') && !is_file($root . '/server/webman')) {
-        releaseAdd($violations, 'RELEASE_START_ENTRY_MISSING', 'webman_layout', '发行包缺少 server/start.php 或 server/webman 启动入口', 'server');
+    foreach (['server/start.php', 'server/webman'] as $startEntry) {
+        if (!is_file($root . '/' . $startEntry)) {
+            releaseAdd($violations, 'RELEASE_START_ENTRY_MISSING', 'webman_layout', "发行包缺少启动入口 {$startEntry}", $startEntry);
+        }
     }
     if (!is_file($root . '/server/vendor/autoload.php')) {
         releaseAdd($violations, 'RELEASE_VENDOR_AUTOLOAD_MISSING', 'webman_layout', '发行包缺少 server/vendor/autoload.php，不能开箱运行', 'server/vendor/autoload.php');

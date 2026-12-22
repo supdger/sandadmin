@@ -582,6 +582,23 @@ try {
     );
 
     purityTestCase(
+        '只有 webman 没有 start.php 被拦截',
+        static function (string $base) use ($cleanArtifact): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            unlink($base . '/artifact/server/start.php');
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json'],
+        1,
+        false,
+        ['RELEASE_START_ENTRY_MISSING'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
         'release manifest 必需缺失与禁止残留被拦截',
         static function (string $base) use ($cleanArtifact, $scratchRoot): string {
             purityTestCopyTree($cleanArtifact, $base . '/artifact');
