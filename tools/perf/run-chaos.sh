@@ -55,6 +55,11 @@ done
 
 case "$DB_TYPE" in pgsql|mysql84) ;; *) echo "--db-type 只支持 pgsql|mysql84" >&2; exit 2 ;; esac
 
+if ! command -v php >/dev/null 2>&1; then
+  echo "找不到 php，未开始运行，既有审计产物保持不变" >&2
+  exit 2
+fi
+
 if [ "$SELF_TEST" = 1 ]; then
   TMP_DIR=$(mktemp -d /tmp/sand-perf-chaos-selftest.XXXXXX)
   cleanup() { rm -rf "$TMP_DIR"; }
@@ -107,10 +112,17 @@ archive_incomplete_run() {
   echo "本次运行未产出完整结果，既有审计产物已归档到 $archive" >&2
 }
 if [ -f "$OUTPUT/benchmark-result.json" ]; then
+  if [ ! -r "$OUTPUT/benchmark-result.json" ]; then
+    echo "既有 benchmark 原始结果不可读，未开始运行，既有审计产物保持不变" >&2
+    exit 2
+  fi
   if valid_json_file "$OUTPUT/benchmark-result.json"; then
     cp "$OUTPUT/benchmark-result.json" "$STAGE/benchmark-result.json"
   else
-    corrupt_archive=$(quarantine_corrupt_file "$OUTPUT/benchmark-result.json")
+    if ! corrupt_archive=$(quarantine_corrupt_file "$OUTPUT/benchmark-result.json"); then
+      echo "既有 benchmark 原始结果损坏且归档失败，未开始运行，既有审计产物保持不变" >&2
+      exit 1
+    fi
     echo "既有 benchmark 原始结果不是合法 JSON，已归档到 $corrupt_archive，本次报告不合并它" >&2
   fi
 fi
