@@ -32,9 +32,29 @@ final class DeferredPluginRegistry implements PluginRegistry
         return $this->hostLedger()->installedVersions();
     }
 
+    public function enabledVersion(string $app): ?string
+    {
+        return $this->hostLedger()->enabledVersion($app);
+    }
+
+    public function isExecutable(string $app): bool
+    {
+        return $this->hostLedger()->isExecutable($app);
+    }
+
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
         $this->hostLedger()->recordInstall($app, $name, $version, $manifestSha256);
+    }
+
+    public function recordEnable(string $app): void
+    {
+        $this->hostLedger()->recordEnable($app);
+    }
+
+    public function recordDisable(string $app): void
+    {
+        $this->hostLedger()->recordDisable($app);
     }
 
     public function recordUninstall(string $app, bool $purge): void

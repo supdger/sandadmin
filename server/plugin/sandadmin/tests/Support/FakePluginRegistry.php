@@ -19,7 +19,7 @@ final class FakePluginRegistry implements PluginRegistry
     {
         $row = $this->rows[$app] ?? null;
 
-        return $row !== null && $row['state'] === 'installed' ? $row['version'] : null;
+        return $row !== null && $row['state'] !== 'uninstalled' ? $row['version'] : null;
     }
 
     /** @return array<string, string> */
@@ -27,12 +27,24 @@ final class FakePluginRegistry implements PluginRegistry
     {
         $versions = [];
         foreach ($this->rows as $app => $row) {
-            if ($row['state'] === 'installed') {
+            if ($row['state'] !== 'uninstalled') {
                 $versions[$app] = $row['version'];
             }
         }
 
         return $versions;
+    }
+
+    public function enabledVersion(string $app): ?string
+    {
+        $row = $this->rows[$app] ?? null;
+
+        return $row !== null && $row['state'] === 'enabled' ? $row['version'] : null;
+    }
+
+    public function isExecutable(string $app): bool
+    {
+        return $this->enabledVersion($app) !== null;
     }
 
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
@@ -41,8 +53,22 @@ final class FakePluginRegistry implements PluginRegistry
             'name' => $name,
             'version' => $version,
             'sha256' => $manifestSha256,
-            'state' => 'installed',
+            'state' => 'enabled',
         ];
+    }
+
+    public function recordEnable(string $app): void
+    {
+        if (isset($this->rows[$app])) {
+            $this->rows[$app]['state'] = 'enabled';
+        }
+    }
+
+    public function recordDisable(string $app): void
+    {
+        if (isset($this->rows[$app])) {
+            $this->rows[$app]['state'] = 'disabled';
+        }
     }
 
     public function recordUninstall(string $app, bool $purge): void
@@ -57,7 +83,7 @@ final class FakePluginRegistry implements PluginRegistry
         }
     }
 
-    /** 行的原始状态：installed / uninstalled / null（无行），断言用。 */
+    /** 行的原始状态：七态值或 null（无行），断言用。 */
     public function stateOf(string $app): ?string
     {
         return $this->rows[$app]['state'] ?? null;
