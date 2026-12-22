@@ -870,6 +870,9 @@ final class PackageOps
         if ($sudoToken === null || trim($sudoToken) === '') {
             return ApiOutcome::fail(403, ErrorCodeRegistry::SUDO_REQUIRED, ErrorText::forCode(ErrorCodeRegistry::SUDO_REQUIRED), [], $requestId);
         }
+        if (trim($scope->sessionId) === '' || $scope->authzVersion <= 0) {
+            return ApiOutcome::fail(401, ErrorCodeRegistry::UNAUTHENTICATED, ErrorText::forCode(ErrorCodeRegistry::UNAUTHENTICATED), [], $requestId);
+        }
         $this->pendingSudoScope = $scope;
         $this->pendingSudoToken = trim($sudoToken);
 

@@ -204,6 +204,14 @@ final class PackageOpsTest extends TestCase
         self::assertSame(403, $missing['status']);
         self::assertSame(ErrorCodeRegistry::SUDO_REQUIRED, $missing['body']['code']);
 
+        // 已认证会话材料缺失时直接拒绝，不退回用户标识或空会话
+        $missingSession = $ops->install('sand-ai', $this->super, 'req-10s', '127.0.0.1', 'sudo-unused', '', 2);
+        self::assertSame(401, $missingSession['status']);
+        self::assertSame(ErrorCodeRegistry::UNAUTHENTICATED, $missingSession['body']['code']);
+        $missingVersion = $ops->install('sand-ai', $this->super, 'req-10v', '127.0.0.1', 'sudo-unused', 'sess-1', 0);
+        self::assertSame(401, $missingVersion['status']);
+        self::assertSame(ErrorCodeRegistry::UNAUTHENTICATED, $missingVersion['body']['code']);
+
         // 签发一次性 sudo token
         $scope = new SudoScope(
             userId: 7,
