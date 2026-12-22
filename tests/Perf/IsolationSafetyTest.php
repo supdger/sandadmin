@@ -113,6 +113,88 @@ final class IsolationSafetyTest extends TestCase
         }
     }
 
+    public function testRedisRolePortCanMatchRegisteredContainer(): void
+    {
+        $fixture = $this->startIsolationFixture('ready', false);
+        try {
+            file_put_contents($fixture['server_root'] . '/.env', implode("\n", [
+                'APP_ENV=test',
+                'DB_HOST=127.0.0.1',
+                'DB_PORT=5432',
+                'DB_NAME=sand_test',
+                'REDIS_HOST=127.0.0.1',
+                'REDIS_PORT=6390',
+                'REDIS_CACHE_HOST=127.0.0.1',
+                'REDIS_CACHE_PORT=6379',
+                '',
+            ]));
+            $run = perfRunCommand($this->chaosCommand($fixture), $fixture['env']);
+            self::assertSame(1, $run['code'], $run['output']);
+            self::assertStringNotContainsString('容器发布端口', $run['output']);
+            $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
+            self::assertStringContainsString('stop sand-perf-ci-redis', $dockerLog);
+        } finally {
+            $this->stopIsolationFixture($fixture);
+        }
+    }
+
+    public function testDatabaseContainerAcceptsUrlOnlyServerConfiguration(): void
+    {
+        $fixture = $this->startIsolationFixture('ready', false);
+        try {
+            file_put_contents($fixture['server_root'] . '/.env', implode("\n", [
+                'APP_ENV=test',
+                'DB_URL=pgsql://sand_test:x@127.0.0.1:5432/sand_test',
+                'REDIS_HOST=127.0.0.1',
+                'REDIS_PORT=6379',
+                '',
+            ]));
+            $command = [
+                PHP_BINARY,
+                perfRepoRoot() . '/tools/perf/chaos-orchestrator.php',
+                '--output=' . $fixture['output'],
+                '--base-url=http://127.0.0.1:8791',
+                '--only=database',
+                '--db-container=sand-perf-ci-redis',
+                '--server-root=' . $fixture['server_root'],
+                '--isolation-token=ci-test',
+                '--recovery-timeout=1',
+            ];
+            $env = $fixture['env'];
+            $env['SAND_PERF_SESSION_COOKIE'] = str_repeat('a', 64);
+            $run = perfRunCommand($command, $env);
+            self::assertSame(0, $run['code'], $run['output']);
+        } finally {
+            $this->stopIsolationFixture($fixture);
+        }
+    }
+
+    public function testDatabaseManagementUrlMustUseSameLoopbackAddress(): void
+    {
+        $fixture = $this->startIsolationFixture('ready', false);
+        try {
+            $command = [
+                PHP_BINARY,
+                perfRepoRoot() . '/tools/perf/chaos-orchestrator.php',
+                '--output=' . $fixture['output'],
+                '--base-url=http://127.0.0.1:8791',
+                '--only=database',
+                '--db-container=sand-perf-ci-redis',
+                '--server-root=' . $fixture['server_root'],
+                '--isolation-token=ci-test',
+                '--recovery-timeout=1',
+            ];
+            $env = $fixture['env'];
+            $env['SAND_PERF_SESSION_COOKIE'] = str_repeat('a', 64);
+            $env['SAND_PERF_DB_URL'] = 'pgsql://sand_test:x@127.0.0.2:5432/sand_test';
+            $run = perfRunCommand($command, $env);
+            self::assertSame(1, $run['code'], $run['output']);
+            self::assertStringContainsString('数据库目标不一致', $run['output']);
+        } finally {
+            $this->stopIsolationFixture($fixture);
+        }
+    }
+
     /** @return list<string> */
     private function chaosCommand(array $fixture): array
     {
@@ -178,6 +260,7 @@ if ($child === 0) {
     cli_set_process_title('WorkerMan: worker process  webman http://127.0.0.1:8791');
     while (true) { sleep(1); }
 }
+cli_set_process_title('WorkerMan: master process  start_file=' . realpath(__FILE__));
 if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
     pcntl_async_signals(true);
     pcntl_signal(SIGTERM, static function () use ($child): void {
@@ -196,7 +279,7 @@ printf '%s\n' "$*" >> "$FAKE_DOCKER_LOG"
 case "${1:-}" in
   inspect)
     cat <<'JSON'
-[{"Name":"/sand-perf-ci-redis","Config":{"Labels":{"sandadmin.perf.instance":"ci-test"},"Env":["DB_PASSWORD=supersecret","SAND_PERF_SESSION_COOKIE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]},"HostConfig":{"NetworkMode":"bridge"},"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"0.0.0.0","HostPort":"6379"}]}}}]
+[{"Name":"/sand-perf-ci-redis","Config":{"Labels":{"sandadmin.perf.instance":"ci-test"},"Env":["DB_PASSWORD=supersecret","SAND_PERF_SESSION_COOKIE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]},"HostConfig":{"NetworkMode":"bridge"},"NetworkSettings":{"Ports":{"6379/tcp":[{"HostIp":"0.0.0.0","HostPort":"6379"}],"5432/tcp":[{"HostIp":"0.0.0.0","HostPort":"5432"}]}}}]
 JSON
     ;;
   stop)

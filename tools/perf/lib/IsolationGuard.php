@@ -65,19 +65,20 @@ final class IsolationGuard
         }
         if ($dbContainer !== null) {
             $container = self::assertContainer($dbContainer, $token, 'database');
-            $dbEndpoint = $dbUrl !== null ? (new DbProbe($dbUrl))->endpoint() : null;
-            $dbDriver = is_array($dbEndpoint) ? $dbEndpoint['driver'] : self::databaseEnvDriver(self::serverEnv($root), 'pgsql');
-            self::assertContainerPort($container, self::serverEnvPort($root, 'DB_PORT', is_array($dbEndpoint) ? $dbEndpoint['port'] : null), $dbDriver);
+            $env = self::serverEnv($root);
+            $dbEndpoint = self::databaseEnvEndpoint($env, self::databaseEnvDriver($env, 'pgsql'));
+            self::assertContainerPort($container, $dbEndpoint['port'], $dbEndpoint['driver']);
             $containers['database'] = $dbContainer;
         }
         if ($redisContainer !== null) {
             $container = self::assertContainer($redisContainer, $token, 'redis');
-            $env = self::serverEnv($root);
-            $redisHost = self::normalizeHost((string) ($env['REDIS_HOST'] ?? '127.0.0.1'));
-            if (!self::isLoopbackHost($redisHost)) {
-                throw new \RuntimeException('隔离实例 server/.env 的 REDIS_HOST 必须指向本机 loopback 测试 Redis');
+            $redisEndpoints = self::redisEnvEndpoints(self::serverEnv($root));
+            foreach ($redisEndpoints as $redisEndpoint) {
+                if (!self::isLoopbackHost($redisEndpoint['host'])) {
+                    throw new \RuntimeException('隔离实例 server/.env 的 Redis 目标必须全部指向本机 loopback 测试 Redis');
+                }
             }
-            self::assertContainerPort($container, self::serverEnvPort($root, 'REDIS_PORT', 6379), 'redis');
+            self::assertContainerPorts($container, array_values(array_unique(array_map(static fn (array $endpoint): int => $endpoint['port'], $redisEndpoints))), 'redis');
             $containers['redis'] = $redisContainer;
         }
 
@@ -143,10 +144,17 @@ final class IsolationGuard
             return realpath($cwdReal . '/start.php') === $target;
         }
         foreach (array_filter(explode("\0", $raw)) as $argument) {
-            if (!str_contains((string) $argument, 'start.php')) {
+            $argument = (string) $argument;
+            if (preg_match('/(?:\A|\s)start_file=(.+)$/', $argument, $matches) === 1) {
+                if (realpath(trim($matches[1])) === $target) {
+                    return true;
+                }
                 continue;
             }
-            $candidate = str_starts_with((string) $argument, '/') ? (string) $argument : $cwdReal . '/' . (string) $argument;
+            if (!str_contains($argument, 'start.php')) {
+                continue;
+            }
+            $candidate = str_starts_with($argument, '/') ? $argument : $cwdReal . '/' . $argument;
             if (realpath($candidate) === $target) {
                 return true;
             }
@@ -179,8 +187,8 @@ final class IsolationGuard
             $expectedValue = $expected[$key] ?? null;
             $actualValue = $endpoint[$key];
             if ($key === 'host') {
-                $expectedValue = self::canonicalHost((string) $expectedValue);
-                $actualValue = self::canonicalHost((string) $actualValue);
+                $expectedValue = self::hostIdentity((string) $expectedValue);
+                $actualValue = self::hostIdentity((string) $actualValue);
             }
             if ($expectedValue !== $actualValue) {
                 throw new \RuntimeException('SAND_PERF_DB_URL 与隔离实例 server/.env 数据库目标不一致');
@@ -250,7 +258,14 @@ final class IsolationGuard
     /** @param array<string,mixed> $container */
     private static function assertContainerPort(array $container, int $expectedHostPort, string $driver): void
     {
-        if ($expectedHostPort < 1) {
+        self::assertContainerPorts($container, [$expectedHostPort], $driver);
+    }
+
+    /** @param array<string,mixed> $container @param list<int> $expectedHostPorts */
+    private static function assertContainerPorts(array $container, array $expectedHostPorts, string $driver): void
+    {
+        $expectedHostPorts = array_values(array_unique(array_filter($expectedHostPorts, static fn (int $port): bool => $port > 0)));
+        if ($expectedHostPorts === []) {
             throw new \RuntimeException('隔离实例端口配置不可核验');
         }
         $containerPort = match ($driver) {
@@ -265,7 +280,7 @@ final class IsolationGuard
         $ports = is_array($container['NetworkSettings']['Ports'] ?? null) ? $container['NetworkSettings']['Ports'] : [];
         $bindings = is_array($ports[$containerPort . '/tcp'] ?? null) ? $ports[$containerPort . '/tcp'] : [];
         foreach ($bindings as $binding) {
-            if (is_array($binding) && (int) ($binding['HostPort'] ?? 0) === $expectedHostPort) {
+            if (is_array($binding) && in_array((int) ($binding['HostPort'] ?? 0), $expectedHostPorts, true)) {
                 return;
             }
         }
@@ -292,15 +307,31 @@ final class IsolationGuard
         return $result;
     }
 
-    private static function serverEnvPort(string $serverRoot, string $key, ?int $default): int
+    /** @param array<string,string> $env @return list<array{host:string,port:int}> */
+    private static function redisEnvEndpoints(array $env): array
     {
-        $env = self::serverEnv($serverRoot);
-        $raw = trim((string) ($env[$key] ?? ''));
-        if ($raw !== '' && preg_match('/\A\d+\z/', $raw) === 1) {
-            return (int) $raw;
+        $defaultHost = self::normalizeHost((string) ($env['REDIS_HOST'] ?? '127.0.0.1'));
+        $endpoints = [];
+        $add = static function (string $host, int $port) use (&$endpoints): void {
+            if ($host !== '' && $port > 0) {
+                $endpoints[$host . ':' . $port] = ['host' => $host, 'port' => $port];
+            }
+        };
+        $add($defaultHost, self::envPort($env, 'REDIS_PORT', 6379));
+        foreach (['CACHE', 'SESSION', 'LOCK'] as $role) {
+            $roleHost = self::normalizeHost((string) ($env['REDIS_' . $role . '_HOST'] ?? ''));
+            $add($roleHost !== '' ? $roleHost : $defaultHost, self::envPort($env, 'REDIS_' . $role . '_PORT', 6379));
         }
 
-        return (int) ($default ?? 0);
+        return array_values($endpoints);
+    }
+
+    /** @param array<string,string> $env */
+    private static function envPort(array $env, string $key, int $default): int
+    {
+        $raw = trim((string) ($env[$key] ?? ''));
+
+        return preg_match('/\A\d+\z/', $raw) === 1 ? (int) $raw : $default;
     }
 
     private static function normalizeHost(string $host): string
@@ -308,11 +339,18 @@ final class IsolationGuard
         return strtolower(trim($host, "[] \t\n\r\0\x0B"));
     }
 
-    private static function canonicalHost(string $host): string
+    private static function hostIdentity(string $host): string
     {
         $host = self::normalizeHost($host);
+        $packed = @inet_pton($host);
+        if (is_string($packed)) {
+            $canonical = @inet_ntop($packed);
+            if (is_string($canonical)) {
+                return strtolower($canonical);
+            }
+        }
 
-        return self::isLoopbackHost($host) ? 'loopback' : $host;
+        return $host;
     }
 
     private static function isLoopbackHost(string $host): bool
