@@ -375320,7 +375320,7 @@
                 },
                 "0041": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -386391,7 +386391,7 @@
                 },
                 "0042": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -397472,7 +397472,7 @@
                 },
                 "0043": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -408562,7 +408562,7 @@
                 },
                 "0044": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -419661,7 +419661,7 @@
                 },
                 "0045": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -430769,7 +430769,7 @@
                 },
                 "0046": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -441886,7 +441886,7 @@
                 },
                 "0047": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -453012,7 +453012,7 @@
                 },
                 "0048": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -464147,7 +464147,7 @@
                 },
                 "0049": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -475291,7 +475291,7 @@
                 },
                 "0050": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -486444,7 +486444,7 @@
                 },
                 "0051": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -497606,7 +497606,7 @@
                 },
                 "0052": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -508777,7 +508777,7 @@
                 },
                 "0053": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -519957,7 +519957,7 @@
                 },
                 "0054": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -531146,7 +531146,7 @@
                 },
                 "0055": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -542345,7 +542345,7 @@
                 },
                 "0056": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -553554,7 +553554,7 @@
                 },
                 "0057": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -564763,7 +564763,7 @@
                 },
                 "0058": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -575981,7 +575981,7 @@
                 },
                 "0059": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -587208,7 +587208,7 @@
                 },
                 "0060": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -598444,7 +598444,7 @@
                 },
                 "0061": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -609689,7 +609689,7 @@
                 },
                 "0062": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -620943,7 +620943,7 @@
                 },
                 "0063": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -632206,7 +632206,7 @@
                 },
                 "0064": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -643478,7 +643478,7 @@
                 },
                 "0065": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -654759,7 +654759,7 @@
                 },
                 "0066": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -666049,7 +666049,7 @@
                 },
                 "0067": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -677348,7 +677348,7 @@
                 },
                 "0068": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -688656,7 +688656,7 @@
                 },
                 "0069": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -699974,7 +699974,7 @@
                 },
                 "0070": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -711282,7 +711282,7 @@
                 },
                 "0071": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -722600,7 +722600,7 @@
                 },
                 "0072": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -733908,7 +733908,7 @@
                 },
                 "0073": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -745226,7 +745226,7 @@
                 },
                 "0074": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -756534,7 +756534,7 @@
                 },
                 "0075": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -767852,7 +767852,7 @@
                 },
                 "0076": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -779160,7 +779160,7 @@
                 },
                 "0077": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -790478,7 +790478,7 @@
                 },
                 "0078": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
@@ -802073,7 +802073,7 @@
                 },
                 "0079": {
                     "complete": true,
-                    "evidence": "n01-deterministic-schema-contract",
+                    "evidence": "ci-clean-reference-up-and-probe",
                     "objects": {
                         "table:mysql.sand_ai_confirmation": {
                             "collation": "utf8mb4_0900_bin",
