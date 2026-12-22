@@ -1,0 +1,28 @@
+# SandAdmin Webman systemd 单元模板。
+# 安装前调整 User/Group、WorkingDirectory 与 PHP 路径。
+# 配置统一读 server/.env（由安装器生成），不再用 systemd EnvironmentFile 复制第二份。
+
+[Unit]
+Description=SandAdmin Webman service
+Documentation=https://github.com/supdger/sandadmin
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=30
+StartLimitBurst=5
+
+[Service]
+Type=forking
+User=sandadmin
+Group=sandadmin
+WorkingDirectory=/opt/sandadmin/server
+ExecStart=/usr/bin/env php /opt/sandadmin/server/start.php start -d
+ExecReload=/usr/bin/env php /opt/sandadmin/server/start.php reload
+ExecStop=/usr/bin/env php /opt/sandadmin/server/start.php stop
+PIDFile=/opt/sandadmin/server/runtime/webman.pid
+Restart=always
+RestartSec=2
+TimeoutStopSec=15
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
