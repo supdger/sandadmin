@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\Lock;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\DBAL\ParameterType;
 
 /**
  * sand_system_lifecycle_request 权威单飞门禁。
@@ -233,6 +234,7 @@ final class DatabaseFlightGate implements SingleFlightGateInterface
                 'actor_ref' => $ticket->actorRef,
                 'request_hash' => $ticket->requestHash,
             ],
+            ['purge_data' => ParameterType::BOOLEAN],
         );
     }
 
