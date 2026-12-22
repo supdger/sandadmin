@@ -8,10 +8,6 @@ declare(strict_types=1);
 //       [--strip-manifest=tools/dev-only-paths.txt] [--release-manifest=FILE]
 // 任一应剔除文件、开发 MCP、真实密钥、测试夹具或目录结构缺口残留，即 exit 1。
 
-const RELEASE_TEXT_EXTENSIONS = [
-    'php', 'phtml', 'ts', 'tsx', 'js', 'jsx', 'vue', 'json', 'yaml', 'yml', 'xml', 'sql', 'md', 'txt', 'env', 'ini', 'css', 'html', 'lock',
-];
-
 const RELEASE_SCAN_MAX_BYTES = 64_000_000;
 const RELEASE_DEV_MCP_PATH = 'Infra/Mcp/' . 'Dev';
 const RELEASE_DEV_SENTINEL_BEGIN = 'SAND-' . 'DEV-BEGIN';
@@ -103,12 +99,6 @@ function releaseListFiles(string $root): array
     }
     sort($files);
     return $files;
-}
-
-function releaseIsTextFile(string $path): bool
-{
-    $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
-    return in_array($extension, RELEASE_TEXT_EXTENSIONS, true);
 }
 
 /**
@@ -357,9 +347,6 @@ function releaseScanProductionSafety(string $root, array $files, array &$violati
             releaseAdd($violations, 'RELEASE_TEMP_ARTIFACT_RESIDUE', 'production_security', '发行包含日志、临时文件或 output 产物', $rel);
         }
 
-        if (!releaseIsTextFile($rel)) {
-            continue;
-        }
         $content = releaseReadScannableFile($root, $rel, $violations, 'scan_fail_closed');
         if (!is_string($content)) {
             continue;

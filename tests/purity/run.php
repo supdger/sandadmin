@@ -811,6 +811,21 @@ try {
         $failures,
         $passed,
     );
+    $corruptArchive = $scratchRoot . '/corrupt.tar.gz';
+    purityTestWrite($corruptArchive, "not a valid gzip tar
+");
+    $corruptResult = purityTestRun($releaseScript, ['--artifact=' . $corruptArchive, '--json']);
+    if ($corruptResult['code'] === 2 && str_contains($corruptResult['output'], 'FAIL')) {
+        echo "PASS 损坏归档解包异常 fail-closed
+";
+        $passed++;
+    } else {
+        echo "FAIL 损坏归档解包异常 fail-closed
+";
+        echo '  exit=' . $corruptResult['code'] . ' output=' . substr($corruptResult['output'], 0, 200) . "
+";
+        $failures[] = '损坏归档解包异常 fail-closed';
+    }
 } finally {
     if ($failures !== []) {
         echo 'FAIL 总数：' . count($failures) . '；PASS：' . $passed . "\n";
