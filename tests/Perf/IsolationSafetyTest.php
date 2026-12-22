@@ -191,7 +191,7 @@ final class IsolationSafetyTest extends TestCase
         try {
             file_put_contents($fixture['server_root'] . '/.env', implode("\n", [
                 'APP_ENV=test',
-                'DB_HOST=localhost',
+                'DB_HOST=127.0.0.1',
                 'DB_PORT=5432',
                 'DB_NAME=sand_test',
                 'REDIS_HOST=127.0.0.1',
@@ -220,6 +220,15 @@ final class IsolationSafetyTest extends TestCase
             $mismatched = perfRunCommand($command, $env);
             self::assertSame(1, $mismatched['code'], $mismatched['output']);
             self::assertStringContainsString('数据库目标不一致', $mismatched['output']);
+
+            file_put_contents(
+                $fixture['server_root'] . '/.env',
+                str_replace('DB_HOST=127.0.0.1', 'DB_HOST=localhost', (string) file_get_contents($fixture['server_root'] . '/.env'))
+            );
+            $env['SAND_PERF_DB_URL'] = 'pgsql://sand_test:x@127.0.0.1:5432/sand_test';
+            $localhostMixed = perfRunCommand($command, $env);
+            self::assertSame(1, $localhostMixed['code'], $localhostMixed['output']);
+            self::assertStringContainsString('数据库目标不一致', $localhostMixed['output']);
 
             file_put_contents($fixture['server_root'] . '/.env', implode("\n", [
                 'APP_ENV=test',

@@ -121,9 +121,9 @@ php start.php reload -g
    export SAND_PERF_PASSWORD SAND_PERF_DB_URL
    ```
 
-   PostgreSQL 15/17 连接形如 `pgsql://postgres:口令@127.0.0.1:5432/sand_test`；MySQL 8.4 连接形如 `mysql://root:口令@127.0.0.1:3306/sand_test`。URL 必须和 `server/.env` 指向同一数据库地址；MySQL 的 `localhost` 可能走 Unix socket，不要和 `127.0.0.1` 混写。
+   PostgreSQL 15/17 连接形如 `pgsql://postgres:口令@127.0.0.1:5432/sand_test`；MySQL 8.4 连接形如 `mysql://root:口令@127.0.0.1:3306/sand_test`。URL 必须和 `server/.env` 使用完全相同的主机写法；`.env` 用 `localhost` 时 URL 也写 `localhost`，用 `127.0.0.1` 时 URL 也写 `127.0.0.1`。`localhost` 可能解析到 IPv4 或 IPv6，不能和 `127.0.0.1`、`::1` 混写。
 
-5. Redis 故障演练需要提前知道已登记同一隔离令牌的测试 Redis 容器名。容器创建时加 `--label sandadmin.perf.instance=ci-test`，或命名为 `sand-perf-ci-test-redis` 这类 `sand-perf-<令牌>-` 前缀。
+5. Redis 故障演练需要提前知道已登记同一隔离令牌的测试 Redis 容器名。`REDIS_HOST` 也不能混用 `localhost` 与数字地址。容器创建时加 `--label sandadmin.perf.instance=ci-test`，或命名为 `sand-perf-ci-test-redis` 这类 `sand-perf-<令牌>-` 前缀。
 
 ## 5. 快速自测（不需要真实服务）
 

@@ -187,9 +187,8 @@ final class IsolationGuard
             $expectedValue = $expected[$key] ?? null;
             $actualValue = $endpoint[$key];
             if ($key === 'host') {
-                $localhostIsTcp = $endpoint['driver'] === 'pgsql';
-                $expectedValue = self::hostIdentity((string) $expectedValue, $localhostIsTcp);
-                $actualValue = self::hostIdentity((string) $actualValue, $localhostIsTcp);
+                $expectedValue = self::hostIdentity((string) $expectedValue);
+                $actualValue = self::hostIdentity((string) $actualValue);
             }
             if ($expectedValue !== $actualValue) {
                 throw new \RuntimeException('SAND_PERF_DB_URL 与隔离实例 server/.env 数据库目标不一致');
@@ -353,12 +352,9 @@ final class IsolationGuard
         return strtolower(trim($host, "[] \t\n\r\0\x0B"));
     }
 
-    private static function hostIdentity(string $host, bool $localhostAsIpv4 = true): string
+    private static function hostIdentity(string $host): string
     {
         $host = self::normalizeHost($host);
-        if ($localhostAsIpv4 && in_array($host, ['localhost', 'localhost.localdomain'], true)) {
-            return '127.0.0.1';
-        }
         $packed = @inet_pton($host);
         if (is_string($packed)) {
             $canonical = @inet_ntop($packed);
