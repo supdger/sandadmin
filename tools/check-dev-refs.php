@@ -62,6 +62,8 @@ const DEV_REF_WHITELIST = [
     '.gitattributes',
     // skill 与说明文档里对 dev 链规则的书面描述，不进入发布包或无代码语义
     '.agents',
+    // docs 整目录由 .gitattributes 标记 export-ignore，不进发布包
+    'docs',
     'CHANGELOG.md',
     'RELEASE-NOTES-0.2.4.md',
     // 发布验收清单登记免登录入口断言本身，属门禁说明文字
