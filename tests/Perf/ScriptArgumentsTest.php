@@ -118,9 +118,9 @@ final class ScriptArgumentsTest extends TestCase
         $output = sys_get_temp_dir() . '/sand-perf-audit-' . bin2hex(random_bytes(4));
         mkdir($output, 0775, true);
         try {
-            file_put_contents($output . '/benchmark-result.json', 'previous-benchmark');
-            file_put_contents($output . '/chaos-result.json', 'previous-chaos');
-            file_put_contents($output . '/report.json', 'previous-report');
+            file_put_contents($output . '/benchmark-result.json', '{"previous":"benchmark"}');
+            file_put_contents($output . '/chaos-result.json', '{"previous":"chaos"}');
+            file_put_contents($output . '/report.json', '{"previous":"report"}');
 
             $benchmark = perfRunCommand(['bash', $root . '/tools/perf/run-benchmark.sh', '--output=' . $output, '--quick', '--full']);
             self::assertSame(2, $benchmark['code']);
@@ -128,14 +128,14 @@ final class ScriptArgumentsTest extends TestCase
             self::assertFileDoesNotExist($output . '/report.json');
             $benchmarkArchives = glob($output . '/rejected-*/previous/benchmark-result.json') ?: [];
             self::assertCount(1, $benchmarkArchives);
-            self::assertSame('previous-benchmark', file_get_contents($benchmarkArchives[0]));
+            self::assertSame('{"previous":"benchmark"}', file_get_contents($benchmarkArchives[0]));
 
             $chaos = perfRunCommand(['bash', $root . '/tools/perf/run-chaos.sh', '--output=' . $output, '--quick', '--full']);
             self::assertSame(2, $chaos['code']);
             self::assertFileDoesNotExist($output . '/chaos-result.json');
             $chaosArchives = glob($output . '/rejected-*/previous/chaos-result.json') ?: [];
             self::assertCount(1, $chaosArchives);
-            self::assertSame('previous-chaos', file_get_contents($chaosArchives[0]));
+            self::assertSame('{"previous":"chaos"}', file_get_contents($chaosArchives[0]));
         } finally {
             perfRemoveTree($output);
         }
@@ -151,8 +151,14 @@ final class ScriptArgumentsTest extends TestCase
             $benchmark = perfRunCommand(['bash', $root . '/tools/perf/run-benchmark.sh', '--output=' . $output, '--dry-run', '--quick']);
             self::assertSame(0, $benchmark['code'], $benchmark['output']);
             self::assertStringContainsString('不合并', $benchmark['output']);
+            self::assertFileDoesNotExist($output . '/chaos-result.json');
+            $corruptArchives = glob($output . '/corrupt-*/chaos-result.json') ?: [];
+            self::assertCount(1, $corruptArchives);
+            self::assertSame('not-json', file_get_contents($corruptArchives[0]));
             self::assertFileExists($output . '/benchmark-result.json');
             self::assertFileExists($output . '/report.json');
+            $regenerate = perfRunCommand([PHP_BINARY, $root . '/tools/perf/generate-report.php', '--input=' . $output]);
+            self::assertSame(0, $regenerate['code'], $regenerate['output']);
             $report = json_decode((string) file_get_contents($output . '/report.json'), true);
             self::assertIsArray($report);
             self::assertSame([], $report['chaos']['drills'] ?? null);

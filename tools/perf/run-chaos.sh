@@ -77,6 +77,13 @@ trap cleanup_run EXIT
 valid_json_file() {
   php -r '$decoded = json_decode((string) file_get_contents($argv[1]), true); exit(is_array($decoded) ? 0 : 1);' "$1" >/dev/null 2>&1
 }
+quarantine_corrupt_file() {
+  local source="$1"
+  local archive="$OUTPUT/corrupt-$(date -u +%Y%m%dT%H%M%SZ)-$$"
+  mkdir -p "$archive" || return 1
+  mv "$source" "$archive/$(basename "$source")" || return 1
+  echo "$archive/$(basename "$source")"
+}
 archive_incomplete_run() {
   local file needed=0
   for file in chaos-result.json report.json report.md; do
@@ -103,7 +110,8 @@ if [ -f "$OUTPUT/benchmark-result.json" ]; then
   if valid_json_file "$OUTPUT/benchmark-result.json"; then
     cp "$OUTPUT/benchmark-result.json" "$STAGE/benchmark-result.json"
   else
-    echo "既有 benchmark 原始结果不是合法 JSON，本次报告不合并它" >&2
+    corrupt_archive=$(quarantine_corrupt_file "$OUTPUT/benchmark-result.json")
+    echo "既有 benchmark 原始结果不是合法 JSON，已归档到 $corrupt_archive，本次报告不合并它" >&2
   fi
 fi
 CHAOS_STATUS=0
