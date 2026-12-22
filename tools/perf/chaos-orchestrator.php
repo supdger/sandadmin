@@ -408,8 +408,12 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
     $deadline = $started + $recoveryTimeout;
     while (microtime(true) < $deadline) {
         $ready = HttpClient::request('GET', $baseUrl . '/health/ready', [], null, 3.0);
+        $completedAt = microtime(true);
+        if ($completedAt > $deadline) {
+            break;
+        }
         if (HttpClient::healthOk($ready, 200, 'ready')) {
-            $recoveryMs = (int) round((microtime(true) - $started) * 1000);
+            $recoveryMs = (int) round(($completedAt - $started) * 1000);
             break;
         }
         usleep(200000);
@@ -530,15 +534,19 @@ function pollAuthRecovery(string $baseUrl, string $cookie, int $timeoutSeconds, 
     $recoveryMs = null;
     while (microtime(true) < $deadline) {
         $response = HttpClient::request('GET', $baseUrl . '/api/admin/v1/auth/me', $headers, null, 4.0);
+        $completedAt = microtime(true);
+        if ($completedAt > $deadline) {
+            break;
+        }
         $ok = HttpClient::envelopeOk($response);
         $sample = HttpClient::sample('recovery_auth_me', $response, $ok);
-        $sample['offset_ms'] = (int) round((microtime(true) - $started) * 1000);
+        $sample['offset_ms'] = (int) round(($completedAt - $started) * 1000);
         $samples[] = $sample;
         if ($response['status'] >= 500 && $response['status'] !== 503) {
             $serverErrors++;
         }
         if ($ok) {
-            $recoveryMs = (int) round((microtime(true) - $started) * 1000);
+            $recoveryMs = (int) round(($completedAt - $started) * 1000);
             break;
         }
         usleep(200000);
@@ -546,6 +554,10 @@ function pollAuthRecovery(string $baseUrl, string $cookie, int $timeoutSeconds, 
     $successes = $recoveryMs === null ? 0 : 1;
     while ($recoveryMs !== null && $successes < 3 && microtime(true) < $deadline) {
         $response = HttpClient::request('GET', $baseUrl . '/api/admin/v1/auth/me', $headers, null, 4.0);
+        $completedAt = microtime(true);
+        if ($completedAt > $deadline) {
+            break;
+        }
         $ok = HttpClient::envelopeOk($response);
         $samples[] = HttpClient::sample('post_recovery_auth_me_' . ($successes + 1), $response, $ok);
         if (!$ok) {
