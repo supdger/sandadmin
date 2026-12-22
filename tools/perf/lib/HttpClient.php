@@ -89,8 +89,9 @@ final class HttpClient
             return false;
         }
         $decoded = json_decode($response['body'], true);
+        $expectedStates = $expectedState === 'ok' ? ['ok', 'ready'] : [$expectedState];
 
-        return is_array($decoded) && ($decoded['status'] ?? null) === $expectedState;
+        return is_array($decoded) && in_array($decoded['status'] ?? null, $expectedStates, true);
     }
 
     /** @param array{headers:array<string,string>} $response */

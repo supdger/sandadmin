@@ -50,6 +50,7 @@ final class HttpLoadIntegrationTest extends TestCase
                 'base_url' => 'http://127.0.0.1:' . $port,
                 'requests' => [
                     ['name' => 'health_live', 'method' => 'GET', 'path' => '/health/live', 'expected_status' => 200, 'expect' => 'health'],
+                    ['name' => 'health_ready', 'method' => 'GET', 'path' => '/health/ready', 'expected_status' => 200, 'expect' => 'health'],
                     ['name' => 'auth_me', 'method' => 'GET', 'path' => '/api/admin/v1/auth/me', 'expected_status' => 200, 'expect' => 'envelope'],
                 ],
             ], JSON_UNESCAPED_SLASHES));
@@ -70,6 +71,7 @@ final class HttpLoadIntegrationTest extends TestCase
             self::assertEquals(0.0, $result['error_rate']);
             self::assertArrayHasKey('health_live', $result['operations']);
             self::assertArrayHasKey('auth_me', $result['operations']);
+            self::assertArrayHasKey('health_ready', $result['operations']);
         } finally {
             proc_terminate($process);
             proc_close($process);
