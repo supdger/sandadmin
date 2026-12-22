@@ -95,7 +95,7 @@ final class MultiNamespaceMigrationTest extends TestCase
             '0001' => [
                 'name' => '0001_create_host_a.sql',
                 'up' => $this->createTableSql($dialect, 'sand_system_n02_a')
-                    . "\n" . $this->pluginObjectRegistryTableSql($dialect),
+                    . "\n" . $this->objectRegistryTableSql($dialect),
                 'down' => null,
             ],
             '0002' => [
@@ -202,7 +202,7 @@ final class MultiNamespaceMigrationTest extends TestCase
         $identity = $targetProbe['server_id'] . '/' . $targetProbe['database'];
 
         $hostDir = $this->buildFixtureDir($conn, $dialect, 'host', $this->d01HostSpecs($dialect));
-        $this->writeD01FrozenAiFilesAndManifest($hostDir);
+        $this->writeFrozenAiManifest($hostDir);
         $catalog = MigrationCatalog::load(
             ['host' => $hostDir],
             ['host' => RetiredMigrationManifest::loadForDirectory($hostDir, $dialect)->ranges()],
@@ -230,7 +230,7 @@ final class MultiNamespaceMigrationTest extends TestCase
         $identity = $targetProbe['server_id'] . '/' . $targetProbe['database'];
 
         $hostDir = $this->buildFixtureDir($conn, $dialect, 'host', $this->d01HostSpecs($dialect));
-        $this->writeD01FrozenAiFilesAndManifest($hostDir);
+        $this->writeFrozenAiManifest($hostDir);
         $catalog = MigrationCatalog::load(
             ['host' => $hostDir],
             ['host' => RetiredMigrationManifest::loadForDirectory($hostDir, $dialect)->ranges()],
@@ -320,7 +320,7 @@ final class MultiNamespaceMigrationTest extends TestCase
         }
     }
 
-    private function pluginObjectRegistryTableSql(MigrationDialect $dialect): string
+    private function objectRegistryTableSql(MigrationDialect $dialect): string
     {
         if ($dialect === MigrationDialect::Postgres) {
             return 'CREATE TABLE sand_system_plugin_object ('
@@ -444,14 +444,14 @@ final class MultiNamespaceMigrationTest extends TestCase
         }
         $specs['0041'] = [
             'name' => '0041_create_plugin_object.sql',
-            'up' => '-- 迁移版本（release_version）：1.0.0\n' . $this->pluginObjectRegistryTableSql($dialect),
+            'up' => '-- 迁移版本（release_version）：1.0.0\n' . $this->objectRegistryTableSql($dialect),
             'down' => 'DROP TABLE sand_system_plugin_object;',
         ];
 
         return $specs;
     }
 
-    private function writeD01FrozenAiFilesAndManifest(string $dir): void
+    private function writeFrozenAiManifest(string $dir): void
     {
         $upPath = $dir . '/0015_create_ai_legacy.sql';
         $downPath = $dir . '/0015_create_ai_legacy.down.sql';
@@ -495,11 +495,11 @@ final class MultiNamespaceMigrationTest extends TestCase
             ],
         ];
         file_put_contents($dir . '/retired-host-migrations.json', json_encode($manifest, JSON_PRETTY_PRINT));
-        $this->addD01FrozenSchemaContractEntry($dir);
+        $this->addFrozenSchemaContract($dir);
     }
 
     /** 冻结历史不进入活动序列，但必须保留 0015–0040 审定快照供旧库接管前核验。 */
-    private function addD01FrozenSchemaContractEntry(string $dir): void
+    private function addFrozenSchemaContract(string $dir): void
     {
         $conn = $this->conn;
         $dialect = self::$dialect;

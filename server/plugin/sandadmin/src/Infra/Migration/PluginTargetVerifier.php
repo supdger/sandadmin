@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Migration;
 
 /** 插件 SQL 目标对象的执行期归属核验器。 */
-interface PluginMigrationTargetVerifier
+interface PluginTargetVerifier
 {
     public function assertTarget(string $objectType, string $objectName, string $context): void;
 }

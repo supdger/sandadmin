@@ -187,7 +187,7 @@ final class MigrationLedger
      *
      * @param array<string, array{version: string, filename: string}> $rowBinding 旧账本原始 version 值 => 规范化版本与文件名
      */
-    public function upgradeLegacyShapePreservingRows(array $rowBinding): void
+    public function upgradeLegacyShapeRows(array $rowBinding): void
     {
         $statements = $this->dialect()->ledgerLegacyUpgradeStatements();
         if ($statements === []) {
@@ -221,10 +221,10 @@ final class MigrationLedger
         for ($index = 1; $index < count($statements); ++$index) {
             $this->conn->executeStatement($statements[$index]);
         }
-        $this->dropMysqlLegacyBackfillDefaults();
+        $this->dropMysqlLegacyDefaults();
     }
 
-    private function dropMysqlLegacyBackfillDefaults(): void
+    private function dropMysqlLegacyDefaults(): void
     {
         if ($this->dialect() !== MigrationDialect::Mysql) {
             return;
@@ -308,7 +308,7 @@ final class MigrationLedger
         foreach ($this->dialect()->ledgerLegacyUpgradeStatements() as $statement) {
             $this->conn->executeStatement($statement);
         }
-        $this->dropMysqlLegacyBackfillDefaults();
+        $this->dropMysqlLegacyDefaults();
     }
 
     /** @return array<string, array{nullable: string, type: string}> */

@@ -367,7 +367,7 @@ final class MultiNamespaceMigratorTest extends TestCase
         // 合法插件声明式 DDL
         PluginMigrationSqlValidator::assertAllowed(
             "CREATE TABLE sand_ai_provider (id int PRIMARY KEY);\n"
-            . "COMMENT ON TABLE sand_ai_provider IS 'Jobs processed concurrently; safely';\n"
+            . "COMMENT ON TABLE sand_ai_provider IS 'Tasks processed concurrently; safely';\n"
             . "COMMENT ON COLUMN sand_ai_provider.id IS '主键';",
             $scope,
             MigrationDialect::Postgres,

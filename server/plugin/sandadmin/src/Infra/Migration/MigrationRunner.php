@@ -647,7 +647,7 @@ final class MigrationRunner
                 // 只有旧形才补 ALTER，随后统一复核形状再进入同一个 DML 结案事务。
                 if ($this->ledger->shape() === MigrationLedger::SHAPE_LEGACY) {
                     if ($hasLegacyRows) {
-                        $this->ledger->upgradeLegacyShapePreservingRows($filenameByVersion);
+                        $this->ledger->upgradeLegacyShapeRows($filenameByVersion);
                     } else {
                         $this->ledger->upgradeLegacyShape();
                     }
@@ -662,7 +662,7 @@ final class MigrationRunner
                 if ($this->dialect() === MigrationDialect::Postgres
                     && $this->ledger->shape() === MigrationLedger::SHAPE_LEGACY) {
                     if ($hasLegacyRows) {
-                        $this->ledger->upgradeLegacyShapePreservingRows($filenameByVersion);
+                        $this->ledger->upgradeLegacyShapeRows($filenameByVersion);
                     } else {
                         $this->ledger->upgradeLegacyShape();
                     }
@@ -2023,7 +2023,7 @@ final class MigrationRunner
     }
 
     /** 执行前把 SQL 目标逐项对照宿主对象所有权登记，登记基础设施存在时 fail-closed。 */
-    private function pluginRuntimeTargetVerifier(MigrationOwnershipScope $scope): PluginMigrationTargetVerifier
+    private function pluginRuntimeTargetVerifier(MigrationOwnershipScope $scope): PluginTargetVerifier
     {
         $target = $this->target;
         if (!$target instanceof MigrationTarget || $target->namespace !== $scope->namespace) {
@@ -2036,7 +2036,7 @@ final class MigrationRunner
             $target,
             $scope,
             $this,
-        ) implements PluginMigrationTargetVerifier {
+        ) implements PluginTargetVerifier {
             public function __construct(
                 private readonly bool $registryAvailable,
                 private readonly string $schemaName,

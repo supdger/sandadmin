@@ -17,7 +17,7 @@ use Sandadmin\Infra\Migration\Exception\MigrationException;
 final class PluginMigrationSqlValidator
 {
     /** 校验整份插件迁移 SQL；不合规直接抛 MigrationException。 */
-    public static function assertAllowed(string $sql, MigrationOwnershipScope $scope, MigrationDialect $dialect, ?PluginMigrationTargetVerifier $targetVerifier = null): void
+    public static function assertAllowed(string $sql, MigrationOwnershipScope $scope, MigrationDialect $dialect, ?PluginTargetVerifier $targetVerifier = null): void
     {
         if ($scope->isHost()) {
             return;
@@ -40,7 +40,7 @@ final class PluginMigrationSqlValidator
         string $statement,
         MigrationOwnershipScope $scope,
         MigrationDialect $dialect,
-        ?PluginMigrationTargetVerifier $targetVerifier = null,
+        ?PluginTargetVerifier $targetVerifier = null,
     ): void {
         if ($scope->isHost()) {
             return;
@@ -205,7 +205,7 @@ final class PluginMigrationSqlValidator
         string $actionsText,
         MigrationOwnershipScope $scope,
         MigrationDialect $dialect,
-        ?PluginMigrationTargetVerifier $targetVerifier,
+        ?PluginTargetVerifier $targetVerifier,
     ): void {
         $actions = self::splitTopLevel($actionsText);
         if ($actions === null || $actions === []) {
@@ -243,7 +243,7 @@ final class PluginMigrationSqlValidator
         }
     }
 
-    private static function extractOwnedTableName(string $rawIdentifier, MigrationOwnershipScope $scope, string $context, ?PluginMigrationTargetVerifier $targetVerifier = null): string
+    private static function extractOwnedTableName(string $rawIdentifier, MigrationOwnershipScope $scope, string $context, ?PluginTargetVerifier $targetVerifier = null): string
     {
         $unquoted = self::unquoteIdentifier($rawIdentifier);
         if (str_contains($unquoted, '.')) {
@@ -274,7 +274,7 @@ final class PluginMigrationSqlValidator
         return $table;
     }
 
-    private static function assertIndexNameAllowed(string $rawIdentifier, MigrationOwnershipScope $scope, string $context, ?PluginMigrationTargetVerifier $targetVerifier = null): void
+    private static function assertIndexNameAllowed(string $rawIdentifier, MigrationOwnershipScope $scope, string $context, ?PluginTargetVerifier $targetVerifier = null): void
     {
         $unquoted = self::unquoteIdentifier($rawIdentifier);
         if (str_contains($unquoted, '.')) {
@@ -308,7 +308,7 @@ final class PluginMigrationSqlValidator
         }
     }
 
-    private static function assertReferencesAllowed(string $scanLine, MigrationOwnershipScope $scope, ?PluginMigrationTargetVerifier $targetVerifier): void
+    private static function assertReferencesAllowed(string $scanLine, MigrationOwnershipScope $scope, ?PluginTargetVerifier $targetVerifier): void
     {
         if (preg_match_all('/\bREFERENCES\s+([^\s(]+)/i', $scanLine, $matches) > 0) {
             foreach ($matches[1] as $rawRef) {
@@ -440,15 +440,15 @@ final class PluginMigrationSqlValidator
     private static function maskStringLiterals(string $sql): string
     {
         $result = '';
-        $inString = false;
+        $quoted = false;
         $length = strlen($sql);
         for ($i = 0; $i < $length; ++$i) {
             $char = $sql[$i];
             $next = $i + 1 < $length ? $sql[$i + 1] : '';
-            if (!$inString) {
+            if (!$quoted) {
                 $result .= $char;
                 if ($char === "'") {
-                    $inString = true;
+                    $quoted = true;
                 }
                 continue;
             }
@@ -459,7 +459,7 @@ final class PluginMigrationSqlValidator
             }
             if ($char === "'") {
                 $result .= "'";
-                $inString = false;
+                $quoted = false;
                 continue;
             }
             $result .= ctype_space($char) ? $char : ' ';
