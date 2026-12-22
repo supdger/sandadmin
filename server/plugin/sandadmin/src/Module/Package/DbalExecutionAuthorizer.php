@@ -11,7 +11,7 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 
 /** 以数据库为权威复核网页申请：会话未撤销未过期、用户有效且授权版本未变化。 */
-final readonly class DbalLifecycleExecutionAuthorizer implements LifecycleExecutionAuthorizer
+final readonly class DbalExecutionAuthorizer implements LifecycleExecutionAuthorizer
 {
     public function __construct(private Connection $connection)
     {

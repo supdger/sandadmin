@@ -14,7 +14,7 @@ use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Lock\DatabaseLeaseLock;
 use Sandadmin\Infra\Lock\LockRegistry;
 use Sandadmin\Module\Package\DbalLeasePort;
-use Sandadmin\Module\Package\DbalLifecycleExecutionAuthorizer;
+use Sandadmin\Module\Package\DbalExecutionAuthorizer;
 use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PackageExecutor;
@@ -73,7 +73,7 @@ final class LifecycleExecutorFactory
             null,
             null,
             $executorId,
-            new DbalLifecycleExecutionAuthorizer($connection),
+            new DbalExecutionAuthorizer($connection),
         );
     }
 

@@ -370,6 +370,46 @@ final class LifecycleExecutorFaultTest extends TestCase
         }
     }
 
+    public function testInterruptedRunningRequestEntersPersistentRecoveryAndStaleFenceCannotFinish(): void
+    {
+        $registry = new MemoryPluginRegistry();
+        $queue = new MemoryLifecycleQueue();
+        $zip = $this->zip('recover-queued', 'sand-recover-queued');
+        $queued = $queue->enqueue('plugin_install', 'sand-recover-queued', 'cli', 'req-recovery-1', hash('sha256', 'install'), 'cli', 'ops@host', [
+            'zip' => $zip,
+            'allow_unsigned' => true,
+        ]);
+        $staleClaim = $queue->claim('old-executor', 41, $queued->publicId);
+        self::assertNotNull($staleClaim);
+        self::assertSame(LifecycleTask::STATE_RUNNING, $staleClaim->state);
+        self::assertSame(1, $staleClaim->attemptNo);
+
+        $executor = $this->makeExecutor($registry, queue: $queue);
+        $outcome = $executor->claimAndExecute();
+
+        self::assertTrue($outcome['claimed']);
+        $finished = $outcome['task'];
+        self::assertNotNull($finished);
+        self::assertSame($queued->publicId, $finished->publicId);
+        self::assertSame(LifecycleTask::STATE_FAILED, $finished->state);
+        self::assertSame(2, $finished->attemptNo, '恢复接管必须递增认领版本');
+        self::assertSame('recover', $finished->stage);
+        self::assertIsInt($finished->fenceToken);
+
+        try {
+            $queue->finish($queued->publicId, 41, LifecycleTask::STATE_SUCCEEDED, [], 1);
+            self::fail('旧租约 fencing token 不得再写终态');
+        } catch (LifecycleException $error) {
+            self::assertSame(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, $error->errorCode);
+        }
+        try {
+            $queue->finish($queued->publicId, $finished->fenceToken, LifecycleTask::STATE_SUCCEEDED, [], 1);
+            self::fail('旧认领版本不得再写终态');
+        } catch (LifecycleException $error) {
+            self::assertSame(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, $error->errorCode);
+        }
+    }
+
     public function testPurgeOfflineEnforcesOwnershipAndHandlesMidwayFailure(): void
     {
         $conn = $this->openExtendedSqliteDb();
