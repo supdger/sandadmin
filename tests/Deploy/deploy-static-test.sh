@@ -37,6 +37,7 @@ for file in \
   deploy/docker/Dockerfile.server \
   deploy/docker/Dockerfile.web \
   deploy/docker/init-env.sh \
+  deploy/docker/.gitignore \
   deploy/docker/install-entrypoint.sh \
   deploy/nginx/sandadmin.conf \
   deploy/nginx/docker.conf \
@@ -184,6 +185,7 @@ require_grep 'deploy/bt-panel/nginx-bt\.conf' docs/install/bt-panel.md '宝塔�
 require_grep 'deploy/systemd/sandadmin\.service' docs/install/bt-panel.md '宝塔文档引用 systemd 模板'
 require_grep '外部 witness' docs/install/docker.md 'Docker 文档写明 witness 阻塞说明'
 require_grep '^APP_ENV=local$' deploy/docker/compose.env.example 'Compose 默认单机开箱模式'
+require_grep '^\.env$' deploy/docker/.gitignore 'Docker 生成密钥文件被 Git 忽略'
 
 if [ "$fail" -ne 0 ]; then
   echo "deploy static tests failed" >&2
