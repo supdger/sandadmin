@@ -31,7 +31,7 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
         private readonly ?SqlObserverInterface $observer = null,
     ) {
         foreach ($definitions as $definition) {
-            if ($definition->usage !== ConnectionUsage::Migration || $definition->ownerType !== ConnectionOwnerType::Host) {
+            if ($definition->usage !== ConnectionUsage::Migration) {
                 continue;
             }
             if (isset($this->definitions[$definition->name])) {
@@ -51,7 +51,7 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
         );
     }
 
-    public function forMigration(string $name): Connection
+    public function forMigration(string $name, ?string $expectedNamespace = null): Connection
     {
         if (preg_match('/^[a-z][a-z0-9_]{0,63}$/', $name) !== 1) {
             throw new ConnectionAccessException("迁移连接名 {$name} 不是小写蛇形");
@@ -59,6 +59,9 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
         $definition = $this->definitions[$name] ?? null;
         if (!$definition instanceof ConnectionDefinition) {
             throw new ConnectionAccessException("迁移连接 {$name} 未登记");
+        }
+        if ($expectedNamespace !== null) {
+            $this->assertNamespaceAllowed($name, $expectedNamespace);
         }
         $configKey = $definition->migrationConfigKey;
         if (!is_string($configKey) || $configKey === '') {
@@ -149,5 +152,61 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
         }
 
         return $definition->migrationTargetKey;
+    }
+
+    /** 返回该命名迁移连接归属的命名空间：宿主连接返回 'host'，插件连接返回对应插件标识。 */
+    public function ownerNamespace(string $name): string
+    {
+        $definition = $this->definitions[$name] ?? null;
+        if (!$definition instanceof ConnectionDefinition) {
+            throw new ConnectionAccessException("迁移连接 {$name} 未登记");
+        }
+
+        return $definition->ownerType === ConnectionOwnerType::Host
+            ? 'host'
+            : (string) $definition->ownerPlugin;
+    }
+
+    /** 校验迁移连接归属与目标命名空间一致，禁止跨命名空间借用连接。 */
+    public function assertNamespaceAllowed(string $name, string $namespace): void
+    {
+        $owner = $this->ownerNamespace($name);
+        if ($owner !== $namespace) {
+            throw new ConnectionAccessException(
+                "迁移连接 {$name} 归属命名空间 {$owner}，禁止用于命名空间 {$namespace}"
+            );
+        }
+    }
+
+    /** 从登记的 migrationTargetKey 中解析预期 schema（PG 为第二路径段，MySQL 为库名）。 */
+    public function migrationSchemaName(string $name): ?string
+    {
+        $definition = $this->definitions[$name] ?? null;
+        if (!$definition instanceof ConnectionDefinition) {
+            throw new ConnectionAccessException("迁移连接 {$name} 未登记");
+        }
+        $parts = parse_url($definition->migrationTargetKey);
+        if (!is_array($parts)) {
+            return null;
+        }
+        $segments = explode('/', trim((string) ($parts['path'] ?? ''), '/'));
+        if ($definition->driver === ConnectionDriver::PdoPgsql) {
+            $schema = $segments[1] ?? '';
+
+            return $schema !== '' ? $schema : 'public';
+        }
+        $database = $segments[0];
+
+        return $database !== '' ? $database : null;
+    }
+
+    public function migrationDriver(string $name): ConnectionDriver
+    {
+        $definition = $this->definitions[$name] ?? null;
+        if (!$definition instanceof ConnectionDefinition) {
+            throw new ConnectionAccessException("迁移连接 {$name} 未登记");
+        }
+
+        return $definition->driver;
     }
 }

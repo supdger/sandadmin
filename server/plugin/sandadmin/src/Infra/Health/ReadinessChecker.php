@@ -16,6 +16,7 @@ use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationLedger;
+use Sandadmin\Infra\Migration\RetiredMigrationManifest;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 
@@ -112,9 +113,14 @@ final class ReadinessChecker
     public static function loadHostCatalog(ProcessDatabase $database): MigrationCatalog
     {
         $baseDir = base_path() . DIRECTORY_SEPARATOR . 'plugin' . DIRECTORY_SEPARATOR . 'sandadmin' . DIRECTORY_SEPARATOR . 'database' . DIRECTORY_SEPARATOR . 'migrations';
-        $dir = MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::fromConnection($database->dbal()));
+        $dialect = MigrationDialect::fromConnection($database->dbal());
+        $dir = MigrationCommand::resolveMigrationsDir($baseDir, $dialect);
+        $retiredRangeMap = [];
+        if (RetiredMigrationManifest::directoryNeedsManifest($dir)) {
+            $retiredRangeMap['host'] = RetiredMigrationManifest::loadForDirectory($dir, $dialect)->ranges();
+        }
 
-        return MigrationCatalog::load(['host' => $dir]);
+        return MigrationCatalog::load(['host' => $dir], $retiredRangeMap);
     }
 
     public function check(): ReadinessReport

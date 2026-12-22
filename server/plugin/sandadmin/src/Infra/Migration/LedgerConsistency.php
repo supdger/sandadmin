@@ -92,6 +92,102 @@ final class LedgerConsistency
     }
 
     /**
+     * 单命名空间隔离一致性核对（P0-01 + P0-09）：
+     * 只核对指定命名空间的账本行与该命名空间的迁移文件，不因其他插件或已卸载插件的账本行阻断当前命名空间；
+     * 若宿主存在退役编号区间（如 0015–0040）内的历史行，输出明确的历史接管诊断提示。
+     *
+     * @param list<MigrationFile> $files 该命名空间的迁移文件（按版本排序）
+     * @param list<LedgerRow> $rows 账本全部行（内部按 $namespace 过滤）
+     * @param list<RetiredVersionRange> $retiredRanges 仅宿主允许的退役编号区间
+     * @return list<string> 违例描述；空数组 = 一致
+     */
+    public static function problemsForNamespace(
+        string $namespace,
+        array $files,
+        array $rows,
+        array $retiredRanges = [],
+    ): array {
+        $scopedFiles = array_values(array_filter(
+            $files,
+            static fn (MigrationFile $file): bool => $file->namespace === $namespace,
+        ));
+        $scopedRows = array_values(array_filter(
+            $rows,
+            static fn (LedgerRow $row): bool => $row->namespace === $namespace,
+        ));
+        if ($retiredRanges === []) {
+            return self::problems($scopedFiles, $scopedRows);
+        }
+
+        $retiredDiagnostics = self::retiredLedgerDiagnostics($namespace, $scopedRows, $retiredRanges);
+        $activeRows = array_values(array_filter(
+            $scopedRows,
+            static function (LedgerRow $row) use ($retiredRanges): bool {
+                foreach ($retiredRanges as $range) {
+                    if ($range->containsVersion($row->version)) {
+                        return false;
+                    }
+                }
+
+                return true;
+            },
+        ));
+
+        return array_merge($retiredDiagnostics, self::problems($scopedFiles, $activeRows));
+    }
+
+    /**
+     * 找出账本中存在、但未在当前加载目录声明的未知命名空间（P0-01：进入诊断，禁止静默忽略）。
+     *
+     * @param list<string> $knownNamespaces
+     * @param list<LedgerRow> $rows
+     * @return list<string>
+     */
+    public static function unknownNamespaces(array $knownNamespaces, array $rows): array
+    {
+        $known = array_fill_keys($knownNamespaces, true);
+        $unknown = [];
+        foreach ($rows as $row) {
+            if (!isset($known[$row->namespace])) {
+                $unknown[$row->namespace] = true;
+            }
+        }
+        $list = array_keys($unknown);
+        sort($list, SORT_STRING);
+
+        return $list;
+    }
+
+    /**
+     * 检查账本中是否包含落在宿主退役编号区间内的历史行（P0-09）。
+     *
+     * @param list<LedgerRow> $rows
+     * @param list<RetiredVersionRange> $retiredRanges
+     * @return list<string>
+     */
+    public static function retiredLedgerDiagnostics(
+        string $namespace,
+        array $rows,
+        array $retiredRanges,
+    ): array {
+        $diagnostics = [];
+        foreach ($rows as $row) {
+            if ($row->namespace !== $namespace) {
+                continue;
+            }
+            foreach ($retiredRanges as $range) {
+                if ($range->containsVersion($row->version) && !$range->isVerifiedRetiredRow($row->filename, $row->checksum)) {
+                    $diagnostics[] = "账本 {$row->namespace}/{$row->version}（{$row->filename}）"
+                        . "落在宿主退役编号区间 {$range->label()} 内且未通过可信退役清单核验：需先完成历史接管，禁止复用编号";
+                    break;
+                }
+            }
+        }
+
+        return $diagnostics;
+    }
+
+    /**
      * 违例列表 + 人工修复指引，拼成拒绝执行的报错文本。
      *
      * @param list<string> $problems

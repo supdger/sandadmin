@@ -26,9 +26,10 @@ use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
+use Sandadmin\Infra\Migration\RetiredMigrationManifest;
 
 /**
- * 迁移执行器真库验证：空库 → 0001…0104 → 回退到 0003 → 再升级到 0104，
+ * 迁移执行器真库验证：空库 → 0001…0014/0041…0104 → 回退到 0003 → 再升级到 0104，
  * 外加失败记账/半成品库拒绝与会话锁冲突拒绝。
  * 需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的独立空 PostgreSQL 或 MySQL 8.4，方言由 URL scheme 决定；
  * MySQL 走 migrations/mysql/ 对等迁移目录。测试另建 <库名>_migrunner 临时库
@@ -101,10 +102,11 @@ final class MigrationRunnerTest extends TestCase
         $runner = $this->runner();
 
         $report = $runner->upgrade();
-        self::assertCount(104, $report['executed']);
+        self::assertCount(78, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
-        self::assertTrue($this->tableExists('sand_ai_message'));
-        self::assertTrue($this->tableExists('sand_ai_knowledge_chunk'));
+        self::assertFalse($this->tableExists('sand_ai_message'));
+        self::assertFalse($this->tableExists('sand_ai_knowledge_chunk'));
+        self::assertTrue($this->tableExists('sand_system_plugin_object'));
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
         self::assertTrue($this->tableExists('sand_system_id_node'));
@@ -128,14 +130,14 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame('8', $this->varcharLength('sand_system_announcement', 'level'));
 
         $report = $runner->upgrade();
-        self::assertCount(101, $report['executed']);
+        self::assertCount(75, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
         self::assertTrue($this->tableExists('sand_system_id_node'));
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
-        self::assertCount(104, $status['rows']);
+        self::assertCount(78, $status['rows']);
         foreach ($status['rows'] as $row) {
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);
@@ -265,7 +267,7 @@ final class MigrationRunnerTest extends TestCase
         ));
 
         $report = $runner->upgrade();
-        self::assertCount(103, $report['executed']);
+        self::assertCount(77, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
     }
 
@@ -338,23 +340,27 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $dir = sys_get_temp_dir() . '/sand_migration_bad_' . bin2hex(random_bytes(6));
         mkdir($dir, 0700, true);
+        $migrationDir = self::dialect() === MigrationDialect::Mysql ? $dir . '/mysql' : $dir;
+        if ($migrationDir !== $dir) {
+            mkdir($migrationDir, 0700, true);
+        }
         file_put_contents(
-            $dir . '/0001_broken_table.sql',
+            $migrationDir . '/0001_broken_table.sql',
             "-- 迁移版本（release_version）：9.9.9；兼容标记：breaking\n"
-            . "CREATE TABLE broken syntax error;\n",
+            . "CREATE TABLE bad_broken (id int PRIMARY KEY);\nCREATE TABLE bad_broken syntax error;\n",
         );
         file_put_contents(
-            $dir . '/0001_broken_table.down.sql',
-            "-- bad 命名空间测试占位 down；up 语法错误时不会执行\n",
+            $migrationDir . '/0001_broken_table.down.sql',
+            "DROP TABLE bad_broken;\n",
         );
-        $upBytes = (string) file_get_contents($dir . '/0001_broken_table.sql');
-        $downBytes = (string) file_get_contents($dir . '/0001_broken_table.down.sql');
-        file_put_contents($dir . '/schema-contract.json', MigrationSchema::encodeCanonical([
+        $upBytes = (string) file_get_contents($migrationDir . '/0001_broken_table.sql');
+        $downBytes = (string) file_get_contents($migrationDir . '/0001_broken_table.down.sql');
+        file_put_contents($migrationDir . '/schema-contract.json', MigrationSchema::encodeCanonical([
             'format_version' => 1,
             'dialect' => self::dialect()->value,
             'namespaces' => [
-                'bad' => [
-                    'managed_objects' => [self::dialect() === MigrationDialect::Mysql ? 'table:mysql.broken' : 'table:public.broken'],
+                'host' => [
+                    'managed_objects' => [self::dialect() === MigrationDialect::Mysql ? 'table:mysql.bad_broken' : 'table:public.bad_broken'],
                     'down_terminal' => ['0001' => '0000'],
                     'files' => [
                         '0001' => [
@@ -366,7 +372,7 @@ final class MigrationRunnerTest extends TestCase
                             'down' => [
                                 'name' => '0001_broken_table.down.sql',
                                 'sha256' => hash('sha256', $downBytes),
-                                'steps' => [],
+                                'steps' => MigrationSchema::stepsForSql($downBytes, '0001', 'down', self::dialect()),
                             ],
                         ],
                     ],
@@ -380,7 +386,7 @@ final class MigrationRunnerTest extends TestCase
         ]));
         $runner = new MigrationRunner(
             $this->conn(),
-            MigrationCatalog::load(['bad' => $dir]),
+            self::hostCatalog($migrationDir),
             new ManualRecoveryPoint('integration-test'),
             'phpunit',
             null,
@@ -414,14 +420,20 @@ final class MigrationRunnerTest extends TestCase
         }
         self::assertTrue($replayed, '开放意图未结案时普通 upgrade 必须零重放并拒绝');
         self::assertSame(4, MigrationCommand::execute(
-            ['migrate.php', 'status', '--dsn=' . (string) self::$url],
+            ['migrate.php', 'status', '--dsn=' . (string) self::$url, '--migrations=' . $dir],
             dirname(__DIR__, 6),
         ));
         self::assertSame(4, MigrationCommand::execute(
-            ['migrate.php', 'diagnose', '--dsn=' . (string) self::$url],
+            ['migrate.php', 'diagnose', '--dsn=' . (string) self::$url, '--migrations=' . $dir],
             dirname(__DIR__, 6),
         ));
 
+        if (self::dialect() === MigrationDialect::Mysql) {
+            self::assertTrue($this->tableExists('bad_broken'), 'MySQL 首句 DDL 必须如实保留半成品');
+            $this->conn()->executeStatement('DROP TABLE bad_broken');
+        } else {
+            self::assertFalse($this->tableExists('bad_broken'), 'PostgreSQL 失败事务必须整体回滚');
+        }
         $attemptId = $this->conn()->fetchOne(
             'SELECT id FROM sand_system_migration_attempt WHERE open_slot = 1'
         );
@@ -717,7 +729,7 @@ final class MigrationRunnerTest extends TestCase
         $status = $this->runner()->status();
         $after = MigrationSchema::probeObjects($this->conn(), self::dialect());
 
-        self::assertCount(104, $status['pending']);
+        self::assertCount(78, $status['pending']);
         self::assertSame([], $status['open_attempts']);
         self::assertSame($before, $after);
         self::assertFalse($this->tableExists('sand_system_migration_attempt'));
@@ -899,6 +911,10 @@ final class MigrationRunnerTest extends TestCase
                 copy($source . '/' . $name, $copy . '/' . $name);
             }
         }
+        $parentManifest = dirname($source) . '/retired-host-migrations.json';
+        if (is_file($parentManifest)) {
+            copy($parentManifest, $copy . '/retired-host-migrations.json');
+        }
         mkdir($copy . '/backfill', 0700, true);
         foreach (glob($source . '/backfill/*.sql') ?: [] as $backfillFile) {
             copy($backfillFile, $copy . '/backfill/' . basename($backfillFile));
@@ -909,7 +925,7 @@ final class MigrationRunnerTest extends TestCase
         }
         $tamperedRunner = new MigrationRunner(
             $this->conn(),
-            MigrationCatalog::load(['host' => $copy]),
+            self::hostCatalog($copy),
             new ManualRecoveryPoint('integration-test'),
             'phpunit',
             null,
@@ -1010,6 +1026,16 @@ final class MigrationRunnerTest extends TestCase
         return $attempt->id;
     }
 
+    private static function hostCatalog(string $dir): MigrationCatalog
+    {
+        $retiredRangeMap = [];
+        if (RetiredMigrationManifest::directoryNeedsManifest($dir)) {
+            $retiredRangeMap['host'] = RetiredMigrationManifest::loadForDirectory($dir, self::dialect())->ranges();
+        }
+
+        return MigrationCatalog::load(['host' => $dir], $retiredRangeMap);
+    }
+
 
     private function insertLegacyPlugin(string $code, string $state, int $stateVersion = 1): void
     {
@@ -1092,7 +1118,7 @@ final class MigrationRunnerTest extends TestCase
     {
         return new MigrationRunner(
             $this->conn(),
-            MigrationCatalog::load(['host' => self::migrationsDir()]),
+            self::hostCatalog(self::migrationsDir()),
             new ManualRecoveryPoint('integration-test'),
             'phpunit',
             null,
@@ -1175,7 +1201,7 @@ final class MigrationRunnerTest extends TestCase
 
     private function installLegacyBaseline(): void
     {
-        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
+        $catalog = self::hostCatalog(self::migrationsDir());
         $baseline = $catalog->forNamespace('host')[0];
         $native = $this->conn()->getNativeConnection();
         self::assertInstanceOf(\PDO::class, $native);
@@ -1258,6 +1284,14 @@ final class MigrationRunnerTest extends TestCase
     /** @return list<string> 从 $from 递减到 $to 的四位迁移版本号 */
     private static function versionsDown(int $from, int $to): array
     {
-        return array_map(static fn (int $version): string => sprintf('%04d', $version), range($from, $to, -1));
+        $versions = [];
+        foreach (range($from, $to, -1) as $version) {
+            if ($version >= 15 && $version <= 40) {
+                continue;
+            }
+            $versions[] = sprintf('%04d', $version);
+        }
+
+        return $versions;
     }
 }

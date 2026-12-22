@@ -311,6 +311,11 @@ jobs:
           --connection=default
           --recovery-point="postgres-integration-pg${{ matrix.postgres_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
 
+      # D01 后 0015–0040 不再进入全新宿主安装序列；当前仍保留的 AI 集成用例
+      # 只测 legacy AI 模块本身，在主测试库按原始冻结迁移显式铺入其历史结构。
+      - name: 铺入 legacy AI 集成测试结构（PostgreSQL）
+        run: php plugin/sandadmin/tests/Integration/Support/bootstrap-legacy-ai-schema.php
+
       # schema_ref 与 migration_test 都是独立服务容器预先分配的干净空库；
       # 工作流不再运行 CREATE/DROP DATABASE。现场探针产物必须与随仓清单逐字节一致。
       - name: 复核 PostgreSQL 结构清单参考证据
@@ -446,6 +451,11 @@ jobs:
           php plugin/sandadmin/bin/migrate.php up
           --connection=default
           --recovery-point="mysql-integration-mysql${{ matrix.mysql_version }}-${{ github.run_id }}-${{ github.run_attempt }}"
+
+      # D01 后 0015–0040 不再进入全新宿主安装序列；当前仍保留的 AI 集成用例
+      # 只测 legacy AI 模块本身，在主测试库按原始冻结迁移显式铺入其历史结构。
+      - name: 铺入 legacy AI 集成测试结构（MySQL）
+        run: php plugin/sandadmin/tests/Integration/Support/bootstrap-legacy-ai-schema.php
 
       # MySQL 8.4 的 schema_ref 与 migration_test 同样由独立服务容器预先分配；
       # 工作流不再运行 CREATE/DROP DATABASE。现场探针产物必须与随仓清单逐字节一致。

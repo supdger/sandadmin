@@ -88,25 +88,51 @@ final class MigrationSchema
 
     /**
      * 校验目录文件与清单摘要、覆盖版本、步骤清单及逐项审定标记。
+     * 指定 $targetNamespace 时仅核对单个命名空间；插件命名空间额外强校验对象所有权与 SQL 许可范围。
      *
      * @return list<string> 问题清单；空数组表示可作为执行依据
      */
-    public function catalogProblems(MigrationCatalog $catalog): array
-    {
+    public function catalogProblems(
+        MigrationCatalog $catalog,
+        ?string $targetNamespace = null,
+        ?MigrationOwnershipScope $ownershipScope = null,
+    ): array {
         $problems = [];
         $namespaces = $this->document['namespaces'] ?? null;
         if (!is_array($namespaces)) {
             return ['结构清单 namespaces 不是对象'];
         }
-        foreach ($catalog->all() as $file) {
+        $filesToCheck = $targetNamespace !== null
+            ? $catalog->forNamespace($targetNamespace)
+            : $catalog->all();
+        $checkedOwnership = [];
+        foreach ($filesToCheck as $file) {
             $namespace = $namespaces[$file->namespace] ?? null;
             if (!is_array($namespace)) {
                 $problems[] = "结构清单缺少命名空间 {$file->namespace}";
                 continue;
             }
+            $scope = $ownershipScope !== null && $ownershipScope->namespace === $file->namespace
+                ? $ownershipScope
+                : ($file->namespace === 'host'
+                    ? MigrationOwnershipScope::forHost()
+                    : MigrationOwnershipScope::forPlugin($file->namespace));
             $managedObjects = $namespace['managed_objects'] ?? null;
             if (!is_array($managedObjects) || $managedObjects === []) {
                 $problems[] = "结构清单缺少 {$file->namespace} 的受管对象清单";
+            } elseif ($scope->isPlugin()) {
+                $scope = $scope->withOwnedObjects($this->ownershipObjectKeys($file->namespace));
+                if (!isset($checkedOwnership[$file->namespace])) {
+                    $checkedOwnership[$file->namespace] = true;
+                    foreach ($managedObjects as $key) {
+                        if (!is_string($key) || self::isControlObjectKey($key)) {
+                            continue;
+                        }
+                        if (!$scope->allowsObjectKey($key)) {
+                            $problems[] = "插件结构清单 {$file->namespace} 越界声明非所属对象：{$key}";
+                        }
+                    }
+                }
             }
             $versions = $namespace['versions'] ?? null;
             if (!is_array($versions) || !isset($versions[$file->version]) || !is_array($versions[$file->version])) {
@@ -120,25 +146,51 @@ final class MigrationSchema
                 $problems[] = "结构清单缺少 {$file->namespace}/{$file->version} 的文件摘要";
                 continue;
             }
+            if ($scope->isPlugin()) {
+                try {
+                    PluginMigrationSqlValidator::assertAllowed($file->sql(), $scope, $this->dialect);
+                } catch (MigrationException $error) {
+                    $problems[] = "插件 {$file->namespace}/{$file->version} up SQL 违规：{$error->getMessage()}";
+                }
+            }
             $up = $entry['up'] ?? null;
             if (!is_array($up)
                 || ($up['name'] ?? null) !== $file->name
                 || ($up['sha256'] ?? null) !== $file->checksum) {
                 $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 up 文件摘要不符";
-            } elseif (!is_array($up['steps'] ?? null) || self::canonicalize($up['steps']) !== self::canonicalize(self::stepsForSql($file->sql(), $file->version, 'up', $this->dialect))) {
+            } elseif (!is_array($up['steps'] ?? null)
+                || self::canonicalize($up['steps']) !== self::canonicalize(self::stepsForSql($file->sql(), $file->version, 'up', $this->dialect, $file->namespace))) {
                 $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 up 步骤清单不符";
             }
             $down = $entry['down'] ?? null;
             if ($file->hasDown()) {
+                if ($scope->isPlugin()) {
+                    try {
+                        PluginMigrationSqlValidator::assertAllowed($file->downSql(), $scope, $this->dialect);
+                    } catch (MigrationException $error) {
+                        $problems[] = "插件 {$file->namespace}/{$file->version} down SQL 违规：{$error->getMessage()}";
+                    }
+                }
                 if (!is_array($down)
                     || ($down['name'] ?? null) !== $file->downName
                     || ($down['sha256'] ?? null) !== $file->downChecksum()) {
                     $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 down 文件摘要不符";
-                } elseif (!is_array($down['steps'] ?? null) || self::canonicalize($down['steps']) !== self::canonicalize(self::stepsForSql($file->downSql(), $file->version, 'down', $this->dialect))) {
+                } elseif (!is_array($down['steps'] ?? null)
+                    || self::canonicalize($down['steps']) !== self::canonicalize(self::stepsForSql($file->downSql(), $file->version, 'down', $this->dialect, $file->namespace))) {
                     $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 down 步骤清单不符";
                 }
                 $downTerminal = $namespace['down_terminal'] ?? null;
-                if (!is_array($downTerminal) || ($downTerminal[$file->version] ?? null) !== self::previousVersion($file->version)) {
+                $expectedPrev = $catalog->previousVersion($file->namespace, $file->version);
+                $acceptedPrev = [$expectedPrev => true];
+                foreach ($catalog->retiredRangesForNamespace($file->namespace) as $retiredRange) {
+                    $retiredEnd = str_pad((string) $retiredRange->to, 4, '0', STR_PAD_LEFT);
+                    if ((int) $file->version > $retiredRange->to && (int) $expectedPrev < $retiredRange->to) {
+                        // N01 清单按原始历史序列记录 0041→0040；执行器在 D01 后按活动序列回到 0014。
+                        $acceptedPrev[$retiredEnd] = true;
+                    }
+                }
+                $recordedPrev = is_array($downTerminal) ? ($downTerminal[$file->version] ?? null) : null;
+                if (!is_string($recordedPrev) || !isset($acceptedPrev[$recordedPrev])) {
                     $problems[] = "结构清单缺少 {$file->namespace}/{$file->version} 的期望 down 终态";
                 }
             } elseif ($down !== null) {
@@ -150,7 +202,7 @@ final class MigrationSchema
                     || ($backfill['name'] ?? null) !== 'backfill/legacy_plugin_state_to_enabled.sql'
                     || ($backfill['sha256'] ?? null) !== $file->backfillChecksum()) {
                     $problems[] = "结构清单 {$file->namespace}/{$file->version} 的回填文件摘要不符";
-                } elseif (!is_array($backfill['steps'] ?? null) || self::canonicalize($backfill['steps']) !== self::canonicalize(self::stepsForSql($file->backfillSql(), $file->version, 'up', $this->dialect, true))) {
+                } elseif (!is_array($backfill['steps'] ?? null) || self::canonicalize($backfill['steps']) !== self::canonicalize(self::stepsForSql($file->backfillSql(), $file->version, 'up', $this->dialect, $file->namespace, true))) {
                     $problems[] = "结构清单 {$file->namespace}/{$file->version} 的回填步骤清单不符";
                 }
             } elseif ($backfill !== null) {
@@ -231,6 +283,100 @@ final class MigrationSchema
     }
 
     /**
+     * 插件对象所有权登记：受管表/序列加上各审定版本快照里真实出现过的索引。
+     * 索引随表嵌套探测，不落独立顶层键；这里按类型显式展开供 SQL 执行前核验。
+     *
+     * @return list<string>
+     */
+    public function ownershipObjectKeys(string $namespace): array
+    {
+        $keys = $this->managedObjectKeys($namespace);
+        $namespaces = $this->document['namespaces'] ?? null;
+        $entry = is_array($namespaces) ? ($namespaces[$namespace] ?? null) : null;
+        $versions = is_array($entry) ? ($entry['versions'] ?? null) : null;
+        if (!is_array($versions)) {
+            return $keys;
+        }
+        foreach ($versions as $versionEntry) {
+            if (!is_array($versionEntry) || !isset($versionEntry['objects']) || !is_array($versionEntry['objects'])) {
+                continue;
+            }
+            foreach ($versionEntry['objects'] as $objectKey => $object) {
+                if (!is_string($objectKey) || !str_starts_with($objectKey, 'table:') || !is_array($object)) {
+                    continue;
+                }
+                $indexes = $object['indexes'] ?? null;
+                if (!is_array($indexes)) {
+                    continue;
+                }
+                $schemaPart = substr($objectKey, strlen('table:'));
+                $dot = strrpos($schemaPart, '.');
+                $schema = $dot === false ? $schemaPart : substr($schemaPart, 0, $dot);
+                foreach (array_keys($indexes) as $indexName) {
+                    if (is_string($indexName) && $indexName !== '') {
+                        $keys[] = 'index:' . $schema . '.' . strtolower($indexName);
+                    }
+                }
+            }
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * 找出首次出现版本落在退役区间内的对象。 active 续编边界不能无条件要求这些
+     * 历史对象存在：全新安装没有它们，接管库只保留已记账退役版本引入的部分。
+     *
+     * @param list<RetiredVersionRange> $retiredRanges
+     * @return array<string, array{version: string, retired_end: string}> 对象键 => 首次出现版本与所属退役区间终点
+     */
+    public function retiredObjectIntroductions(string $namespace, array $retiredRanges): array
+    {
+        if ($retiredRanges === []) {
+            return [];
+        }
+        $namespaces = $this->document['namespaces'] ?? null;
+        $entry = is_array($namespaces) ? ($namespaces[$namespace] ?? null) : null;
+        $versions = is_array($entry) ? ($entry['versions'] ?? null) : null;
+        if (!is_array($versions)) {
+            return [];
+        }
+        $versionNames = [];
+        foreach (array_keys($versions) as $version) {
+            if (is_string($version) && preg_match('/^\d{4}$/', $version) === 1) {
+                $versionNames[] = $version;
+            }
+        }
+        sort($versionNames, SORT_STRING);
+        $seen = [];
+        $introductions = [];
+        foreach ($versionNames as $version) {
+            $versionEntry = $versions[$version] ?? null;
+            $objects = is_array($versionEntry) ? ($versionEntry['objects'] ?? null) : null;
+            if (!is_array($objects)) {
+                continue;
+            }
+            foreach (array_keys($objects) as $objectKey) {
+                if (!is_string($objectKey) || isset($seen[$objectKey])) {
+                    continue;
+                }
+                $seen[$objectKey] = true;
+                foreach ($retiredRanges as $range) {
+                    if ($range->containsVersion($version)) {
+                        $introductions[$objectKey] = [
+                            'version' => $version,
+                            'retired_end' => str_pad((string) $range->to, 4, '0', STR_PAD_LEFT),
+                        ];
+                        break;
+                    }
+                }
+            }
+        }
+
+        return $introductions;
+    }
+
+    /**
      * 递归比较规范化结构。数组保留语义顺序；对象路径精确到属性，返回值 code 恒为 4。
      *
      * @param array<string|int, mixed> $expected
@@ -247,14 +393,22 @@ final class MigrationSchema
 
     /**
      * 以与导出器相同的规范化器读取当前库结构。该结果只在内存中比对，不写回清单。
+     * PG 支持按目标 schema 探测（默认 public），禁止写死单一 schema。
      *
      * @return array<string, mixed>
      */
-    public static function probeObjects(Connection $conn, MigrationDialect $dialect): array
+    public static function probeObjects(Connection $conn, MigrationDialect $dialect, ?string $schemaName = null): array
     {
-        return $dialect === MigrationDialect::Postgres
-            ? self::probePostgres($conn)
-            : self::probeMysql($conn);
+        if ($dialect === MigrationDialect::Postgres) {
+            $resolvedSchema = $schemaName ?? 'public';
+            if (!MigrationTarget::isValidPgSchema($resolvedSchema)) {
+                throw new MigrationException("PostgreSQL 结构探针 schema 非法：{$resolvedSchema}");
+            }
+
+            return self::probePostgres($conn, $resolvedSchema);
+        }
+
+        return self::probeMysql($conn);
     }
 
     /**
@@ -291,15 +445,20 @@ final class MigrationSchema
     }
 
     /**
-     * 选出本次边界必须纳入比对的对象：受管对象、未登记 sand_system_* 对象，
-     * 以及通过外键指向受管对象的未登记对象。完全无关的业务对象可共存。
+     * 选出本次边界必须纳入比对的对象：
+     * - 宿主范围：受管对象、未登记 sand_system_* 对象，以及通过外键指向受管对象的未登记对象；
+     * - 插件范围：受管对象、归属本插件前缀的未登记对象，以及通过外键指向本插件受管对象的对象（绝不混入宿主 sand_system_* 表）。
      *
      * @param array<string, mixed> $objects
      * @param list<string> $managedKeys
      * @return array<string, mixed>
      */
-    public static function filterRelevantObjects(array $objects, array $managedKeys): array
-    {
+    public static function filterRelevantObjects(
+        array $objects,
+        array $managedKeys,
+        ?MigrationOwnershipScope $ownershipScope = null,
+    ): array {
+        $isPlugin = $ownershipScope !== null && $ownershipScope->isPlugin();
         $managed = [];
         foreach ($managedKeys as $key) {
             $managed[$key] = true;
@@ -318,7 +477,9 @@ final class MigrationSchema
             $include = isset($managed[$key]);
             if (!$include && str_starts_with($key, 'table:')) {
                 $table = self::tableNameFromKey($key);
-                if (preg_match('/^sand_system_[a-z0-9_]+$/', $table) === 1) {
+                if (!$isPlugin && preg_match('/^sand_system_[a-z0-9_]+$/', $table) === 1) {
+                    $include = true;
+                } elseif ($isPlugin && $ownershipScope->allowsTableName($table)) {
                     $include = true;
                 }
                 if (!$include && is_array($object) && isset($object['constraints']) && is_array($object['constraints'])) {
@@ -347,19 +508,25 @@ final class MigrationSchema
     }
 
     /**
-     * 生成文件步骤清单。每步记录顺序、类型与规范化语句摘要；历史 0007 的
+     * 生成文件步骤清单。每步记录顺序、类型与规范化语句摘要；历史 host/0007 的
      * MySQL UPDATE 与 0081 配套回填的 plugin UPDATE 是仅有的数据步骤，其它显式事务、动态 SQL、会话切换均拒绝。
      *
      * @param 'up'|'down' $direction
      * @return list<array{seq: int, kind: string, sha256: string}>
      */
-    public static function stepsForSql(string $sql, string $version, string $direction, MigrationDialect $dialect, bool $allowPluginBackfill = false): array
-    {
+    public static function stepsForSql(
+        string $sql,
+        string $version,
+        string $direction,
+        MigrationDialect $dialect,
+        string $namespace = 'host',
+        bool $allowPluginBackfill = false,
+    ): array {
         $steps = [];
         foreach (SqlStatementSplitter::split($sql) as $index => $statement) {
             $steps[] = [
                 'seq' => $index + 1,
-                'kind' => self::statementKind($statement, $version, $direction, $dialect, $allowPluginBackfill),
+                'kind' => self::statementKind($statement, $version, $direction, $dialect, $namespace, $allowPluginBackfill),
                 'sha256' => hash('sha256', self::normalizeStatementBytes($statement)),
             ];
         }
@@ -368,8 +535,14 @@ final class MigrationSchema
     }
 
     /** @param 'up'|'down' $direction */
-    private static function statementKind(string $statement, string $version, string $direction, MigrationDialect $dialect, bool $allowPluginBackfill): string
-    {
+    private static function statementKind(
+        string $statement,
+        string $version,
+        string $direction,
+        MigrationDialect $dialect,
+        string $namespace = 'host',
+        bool $allowPluginBackfill = false,
+    ): string {
         $normalized = self::stripLeadingComments($statement);
         $upper = strtoupper(preg_replace('/\s+/', ' ', trim($normalized)) ?? trim($normalized));
         if (preg_match('/^(BEGIN|START\s+TRANSACTION|COMMIT|ROLLBACK|USE\s|SET\s+SESSION|LOAD\s|EXECUTE\s|DO\s|CALL\s)/', $upper) === 1) {
@@ -393,7 +566,8 @@ final class MigrationSchema
         if (preg_match('/^DROP\s+INDEX\b/', $upper) === 1) {
             return 'drop_index';
         }
-        if ($dialect === MigrationDialect::Mysql
+        if ($namespace === 'host'
+            && $dialect === MigrationDialect::Mysql
             && $version === '0007'
             && preg_match('/^UPDATE\s+sand_system_metric_sample\b/i', $normalized) === 1) {
             return $direction === 'up' ? 'data_update_up' : 'data_update_down';
@@ -447,14 +621,15 @@ final class MigrationSchema
     }
 
     /** @return array<string, mixed> */
-    private static function probePostgres(Connection $conn): array
+    private static function probePostgres(Connection $conn, string $schemaName = 'public'): array
     {
         $objects = [];
         $tables = $conn->fetchAllAssociative(
             'SELECT n.nspname AS schema_name, c.relname AS table_name, c.relkind, c.relpersistence,'
             . " obj_description(c.oid, 'pg_class') AS table_comment"
             . ' FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace'
-            . " WHERE n.nspname = 'public' AND c.relkind IN ('r','p') ORDER BY c.relname"
+            . " WHERE n.nspname = :schema AND c.relkind IN ('r','p') ORDER BY c.relname",
+            ['schema' => $schemaName],
         );
         foreach ($tables as $row) {
             $schema = self::text($row, 'schema_name');
@@ -471,17 +646,17 @@ final class MigrationSchema
             ];
         }
 
-        self::probePostgresColumns($conn, $objects);
-        self::probePostgresConstraints($conn, $objects);
-        self::probePostgresIndexes($conn, $objects);
-        self::probePostgresTriggers($conn, $objects);
-        self::probePostgresSequences($conn, $objects);
+        self::probePostgresColumns($conn, $objects, $schemaName);
+        self::probePostgresConstraints($conn, $objects, $schemaName);
+        self::probePostgresIndexes($conn, $objects, $schemaName);
+        self::probePostgresTriggers($conn, $objects, $schemaName);
+        self::probePostgresSequences($conn, $objects, $schemaName);
 
         return self::canonicalObjectMap($objects);
     }
 
     /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
-    private static function probePostgresColumns(Connection $conn, array &$objects): void
+    private static function probePostgresColumns(Connection $conn, array &$objects, string $schemaName = 'public'): void
     {
         $rows = $conn->fetchAllAssociative(
             'SELECT n.nspname AS schema_name, c.relname AS table_name, a.attname AS column_name,'
@@ -494,8 +669,9 @@ final class MigrationSchema
             . ' JOIN pg_type t ON t.oid = a.atttypid'
             . ' LEFT JOIN pg_attrdef ad ON ad.adrelid = a.attrelid AND ad.adnum = a.attnum'
             . ' LEFT JOIN pg_collation coll ON coll.oid = a.attcollation'
-            . " WHERE n.nspname = 'public' AND a.attnum > 0 AND NOT a.attisdropped"
-            . ' ORDER BY c.relname, a.attnum'
+            . ' WHERE n.nspname = :schema AND a.attnum > 0 AND NOT a.attisdropped'
+            . ' ORDER BY c.relname, a.attnum',
+            ['schema' => $schemaName],
         );
         foreach ($rows as $row) {
             $key = 'table:' . self::text($row, 'schema_name') . '.' . self::text($row, 'table_name');
@@ -516,7 +692,7 @@ final class MigrationSchema
     }
 
     /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
-    private static function probePostgresConstraints(Connection $conn, array &$objects): void
+    private static function probePostgresConstraints(Connection $conn, array &$objects, string $schemaName = 'public'): void
     {
         $rows = $conn->fetchAllAssociative(
             'SELECT n.nspname AS schema_name, c.relname AS table_name, con.conname, con.contype,'
@@ -526,7 +702,8 @@ final class MigrationSchema
             . ' FROM pg_constraint con'
             . ' JOIN pg_class c ON c.oid = con.conrelid'
             . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
-            . " WHERE n.nspname = 'public' AND con.contype <> 'n' ORDER BY c.relname, con.conname"
+            . " WHERE n.nspname = :schema AND con.contype <> 'n' ORDER BY c.relname, con.conname",
+            ['schema' => $schemaName],
         );
         foreach ($rows as $row) {
             $key = 'table:' . self::text($row, 'schema_name') . '.' . self::text($row, 'table_name');
@@ -553,7 +730,7 @@ final class MigrationSchema
     }
 
     /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
-    private static function probePostgresIndexes(Connection $conn, array &$objects): void
+    private static function probePostgresIndexes(Connection $conn, array &$objects, string $schemaName = 'public'): void
     {
         $rows = $conn->fetchAllAssociative(
             'SELECT tn.nspname AS schema_name, t.relname AS table_name, i.relname AS index_name,'
@@ -565,7 +742,8 @@ final class MigrationSchema
             . ' JOIN pg_class t ON t.oid = ix.indrelid'
             . ' JOIN pg_namespace tn ON tn.oid = t.relnamespace'
             . ' JOIN pg_am am ON am.oid = i.relam'
-            . " WHERE tn.nspname = 'public' ORDER BY t.relname, i.relname"
+            . ' WHERE tn.nspname = :schema ORDER BY t.relname, i.relname',
+            ['schema' => $schemaName],
         );
         foreach ($rows as $row) {
             $key = 'table:' . self::text($row, 'schema_name') . '.' . self::text($row, 'table_name');
@@ -587,7 +765,7 @@ final class MigrationSchema
     }
 
     /** @param array<string, array{columns: array<string, mixed>, constraints: array<string, mixed>, indexes: array<string, mixed>, triggers: array<string, mixed>}> $objects */
-    private static function probePostgresTriggers(Connection $conn, array &$objects): void
+    private static function probePostgresTriggers(Connection $conn, array &$objects, string $schemaName = 'public'): void
     {
         $rows = $conn->fetchAllAssociative(
             'SELECT n.nspname AS schema_name, c.relname AS table_name, t.tgname,'
@@ -595,7 +773,8 @@ final class MigrationSchema
             . ' FROM pg_trigger t'
             . ' JOIN pg_class c ON c.oid = t.tgrelid'
             . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
-            . " WHERE n.nspname = 'public' AND NOT t.tgisinternal ORDER BY c.relname, t.tgname"
+            . ' WHERE n.nspname = :schema AND NOT t.tgisinternal ORDER BY c.relname, t.tgname',
+            ['schema' => $schemaName],
         );
         foreach ($rows as $row) {
             $key = 'table:' . self::text($row, 'schema_name') . '.' . self::text($row, 'table_name');
@@ -610,7 +789,7 @@ final class MigrationSchema
     }
 
     /** @param array<string, mixed> $objects */
-    private static function probePostgresSequences(Connection $conn, array &$objects): void
+    private static function probePostgresSequences(Connection $conn, array &$objects, string $schemaName = 'public'): void
     {
         $rows = $conn->fetchAllAssociative(
             'SELECT n.nspname AS schema_name, c.relname AS sequence_name,'
@@ -622,7 +801,8 @@ final class MigrationSchema
             . " LEFT JOIN pg_depend dep ON dep.objid = c.oid AND dep.deptype IN ('a', 'i')"
             . ' LEFT JOIN pg_class owned ON owned.oid = dep.refobjid'
             . ' LEFT JOIN pg_attribute ownedattr ON ownedattr.attrelid = dep.refobjid AND ownedattr.attnum = dep.refobjsubid'
-            . " WHERE n.nspname = 'public' AND c.relkind = 'S' ORDER BY c.relname"
+            . " WHERE n.nspname = :schema AND c.relkind = 'S' ORDER BY c.relname",
+            ['schema' => $schemaName],
         );
         foreach ($rows as $row) {
             $objects['sequence:' . self::text($row, 'schema_name') . '.' . self::text($row, 'sequence_name')] = [
@@ -979,11 +1159,6 @@ final class MigrationSchema
         }
 
         return substr($relation, $pos + 1);
-    }
-
-    private static function previousVersion(string $version): string
-    {
-        return str_pad((string) ((int) $version - 1), 4, '0', STR_PAD_LEFT);
     }
 
     /** @param array<string, mixed> $row */

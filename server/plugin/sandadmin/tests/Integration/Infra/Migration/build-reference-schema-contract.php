@@ -119,7 +119,7 @@ try {
             'backfill' => $file->hasBackfill() ? [
                 'name' => 'backfill/legacy_plugin_state_to_enabled.sql',
                 'sha256' => $file->backfillChecksum(),
-                'steps' => MigrationSchema::stepsForSql($file->backfillSql(), $file->version, 'up', $dialect, true),
+                'steps' => MigrationSchema::stepsForSql($file->backfillSql(), $file->version, 'up', $dialect, 'host', true),
             ] : null,
         ];
     }
