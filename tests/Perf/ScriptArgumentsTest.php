@@ -59,6 +59,11 @@ final class ScriptArgumentsTest extends TestCase
         $secretArg = perfRunCommand(['bash', $root . '/tools/perf/run-benchmark.sh', '--self-test', '--password=secret']);
         self::assertSame(2, $secretArg['code']);
         self::assertStringContainsString('未知或不支持的参数', $secretArg['output']);
+        self::assertStringNotContainsString('secret', $secretArg['output']);
+
+        $chaosSecretArg = perfRunCommand(['bash', $root . '/tools/perf/run-chaos.sh', '--self-test', '--session-cookie=secret']);
+        self::assertSame(2, $chaosSecretArg['code']);
+        self::assertStringNotContainsString('secret', $chaosSecretArg['output']);
 
         $directSecret = perfRunCommand([
             PHP_BINARY,

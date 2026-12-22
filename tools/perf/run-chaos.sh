@@ -46,7 +46,7 @@ for arg in "$@"; do
     --base-url=*|--db-version=*|--db-container=*|--redis-container=*|--redis-down-cmd=*|--redis-up-cmd=*|--username=*|--server-root=*|--recovery-timeout=*|--hold-ms=*|--only=*|--quick|--full|--dry-run)
       ARGS+=("$arg") ;;
     *)
-      echo "未知或不支持的参数：$arg" >&2
+      echo "未知或不支持的参数（参数值已隐藏）" >&2
       echo "执行 tools/perf/run-chaos.sh --help 查看用法" >&2
       exit 2
       ;;

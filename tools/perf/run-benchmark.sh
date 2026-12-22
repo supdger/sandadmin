@@ -45,7 +45,7 @@ for arg in "$@"; do
     --base-url=*|--db-version=*|--duration=*|--concurrency=*|--rounds=*|--login-rate=*|--username=*|--server-root=*|--threshold=*|--quick|--full|--skip-login|--dry-run)
       ARGS+=("$arg") ;;
     *)
-      echo "未知或不支持的参数：$arg" >&2
+      echo "未知或不支持的参数（参数值已隐藏）" >&2
       echo "执行 tools/perf/run-benchmark.sh --help 查看用法" >&2
       exit 2
       ;;
