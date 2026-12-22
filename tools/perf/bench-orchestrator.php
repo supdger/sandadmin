@@ -129,7 +129,7 @@ try {
         throw new RuntimeException('server-root 缺少 start.php：' . $serverRoot);
     }
     $environment = environmentFingerprint($baseUrl, $port, $dbType, $dbVersion);
-    $workerCount = count(WorkerProcess::snapshot($port));
+    $workerCount = count(WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl)));
     if ($workerCount > 0) {
         $environment['worker_count'] = $workerCount;
     }
@@ -373,10 +373,11 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
  */
 function measureMemoryResident(string $baseUrl, int $port, string $cookie, Closure $readClosure, int $concurrency, int $roundDuration, int $rounds): array
 {
-    $initial = WorkerProcess::snapshot($port);
+    $initial = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
     if ($initial === []) {
         throw new RuntimeException('找不到本机 Webman worker；内存检测必须在运行服务的机器上执行');
     }
+    WorkerProcess::assertSingleWorkerFamily($initial, '内存检测');
     $points = [['x' => 0, 'y' => WorkerProcess::totalRssKb($initial)]];
     $roundRows = [];
     $requests = 0;
@@ -389,7 +390,7 @@ function measureMemoryResident(string $baseUrl, int $port, string $cookie, Closu
     $p99 = 0.0;
     for ($round = 1; $round <= $rounds; $round++) {
         $row = LoadRunner::run('memory_round_' . $round, $concurrency, max(1, $roundDuration), $readClosure, 0);
-        $snapshot = WorkerProcess::snapshot($port);
+        $snapshot = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
         if ($snapshot === []) {
             throw new RuntimeException('第 ' . $round . ' 轮后找不到 Webman worker');
         }

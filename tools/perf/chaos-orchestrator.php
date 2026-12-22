@@ -142,7 +142,7 @@ try {
         'machine' => php_uname('m'),
         'time_utc' => gmdate('c'),
     ];
-    $workers = WorkerProcess::snapshot($port);
+    $workers = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
     if ($workers !== []) {
         $environment['worker_count'] = count($workers);
     }
@@ -439,10 +439,11 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
 /** @return array<string,mixed> */
 function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTimeout): array
 {
-    $beforeWorkers = WorkerProcess::snapshot($port);
+    $beforeWorkers = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
     if ($beforeWorkers === []) {
         throw new RuntimeException('找不到本机 Webman worker；worker 演练必须在运行服务的机器上执行');
     }
+    WorkerProcess::assertSingleWorkerFamily($beforeWorkers, 'worker 演练');
     $headers = ['Cookie' => 'sandadmin_session=' . $cookie];
     $before = HttpClient::request('GET', $baseUrl . '/api/admin/v1/auth/me', $headers, null, 5.0);
     $beforeOk = HttpClient::envelopeOk($before);
@@ -465,7 +466,7 @@ function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTi
     $newPid = null;
     $afterWorkers = [];
     while (microtime(true) < $deadline) {
-        $afterWorkers = WorkerProcess::snapshot($port);
+        $afterWorkers = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
         $pids = array_map(static fn (array $worker): int => (int) $worker['pid'], $afterWorkers);
         if (!in_array($victim, $pids, true) && count($pids) >= count($beforeWorkers)) {
             foreach ($pids as $pid) {

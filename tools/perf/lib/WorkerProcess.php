@@ -10,18 +10,58 @@ namespace SandadminPerf;
 /** 本机 Webman worker 进程探测：只读 ps 快照，供内存采样与故障演练使用。 */
 final class WorkerProcess
 {
-    /** @return list<array{pid:int,rss_kb:int}> */
-    public static function snapshot(int $port): array
+    /** @return list<array{pid:int,ppid:int,rss_kb:int}> */
+    public static function snapshot(int $port, string $host = ''): array
     {
-        $rows = explode("\n", (string) shell_exec('ps -axo pid=,rss=,args= 2>/dev/null'));
+        return self::parseSnapshotRows((string) shell_exec('ps -axo pid=,ppid=,rss=,args= 2>/dev/null'), $port, $host);
+    }
+
+    /**
+     * @internal 拆出纯文本解析，便于用固定进程表做契约自测。
+     * @return list<array{pid:int,ppid:int,rss_kb:int}>
+     */
+    public static function parseSnapshotRows(string $psOutput, int $port, string $host = ''): array
+    {
+        $rows = explode("\n", $psOutput);
         $workers = [];
         foreach ($rows as $row) {
-            if (preg_match('/^\s*(\d+)\s+(\d+)\s+WorkerMan: worker process\s+webman\s+https?:\/\/[^\s]+:' . $port . '\b/', $row, $match) === 1) {
-                $workers[] = ['pid' => (int) $match[1], 'rss_kb' => (int) $match[2]];
+            if (preg_match('/^\s*(\d+)\s+(\d+)\s+(\d+)\s+WorkerMan: worker process\s+webman\s+(https?:\/\/\S+)\s*$/', $row, $match) !== 1) {
+                continue;
             }
+            $socketParts = parse_url($match[4]);
+            if (!is_array($socketParts) || (int) ($socketParts['port'] ?? 0) !== $port) {
+                continue;
+            }
+            $socketHost = is_string($socketParts['host'] ?? null) ? (string) $socketParts['host'] : '';
+            if (!self::endpointMatches($socketHost, $host)) {
+                continue;
+            }
+            $workers[] = ['pid' => (int) $match[1], 'ppid' => (int) $match[2], 'rss_kb' => (int) $match[3]];
         }
 
         return $workers;
+    }
+
+    public static function hostFromUrl(string $baseUrl): string
+    {
+        $parts = parse_url($baseUrl);
+        if (!is_array($parts) || !is_string($parts['host'] ?? null)) {
+            return '';
+        }
+
+        return self::normalizeHost((string) $parts['host']);
+    }
+
+    /** @param list<array{ppid:int}> $workers */
+    public static function assertSingleWorkerFamily(array $workers, string $purpose): void
+    {
+        $families = [];
+        foreach ($workers as $worker) {
+            $families[(int) $worker['ppid']] = true;
+        }
+        if (count($families) > 1) {
+            throw new \RuntimeException($purpose . '匹配到多个 Webman 实例；请用更精确的 --base-url 地址区分实例');
+        }
     }
 
     /** @param list<array{rss_kb:int}> $workers */
@@ -33,5 +73,40 @@ final class WorkerProcess
         }
 
         return $total;
+    }
+
+    private static function endpointMatches(string $socketHost, string $targetHost): bool
+    {
+        $socketHost = self::normalizeHost($socketHost);
+        $targetHost = self::normalizeHost($targetHost);
+        if ($targetHost === '' || self::isWildcard($targetHost) || self::isWildcard($socketHost) || $socketHost === $targetHost) {
+            return true;
+        }
+
+        return in_array($socketHost, self::hostAddresses($targetHost), true) || in_array($targetHost, self::hostAddresses($socketHost), true);
+    }
+
+    private static function normalizeHost(string $host): string
+    {
+        return strtolower(trim($host, "[] \t\n\r\0\x0B"));
+    }
+
+    private static function isWildcard(string $host): bool
+    {
+        return in_array($host, ['0.0.0.0', '::', '*'], true);
+    }
+
+    /** @return list<string> */
+    private static function hostAddresses(string $host): array
+    {
+        if ($host === '' || filter_var($host, FILTER_VALIDATE_IP) !== false) {
+            return [];
+        }
+        $addresses = gethostbynamel($host);
+        if (!is_array($addresses)) {
+            return [];
+        }
+
+        return array_values(array_map([self::class, 'normalizeHost'], $addresses));
     }
 }
