@@ -26,8 +26,22 @@ final class PdoTaskStore implements TaskStore
 
     private readonly SqlDialect $dialect;
 
-    public function __construct(private readonly \PDO $pdo)
+    /** @var array<string, string> */
+    private readonly array $pluginBindings;
+
+    /**
+     * @param array<array-key, mixed> $pluginBindings 插件任务类型 => 宿主登记插件主体
+     */
+    public function __construct(private readonly \PDO $pdo, array $pluginBindings = [])
     {
+        $normalizedBindings = [];
+        foreach ($pluginBindings as $type => $pluginCode) {
+            if (!is_string($type) || !is_string($pluginCode) || $type === '' || $pluginCode === '') {
+                throw new InvalidTaskException('invalid plugin task owner binding shape');
+            }
+            $normalizedBindings[$type] = $pluginCode;
+        }
+        $this->pluginBindings = $normalizedBindings;
         $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
         $this->dialect = SqlDialect::fromPdo($pdo);
     }
@@ -120,22 +134,28 @@ final class PdoTaskStore implements TaskStore
 
     private function claimInTransaction(string $workerId, \DateTimeImmutable $now, TaskClaimPolicy $policy): ?TaskRun
     {
+        $selectParams = ['now' => $this->time($now)];
         $select = $this->prepare(
-            'SELECT public_id, type, state, attempt FROM ' . self::TABLE . '
-             WHERE state = \'queued\'
-                OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now)
+            'SELECT public_id, type, state, attempt FROM ' . self::TABLE . ' t
+             WHERE (state = \'queued\'
+                OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now))'
+                . $this->pluginEnabledSelectGuard($selectParams) . '
              ORDER BY create_time, id
              LIMIT 10
              ' . $this->dialect->forUpdateSkipLocked()
         );
-        $select->execute(['now' => $this->time($now)]);
+        $select->execute($selectParams);
         $candidates = $this->rows($select);
         if ($candidates === []) {
             return null;
         }
 
-        $exhausted = [];
         $types = [];
+        foreach ($candidates as $candidate) {
+            $types[self::readString($candidate['type'])] = true;
+        }
+
+        $exhausted = [];
         foreach ($candidates as $candidate) {
             $publicId = self::readString($candidate['public_id']);
             if (self::integer($candidate['attempt']) + 1 > $policy->maxAttempts) {
@@ -143,7 +163,6 @@ final class PdoTaskStore implements TaskStore
                 $exhausted[$publicId] = true;
                 continue;
             }
-            $types[self::readString($candidate['type'])] = true;
         }
 
         $runningCounts = $this->runningCountsByType(array_keys($types), $now);
@@ -170,20 +189,25 @@ final class PdoTaskStore implements TaskStore
                  WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                    AND (state = \'queued\'
                         OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now3))'
+                    . $this->pluginEnabledSqlGuard($type)
             );
             try {
                 $leaseUntil = $now->modify(sprintf('+%d seconds', $policy->leaseSeconds));
             } catch (\DateMalformedStringException) {
                 $leaseUntil = $now;
             }
-            $update->execute([
+            $claimParams = [
                 'worker' => $workerId,
                 'lease' => $this->time($leaseUntil),
                 'now' => $this->time($now),
                 'now2' => $this->time($now),
                 'public_id' => $publicId,
                 'now3' => $this->time($now),
-            ]);
+            ];
+            if (isset($this->pluginBindings[$type])) {
+                $claimParams['plugin_owner'] = $this->pluginBindings[$type];
+            }
+            $update->execute($claimParams);
             if ($update->rowCount() !== 1) {
                 continue;
             }
@@ -193,6 +217,54 @@ final class PdoTaskStore implements TaskStore
         }
 
         return null;
+    }
+
+    /**
+     * 候选行在同一个 SELECT 判定内过滤停用插件；类型绑定只来自宿主装配表。
+     * 认领 UPDATE 仍保留同一条 EXISTS 兜底，封堵候选锁定后、写 running 前的停用竞态。
+     *
+     * @param array<string, mixed> $params
+     */
+    private function pluginEnabledSelectGuard(array &$params): string
+    {
+        if ($this->pluginBindings === []) {
+            return '';
+        }
+        $typeNames = [];
+        $cases = [];
+        $index = 0;
+        foreach ($this->pluginBindings as $type => $pluginCode) {
+            $typeName = 'bound_type_' . $index;
+            $pluginName = 'bound_plugin_' . $index;
+            $typeNames[] = ':' . $typeName;
+            $cases[] = 'WHEN :' . $typeName . ' THEN :' . $pluginName;
+            $params[$typeName] = $type;
+            $params[$pluginName] = $pluginCode;
+            $index++;
+        }
+
+        return '
+               AND (
+                   t.type NOT IN (' . implode(', ', $typeNames) . ')
+                   OR EXISTS (
+                       SELECT 1 FROM sand_system_plugin
+                       WHERE code = CASE t.type ' . implode(' ', $cases) . ' END
+                         AND state IN (\'enabled\', \'installed\')
+                   )
+               )';
+    }
+
+    private function pluginEnabledSqlGuard(string $type): string
+    {
+        if (!isset($this->pluginBindings[$type])) {
+            return '';
+        }
+
+        return '
+                   AND EXISTS (
+                       SELECT 1 FROM sand_system_plugin
+                       WHERE code = :plugin_owner AND state IN (\'enabled\', \'installed\')
+                   )';
     }
 
     /**

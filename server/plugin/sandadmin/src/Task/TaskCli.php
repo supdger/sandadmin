@@ -42,12 +42,10 @@ final class TaskCli
             LegacyIdPolicy::mountPdo($database->pdo());
 
             return [
-                'runtime' => TaskRuntime::fromPdo(
-                    $database->pdo(),
+                'runtime' => TaskRuntime::fromRegistry(
+                    $registry,
                     $taskConfig,
                     self::workerId(),
-                    $database,
-                    $registry,
                 ),
             ];
         } catch (\Throwable $exception) {

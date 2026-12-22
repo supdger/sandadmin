@@ -58,14 +58,10 @@ final readonly class BizKernel
             if (!$registry instanceof ConnectionRegistry) {
                 return null;
             }
-            $fileConfig = config('plugin.sandadmin.file');
-
             return self::fromRegistry(
                 $registry,
                 null,
-                PluginExecutionCatalog::fromDefaultFile(
-                    PluginExecutionCatalog::resolveFileUsages(is_array($fileConfig) ? $fileConfig : []),
-                ),
+                PluginExecutionCatalog::fromHostConfig(),
             );
         } catch (\Throwable $error) {
             error_log('业务运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());

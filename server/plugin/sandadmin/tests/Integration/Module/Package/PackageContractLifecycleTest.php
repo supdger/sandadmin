@@ -132,6 +132,11 @@ final class PackageContractLifecycleTest extends TestCase
                 $this->assertIsString($list);
                 $this->assertStringContainsString('plugin/sand-hello/config/route.php', $list);
                 $this->assertFileExists($repo . '/server/plugin/sand-hello/config/route.generated.php');
+                $activeRelease = self::$conn->fetchOne(
+                    'SELECT assembly_release_id FROM sand_system_plugin_runtime_state WHERE id = 1',
+                );
+                $this->assertIsString($activeRelease);
+                $this->assertMatchesRegularExpression('/\A[0-9a-f]{64}\z/', $activeRelease);
             });
         } finally {
             self::removeTree($repo);

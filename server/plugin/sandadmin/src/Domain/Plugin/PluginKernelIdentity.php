@@ -10,7 +10,7 @@ namespace Sandadmin\Domain\Plugin;
 /**
  * 内核签发的一次插件执行身份快照。
  * 同一个对象统一绑定插件主体、操作者、组织、授权版本、插件状态版本、
- * 活动装配代次与请求编号；各执行入口不得拆散后由调用方重新拼装。
+ * 活动装配代次、请求编号与可信会话；各执行入口不得拆散后由调用方重新拼装。
  */
 final readonly class PluginKernelIdentity
 {
@@ -22,6 +22,7 @@ final readonly class PluginKernelIdentity
         public int $pluginStateVersion,
         public string $assemblyReleaseId,
         public string $requestId,
+        public string $sessionId,
     ) {
         if (preg_match('/^[a-z][a-z0-9\-]{0,63}$/', $pluginCode) !== 1) {
             throw new \InvalidArgumentException('invalid plugin code in kernel identity');
@@ -38,10 +39,15 @@ final readonly class PluginKernelIdentity
         if ($assemblyReleaseId === '') {
             throw new \InvalidArgumentException('assembly release id must not be empty');
         }
+        if ($sessionId === '') {
+            throw new \InvalidArgumentException('session id must not be empty');
+        }
     }
 
-    public function matchesSession(string $actorId, int $authzVersion): bool
+    public function matchesSession(string $actorId, int $authzVersion, string $sessionId): bool
     {
-        return $this->actorId === $actorId && $this->authzVersion === $authzVersion;
+        return $this->actorId === $actorId
+            && $this->authzVersion === $authzVersion
+            && $this->sessionId === $sessionId;
     }
 }

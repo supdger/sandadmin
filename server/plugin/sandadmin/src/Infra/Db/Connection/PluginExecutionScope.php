@@ -18,6 +18,7 @@ use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Infra\Stream\AuthzStreamPermissionProbe;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Task\PluginTaskBindingProvider;
@@ -330,6 +331,17 @@ final class PluginExecutionScope
         return $this->plugins === $registry;
     }
 
+    /** 宿主权威运行状态服务；只读暴露给流式签发链，缺失时一律 fail-closed。 */
+    public function runtimeStatus(): ?PluginRuntimeStatusInterface
+    {
+        return $this->plugins instanceof PluginRuntimeStatusInterface ? $this->plugins : null;
+    }
+
+    /** 宿主权威会话权限探针；插件 SSE 开流不得接收调用方自带探针。 */
+    public function streamPermissionProbe(string $sessionId): AuthzStreamPermissionProbe
+    {
+        return new AuthzStreamPermissionProbe($this->connections->host(), $sessionId);
+    }
 
     private function kernelIdentityForHttp(string $pluginCode, int $stateVersion, Request $request): PluginKernelIdentity
     {
@@ -356,6 +368,7 @@ final class PluginExecutionScope
             $stateVersion,
             $this->assemblyReleaseId(),
             $context->requestId,
+            $user instanceof \Sandadmin\Domain\Auth\AuthenticatedUser && $user->sessionId !== null ? $user->sessionId : 'anonymous',
         );
     }
 
@@ -369,6 +382,7 @@ final class PluginExecutionScope
             $stateVersion,
             $this->assemblyReleaseId(),
             $requestId,
+            'system',
         );
     }
 

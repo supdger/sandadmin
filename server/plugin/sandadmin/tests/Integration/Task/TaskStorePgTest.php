@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Integration\Task;
 
 use PHPUnit\Framework\Attributes\Group;
+use Sandadmin\Task\PdoTaskStore;
 use Sandadmin\Task\TaskClaimPolicy;
 use Sandadmin\Task\TaskIdempotencyConflictException;
 use Sandadmin\Task\TaskState;
@@ -94,6 +95,50 @@ final class TaskStorePgTest extends PgTaskCase
         // 租约未过期：第二个 worker 领不到
         $again = $store->claimNext('worker-2', $now->modify('+30 seconds'), $policy);
         self::assertNull($again);
+    }
+
+    public function testDisabledPluginTaskIsNotClaimedAndDoesNotConsumeRetry(): void
+    {
+        $pdo = self::pdo();
+        $pluginCode = 'sand-task-test';
+        $pdo->prepare('DELETE FROM sand_system_plugin WHERE code = :code')->execute(['code' => $pluginCode]);
+        try {
+            $insert = $pdo->prepare(
+                'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
+                . ' VALUES (:code, :name, :version, :host_constraint, :manifest, :state)'
+            );
+            $insert->execute([
+                'code' => $pluginCode,
+                'name' => '任务停用测试插件',
+                'version' => '1.0.0',
+                'host_constraint' => '^1.0',
+                'manifest' => str_repeat('a', 64),
+                'state' => 'disabled',
+            ]);
+
+            $store = new PdoTaskStore($pdo, ['plugin.refresh' => $pluginCode]);
+            $task = TaskRunFixture::make(type: 'plugin.refresh', createdBy: self::$userId);
+            $store->insert($task);
+            $now = new \DateTimeImmutable('2026-11-10 12:00:00', new \DateTimeZone('UTC'));
+            $policy = new TaskClaimPolicy(60, 3, [], 4);
+
+            self::assertNull($store->claimNext('worker-disabled', $now, $policy));
+            $queued = $store->findByPublicId($task->publicId);
+            self::assertSame(TaskState::Queued, $queued?->state);
+            self::assertSame(0, $queued->attempt);
+            self::assertNull($queued->lockedBy);
+
+            $pdo->prepare('UPDATE sand_system_plugin SET state = :state WHERE code = :code')->execute([
+                'state' => 'enabled',
+                'code' => $pluginCode,
+            ]);
+            $claimed = $store->claimNext('worker-enabled', $now, $policy);
+            self::assertNotNull($claimed);
+            self::assertSame(TaskState::Running, $claimed->state);
+            self::assertSame(1, $claimed->attempt);
+        } finally {
+            $pdo->prepare('DELETE FROM sand_system_plugin WHERE code = :code')->execute(['code' => $pluginCode]);
+        }
     }
 
     public function testExpiredLeaseIsReclaimed(): void

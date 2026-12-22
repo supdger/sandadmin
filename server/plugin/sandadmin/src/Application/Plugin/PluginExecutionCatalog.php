@@ -125,6 +125,20 @@ final readonly class PluginExecutionCatalog
         return self::fromGeneratedFile(dirname(__DIR__, 3) . '/config/plugin-routes.generated.json', [], $fileUsageBindings, $streamOperationBindings);
     }
 
+    /** 宿主唯一执行装配装载口：HTTP 契约产物、文件与流式操作绑定同一次冻结，禁止各入口各拼一份。 */
+    public static function fromHostConfig(?string $generatedFile = null): self
+    {
+        $fileConfig = function_exists('config') ? config('plugin.sandadmin.file') : [];
+        $streamConfig = function_exists('config') ? config('plugin.sandadmin.stream') : [];
+
+        return self::fromGeneratedFile(
+            $generatedFile ?? dirname(__DIR__, 3) . '/config/plugin-routes.generated.json',
+            [],
+            self::resolveFileUsages(is_array($fileConfig) ? $fileConfig : []),
+            self::resolveStreamOperations(is_array($streamConfig) ? $streamConfig : []),
+        );
+    }
+
     /**
      * 宿主文件配置里的插件用途绑定表；键非法或不是数组时不静默降级为空表。
      * 进程内 HTTP 与文件装配共用同一份提取逻辑，保证两侧拼出的登记表内容一致。

@@ -56,6 +56,12 @@ final class DbalPluginRegistry implements PluginRegistry
         return $versions;
     }
 
+    /** 生命周期唯一发布口：契约收集成功后把已验证装配指纹切为活动代次。 */
+    public function publishExecutionAssembly(string $releaseId): void
+    {
+        $this->stateWriter->publishAssemblyRelease($releaseId);
+    }
+
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
         $this->connection->transactional(function (Connection $connection) use ($app, $name, $version, $manifestSha256): void {

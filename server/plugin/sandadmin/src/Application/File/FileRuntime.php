@@ -58,7 +58,7 @@ final readonly class FileRuntime
                 $registry,
                 $fileConfig,
                 null,
-                PluginExecutionCatalog::fromDefaultFile(PluginExecutionCatalog::resolveFileUsages($fileConfig)),
+                PluginExecutionCatalog::fromHostConfig(),
             );
         } catch (\Throwable $exception) {
             error_log('file 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());

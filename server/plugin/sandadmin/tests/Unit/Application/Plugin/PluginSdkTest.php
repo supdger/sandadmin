@@ -84,6 +84,7 @@ final class PluginSdkTest extends TestCase
         self::assertSame('1', $org['org_id']);
         self::assertTrue($controlled['external_org_rejected']);
         self::assertTrue($controlled['missing_audit_capability_rejected']);
+        self::assertTrue($controlled['unauthorized_audit_capability_rejected']);
 
         $tasks = $sdk->taskSummary()->summary(5);
         self::assertSame(1, $tasks['running_count']);
@@ -135,7 +136,7 @@ final class PluginSdkTest extends TestCase
     /**
      * 在真实插件 HTTP 执行域内调用 controlled_service，证明组织/审计查询只接受内核当前身份。
      *
-     * @return array{org: array<string, mixed>, audit: array<string, mixed>, external_org_rejected: bool, missing_audit_capability_rejected: bool}
+     * @return array{org: array<string, mixed>, audit: array<string, mixed>, external_org_rejected: bool, missing_audit_capability_rejected: bool, unauthorized_audit_capability_rejected: bool}
      */
     private function runInsidePluginExecution(Connection $connection, PluginSdk $sdk): array
     {
@@ -144,10 +145,11 @@ final class PluginSdkTest extends TestCase
             'audit' => [],
             'external_org_rejected' => false,
             'missing_audit_capability_rejected' => false,
+            'unauthorized_audit_capability_rejected' => false,
         ];
-        $invoker = new class($result, $sdk) implements \Sandadmin\Application\Plugin\PluginHttpInvokerInterface {
+        $invoker = new class($result, $sdk, $connection) implements \Sandadmin\Application\Plugin\PluginHttpInvokerInterface {
             /** @param array<string, mixed> $seed */
-            public function __construct(private array $seed, private PluginSdk $sdk)
+            public function __construct(private array $seed, private PluginSdk $sdk, private Connection $connection)
             {
             }
 
@@ -168,6 +170,25 @@ final class PluginSdkTest extends TestCase
                     $this->sdk->auditSummary()->summary($identity, 'missing-capability', 24, 10);
                 } catch (ConnectionAccessException) {
                     $this->seed['missing_audit_capability_rejected'] = true;
+                }
+                $this->connection->executeStatement(
+                    'DELETE FROM sand_system_role_permission WHERE permission_code = :capability',
+                    ['capability' => HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ],
+                );
+                try {
+                    $this->sdk->auditSummary()->summary(
+                        $identity,
+                        HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ,
+                        24,
+                        10,
+                    );
+                } catch (ConnectionAccessException) {
+                    $this->seed['unauthorized_audit_capability_rejected'] = true;
+                } finally {
+                    $this->connection->executeStatement(
+                        'INSERT INTO sand_system_role_permission (role_id, permission_code) VALUES (20, :capability)',
+                        ['capability' => HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ],
+                    );
                 }
                 $this->seed['audit'] = $this->sdk->auditSummary()->summary(
                     $identity,
@@ -220,6 +241,7 @@ final class PluginSdkTest extends TestCase
             'audit' => self::stringKeyedArray($decoded['audit'] ?? null),
             'external_org_rejected' => ($decoded['external_org_rejected'] ?? false) === true,
             'missing_audit_capability_rejected' => ($decoded['missing_audit_capability_rejected'] ?? false) === true,
+            'unauthorized_audit_capability_rejected' => ($decoded['unauthorized_audit_capability_rejected'] ?? false) === true,
         ];
     }
 
@@ -305,6 +327,7 @@ final class PluginSdkTest extends TestCase
 
         $connection->executeStatement('CREATE TABLE sand_system_role_permission (role_id INTEGER, permission_code TEXT)');
         $connection->executeStatement("INSERT INTO sand_system_role_permission (role_id, permission_code) VALUES (20, 'sand_ai:chat:read')");
+        $connection->executeStatement("INSERT INTO sand_system_role_permission (role_id, permission_code) VALUES (20, 'host.audit_summary.global_read')");
 
         $connection->executeStatement('CREATE TABLE sand_system_task_run (id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT, type TEXT, state TEXT, progress INTEGER, error_message TEXT, payload TEXT, lease_expire_time TEXT, create_time TEXT)');
         $connection->executeStatement("INSERT INTO sand_system_task_run (public_id, type, state, progress, error_message, payload, lease_expire_time, create_time) VALUES ('t1', 'export', 'running', 50, '', '{}', '2099-01-01 00:00:00', '2026-12-21 00:00:00')");

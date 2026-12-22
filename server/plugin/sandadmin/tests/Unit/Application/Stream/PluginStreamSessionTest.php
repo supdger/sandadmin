@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Application\Stream;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Application\Plugin\PluginRuntimeStatusService;
+use Sandadmin\Application\Stream\StreamSession;
 use Sandadmin\Application\Stream\StreamSupervisor;
 use Sandadmin\Domain\Plugin\PluginDisabledException;
 use Sandadmin\Domain\Plugin\PluginKernelIdentity;
@@ -19,12 +20,16 @@ use Sandadmin\Domain\Plugin\PluginStateStoreInterface;
 use Sandadmin\Domain\Stream\StreamCancellationState;
 use Sandadmin\Domain\Stream\StreamCloseReason;
 use Sandadmin\Domain\Stream\StreamEvent;
+use Sandadmin\Domain\Auth\AuthenticatedUser;
+use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Stream\StreamExecutionContext;
+use Sandadmin\Domain\Stream\StreamWriterInterface;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 use Sandadmin\Infra\Db\Connection\PluginExecutionScope;
+use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Stream\MemoryStreamMetrics;
 use Sandadmin\Infra\Stream\MemoryStreamWriter;
 use Sandadmin\Infra\Stream\StreamProfile;
@@ -59,16 +64,14 @@ final class PluginStreamSessionTest extends TestCase
         $supervisor = $this->makeSupervisor(new ManualTicker(), $metrics);
 
         try {
-            $supervisor->openPlugin(
+            $this->openTrustedPlugin(
+                $supervisor,
                 'sand-ai',
+                $worker['scope'],
                 'u42',
-                1,
                 7,
                 'req_one',
                 new MemoryStreamWriter(),
-                new MapPermissionProbe(['u42' => 7]),
-                $worker['status'],
-                $worker['scope'],
             );
             self::fail('停用插件新建 SSE 连接必须 0 延迟拒绝');
         } catch (PluginDisabledException $error) {
@@ -86,7 +89,7 @@ final class PluginStreamSessionTest extends TestCase
         $release = $worker['scope']->assemblyReleaseId();
         $store->put(new PluginRuntimeSnapshot('sand-ai', 'enabled', '1.0.0', 1, $release));
         $supervisor = $this->makeSupervisor(new ManualTicker(), new MemoryStreamMetrics());
-        $identity = new PluginKernelIdentity('sand-ai', 'u42', 1, 7, 1, $release, 'req_probe');
+        $identity = new PluginKernelIdentity('sand-ai', 'u42', 1, 7, 1, $release, 'req_probe', 'sess-u42');
 
         try {
             $supervisor->open(
@@ -101,18 +104,16 @@ final class PluginStreamSessionTest extends TestCase
             // 预期拒绝
         }
 
-        $mixed = new PluginKernelIdentity('sand-ai', 'u41', 1, 7, 1, $release, 'req_mixed');
+        $mixed = new PluginKernelIdentity('sand-ai', 'u41', 1, 7, 1, $release, 'req_mixed', 'sess-u41');
         try {
-            $supervisor->openPlugin(
+            $this->openTrustedPlugin(
+                $supervisor,
                 'sand-ai',
+                $worker['scope'],
                 'u42',
-                1,
                 7,
                 'req_ok',
                 new MemoryStreamWriter(),
-                new MapPermissionProbe(['u42' => 7]),
-                $worker['status'],
-                $worker['scope'],
             );
             $supervisor->open(
                 'u42',
@@ -122,10 +123,37 @@ final class PluginStreamSessionTest extends TestCase
                 StreamExecutionContext::forPlugin($mixed),
                 new \Sandadmin\Infra\Stream\RuntimeStreamProbe($worker['status']),
                 $worker['scope'],
+                'sess-u42',
             );
             self::fail('操作者与授权版本混配必须拒绝');
         } catch (ConnectionAccessException) {
             // 预期拒绝
+        }
+    }
+
+    public function testPluginStreamRejectsSameSubjectWithWrongSession(): void
+    {
+        $store = new StreamStateStore([]);
+        $worker = $this->makeWorker($store);
+        $release = $worker['scope']->assemblyReleaseId();
+        $store->put(new PluginRuntimeSnapshot('sand-ai', 'enabled', '1.0.0', 1, $release));
+        $supervisor = $this->makeSupervisor(new ManualTicker(), new MemoryStreamMetrics());
+        $otherSession = new PluginKernelIdentity('sand-ai', 'u42', 1, 7, 1, $release, 'req_other_session', '111');
+
+        try {
+            $supervisor->open(
+                'u42',
+                7,
+                new MemoryStreamWriter(),
+                new MapPermissionProbe(['u42' => 7]),
+                StreamExecutionContext::forPlugin($otherSession),
+                new \Sandadmin\Infra\Stream\RuntimeStreamProbe($worker['status']),
+                $worker['scope'],
+                '222',
+            );
+            self::fail('同一操作者换个会话也不得复用插件流身份');
+        } catch (ConnectionAccessException) {
+            self::assertSame(0, $supervisor->activeCount());
         }
     }
 
@@ -137,16 +165,14 @@ final class PluginStreamSessionTest extends TestCase
         $ticker = new ManualTicker();
         $writer = new MemoryStreamWriter();
         $supervisor = $this->makeSupervisor($ticker, new MemoryStreamMetrics(), ['probe_seconds' => 30]);
-        $session = $supervisor->openPlugin(
+        $session = $this->openTrustedPlugin(
+            $supervisor,
             'sand-ai',
+            $worker['scope'],
             'u42',
-            1,
             7,
             'req_two',
             $writer,
-            new MapPermissionProbe(['u42' => 7]),
-            $worker['status'],
-            $worker['scope'],
             $ticker->now() + 60.0,
         );
         $resourcesReleased = false;
@@ -162,6 +188,7 @@ final class PluginStreamSessionTest extends TestCase
         self::assertSame(1, $session->pluginStateVersion());
         self::assertSame($worker['scope']->assemblyReleaseId(), $session->releaseId());
         self::assertSame('req_two', $session->requestId());
+        self::assertSame('42042', $session->sessionId());
         self::assertSame(StreamCancellationState::Active, $session->cancellationState());
         self::assertTrue($session->send(new StreamEvent('1', 'delta', 'hello')));
 
@@ -188,16 +215,14 @@ final class PluginStreamSessionTest extends TestCase
         $ticker = new ManualTicker();
         $writer = new MemoryStreamWriter();
         $supervisor = $this->makeSupervisor($ticker, new MemoryStreamMetrics(), ['probe_seconds' => 30]);
-        $session = $supervisor->openPlugin(
+        $session = $this->openTrustedPlugin(
+            $supervisor,
             'sand-ai',
+            $worker['scope'],
             'u42',
-            1,
             7,
             'req_release_drift',
             $writer,
-            new MapPermissionProbe(['u42' => 7]),
-            $worker['status'],
-            $worker['scope'],
             $ticker->now() + 60.0,
         );
         $session->start();
@@ -217,16 +242,14 @@ final class PluginStreamSessionTest extends TestCase
         $ticker = new ManualTicker();
         $writer = new MemoryStreamWriter();
         $supervisor = $this->makeSupervisor($ticker, new MemoryStreamMetrics(), ['probe_seconds' => 30]);
-        $session = $supervisor->openPlugin(
+        $session = $this->openTrustedPlugin(
+            $supervisor,
             'sand-ai',
+            $worker['scope'],
             'u42',
-            1,
             7,
             'req_probe_failure',
             $writer,
-            new MapPermissionProbe(['u42' => 7]),
-            $worker['status'],
-            $worker['scope'],
             $ticker->now() + 60.0,
         );
         $resourcesReleased = false;
@@ -256,8 +279,8 @@ final class PluginStreamSessionTest extends TestCase
 
         $aiWriter = new MemoryStreamWriter();
         $chatWriter = new MemoryStreamWriter();
-        $supervisor->openPlugin('sand-ai', 'u42', 1, 7, 'req_ai', $aiWriter, $authProbe, $worker['status'], $worker['scope'])->start();
-        $supervisor->openPlugin('sand-chat', 'u42', 1, 7, 'req_chat', $chatWriter, $authProbe, $worker['status'], $worker['scope'])->start();
+        $this->openTrustedPlugin($supervisor, 'sand-ai', $worker['scope'], 'u42', 7, 'req_ai', $aiWriter)->start();
+        $this->openTrustedPlugin($supervisor, 'sand-chat', $worker['scope'], 'u42', 7, 'req_chat', $chatWriter)->start();
 
         self::assertSame(1, $supervisor->revokePlugin('sand-ai'));
         self::assertTrue($aiWriter->isClosed());
@@ -299,17 +322,25 @@ final class PluginStreamSessionTest extends TestCase
         $ticker = new ManualTicker();
         $authProbe = new MapPermissionProbe(['u42' => 7]);
         $supervisor = $this->makeSupervisor($ticker, new MemoryStreamMetrics());
-        $session = $supervisor->openPlugin(
+        $identity = new PluginKernelIdentity(
             'sand-ai',
             'u42',
             1,
             7,
+            1,
+            $releaseHolder->value,
             'req_three',
+            'sess-u42',
+        );
+        $session = $supervisor->open(
+            'u42',
+            7,
             new MemoryStreamWriter(),
             $authProbe,
-            $worker['status'],
+            StreamExecutionContext::forPlugin($identity, $ticker->now() + 20.0),
+            new \Sandadmin\Infra\Stream\RuntimeStreamProbe($worker['status']),
             $worker['scope'],
-            $ticker->now() + 20.0,
+            'sess-u42',
         );
         $session->start();
 
@@ -342,7 +373,7 @@ final class PluginStreamSessionTest extends TestCase
         $release = $worker['scope']->assemblyReleaseId();
         $store->put(new PluginRuntimeSnapshot('sand-ai', 'enabled', '1.0.0', 1, $release));
         $supervisor = $this->makeSupervisor(new ManualTicker(), new MemoryStreamMetrics());
-        $stale = new PluginKernelIdentity('sand-ai', 'u42', 1, 7, 1, 'old-release', 'req_stale');
+        $stale = new PluginKernelIdentity('sand-ai', 'u42', 1, 7, 1, 'old-release', 'req_stale', 'sess-u42');
 
         try {
             $supervisor->open(
@@ -353,10 +384,58 @@ final class PluginStreamSessionTest extends TestCase
                 StreamExecutionContext::forPlugin($stale),
                 new \Sandadmin\Infra\Stream\RuntimeStreamProbe($worker['status']),
                 $worker['scope'],
+                'sess-u42',
             );
             self::fail('未知或旧装配代次必须拒绝开流');
         } catch (PluginDisabledException) {
             // 预期拒绝
+        }
+    }
+
+    private function openTrustedPlugin(
+        StreamSupervisor $supervisor,
+        string $pluginCode,
+        PluginExecutionScope $scope,
+        string $actorId,
+        int $authzVersion,
+        string $requestId,
+        StreamWriterInterface $writer,
+        ?float $deadline = null,
+    ): StreamSession {
+        $contexts = new RequestContextStore();
+        $contexts->set(new RequestContext(
+            new AuthenticatedUser($actorId, $authzVersion, '42042'),
+            $requestId,
+        ));
+        try {
+            return $supervisor->openPlugin($pluginCode, $writer, $scope, $deadline);
+        } finally {
+            $contexts->clear();
+        }
+    }
+
+    public function testFormalPluginStreamRejectsOldWorkerAssemblyRelease(): void
+    {
+        $store = new StreamStateStore([]);
+        $worker = $this->makeWorker($store);
+        // 权威运行态已切到新装配；本 Worker 仍冻结旧目录指纹时，正式 openPlugin 必须 0 延迟拒流。
+        $store->put(new PluginRuntimeSnapshot('sand-ai', 'enabled', '1.0.0', 1, 'new-active-release'));
+        $supervisor = $this->makeSupervisor(new ManualTicker(), new MemoryStreamMetrics());
+
+        try {
+            $this->openTrustedPlugin(
+                $supervisor,
+                'sand-ai',
+                $worker['scope'],
+                'u42',
+                7,
+                'req_old_worker_release',
+                new MemoryStreamWriter(),
+            );
+            self::fail('旧 Worker 装配代次不得重新打开正式插件 SSE');
+        } catch (PluginDisabledException $error) {
+            self::assertSame('PLUGIN_DISABLED', $error->errorCode());
+            self::assertSame(0, $supervisor->activeCount());
         }
     }
 

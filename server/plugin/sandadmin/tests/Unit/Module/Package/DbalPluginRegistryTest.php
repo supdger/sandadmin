@@ -204,6 +204,17 @@ final class DbalPluginRegistryTest extends TestCase
         self::assertSame(3, $store->globalStateVersion());
     }
 
+    public function testLifecycleRegistryIsTheAssemblyPublisher(): void
+    {
+        $this->registry->publishExecutionAssembly('release-lifecycle');
+        $this->registry->publishExecutionAssembly('release-lifecycle');
+
+        self::assertSame(
+            'release-lifecycle',
+            $this->conn->fetchOne('SELECT assembly_release_id FROM sand_system_plugin_runtime_state WHERE id = 1'),
+        );
+    }
+
     private function seedResidue(string $app): void
     {
         $this->conn->executeStatement(

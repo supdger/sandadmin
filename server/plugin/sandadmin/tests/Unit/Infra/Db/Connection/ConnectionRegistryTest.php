@@ -603,6 +603,17 @@ final class ConnectionRegistryTest extends TestCase
         }
     }
 
+    public function testWorkerFreezeNeverPublishesItsOwnAssemblyFingerprint(): void
+    {
+        $source = file_get_contents(dirname(__DIR__, 5) . '/src/Infra/Db/Connection/ConnectionRegistry.php');
+        self::assertIsString($source);
+        self::assertStringNotContainsString(
+            'publishAssemblyRelease',
+            $source,
+            'Worker 启动冻结不得把本进程目录指纹写回权威活动装配代次',
+        );
+    }
+
     /**
      * 时序契约：loadAllConfig 会 include 插件 config（可执行 PHP），插件 autoload files
      * 与 plugin bootstrap 更在其后，它们全部是冻结前的潜在执行点。安全不依赖这些执行点
@@ -616,9 +627,19 @@ final class ConnectionRegistryTest extends TestCase
         $pluginBoot = require dirname(__DIR__, 5) . '/config/bootstrap.php';
         self::assertIsArray($pluginBoot);
         self::assertSame(
-            \Sandadmin\Bootstrap\ExecutionAssemblyGuard::class,
+            \Sandadmin\Bootstrap\ProductionDebugGuard::class,
             $pluginBoot[0] ?? null,
-            'sandadmin 插件启动链必须先冻结宿主数据库执行装配',
+            '生产 debug 守卫保持最先执行',
+        );
+        self::assertSame(
+            \Sandadmin\Bootstrap\ContractIntegrityGuard::class,
+            $pluginBoot[1] ?? null,
+            'sandadmin 插件启动链必须先验证契约活动装配',
+        );
+        self::assertSame(
+            \Sandadmin\Bootstrap\ExecutionAssemblyGuard::class,
+            $pluginBoot[2] ?? null,
+            '已验证装配之后必须立即冻结宿主数据库执行装配',
         );
 
         $hostSource = file_get_contents(dirname(__DIR__, 7) . '/support/bootstrap.php');

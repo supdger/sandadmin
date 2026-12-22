@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package;
 
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\BuildKind;
@@ -108,6 +109,7 @@ final class PackageExecutor
                 $pending = array_merge($report['problems'], $report['conflicts']);
                 throw new \RuntimeException('插件契约收集未通过');
             }
+            $this->publishVerifiedExecutionAssembly();
             SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             $journal->mark($id, 'purged');
             $journal->finish($id);
@@ -371,6 +373,7 @@ final class PackageExecutor
                 $pending = array_merge($report['problems'], $report['conflicts']);
                 throw new \RuntimeException('插件契约收集未通过');
             }
+            $this->publishVerifiedExecutionAssembly();
             if (is_dir($backup)) {
                 SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             }
@@ -383,6 +386,14 @@ final class PackageExecutor
 
             return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
         }
+    }
+
+    private function publishVerifiedExecutionAssembly(): void
+    {
+        if (!$this->registry instanceof DbalPluginRegistry) {
+            return;
+        }
+        $this->registry->publishExecutionAssembly(PluginExecutionCatalog::fromHostConfig($this->repoRoot . '/server/plugin/sandadmin/config/plugin-routes.generated.json')->releaseId());
     }
 
     private function ensurePluginDir(): void

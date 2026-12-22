@@ -40,6 +40,16 @@ final readonly class HostAuditQueryService implements HostAuditSummaryQueryInter
         if ($capability !== HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ) {
             throw new ConnectionAccessException('missing explicit capability for global audit summary');
         }
+        $actorId = filter_var($identity->actorId(), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
+        if (!is_int($actorId)
+            || !(new HostPermissionProbeService($this->connection))->hasPermission(
+                $identity->orgId(),
+                $actorId,
+                HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ,
+            )
+        ) {
+            throw new ConnectionAccessException('trusted execution identity is not authorized for global audit summary');
+        }
         $safeHours = max(1, min(self::MAX_HOURS, $hours));
         $safeLimit = max(1, min(self::MAX_LIMIT, $limit));
         $since = date('Y-m-d H:i:s', time() - $safeHours * 3600);

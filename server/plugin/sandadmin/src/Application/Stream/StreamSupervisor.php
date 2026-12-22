@@ -9,7 +9,7 @@ namespace Sandadmin\Application\Stream;
 
 use Sandadmin\Domain\Plugin\PluginDisabledException;
 use Sandadmin\Domain\Plugin\PluginKernelIdentity;
-use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
+use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Domain\Stream\ProcessProfileInterface;
 use Sandadmin\Domain\Stream\StreamCloseReason;
 use Sandadmin\Domain\Stream\StreamExecutionContext;
@@ -22,6 +22,7 @@ use Sandadmin\Domain\Stream\StreamWriterInterface;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\PluginExecutionScope;
 use Sandadmin\Infra\Stream\RuntimeStreamProbe;
+use Sandadmin\Http\RequestContextStore;
 
 /**
  * 每进程一路的流式账本：按 ProcessProfileInterface 限路（超限抛
@@ -64,6 +65,7 @@ final class StreamSupervisor
         ?StreamExecutionContext $context = null,
         ?StreamPluginProbe $pluginProbe = null,
         ?PluginExecutionScope $executionScope = null,
+        ?string $sessionId = null,
     ): StreamSession {
         $identity = $context?->identity;
         if ($identity instanceof PluginKernelIdentity) {
@@ -73,8 +75,8 @@ final class StreamSupervisor
             if (!$executionScope instanceof PluginExecutionScope) {
                 throw new ConnectionAccessException('plugin stream lacks trusted host execution scope');
             }
-            if (!$identity->matchesSession($subject, $authzVersion)) {
-                throw new ConnectionAccessException('plugin stream identity does not match session subject or authz version');
+            if ($sessionId === null || !$identity->matchesSession($subject, $authzVersion, $sessionId)) {
+                throw new ConnectionAccessException('plugin stream identity does not match trusted session, subject or authz version');
             }
             $activeReleaseId = $executionScope->assemblyReleaseId();
             if ($activeReleaseId === '' || $identity->assemblyReleaseId !== $activeReleaseId) {
@@ -118,22 +120,20 @@ final class StreamSupervisor
 
 
     /**
-     * 宿主统一签发插件流上下文并开流：调用方只提供会话主体与 writer，
-     * 插件探针由宿主从权威运行状态服务现场装配，状态版本与活动装配代次
-     * 也在此方法内一次冻结，外部不能省略、替换或混配这些字段。
+     * 宿主统一签发插件流上下文并开流：身份只取当前请求经内核认证后的
+     * RequestContext（含 sessionId），权限/停用探针与执行域全部由宿主执行域
+     * 现场注入；调用方不能自报操作者、授权版本、请求编号、会话或探针。
      */
     public function openPlugin(
         string $pluginCode,
-        string $actorId,
-        int $orgId,
-        int $authzVersion,
-        string $requestId,
         StreamWriterInterface $writer,
-        StreamPermissionProbe $probe,
-        PluginRuntimeStatusInterface $runtimeStatus,
         PluginExecutionScope $executionScope,
         ?float $deadline = null,
     ): StreamSession {
+        $runtimeStatus = $executionScope->runtimeStatus();
+        if (!$runtimeStatus instanceof \Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface) {
+            throw new PluginDisabledException($pluginCode);
+        }
         $pluginProbe = new RuntimeStreamProbe($runtimeStatus);
         if (!$pluginProbe->isExecutable($pluginCode)) {
             throw new PluginDisabledException($pluginCode);
@@ -143,27 +143,44 @@ final class StreamSupervisor
             throw new PluginDisabledException($pluginCode);
         }
         $releaseId = $executionScope->assemblyReleaseId();
-        if ($releaseId === '') {
+        $snapshot = $runtimeStatus->runtimeSnapshot($pluginCode);
+        if ($releaseId === ''
+            || !$snapshot instanceof \Sandadmin\Domain\Plugin\PluginRuntimeSnapshot
+            || !$snapshot->isExecutable()
+            || $snapshot->stateVersion !== $stateVersion
+            || $snapshot->releaseId === ''
+            || $snapshot->releaseId !== $releaseId
+        ) {
             throw new PluginDisabledException($pluginCode);
+        }
+        $requestContext = (new RequestContextStore())->get();
+        $user = $requestContext?->user;
+        if (
+            !$user instanceof \Sandadmin\Domain\Auth\AuthenticatedUser
+            || $user->sessionId === null
+        ) {
+            throw new ConnectionAccessException('plugin stream requires a trusted authenticated host session');
         }
         $identity = new PluginKernelIdentity(
             $pluginCode,
-            $actorId,
-            $orgId,
-            $authzVersion,
+            $user->id,
+            SingleOrgContext::DEFAULT_ORG_ID,
+            $user->authzVersion,
             $stateVersion,
             $releaseId,
-            $requestId,
+            $requestContext->requestId,
+            $user->sessionId,
         );
 
         return $this->open(
-            $actorId,
-            $authzVersion,
+            $user->id,
+            $user->authzVersion,
             $writer,
-            $probe,
+            $executionScope->streamPermissionProbe($user->sessionId),
             StreamExecutionContext::forPlugin($identity, $deadline),
             $pluginProbe,
             $executionScope,
+            $user->sessionId,
         );
     }
 

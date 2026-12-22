@@ -99,9 +99,11 @@ final readonly class TaskRuntime
         }
         $registry->resolvePluginScope($resolvedPlugins);
         $config = TaskConfig::fromArray($taskConfig);
-        $store = new PdoTaskStore($database->pdo());
         $clock = new SystemClock();
         $resolvedHandlers = $handlers ?? self::hostHandlerFactory();
+        // 认领过滤器只能使用宿主装配表里的插件主体绑定，不接受任务载荷或处理器自报。
+        $pluginBindings = $resolvedHandlers instanceof MappedTaskHandlerFactory ? $resolvedHandlers->pluginBindings() : [];
+        $store = new PdoTaskStore($database->pdo(), $pluginBindings);
         // 任务 worker 与 HTTP 进程每轮都重新装配运行时：默认工厂在进程内 memoize 复用，
         // 重复装配拿到同一实例才能通过注册表的首次绑定冻结；注入另一份工厂实例当场拒绝。
         $registry->resolveTaskHandlerFactory($resolvedHandlers);

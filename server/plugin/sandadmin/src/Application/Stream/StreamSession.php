@@ -278,6 +278,13 @@ final class StreamSession
         return $identity instanceof PluginKernelIdentity ? $identity->requestId : '';
     }
 
+    public function sessionId(): string
+    {
+        $identity = $this->context->identity;
+
+        return $identity instanceof PluginKernelIdentity ? $identity->sessionId : '';
+    }
+
     public function deadline(): float
     {
         return $this->deadline;

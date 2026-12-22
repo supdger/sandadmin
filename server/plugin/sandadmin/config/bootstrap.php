@@ -16,12 +16,12 @@ declare(strict_types=1);
  */
 
 return [
-    // 先冻结数据库执行装配：缺失或预绑证据一律拒启。
-    Sandadmin\Bootstrap\ExecutionAssemblyGuard::class,
-    // 冻结后立刻执行：生产环境开启 debug 时拒绝启动（安全 P0-F4）。
+    // 生产环境开启 debug 时尽早拒绝启动（安全 P0-F4）。
     Sandadmin\Bootstrap\ProductionDebugGuard::class,
-    // 契约生成物与源一致性守卫：不一致 fail-closed 拒启。
+    // 再校验契约生成物与源一致：执行装配只能装载已验证的活动装配。
     Sandadmin\Bootstrap\ContractIntegrityGuard::class,
+    // 最后冻结数据库执行装配：缺失或预绑证据一律拒启。
+    Sandadmin\Bootstrap\ExecutionAssemblyGuard::class,
     // 弱密码命中表：进程启动载入一次 + 生产缺失拒启自检（C-18）。
     Sandadmin\Bootstrap\WeakPasswordGuard::class,
     // 日志留存下限自检：通道 retention.days 低于类别下限即拒绝启动（T-4/N9/X5）。

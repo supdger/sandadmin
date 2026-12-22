@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Application\Plugin\PluginStateWriter;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
@@ -287,6 +288,7 @@ final class PackageOps
                     return;
                 }
                 $this->apply($row);
+                $this->publishVerifiedExecutionAssembly($kind);
                 $this->connection->executeStatement(
                     'UPDATE sand_system_lifecycle_request SET state = \'succeeded\', stage = :stage, stage_key = :stage_key,'
                     . ' progress = 100, finish_time = CURRENT_TIMESTAMP, heartbeat_time = CURRENT_TIMESTAMP WHERE id = :id',
@@ -523,6 +525,14 @@ final class PackageOps
     private function runtimeStateWriter(): PluginStateWriter
     {
         return new PluginStateWriter($this->connection);
+    }
+
+    private function publishVerifiedExecutionAssembly(string $kind): void
+    {
+        if (!in_array($kind, self::PLUGIN_KINDS, true)) {
+            return;
+        }
+        $this->runtimeStateWriter()->publishAssemblyRelease(PluginExecutionCatalog::fromHostConfig($this->repoRoot . '/server/plugin/sandadmin/config/plugin-routes.generated.json')->releaseId());
     }
 
     /**

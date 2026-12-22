@@ -82,7 +82,10 @@ namespace {
     putenv('APP_ENV');
 
     $boot = require __DIR__ . '/../../config/bootstrap.php';
-    $check(is_array($boot) && ($boot[0] ?? null) === \Sandadmin\Bootstrap\ExecutionAssemblyGuard::class && ($boot[1] ?? null) === G::class, 'ExecutionAssemblyGuard 第一、ProductionDebugGuard 紧随其后');
+    $check(is_array($boot)
+        && ($boot[0] ?? null) === G::class
+        && ($boot[1] ?? null) === \Sandadmin\Bootstrap\ContractIntegrityGuard::class
+        && ($boot[2] ?? null) === \Sandadmin\Bootstrap\ExecutionAssemblyGuard::class, 'ProductionDebugGuard 第一，契约校验先于执行装配冻结');
     echo $fail ? "$fail failed\n" : "all passed\n";
     exit($fail ? 1 : 0);
 }

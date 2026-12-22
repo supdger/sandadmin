@@ -147,4 +147,9 @@ final class PluginConnectionIdentity implements PluginTrustedIdentityInterface
     {
         return $this->kernelIdentity->requestId;
     }
+
+    public function sessionId(): string
+    {
+        return $this->kernelIdentity->sessionId;
+    }
 }
