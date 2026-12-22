@@ -992,7 +992,7 @@ final class PackageOps
             $lockParams = ['lock_key' => $lockKey];
             $locked = $this->connection->fetchOne($lockSql, $lockParams);
             if ($locked === false || $locked === null) {
-                $this->ensureSingleFlightLockRow($lockKey);
+                $this->ensureFlightLockRow($lockKey);
                 $locked = $this->connection->fetchOne($lockSql, $lockParams);
             }
             if ($locked === false || $locked === null) {
@@ -1111,7 +1111,7 @@ final class PackageOps
     }
 
     /** 单飞互斥行只承载锁语义；业务单飞裁决发生在同一事务的锁内复查。 */
-    private function ensureSingleFlightLockRow(string $lockKey): void
+    private function ensureFlightLockRow(string $lockKey): void
     {
         $dialect = $this->resolveDialect();
         $utc = new \DateTimeZone('UTC');
