@@ -144,7 +144,7 @@ function packageCoverage(string $vendorDir): array
  */
 function isDirCovered(string $dir, array $pkg): bool
 {
-    // Test/tests 目录按发布policy永远是非运行载荷。第三方包常用根级 PSR-4
+    // Test/tests 目录按发布 policy永远是非运行载荷。第三方包常用根级 PSR-4
     // 映射（例如 Symfony\\Component\\* → 包根），不能把测试工具目录误判成生产代码豁免。
     if (in_array(strtolower(basename($dir)), ['test', 'tests'], true)) {
         return false;

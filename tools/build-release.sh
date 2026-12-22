@@ -204,8 +204,8 @@ php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --check-classmap
 # 实际安装依赖载荷、Webman 目录契约与剔除清单交叉比对，任一违例直接阻断出包。
 echo "== 6.1/8 发行制品门禁（归档前实际待发目录）"
 php "$ROOT/tools/check-release-artifact.php" \
-    --artifact "$SRC" \
-    --strip-manifest "$ROOT/tools/dev-only-paths.txt"
+    --artifact="$SRC" \
+    --strip-manifest="$ROOT/tools/dev-only-paths.txt"
 
 echo "== 7/8 自检：PHP 语法与 dev-only 引用扫描"
 find "$SRC" -name '*.php' -not -path '*/vendor/*' -not -path '*/node_modules/*' -print0 \
@@ -260,8 +260,8 @@ rm -f "$OUT"
 COPYFILE_DISABLE=1 tar -czf "$OUT" -C "$WORK" "$PKG"
 # 归档后再检查最终交付物本身，避免只验证目录而被压缩/打包差异绕过。
 php "$ROOT/tools/check-release-artifact.php" \
-    --artifact "$OUT" \
-    --strip-manifest "$ROOT/tools/dev-only-paths.txt"
+    --artifact="$OUT" \
+    --strip-manifest="$ROOT/tools/dev-only-paths.txt"
 # subjects 含 tar.gz 与 sbom 的 sha256，须在 $WORK 清理前生成
 # （SBOM 读剥离副本内的 lockfile，口径与制品内容一致）
 php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION" --artifact "$OUT"
