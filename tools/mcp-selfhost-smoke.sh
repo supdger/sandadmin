@@ -74,7 +74,11 @@ declare(strict_types=1);
 return [];
 PHP
 expect_db=0
-if [ "${SAND_MCP_SELFHOST_USE_ENV:-0}" = "1" ] && [ -f server/.env ]; then
+if [ "${SAND_MCP_SELFHOST_USE_ENV:-0}" = "1" ]; then
+  if [ ! -f server/.env ]; then
+    echo "FAIL 已要求真实库只读检查，但 server/.env 不存在" >&2
+    exit 2
+  fi
   install -m 600 server/.env "$sandbox/source/server/.env"
   expect_db=1
 fi

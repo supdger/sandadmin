@@ -44,6 +44,7 @@ final class McpSelfhostSmokeTest extends TestCase
         self::assertStringContainsString('rm -rf "$sandbox"', $script);
         self::assertStringContainsString('config/process.php', $script);
         self::assertStringContainsString('SAND_MCP_SELFHOST_USE_ENV', $script);
+        self::assertStringContainsString('已要求真实库只读检查，但 server/.env 不存在', $script);
         self::assertStringContainsString('strip-dev.php', $script);
         self::assertStringContainsString('MCP_SELFHOST_TOKEN="$MCP_TOKEN_VALUE" python3', $script);
         self::assertStringNotContainsString('--token "$MCP_TOKEN_VALUE"', $script);
