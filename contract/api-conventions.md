@@ -313,6 +313,11 @@ x-connections:
   `permissions.json`、`permission-tree.json`、`errors.json`、`mcp-tools.json`、
   `connection-budget.json`、`frontend-manifest.json`、`translations/` 与静态
   `PluginHttpInvoker.php`。
+- **宿主文件登记**：清单字段 `host_file_sha256`（宿主相对路径 → SHA-256，纳入签名）必须
+  登记 `config/` 与各 `plugin/*/config/` 下全部 PHP 文件、自动加载文件和启动回调类文件；
+  启用装配后只按该集合逐个加载配置与路由，不扫描目录，注解路由不生效。
+- **启用开关**：仅由 `assembly.php` 的字面量 `enabled` 决定；激活指针、激活路径、环境变量与
+  目录存在性均不能启用装配，宿主写明 `false` 时一律关闭。
 - **fail-closed 完整性门禁**：缺失清单、任一成员哈希不匹配、存在未登记路由入口或连接
   预算超限时拒绝激活与启动；生产环境取消回退扫描 `server/plugin/*/config/route.php`。
 - **reload 与整实例替换边界**：已发布插件启停原则上无需 reload；纯 Worker 内路由/业务

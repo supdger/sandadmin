@@ -7,37 +7,46 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra;
 
+use Composer\Autoload\ClassLoader;
+use Sandadmin\Bootstrap\KernelLocationGuard;
+
 /**
  * Composer 正式发包内核适配实现（模式 V）。
  *
- * D04 采取 fail-closed 口径：只有宿主 composer.json 明确依赖指定官方包、
- * composer.lock 与 vendor/composer/installed.json 均有同版本锁定/安装记录、
- * 安装路径真实约束在受信任 vendor/ 根内、Composer 自动加载来源指向同一目录，
- * 才允许按 vendor 模式启动。任何未登记目录或冒名 Sandadmin\ 映射都只用于
- * 识别风险并拒绝启动，绝不作为可用内核放行。
+ * 只核验来源，不决定 vendor 模式是否开放（见 KernelPaths）：composer.json、
+ * composer.lock、installed.json 须指向同一官方发行，且运行时类文件都落在该包目录。
+ * 未登记目录或冒名 Sandadmin\ 映射也会被定位出来，仅用于报告并拒启。
  */
 final class ComposerKernelAdapter implements KernelPackageAdapterInterface
 {
     public const DEFAULT_PACKAGE_NAME = 'supdger/sandadmin-kernel';
 
+    private const OFFICIAL_SOURCE_URL = 'https://github.com/' . self::DEFAULT_PACKAGE_NAME . '.git';
+    private const OFFICIAL_DIST_PREFIX = 'https://api.github.com/repos/' . self::DEFAULT_PACKAGE_NAME . '/zipball/';
+    private const PACKAGIST_NOTIFICATION_URL = 'https://packagist.org/downloads/';
+
     /** @var list<string> */
-    private const CANDIDATE_PACKAGES = [
-        self::DEFAULT_PACKAGE_NAME,
+    private const PACKAGIST_REPOSITORY_URLS = ['https://repo.packagist.org', 'https://packagist.org'];
+
+    /** @var list<string> Composer 计算 content-hash 时纳入的 composer.json 字段 */
+    private const CONTENT_HASH_KEYS = [
+        'name', 'version', 'require', 'require-dev', 'conflict', 'replace', 'provide',
+        'minimum-stability', 'prefer-stable', 'repositories', 'extra',
     ];
 
-    /** @var list<string> */
-    private const FORBIDDEN_REPO_TYPES = ['path', 'artifact'];
-
-    /** @param list<string> $candidatePackages */
-    public function __construct(
-        private readonly string $primaryPackageName = self::DEFAULT_PACKAGE_NAME,
-        private readonly array $candidatePackages = self::CANDIDATE_PACKAGES,
-    ) {
-    }
+    /** @var list<class-string> 决定内核落位与装配校验结果的类 */
+    private const KEY_CLASSES = [
+        KernelPaths::class,
+        self::class,
+        KernelLocationGuard::class,
+        AssemblyIntegrityGuard::class,
+        AssemblyConfig::class,
+        BuildKind::class,
+    ];
 
     public function packageName(): string
     {
-        return $this->primaryPackageName;
+        return self::DEFAULT_PACKAGE_NAME;
     }
 
     public function locateInHost(string $hostRoot): ?string
@@ -48,24 +57,15 @@ final class ComposerKernelAdapter implements KernelPackageAdapterInterface
             return null;
         }
 
-        $installedEntry = $this->findInstalledPackageEntry($normalizedHost);
-        if ($installedEntry !== null) {
-            return $this->resolveInstalledPackagePath($vendorDir, $installedEntry);
+        $entry = $this->findInstalledPackageEntry($normalizedHost) ?? $this->findImpostorPackageEntry($normalizedHost);
+        if ($entry !== null) {
+            // 安装路径缺失时只报出登记文件位置，不按包名猜目录；violationReason 随后拒启。
+            return $this->installPath($vendorDir, $entry) ?? $vendorDir . '/composer/installed.json';
         }
 
-        $impostorEntry = $this->findImpostorPackageEntry($normalizedHost);
-        if ($impostorEntry !== null) {
-            return $this->resolveInstalledPackagePath($vendorDir, $impostorEntry);
-        }
+        $candidate = $vendorDir . '/' . self::DEFAULT_PACKAGE_NAME;
 
-        foreach ($this->candidatePackages as $package) {
-            $candidate = $vendorDir . '/' . $package;
-            if (is_dir($candidate) || is_link($candidate)) {
-                return $candidate;
-            }
-        }
-
-        return null;
+        return is_dir($candidate) || is_link($candidate) ? $candidate : null;
     }
 
     public function readVersion(string $hostRoot, string $packageRoot): string
@@ -115,48 +115,14 @@ final class ComposerKernelAdapter implements KernelPackageAdapterInterface
             return 'vendor/composer/installed.json 缺少指定官方内核包安装记录';
         }
 
-        $packageName = $installedEntry['name'] ?? null;
-        if (!is_string($packageName) || !in_array($packageName, $this->candidatePackages, true)) {
-            return 'installed.json 中的内核包名不在指定官方包白名单内';
+        $expectedPath = $this->installPath($vendorDir, $installedEntry);
+        if ($expectedPath === null) {
+            return 'installed.json 的 install-path 缺失或非法，拒绝推断内核安装路径';
         }
 
-        $hostComposer = $this->readJsonFile($normalizedHost . '/composer.json');
-        if ($hostComposer === null) {
-            return '宿主 composer.json 缺失或 JSON 损坏，无法核验正式依赖声明';
-        }
-        $require = $hostComposer['require'] ?? null;
-        $constraint = is_array($require) ? ($require[$packageName] ?? null) : null;
-        if (!is_string($constraint) || trim($constraint) === '') {
-            return '宿主 composer.json 未在 require 中声明指定官方内核包，vendor 模式拒启';
-        }
-        if ($this->hasForbiddenComposerRepository($hostComposer)) {
-            return '宿主 Composer 仓库配置包含 path 或 artifact 仓，不能证明 vendor 内核来自正式 Packagist 发包';
-        }
-
-        $lockPackage = $this->findLockedPackage($normalizedHost, $packageName);
-        if ($lockPackage === null) {
-            return 'composer.lock 缺少指定官方内核包锁定记录';
-        }
-        $lockedVersion = $lockPackage['version'] ?? null;
-        $installedVersion = $installedEntry['version'] ?? null;
-        if (!is_string($lockedVersion) || !is_string($installedVersion) || !hash_equals($lockedVersion, $installedVersion)) {
-            return 'composer.lock 锁定版本与 installed.json 安装版本不一致';
-        }
-
-        foreach (['dist', 'source'] as $section) {
-            $meta = $installedEntry[$section] ?? null;
-            if (!is_array($meta)) {
-                continue;
-            }
-            $type = $meta['type'] ?? null;
-            if (is_string($type) && in_array(strtolower($type), self::FORBIDDEN_REPO_TYPES, true)) {
-                return sprintf('禁止通过 Composer %s 仓将未发包内核安装进 vendor/', $type);
-            }
-        }
-        $dist = $installedEntry['dist'] ?? null;
-        $distType = is_array($dist) ? ($dist['type'] ?? null) : null;
-        if ($distType !== 'zip') {
-            return '正式发包内核必须具有 Composer zip dist 安装记录';
+        $sourceReason = $this->sourceViolation($normalizedHost, $installedEntry);
+        if ($sourceReason !== null) {
+            return $sourceReason;
         }
 
         $packageReal = realpath($packageRoot);
@@ -167,27 +133,135 @@ final class ComposerKernelAdapter implements KernelPackageAdapterInterface
         if (!$this->isWithin($vendorReal, $packageReal) || $this->hasEscapingSymlink($vendorDir, $vendorReal, $packageRoot)) {
             return 'vendor 内核路径经符号链接或相对路径逃逸出受信任 vendor/ 根';
         }
-
-        $expectedInstallPath = $this->canonicalInstallPath($vendorDir, $installedEntry);
-        if ($expectedInstallPath === null) {
-            return 'installed.json 的 install-path 缺失、越界或指向不存在路径';
-        }
-        if (!$this->isWithin($vendorReal, $expectedInstallPath) || !hash_equals($expectedInstallPath, $packageReal)) {
+        if (realpath($expectedPath) !== realpath($packageRoot) || $packageReal !== $vendorReal . '/' . self::DEFAULT_PACKAGE_NAME) {
             return 'installed.json 安装记录与实际 vendor 内核路径不一致';
         }
 
         $packageComposer = $this->readJsonFile($packageReal . '/composer.json');
-        if (($packageComposer['name'] ?? null) !== $packageName) {
+        if (($packageComposer['name'] ?? null) !== self::DEFAULT_PACKAGE_NAME) {
             return 'vendor 内核包内 composer.json 包名与正式安装记录不一致';
         }
-
-        $autoloadReason = $this->autoloadViolation($vendorDir, $vendorReal, $packageReal, $installedEntry);
-        if ($autoloadReason !== null) {
-            return $autoloadReason;
+        if (realpath($packageReal . '/config') !== $packageReal . '/config') {
+            return 'vendor 内核 config/ 真实路径不在正式包目录内';
         }
 
-        if (!is_file($packageReal . '/src/Infra/KernelPaths.php')) {
-            return 'vendor 内核缺少 Sandadmin\\Infra\\KernelPaths 类源文件，无法证明实际类加载来源';
+        return $this->loadedClassViolation($vendorReal, $packageReal);
+    }
+
+    /**
+     * 三份 Composer 记录必须指向同一个 Packagist 官方发行。
+     *
+     * @param array<string, mixed> $installedEntry
+     */
+    private function sourceViolation(string $hostRoot, array $installedEntry): ?string
+    {
+        $hostComposer = $this->readJsonFile($hostRoot . '/composer.json');
+        if ($hostComposer === null) {
+            return '宿主 composer.json 缺失或 JSON 损坏，无法核验正式依赖声明';
+        }
+        $require = $hostComposer['require'] ?? null;
+        $constraint = is_array($require) ? ($require[self::DEFAULT_PACKAGE_NAME] ?? null) : null;
+        if (!is_string($constraint) || trim($constraint) === '') {
+            return '宿主 composer.json 未在 require 中声明指定官方内核包，vendor 模式拒启';
+        }
+        $repositoryReason = $this->repositoryViolation($hostComposer);
+        if ($repositoryReason !== null) {
+            return $repositoryReason;
+        }
+
+        $lock = $this->readJsonFile($hostRoot . '/composer.lock');
+        $lockedEntry = $lock === null ? null : $this->findLockedPackage($lock);
+        if ($lock === null || $lockedEntry === null) {
+            return 'composer.lock 缺少指定官方内核包锁定记录';
+        }
+        if (($lock['content-hash'] ?? null) !== $this->contentHash($hostComposer)) {
+            return 'composer.lock 的 content-hash 与宿主 composer.json 不一致';
+        }
+
+        foreach (['composer.lock' => $lockedEntry, 'installed.json' => $installedEntry] as $label => $entry) {
+            $releaseReason = $this->releaseViolation($entry);
+            if ($releaseReason !== null) {
+                return $label . ' ' . $releaseReason;
+            }
+        }
+        if ($lockedEntry['version'] !== $installedEntry['version']) {
+            return 'composer.lock 锁定版本与 installed.json 安装版本不一致';
+        }
+        if ($lockedEntry['dist'] !== $installedEntry['dist'] || $lockedEntry['source'] !== $installedEntry['source']) {
+            return 'composer.lock 与 installed.json 的发行来源不一致';
+        }
+        if (($installedEntry['installation-source'] ?? null) !== 'dist') {
+            return 'installed.json 未记录内核以 dist 发行包安装';
+        }
+
+        return null;
+    }
+
+    /** @param array<string, mixed> $entry */
+    private function releaseViolation(array $entry): ?string
+    {
+        $version = $entry['version'] ?? null;
+        if (!is_string($version) || preg_match('/^v?\d+\.\d+\.\d+$/', $version) !== 1) {
+            return '记录的内核不是稳定正式版本';
+        }
+        $dist = $entry['dist'] ?? null;
+        $source = $entry['source'] ?? null;
+        $distType = is_array($dist) ? ($dist['type'] ?? null) : null;
+        if (!is_array($dist) || $distType !== 'zip') {
+            return sprintf('记录的内核 dist 类型是 %s，只接受 Packagist zip 发行', is_string($distType) ? $distType : '空');
+        }
+        $reference = $dist['reference'] ?? null;
+        if (!is_string($reference) || preg_match('/^[a-f0-9]{40}$/', $reference) !== 1) {
+            return '记录的内核缺少合法发行引用';
+        }
+        if (($dist['url'] ?? null) !== self::OFFICIAL_DIST_PREFIX . $reference || ($dist['mirrors'] ?? []) !== []) {
+            return '记录的内核 dist 地址不是获准的官方发行地址';
+        }
+        if (
+            !is_array($source)
+            || ($source['type'] ?? null) !== 'git'
+            || ($source['url'] ?? null) !== self::OFFICIAL_SOURCE_URL
+            || ($source['reference'] ?? null) !== $reference
+        ) {
+            return '记录的内核源码仓库或引用与官方发行不一致';
+        }
+        if (($entry['notification-url'] ?? null) !== self::PACKAGIST_NOTIFICATION_URL) {
+            return '记录的内核不是由 Packagist 解析得到';
+        }
+
+        return null;
+    }
+
+    /**
+     * 类文件以运行时为准：全部已注册加载器的解析结果与已加载类的实际文件都必须在包内。
+     */
+    private function loadedClassViolation(string $vendorReal, string $packageReal): ?string
+    {
+        $loaders = [];
+        foreach (ClassLoader::getRegisteredLoaders() as $loaderDir => $loader) {
+            $loaders[str_replace('\\', '/', (string) realpath($loaderDir))] = $loader;
+        }
+        if (!isset($loaders[$vendorReal])) {
+            return '宿主 vendor/ 的 Composer 类加载器未注册，无法核验实际类加载来源';
+        }
+        foreach (self::KEY_CLASSES as $class) {
+            $expected = $packageReal . '/src/' . str_replace('\\', '/', substr($class, strlen('Sandadmin\\'))) . '.php';
+            $sources = $loaders[$vendorReal]->findFile($class) === false ? [''] : [];
+            foreach ($loaders as $loader) {
+                $file = $loader->findFile($class);
+                if (is_string($file)) {
+                    $sources[] = $file;
+                }
+            }
+            if (class_exists($class, false)) {
+                $sources[] = (string) (new \ReflectionClass($class))->getFileName();
+            }
+            foreach ($sources as $file) {
+                $resolved = $file === '' ? false : realpath($file);
+                if (!is_string($resolved) || str_replace('\\', '/', $resolved) !== $expected) {
+                    return sprintf('%s 的实际类文件不在正式内核包内：%s', $class, $file === '' ? '未找到' : $file);
+                }
+            }
         }
 
         return null;
@@ -197,8 +271,7 @@ final class ComposerKernelAdapter implements KernelPackageAdapterInterface
     private function findInstalledPackageEntry(string $hostRoot): ?array
     {
         foreach ($this->installedPackages($hostRoot) as $entry) {
-            $name = $entry['name'] ?? null;
-            if (is_string($name) && in_array($name, $this->candidatePackages, true)) {
+            if (($entry['name'] ?? null) === self::DEFAULT_PACKAGE_NAME) {
                 return $entry;
             }
         }
@@ -210,13 +283,15 @@ final class ComposerKernelAdapter implements KernelPackageAdapterInterface
     private function findImpostorPackageEntry(string $hostRoot): ?array
     {
         foreach ($this->installedPackages($hostRoot) as $entry) {
-            $name = $entry['name'] ?? null;
-            if (is_string($name) && in_array($name, $this->candidatePackages, true)) {
+            if (($entry['name'] ?? null) === self::DEFAULT_PACKAGE_NAME) {
                 continue;
             }
             $autoload = $entry['autoload'] ?? null;
-            if (is_array($autoload) && is_array($autoload['psr-4'] ?? null) && array_key_exists('Sandadmin\\', $autoload['psr-4'])) {
-                return $entry;
+            $prefixes = is_array($autoload) && is_array($autoload['psr-4'] ?? null) ? array_keys($autoload['psr-4']) : [];
+            foreach ($prefixes as $prefix) {
+                if (str_starts_with((string) $prefix, 'Sandadmin\\')) {
+                    return $entry;
+                }
             }
         }
 
@@ -241,127 +316,69 @@ final class ComposerKernelAdapter implements KernelPackageAdapterInterface
         return $result;
     }
 
-    /** @param array<string, mixed> $hostComposer */
-    private function hasForbiddenComposerRepository(array $hostComposer): bool
+    /**
+     * 任何额外仓库都可能顶替同名包，因此只放行 Packagist 自身。
+     *
+     * @param array<string, mixed> $hostComposer
+     */
+    private function repositoryViolation(array $hostComposer): ?string
     {
-        $repositories = $hostComposer['repositories'] ?? null;
+        $repositories = $hostComposer['repositories'] ?? [];
         if (!is_array($repositories)) {
-            return false;
+            return '宿主 composer.json 的 repositories 格式非法';
         }
         foreach ($repositories as $repository) {
-            if (!is_array($repository)) {
-                continue;
-            }
-            $type = $repository['type'] ?? null;
-            if (is_string($type) && in_array(strtolower($type), self::FORBIDDEN_REPO_TYPES, true)) {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /** @return array<string, mixed>|null */
-    private function findLockedPackage(string $hostRoot, string $packageName): ?array
-    {
-        $lock = $this->readJsonFile($hostRoot . '/composer.lock');
-        if ($lock === null || !is_array($lock['packages'] ?? null)) {
-            return null;
-        }
-        foreach ($lock['packages'] as $entry) {
-            if (!is_array($entry)) {
-                continue;
-            }
-            $normalized = $this->normalizeEntry($entry);
-            if (($normalized['name'] ?? null) === $packageName) {
-                return $normalized;
+            $type = is_array($repository) ? ($repository['type'] ?? null) : null;
+            $url = is_array($repository) ? ($repository['url'] ?? null) : null;
+            if ($type !== 'composer' || !is_string($url) || !in_array(rtrim($url, '/'), self::PACKAGIST_REPOSITORY_URLS, true)) {
+                return sprintf('宿主 Composer 仓库配置含未获准来源（%s），只允许 Packagist', is_string($type) ? $type : '非法配置');
             }
         }
 
         return null;
-    }
-
-    /** @param array<string, mixed> $entry */
-    private function resolveInstalledPackagePath(string $vendorDir, array $entry): ?string
-    {
-        $installPath = $entry['install-path'] ?? null;
-        if (is_string($installPath) && $installPath !== '') {
-            return $this->normalizeRelativeDots($vendorDir . '/composer/' . ltrim($installPath, '/\\'));
-        }
-
-        $name = $entry['name'] ?? null;
-        if (is_string($name) && $name !== '') {
-            return $vendorDir . '/' . $name;
-        }
-
-        return null;
-    }
-
-    /** @param array<string, mixed> $entry */
-    private function canonicalInstallPath(string $vendorDir, array $entry): ?string
-    {
-        $path = $this->resolveInstalledPackagePath($vendorDir, $entry);
-        if ($path === null) {
-            return null;
-        }
-        $real = realpath($path);
-        if (!is_string($real)) {
-            return null;
-        }
-
-        return rtrim(str_replace('\\', '/', $real), '/');
     }
 
     /**
-     * @param array<string, mixed> $installedEntry
+     * 与 Composer Locker::getContentHash 同算法，证明 lock 由当前 composer.json 生成。
+     *
+     * @param array<string, mixed> $hostComposer
      */
-    private function autoloadViolation(string $vendorDir, string $vendorReal, string $packageReal, array $installedEntry): ?string
+    private function contentHash(array $hostComposer): string
     {
-        $autoload = $installedEntry['autoload'] ?? null;
-        $psr4 = is_array($autoload) && is_array($autoload['psr-4'] ?? null) ? $autoload['psr-4'] : null;
-        $mapped = is_array($psr4) ? ($psr4['Sandadmin\\'] ?? null) : null;
-        if (!is_string($mapped) && !is_array($mapped)) {
-            return '正式内核安装记录缺少 Sandadmin\\ PSR-4 自动加载映射';
+        $relevant = array_intersect_key($hostComposer, array_flip(self::CONTENT_HASH_KEYS));
+        $config = $hostComposer['config'] ?? null;
+        if (is_array($config) && isset($config['platform'])) {
+            $relevant['config'] = ['platform' => $config['platform']];
         }
-        $mappings = is_string($mapped) ? [$mapped] : $mapped;
-        $mapsToSrc = false;
-        foreach ($mappings as $relative) {
-            if (!is_string($relative)) {
-                continue;
+        ksort($relevant);
+
+        return hash('md5', (string) json_encode($relevant));
+    }
+
+    /**
+     * @param array<string, mixed> $lock
+     * @return array<string, mixed>|null
+     */
+    private function findLockedPackage(array $lock): ?array
+    {
+        foreach (is_array($lock['packages'] ?? null) ? $lock['packages'] : [] as $entry) {
+            if (is_array($entry) && ($entry['name'] ?? null) === self::DEFAULT_PACKAGE_NAME) {
+                return $this->normalizeEntry($entry);
             }
-            $normalized = trim(str_replace('\\', '/', $relative), '/');
-            if ($normalized === 'src') {
-                $mapsToSrc = true;
-            }
-        }
-        if (!$mapsToSrc) {
-            return '正式内核 Sandadmin\\ PSR-4 映射必须指向包内 src/ 目录';
         }
 
-        $autoloadFile = $vendorDir . '/composer/autoload_psr4.php';
-        if (!is_file($autoloadFile) || !is_readable($autoloadFile)) {
-            return '缺少 vendor/composer/autoload_psr4.php，无法核验实际类加载来源';
-        }
-        $rawAutoload = file_get_contents($autoloadFile);
-        if (!is_string($rawAutoload)) {
-            return 'vendor/composer/autoload_psr4.php 不可读，无法核验实际类加载来源';
-        }
-        $keyNeedle = "'Sandadmin" . str_repeat('\\', 2) . "'";
-        $keyPosition = strpos($rawAutoload, $keyNeedle);
-        if ($keyPosition === false) {
-            return 'vendor/composer/autoload_psr4.php 缺少 Sandadmin\\ 实际加载映射';
-        }
-        $mappingSlice = substr($rawAutoload, $keyPosition, 800);
-        if (preg_match('/\$vendorDir\s*\.\s*\'([^\']+)\'/', $mappingSlice, $match) !== 1) {
-            return 'vendor/composer/autoload_psr4.php 的 Sandadmin\\ 映射不是 vendor 内静态路径';
-        }
-        $real = realpath($vendorDir . '/' . ltrim($match[1], '/'));
-        $expectedSrc = $packageReal . '/src';
-        if (is_string($real) && hash_equals(rtrim(str_replace('\\', '/', $real), '/'), $expectedSrc)) {
+        return null;
+    }
+
+    /** @param array<string, mixed> $entry */
+    private function installPath(string $vendorDir, array $entry): ?string
+    {
+        $path = $entry['install-path'] ?? null;
+        if (!is_string($path) || !str_starts_with(str_replace('\\', '/', $path), '../')) {
             return null;
         }
 
-        return 'Composer 实际 Sandadmin\\ 类加载路径与正式内核包 src/ 不一致';
+        return $this->normalizeRelativeDots($vendorDir . '/composer/' . $path);
     }
 
     private function isWithin(string $root, string $path): bool

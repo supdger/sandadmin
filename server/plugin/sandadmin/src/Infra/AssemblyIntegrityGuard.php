@@ -8,11 +8,10 @@ declare(strict_types=1);
 namespace Sandadmin\Infra;
 
 /**
- * 不可变装配代次启动门禁。
+ * 不可变装配代次启动门禁，必须先于任何配置加载与启动回调执行。
  *
- * 只有显式启用装配机制后才返回激活代次；启用后必须同时通过固定根边界、
- * 成员完整性摘要、路由登记与 Ed25519 代次签名验证。任一环节失败都拒启，
- * 调用方不得回落旧清单、扫描插件目录或按空路由继续启动。
+ * 启用后依次验证固定根边界、Ed25519 代次签名、成员摘要、宿主文件摘要与路由登记，
+ * 全部通过才返回文件集合快照；任一环节失败都拒启，调用方不得回落旧清单或扫描目录。
  */
 final class AssemblyIntegrityGuard
 {
@@ -33,6 +32,7 @@ final class AssemblyIntegrityGuard
     /** @var list<string> */
     private const REQUIRED_JSON_FILES = [
         'routes.json',
+        'plugin-routes.json',
         'permissions.json',
         'permission-tree.json',
         'errors.json',
@@ -61,7 +61,8 @@ final class AssemblyIntegrityGuard
     {
     }
 
-    public static function validatedActiveAssembly(KernelPaths $paths): ?string
+    /** 装配机制未启用时返回 null。 */
+    public static function verify(KernelPaths $paths): ?AssemblySnapshot
     {
         if (!$paths->assemblyEnabled()) {
             return null;
@@ -71,49 +72,33 @@ final class AssemblyIntegrityGuard
         if ($active === null) {
             throw KernelLocationException::invalidAssembly($paths->assemblyRoot(), '装配机制已启用但缺少激活指针或激活代次');
         }
-
-        self::assertValid($paths, $active);
-
-        return $active;
-    }
-
-    public static function assertValid(KernelPaths $paths, string $activeAssembly): void
-    {
-        $assemblyRootReal = self::realDirectory($paths->assemblyRoot());
-        $activeReal = self::realDirectory($activeAssembly);
-        if (!self::within($assemblyRootReal, $activeReal)) {
-            throw KernelLocationException::invalidAssembly($activeAssembly, '激活代次真实路径越出装配根目录');
-        }
-
         if (BuildKind::compiled($paths)) {
             $requiredRoot = self::normalizePath($paths->hostRoot('config/plugin/sandadmin/assembly'));
-            if ($assemblyRootReal !== $requiredRoot) {
-                throw KernelLocationException::invalidAssembly($activeAssembly, '生产构建只允许使用随包只读装配根目录');
+            if (self::realDirectory($paths->assemblyRoot()) !== $requiredRoot) {
+                throw KernelLocationException::invalidAssembly($active, '生产构建只允许使用随包只读装配根目录');
             }
+        }
+        if ($paths->pluginDir() !== $paths->hostRoot('plugin')) {
+            throw KernelLocationException::invalidAssembly($active, '装配机制启用时插件目录必须是宿主 plugin/');
         }
 
-        foreach (self::REQUIRED_FILES as $file) {
-            if (!is_file($activeReal . '/' . $file)) {
-                throw KernelLocationException::invalidAssembly($activeAssembly, '缺少必需成员 ' . $file);
-            }
-        }
-        if (!is_dir($activeReal . '/translations')) {
-            throw KernelLocationException::invalidAssembly($activeAssembly, '缺少必需成员 translations/');
-        }
-        foreach (self::REQUIRED_JSON_FILES as $file) {
-            if (self::readJson($activeReal . '/' . $file) === null) {
-                throw KernelLocationException::invalidAssembly($activeAssembly, '成员 JSON 缺失或损坏：' . $file);
-            }
-        }
-
-        $manifest = self::readJson($activeReal . '/assembly-manifest.json');
+        $manifest = self::readJson($active . '/assembly-manifest.json');
         if ($manifest === null) {
-            throw KernelLocationException::invalidAssembly($activeAssembly, 'assembly-manifest.json 缺失或 JSON 损坏');
+            throw KernelLocationException::invalidAssembly($active, 'assembly-manifest.json 缺失或 JSON 损坏');
         }
-        self::assertManifestShape($paths, $activeReal, $manifest);
-        self::assertArtifacts($activeReal, $manifest);
-        self::assertRouteRegistration($paths, $activeReal);
-        self::assertSignature($paths, $activeReal, $manifest);
+        self::assertSignature($paths, $active, $manifest);
+        self::assertManifestShape($paths, $active, $manifest);
+        $members = self::readMembers($active, $manifest);
+        $configRoots = self::configRoots($paths);
+        $files = self::verifyHostFiles($paths, $active, $manifest, $configRoots);
+
+        return new AssemblySnapshot(
+            releaseId: basename($active),
+            activeRoot: $active,
+            files: $files,
+            configRoots: $configRoots,
+            routeFiles: self::routeFiles($active, $members['plugin-routes.json'] ?? [], $files, $configRoots),
+        );
     }
 
     /** @param array<string, mixed> $manifest */
@@ -169,8 +154,13 @@ final class AssemblyIntegrityGuard
         return $value;
     }
 
-    /** @param array<string, mixed> $manifest */
-    private static function assertArtifacts(string $activeReal, array $manifest): void
+    /**
+     * 每个成员只读一次：摘要核对与 JSON 解析用同一份字节。
+     *
+     * @param array<string, mixed> $manifest
+     * @return array<string, array<string, mixed>>
+     */
+    private static function readMembers(string $activeReal, array $manifest): array
     {
         $paths = $manifest['artifact_paths'] ?? null;
         $digests = $manifest['artifact_sha256'] ?? null;
@@ -200,14 +190,15 @@ final class AssemblyIntegrityGuard
             }
         }
 
+        $members = [];
         foreach (array_keys($normalizedPaths) as $path) {
-            $file = self::resolveInside($activeReal, $path);
-            if (!is_file($file) || is_link($file)) {
-                throw KernelLocationException::invalidAssembly($activeReal, '装配产物缺失或非法：' . $path);
-            }
-            $actual = hash_file('sha256', $file);
-            if (!is_string($actual) || !hash_equals((string) $digests[$path], $actual)) {
+            $content = self::readRegistered($activeReal, $path);
+            if (!hash_equals((string) $digests[$path], hash('sha256', $content))) {
                 throw KernelLocationException::invalidAssembly($activeReal, '装配成员摘要被篡改或不符：' . $path);
+            }
+            if (in_array($path, self::REQUIRED_JSON_FILES, true)) {
+                $members[$path] = self::decodeJson($content)
+                    ?? throw KernelLocationException::invalidAssembly($activeReal, '成员 JSON 损坏：' . $path);
             }
         }
 
@@ -217,37 +208,122 @@ final class AssemblyIntegrityGuard
             }
         }
 
+        if (!is_dir($activeReal . '/translations')) {
+            throw KernelLocationException::invalidAssembly($activeReal, '缺少必需成员 translations/');
+        }
+
         $actualFiles = self::scanRegularFiles($activeReal);
         foreach ($actualFiles as $actualFile) {
             if ($actualFile !== 'assembly-manifest.json' && !isset($normalizedPaths[$actualFile])) {
                 throw KernelLocationException::invalidAssembly($activeReal, '存在未登记进完整性清单的装配文件：' . $actualFile);
             }
         }
+
+        return $members;
     }
 
-    private static function assertRouteRegistration(KernelPaths $paths, string $activeReal): void
+    /**
+     * 会被 Webman 当作配置加载的目录及其配置前缀。
+     *
+     * @return array<string, string|null>
+     */
+    private static function configRoots(KernelPaths $paths): array
     {
-        $manifest = self::readJson($activeReal . '/plugin-routes.json');
-        $routes = is_array($manifest) ? ($manifest['routes'] ?? null) : null;
+        $roots = ['config' => null];
+        $names = is_dir($paths->pluginDir()) ? scandir($paths->pluginDir()) : [];
+        if (!is_array($names)) {
+            throw KernelLocationException::invalidAssembly($paths->pluginDir(), '插件目录不可读');
+        }
+        foreach ($names as $name) {
+            if ($name !== '.' && $name !== '..' && is_dir($paths->pluginDir($name . '/config'))) {
+                $roots['plugin/' . $name . '/config'] = 'plugin.' . $name;
+            }
+        }
+        if ($paths->isVendor()) {
+            $roots[substr($paths->kernelConfigDir(), strlen($paths->hostRoot()) + 1)] = 'plugin.sandadmin';
+        }
+
+        return $roots;
+    }
+
+    /**
+     * 核对宿主侧可执行文件摘要；配置目录内出现未登记 PHP 或符号链接即拒绝。
+     *
+     * @param array<string, mixed> $manifest
+     * @param array<string, string|null> $configRoots
+     * @return array<string, string>
+     */
+    private static function verifyHostFiles(KernelPaths $paths, string $activeReal, array $manifest, array $configRoots): array
+    {
+        $digests = $manifest['host_file_sha256'] ?? null;
+        if (!is_array($digests) || $digests === []) {
+            throw KernelLocationException::invalidAssembly($activeReal, 'assembly-manifest.json 缺少 host_file_sha256');
+        }
+        $hostRoot = $paths->hostRoot();
+        $files = [];
+        foreach ($digests as $path => $digest) {
+            if (!is_string($path) || !is_string($digest) || preg_match('/^[a-f0-9]{64}$/', $digest) !== 1) {
+                throw KernelLocationException::invalidAssembly($activeReal, 'host_file_sha256 登记格式非法');
+            }
+            if (!hash_equals($digest, hash('sha256', self::readRegistered($hostRoot, $path)))) {
+                throw KernelLocationException::invalidAssembly($activeReal, '宿主文件摘要被篡改或不符：' . $path);
+            }
+            $files[$path] = $hostRoot . '/' . $path;
+        }
+        ksort($files, SORT_STRING);
+
+        foreach (array_keys($configRoots) as $configRoot) {
+            $directory = $hostRoot . '/' . $configRoot;
+            if (self::realDirectory($directory) !== $directory) {
+                throw KernelLocationException::invalidAssembly($directory, '配置目录禁止符号链接');
+            }
+            $found = [];
+            self::scanFilesInto($hostRoot, $configRoot, $found, self::normalizePath($paths->assemblyRoot()));
+            foreach ($found as $path) {
+                if (strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'php' && !isset($files[$path])) {
+                    throw KernelLocationException::invalidAssembly($activeReal, '存在未登记的配置或路由入口：' . $path);
+                }
+            }
+        }
+
+        return $files;
+    }
+
+    /**
+     * @param array<string, mixed> $manifest
+     * @param array<string, string> $files
+     * @param array<string, string|null> $configRoots
+     * @return list<string>
+     */
+    private static function routeFiles(string $activeReal, array $manifest, array $files, array $configRoots): array
+    {
+        $routes = $manifest['routes'] ?? null;
         if (!is_array($routes) || !array_is_list($routes) || $routes === []) {
             throw KernelLocationException::invalidAssembly($activeReal, 'plugin-routes.json 缺少有效 routes 路由登记');
         }
 
-        $hostReal = self::realDirectory($paths->hostRoot());
-        $seen = [];
+        $result = isset($files['config/route.php']) ? ['config/route.php' => $files['config/route.php']] : [];
         foreach ($routes as $entry) {
-            if (!is_string($entry) || !self::safeRelativePath($entry) || !str_ends_with($entry, 'route.php')) {
+            if (!is_string($entry) || !self::safeRelativePath($entry) || basename($entry) !== 'route.php') {
                 throw KernelLocationException::invalidAssembly($activeReal, '路由登记含非法路径或路径穿越');
             }
-            if (isset($seen[$entry])) {
+            if (isset($result[$entry])) {
                 throw KernelLocationException::invalidAssembly($activeReal, '路由登记重复：' . $entry);
             }
-            $seen[$entry] = true;
-            $routeFile = self::resolveInside($hostReal, $entry);
-            if (!is_file($routeFile)) {
-                throw KernelLocationException::invalidAssembly($activeReal, '登记的路由文件不存在：' . $entry);
+            if (!isset($files[$entry])) {
+                throw KernelLocationException::invalidAssembly($activeReal, '路由文件缺少摘要登记：' . $entry);
+            }
+            $result[$entry] = $files[$entry];
+        }
+        foreach (array_keys($files) as $path) {
+            foreach (array_keys($configRoots) as $configRoot) {
+                if (basename($path) === 'route.php' && str_starts_with($path, $configRoot . '/') && !isset($result[$path])) {
+                    throw KernelLocationException::invalidAssembly($activeReal, '路由入口未登记进 plugin-routes.json：' . $path);
+                }
             }
         }
+
+        return array_values($result);
     }
 
     /** @param array<string, mixed> $manifest */
@@ -351,9 +427,12 @@ final class AssemblyIntegrityGuard
     }
 
     /** @param list<string> $result */
-    private static function scanFilesInto(string $root, string $relativeDir, array &$result): void
+    private static function scanFilesInto(string $root, string $relativeDir, array &$result, ?string $skipDir = null): void
     {
         $dir = $relativeDir === '' ? $root : $root . '/' . $relativeDir;
+        if ($dir === $skipDir) {
+            return;
+        }
         $entries = scandir($dir);
         if (!is_array($entries)) {
             throw KernelLocationException::invalidAssembly($root, '装配目录不可读');
@@ -368,7 +447,7 @@ final class AssemblyIntegrityGuard
                 throw KernelLocationException::invalidAssembly($root, '装配目录内禁止符号链接：' . $relative);
             }
             if (is_dir($path)) {
-                self::scanFilesInto($root, $relative, $result);
+                self::scanFilesInto($root, $relative, $result, $skipDir);
                 continue;
             }
             if (is_file($path)) {
@@ -377,22 +456,23 @@ final class AssemblyIntegrityGuard
         }
     }
 
-    private static function resolveInside(string $root, string $relative): string
+    /** 路径任何一段是符号链接、越界或文件缺失都拒绝。 */
+    private static function readRegistered(string $root, string $relative): string
     {
         if (!self::safeRelativePath($relative)) {
             throw KernelLocationException::invalidAssembly($root, '路径非法或含路径穿越：' . $relative);
         }
-        $path = $root . '/' . $relative;
-        $real = realpath($path);
-        if (!is_string($real)) {
-            return self::normalizePath($path);
+        $file = $root . '/' . $relative;
+        $resolved = realpath($file);
+        if (!is_string($resolved) || self::normalizePath($resolved) !== $file || !is_file($file) || !is_readable($file)) {
+            throw KernelLocationException::invalidAssembly($root, '登记文件缺失、不可读或经符号链接：' . $relative);
         }
-        $resolved = self::normalizePath($real);
-        if (!self::within($root, $resolved)) {
-            throw KernelLocationException::invalidAssembly($root, '真实路径越界：' . $relative);
+        $content = file_get_contents($file);
+        if (!is_string($content)) {
+            throw KernelLocationException::invalidAssembly($root, '登记文件读取失败：' . $relative);
         }
 
-        return $resolved;
+        return $content;
     }
 
     private static function safeRelativePath(string $path): bool
@@ -419,11 +499,6 @@ final class AssemblyIntegrityGuard
         return self::normalizePath($real);
     }
 
-    private static function within(string $root, string $path): bool
-    {
-        return $path === $root || str_starts_with($path, rtrim($root, '/') . '/');
-    }
-
     private static function normalizePath(string $path): string
     {
         return rtrim(str_replace('\\', '/', $path), '/');
@@ -436,9 +511,13 @@ final class AssemblyIntegrityGuard
             return null;
         }
         $raw = file_get_contents($file);
-        if (!is_string($raw)) {
-            return null;
-        }
+
+        return is_string($raw) ? self::decodeJson($raw) : null;
+    }
+
+    /** @return array<string, mixed>|null */
+    private static function decodeJson(string $raw): ?array
+    {
         $decoded = json_decode($raw, true);
         if (!is_array($decoded)) {
             return null;

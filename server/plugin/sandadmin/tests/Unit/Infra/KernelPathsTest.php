@@ -65,22 +65,13 @@ final class KernelPathsTest extends TestCase
         self::assertSame($repoRoot . '/contract', $paths->hostContractDir());
     }
 
-    public function testVendorModeResolvesOfficialPackageAndBuildKind(): void
+    public function testBuildKindFollowsHostManifest(): void
     {
-        $hostRoot = $this->createScratchDir('sand-paths-vendor-');
-        $vendorKernel = $this->createVendorKernel($hostRoot, 'supdger/sandadmin-kernel', '1.2.3', 'zip');
+        $hostRoot = $this->createScratchDir('sand-paths-kind-');
+        $this->createLocalKernel($hostRoot, '1.0.0');
         $this->writeFile($hostRoot . '/build-manifest.json', '{"build_kind":"compiled"}');
-
         $paths = KernelPaths::fromHostRoot($hostRoot, options: new KernelPathOptions(readEnvironment: false));
 
-        self::assertSame(KernelMode::Vendor, $paths->mode());
-        self::assertTrue($paths->isVendor());
-        self::assertFalse($paths->isLocal());
-        self::assertSame('1.2.3', $paths->kernelVersion());
-        self::assertSame($vendorKernel, $paths->kernelRoot());
-        self::assertSame($vendorKernel . '/config', $paths->kernelConfigDir());
-        self::assertSame($vendorKernel . '/database/migrations', $paths->kernelMigrations());
-        self::assertSame($vendorKernel . '/contract/openapi.yaml', $paths->hostContract());
         self::assertTrue(BuildKind::compiled($paths));
         self::assertFalse(BuildKind::isDevelopment($paths));
 
@@ -89,7 +80,7 @@ final class KernelPathsTest extends TestCase
         self::assertTrue(BuildKind::isDevelopment($paths));
     }
 
-    public function testCustomPackageAdapterInterfaceIsHonored(): void
+    public function testVendorModeStaysLockedEvenWhenAdapterReportsNoViolation(): void
     {
         $hostRoot = $this->createScratchDir('sand-paths-adapter-');
         $customKernel = $hostRoot . '/vendor/acme/custom-kernel';
@@ -122,11 +113,13 @@ final class KernelPathsTest extends TestCase
             }
         };
 
-        $paths = KernelPaths::fromHostRoot($hostRoot, $adapter, new KernelPathOptions(readEnvironment: false));
-
-        self::assertSame(KernelMode::Vendor, $paths->mode());
-        self::assertSame($customKernel, $paths->kernelRoot());
-        self::assertSame('2.0.0', $paths->kernelVersion());
+        try {
+            KernelPaths::fromHostRoot($hostRoot, $adapter, new KernelPathOptions(readEnvironment: false));
+            self::fail('未取得发包授权前 vendor 模式必须拒启');
+        } catch (KernelLocationException $error) {
+            self::assertSame(KernelLocationException::CODE_FORBIDDEN_VENDOR_SOURCE, $error->errorCode);
+            self::assertStringContainsString('发包授权', $error->getMessage());
+        }
     }
 
     public function testReadOnlyHostSeparatesConfigAndRuntimeAndPerformsNoWrites(): void
@@ -198,7 +191,7 @@ final class KernelPathsTest extends TestCase
     {
         $hostRoot = $this->createScratchDir('sand-paths-dup-');
         $localRoot = $this->createLocalKernel($hostRoot, '1.0.0-local');
-        $vendorRoot = $this->createVendorKernel($hostRoot, 'supdger/sandadmin-kernel', '1.1.0-vendor', 'zip');
+        $vendorRoot = $this->createVendorKernel($hostRoot, 'supdger/sandadmin-kernel', '1.1.0-vendor');
 
         try {
             KernelPaths::fromHostRoot($hostRoot, options: new KernelPathOptions(readEnvironment: false));
@@ -243,22 +236,6 @@ final class KernelPathsTest extends TestCase
             self::fail('缺少 config/ 的内核必须 fail-closed 抛异常');
         } catch (KernelLocationException $error) {
             self::assertSame(KernelLocationException::CODE_INVALID_LAYOUT, $error->errorCode);
-        }
-    }
-
-    public function testForbiddenVendorPathAndArtifactReposFailClosed(): void
-    {
-        foreach (['path', 'artifact'] as $repoType) {
-            $hostRoot = $this->createScratchDir('sand-paths-d04-' . $repoType . '-');
-            $this->createVendorKernel($hostRoot, 'supdger/sandadmin-kernel', '1.0.0-dev', $repoType);
-
-            try {
-                KernelPaths::fromHostRoot($hostRoot, options: new KernelPathOptions(readEnvironment: false));
-                self::fail("D04 违规 {$repoType} 仓必须被拒绝");
-            } catch (KernelLocationException $error) {
-                self::assertSame(KernelLocationException::CODE_FORBIDDEN_VENDOR_SOURCE, $error->errorCode);
-                self::assertStringContainsString($repoType, $error->getMessage());
-            }
         }
     }
 
@@ -307,7 +284,7 @@ final class KernelPathsTest extends TestCase
     {
         foreach (['composer.lock', 'vendor/composer/installed.json'] as $missingFile) {
             $hostRoot = $this->createScratchDir('sand-paths-d04-missing-');
-            $this->createVendorKernel($hostRoot, 'supdger/sandadmin-kernel', '1.2.3', 'zip');
+            $this->createVendorKernel($hostRoot, 'supdger/sandadmin-kernel', '1.2.3');
             unlink($hostRoot . '/' . $missingFile);
 
             try {
@@ -327,7 +304,7 @@ final class KernelPathsTest extends TestCase
         $this->mkdir($externalTarget . '/config');
         $this->writeFile($externalTarget . '/composer.json', '{"name":"supdger/sandadmin-kernel","version":"1.0.0"}');
 
-        $vendorKernel = $this->createVendorKernel($hostRoot, 'supdger/sandadmin-kernel', '1.0.0', 'zip');
+        $vendorKernel = $this->createVendorKernel($hostRoot, 'supdger/sandadmin-kernel', '1.0.0');
         $this->removeTree($vendorKernel);
         if (!symlink($externalTarget, $vendorKernel)) {
             self::fail('无法创建测试软链');
@@ -364,53 +341,33 @@ final class KernelPathsTest extends TestCase
         return $localRoot;
     }
 
-    private function createVendorKernel(
-        string $hostRoot,
-        string $packageName,
-        string $version,
-        string $distType,
-    ): string {
+    private function createVendorKernel(string $hostRoot, string $packageName, string $version): string
+    {
         $vendorKernel = $hostRoot . '/vendor/' . $packageName;
-        $this->mkdir($vendorKernel . '/src/Infra');
+        $this->mkdir($vendorKernel . '/src');
         $this->mkdir($vendorKernel . '/config');
-        $this->mkdir($vendorKernel . '/database/migrations');
-        $this->mkdir($vendorKernel . '/contract');
-        $this->writeFile($vendorKernel . '/src/Infra/KernelPaths.php', "<?php
-");
-        $this->writeFile(
-            $vendorKernel . '/composer.json',
-            json_encode(['name' => $packageName, 'version' => $version], JSON_THROW_ON_ERROR),
-        );
-        $this->writeFile(
-            $hostRoot . '/composer.json',
-            json_encode(['require' => [$packageName => '^' . $version]], JSON_THROW_ON_ERROR),
-        );
-        $this->writeFile(
-            $hostRoot . '/composer.lock',
-            json_encode(['packages' => [['name' => $packageName, 'version' => $version]]], JSON_THROW_ON_ERROR),
-        );
-
+        $source = ['type' => 'git', 'url' => "https://github.com/$packageName.git", 'reference' => str_repeat('a', 40)];
+        $dist = [
+            'type' => 'zip',
+            'url' => "https://api.github.com/repos/$packageName/zipball/" . str_repeat('a', 40),
+            'reference' => str_repeat('a', 40),
+        ];
         $package = [
             'name' => $packageName,
             'version' => $version,
-            'pretty_version' => $version,
-            'install-path' => '../' . $packageName,
-            'autoload' => ['psr-4' => ['Sandadmin\\' => 'src/']],
-            'dist' => [
-                'type' => $distType,
-                'url' => 'https://example.test/' . $packageName . '.zip',
-            ],
+            'source' => $source,
+            'dist' => $dist,
+            'notification-url' => 'https://packagist.org/downloads/',
         ];
-        $this->writeFile(
-            $hostRoot . '/vendor/composer/installed.json',
-            json_encode(['packages' => [$package]], JSON_THROW_ON_ERROR),
-        );
-        $this->writeFile(
-            $hostRoot . '/vendor/composer/autoload_psr4.php',
-            "<?php
-return ['Sandadmin\\\\' => [\$vendorDir . '/" . $packageName . "/src']];
-",
-        );
+        $composer = ['require' => [$packageName => '^' . $version]];
+        $this->writeFile($hostRoot . '/composer.json', json_encode($composer, JSON_THROW_ON_ERROR));
+        $this->writeFile($hostRoot . '/composer.lock', json_encode([
+            'content-hash' => hash('md5', json_encode($composer, JSON_THROW_ON_ERROR)),
+            'packages' => [$package],
+        ], JSON_THROW_ON_ERROR));
+        $this->writeFile($hostRoot . '/vendor/composer/installed.json', json_encode([
+            'packages' => [$package + ['installation-source' => 'dist', 'install-path' => '../' . $packageName]],
+        ], JSON_THROW_ON_ERROR));
 
         return $vendorKernel;
     }

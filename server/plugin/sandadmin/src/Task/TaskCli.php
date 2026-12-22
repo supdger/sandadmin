@@ -9,6 +9,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Task;
 
+use Sandadmin\Bootstrap\KernelApp;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionUsage;
 use Sandadmin\Infra\Db\Observation\SqlLogObserver;
@@ -64,6 +65,9 @@ final class TaskCli
     {
         $configPath = $basePath . DIRECTORY_SEPARATOR . 'config';
         if (!is_dir($configPath) || !class_exists(\Webman\Config::class)) {
+            return;
+        }
+        if (KernelApp::mount($basePath, ['route', 'container'])) {
             return;
         }
         \Webman\Config::load($configPath, ['route', 'container']);

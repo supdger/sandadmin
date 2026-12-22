@@ -1,7 +1,6 @@
 #!/usr/bin/env php
 <?php
 
-use Webman\Config;
 use Webman\Console\Command;
 use Webman\Console\Util;
 use support\Container;
@@ -29,6 +28,13 @@ if (class_exists(Dotenv::class) && file_exists(run_path('.env'))) {
 // support/bootstrap.php、start 分支的 worker 经 onWorkerStart 仍被覆盖注入。
 require_once __DIR__ . '/support/gssencmode.php';
 
+// 装配代次校验先于任何配置文件；启用装配时服务类命令直接走同一份快照启动。
+if (\Sandadmin\Bootstrap\KernelApp::mount(base_path(), ['route'])
+    && in_array($argv[1] ?? '', ['start', 'restart', 'stop', 'status', 'reload', 'connections'], true)) {
+    \Sandadmin\Bootstrap\KernelApp::run();
+    exit;
+}
+
 $appConfig = require $appConfigFile;
 if ($timezone = $appConfig['default_timezone'] ?? '') {
     date_default_timezone_set($timezone);
@@ -50,11 +56,7 @@ if (in_array($argv[1] ?? '', ['sand:doctor', 'sand:install'], true)) {
 if (!in_array($argv[1] ?? '', ['start', 'restart', 'stop', 'status', 'reload', 'connections'])) {
     require_once __DIR__ . '/support/bootstrap.php';
 } else {
-    if (class_exists('Support\App')) {
-        Support\App::loadAllConfig(['route']);
-    } else {
-        Config::reload(config_path(), ['route', 'container']);
-    }
+    \Sandadmin\Bootstrap\KernelApp::loadAllConfig(['route']);
 }
 
 $cli = new Command();

@@ -7,325 +7,230 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Infra;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\AssemblyIntegrityGuard;
+use Sandadmin\Infra\AssemblySnapshot;
 use Sandadmin\Infra\KernelLocationException;
 use Sandadmin\Infra\KernelPathOptions;
 use Sandadmin\Infra\KernelPaths;
+use Sandadmin\Tests\Support\HostFixture;
 
 /**
- * 装配代次完整性、签名、路由登记与符号链接边界的负向阻断单测。
+ * 装配代次签名、摘要、宿主文件登记与真实路径边界的阻断单测。
  */
 final class AssemblyIntegrityGuardTest extends TestCase
 {
-    /** @var list<string> */
-    private array $scratchDirs = [];
+    private const KERNEL_ROUTE = 'plugin/sandadmin/config/route.php';
+
+    private HostFixture $host;
+
+    /** @var list<HostFixture> */
+    private array $outsideDirs = [];
+
+    protected function setUp(): void
+    {
+        $this->host = new HostFixture('sand-assembly-host-');
+        $this->host->createAssemblyHost();
+    }
 
     protected function tearDown(): void
     {
-        foreach (array_reverse($this->scratchDirs) as $dir) {
-            $this->removeTree($dir);
+        $this->host->remove();
+        foreach ($this->outsideDirs as $outside) {
+            $outside->remove();
         }
-        $this->scratchDirs = [];
     }
 
-    public function testValidSignedAssemblyPassesAndReturnsActivePath(): void
+    public function testVerifyReturnsRegisteredFilesOnly(): void
     {
-        $fixture = $this->createValidAssemblyFixture();
+        $this->host->write('config/route.php', "<?php\n");
+        $this->host->signAssembly([self::KERNEL_ROUTE]);
 
-        self::assertSame($fixture['active'], AssemblyIntegrityGuard::validatedActiveAssembly($fixture['paths']));
-    }
+        $snapshot = $this->verify();
 
-    public function testAssemblyDefaultsClosedEvenWhenPointerExists(): void
-    {
-        $fixture = $this->createValidAssemblyFixture();
-        $paths = KernelPaths::fromHostRoot(
-            $fixture['host'],
-            options: new KernelPathOptions(assemblyEnabled: false, readEnvironment: false),
+        self::assertInstanceOf(AssemblySnapshot::class, $snapshot);
+        self::assertSame(HostFixture::RELEASE_ID, $snapshot->releaseId);
+        self::assertSame($this->host->activeDir(), $snapshot->activeRoot);
+        self::assertSame(
+            [$this->host->root . '/config/route.php', $this->host->root . '/' . self::KERNEL_ROUTE],
+            $snapshot->routeFiles,
         );
-
-        self::assertNull($paths->activeAssembly());
-        self::assertNull(AssemblyIntegrityGuard::validatedActiveAssembly($paths));
+        self::assertSame(['app' => $this->host->root . '/config/app.php'], $snapshot->configFiles('config'));
+        self::assertTrue($snapshot->hasFile($this->host->root . '/config/app.php'));
+        self::assertFalse($snapshot->hasFile($this->host->root . '/build-manifest.json'));
     }
 
-    public function testEnabledAssemblyWithoutPointerFailsClosed(): void
+    public function testAssemblyStaysClosedEvenWhenPointerExists(): void
     {
-        $fixture = $this->createValidAssemblyFixture();
-        unlink($fixture['host'] . '/config/plugin/sandadmin/assembly/current.json');
-
-        $this->expectException(KernelLocationException::class);
-        $this->expectExceptionMessage('缺少激活指针');
-        AssemblyIntegrityGuard::validatedActiveAssembly($fixture['paths']);
+        self::assertNull($this->verify(new KernelPathOptions(readEnvironment: false)));
     }
 
-    public function testMissingPluginRouteManifestFailsClosed(): void
+    public function testMissingPointerFailsClosed(): void
     {
-        $fixture = $this->createValidAssemblyFixture();
-        unlink($fixture['active'] . '/plugin-routes.json');
+        $this->host->remove('config/plugin/sandadmin/assembly/current.json');
 
-        $this->expectException(KernelLocationException::class);
-        AssemblyIntegrityGuard::validatedActiveAssembly($fixture['paths']);
+        $this->assertRejected('缺少激活指针');
     }
 
-    public function testCorruptedPluginRouteJsonFailsClosed(): void
+    /** @return iterable<string, array{string, ?string, string}> */
+    public static function changedMembers(): iterable
     {
-        $fixture = $this->createValidAssemblyFixture();
-        file_put_contents($fixture['active'] . '/plugin-routes.json', '{broken');
-
-        $this->expectException(KernelLocationException::class);
-        AssemblyIntegrityGuard::validatedActiveAssembly($fixture['paths']);
+        $active = 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID;
+        yield '缺少路由清单' => [$active . '/plugin-routes.json', null, '登记文件缺失'];
+        yield '路由清单损坏' => [$active . '/plugin-routes.json', '{broken', '摘要'];
+        yield '成员被改' => [$active . '/permissions.json', '{"tampered":true}', '摘要'];
+        yield '清单损坏' => [$active . '/assembly-manifest.json', '{broken', 'JSON 损坏'];
+        yield '多出成员' => [$active . '/extra.json', '{}', '未登记'];
+        yield '宿主配置被改' => ['config/app.php', "<?php\nreturn ['debug' => true];\n", '宿主文件摘要'];
+        yield '路由文件被改' => [self::KERNEL_ROUTE, "<?php\n// changed\n", '宿主文件摘要'];
+        yield '路由文件缺失' => [self::KERNEL_ROUTE, null, '登记文件缺失'];
+        yield '未登记插件路由' => ['plugin/rogue/config/route.php', "<?php\n", '未登记的配置或路由入口'];
+        yield '未登记嵌套路由' => ['plugin/sandadmin/config/plugin/rogue/route.php', "<?php\n", '未登记的配置或路由入口'];
+        yield '未登记宿主配置' => ['config/rogue.php', "<?php\n", '未登记的配置或路由入口'];
+        yield '未登记宿主开关' => ['config/plugin/sandadmin/assembly.php', "<?php\nreturn ['enabled' => true];\n", '未登记的配置或路由入口'];
     }
 
-    public function testTamperedMemberDigestFailsClosed(): void
+    #[DataProvider('changedMembers')]
+    public function testChangedFileAfterSigningFailsClosed(string $path, ?string $content, string $message): void
     {
-        $fixture = $this->createValidAssemblyFixture();
-        file_put_contents($fixture['active'] . '/permissions.json', '{"tampered":true}');
-
-        $this->expectException(KernelLocationException::class);
-        $this->expectExceptionMessage('摘要');
-        AssemblyIntegrityGuard::validatedActiveAssembly($fixture['paths']);
-    }
-
-    public function testInvalidGenerationSignatureFailsClosed(): void
-    {
-        $fixture = $this->createValidAssemblyFixture();
-        $manifestFile = $fixture['active'] . '/assembly-manifest.json';
-        $manifest = json_decode((string) file_get_contents($manifestFile), true);
-        self::assertIsArray($manifest);
-        self::assertIsArray($manifest['signature']);
-        $manifest['signature']['sig'] = base64_encode(random_bytes(SODIUM_CRYPTO_SIGN_BYTES));
-        file_put_contents($manifestFile, json_encode($manifest, JSON_THROW_ON_ERROR));
-
-        $this->expectException(KernelLocationException::class);
-        $this->expectExceptionMessage('签名');
-        AssemblyIntegrityGuard::validatedActiveAssembly($fixture['paths']);
-    }
-
-    public function testUnregisteredOrSymlinkedAssemblyFileFailsClosed(): void
-    {
-        $fixture = $this->createValidAssemblyFixture();
-        $outside = $this->createScratchDir('sand-assembly-outside-');
-        $this->writeFile($outside . '/escape.json', '{}');
-        if (!symlink($outside . '/escape.json', $fixture['active'] . '/translations/escape.json')) {
-            self::fail('无法创建测试软链');
+        if ($content === null) {
+            $this->host->remove($path);
+        } else {
+            $this->host->write($path, $content);
         }
 
-        $this->expectException(KernelLocationException::class);
-        $this->expectExceptionMessage('符号链接');
-        AssemblyIntegrityGuard::validatedActiveAssembly($fixture['paths']);
+        $this->assertRejected($message);
     }
 
-    public function testCurrentPointerSymlinkEscapeFailsClosed(): void
+    public function testInvalidSignatureFailsBeforeAnyMemberIsTrusted(): void
     {
-        $fixture = $this->createValidAssemblyFixture();
-        $outside = $this->createScratchDir('sand-assembly-pointer-outside-');
-        $outsidePointer = $outside . '/current.json';
-        $this->writeFile($outsidePointer, '{"release_id":"rel-20261222"}');
-        $pointer = $fixture['host'] . '/config/plugin/sandadmin/assembly/current.json';
-        unlink($pointer);
-        if (!symlink($outsidePointer, $pointer)) {
-            self::fail('无法创建测试软链');
+        $path = 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID . '/assembly-manifest.json';
+        $manifest = $this->host->readJson($path);
+        self::assertIsArray($manifest['host_file_sha256']);
+        $this->host->write('config/app.php', "<?php\n// evil\n");
+        $manifest['host_file_sha256']['config/app.php'] = hash_file('sha256', $this->host->root . '/config/app.php');
+        $this->host->writeJson($path, $manifest);
+
+        $this->assertRejected('签名校验失败');
+    }
+
+    public function testManifestWithoutHostFilesFailsClosed(): void
+    {
+        $path = 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID . '/assembly-manifest.json';
+        $manifest = [];
+        foreach ($this->host->readJson($path) as $key => $value) {
+            $manifest[(string) $key] = $value;
         }
+        unset($manifest['host_file_sha256']);
+        $this->host->writeManifest($manifest);
 
-        $this->expectException(KernelLocationException::class);
-        AssemblyIntegrityGuard::validatedActiveAssembly($fixture['paths']);
+        $this->assertRejected('host_file_sha256');
     }
 
-    public function testReleaseDirectorySymlinkEscapeFailsClosed(): void
+    /** @return iterable<string, array{list<string>, list<string>, string}> */
+    public static function invalidRoutes(): iterable
     {
-        $fixture = $this->createValidAssemblyFixture();
-        $outside = $this->createScratchDir('sand-assembly-release-outside-');
-        $release = $fixture['active'];
-        $this->removeTree($release);
-        if (!symlink($outside, $release)) {
-            self::fail('无法创建测试软链');
-        }
-
-        $this->expectException(KernelLocationException::class);
-        AssemblyIntegrityGuard::validatedActiveAssembly($fixture['paths']);
-    }
-
-    /** @return array{host: string, paths: KernelPaths, active: string} */
-    private function createValidAssemblyFixture(): array
-    {
-        $hostRoot = $this->createScratchDir('sand-assembly-host-');
-        $kernelRoot = $hostRoot . '/plugin/sandadmin';
-        $this->mkdir($kernelRoot . '/src');
-        $this->mkdir($kernelRoot . '/config');
-        $this->mkdir($kernelRoot . '/contract');
-        $this->writeFile($kernelRoot . '/composer.json', '{"version":"1.0.0"}');
-        $this->writeFile($kernelRoot . '/contract/openapi.yaml', "openapi: 3.1.0\n");
-        $this->writeFile($kernelRoot . '/config/route.php', "<?php\n");
-        $this->writeFile($hostRoot . '/build-manifest.json', '{"build_kind":"compiled"}');
-
-        $keys = $this->createKeyPair();
-        $this->writeFile(
-            $kernelRoot . '/config/package-trust-root.json',
-            json_encode([
-                'version' => 1,
-                'keys' => [[
-                    'kid' => 'official-assembly-test',
-                    'alg' => 'Ed25519',
-                    'public_key' => base64_encode($keys['public']),
-                ]],
-                'revoked_kids' => [],
-            ], JSON_THROW_ON_ERROR),
-        );
-
-        $releaseId = 'rel-20261222';
-        $active = $hostRoot . '/config/plugin/sandadmin/assembly/releases/' . $releaseId;
-        $this->mkdir($active . '/translations');
-        $files = [
-            'routes.json' => '{}',
-            'plugin-routes.json' => '{"routes":["plugin/sandadmin/config/route.php"]}',
-            'permissions.json' => '{}',
-            'permission-tree.json' => '{}',
-            'errors.json' => '{}',
-            'mcp-tools.json' => '{}',
-            'connection-budget.json' => '{}',
-            'frontend-manifest.json' => '{}',
-            'PluginHttpInvoker.php' => "<?php\n",
-            'translations/zh_CN.json' => '{}',
-        ];
-        foreach ($files as $path => $content) {
-            $this->writeFile($active . '/' . $path, $content);
-        }
-
-        $artifactPaths = array_keys($files);
-        sort($artifactPaths, SORT_STRING);
-        $digests = [];
-        foreach ($artifactPaths as $path) {
-            $digest = hash_file('sha256', $active . '/' . $path);
-            self::assertIsString($digest);
-            $digests[$path] = $digest;
-        }
-        $contractHash = hash_file('sha256', $kernelRoot . '/contract/openapi.yaml');
-        self::assertIsString($contractHash);
-        $manifest = [
-            'release_id' => $releaseId,
-            'kernel_version' => '1.0.0',
-            'kernel_api_version' => '1.0.0',
-            'generator_version' => 'test-generator',
-            'host_contract_sha256' => $contractHash,
-            'plugin_set_sha256' => hash('sha256', 'plugin-set'),
-            'plugin_versions' => [],
-            'plugin_manifest_sha256' => hash('sha256', 'plugin-manifest'),
-            'artifact_paths' => $artifactPaths,
-            'artifact_sha256' => $digests,
-            'build_kind' => 'compiled',
-        ];
-        $manifest['signature'] = [
-            'alg' => 'Ed25519',
-            'kid' => 'official-assembly-test',
-            'sig' => base64_encode(sodium_crypto_sign_detached($this->canonicalJson($manifest), $keys['secret'])),
-        ];
-        $this->writeFile($active . '/assembly-manifest.json', json_encode($manifest, JSON_THROW_ON_ERROR));
-        $this->writeFile(
-            $hostRoot . '/config/plugin/sandadmin/assembly/current.json',
-            json_encode(['release_id' => $releaseId], JSON_THROW_ON_ERROR),
-        );
-
-        $paths = KernelPaths::fromHostRoot(
-            $hostRoot,
-            options: new KernelPathOptions(assemblyEnabled: true, readEnvironment: false),
-        );
-
-        return ['host' => $hostRoot, 'paths' => $paths, 'active' => $active];
-    }
-
-    /** @return array{public: string, secret: non-empty-string} */
-    private function createKeyPair(): array
-    {
-        $pair = sodium_crypto_sign_keypair();
-
-        return [
-            'public' => sodium_crypto_sign_publickey($pair),
-            'secret' => self::nonEmptyString(sodium_crypto_sign_secretkey($pair)),
-        ];
-    }
-
-
-    /** @return non-empty-string */
-    private static function nonEmptyString(string $value): string
-    {
-        if ($value === '') {
-            self::fail('预期字符串不能为空');
-        }
-
-        return $value;
-    }
-
-    /** @param array<string, mixed> $payload */
-    private function canonicalJson(array $payload): string
-    {
-        $json = json_encode($this->sortRecursive($payload), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-        self::assertIsString($json);
-
-        return $json;
+        yield '空路由' => [[], [], 'routes'];
+        yield '路径穿越' => [['plugin/../plugin/sandadmin/config/route.php'], [], '路径穿越'];
+        yield '非路由文件' => [['plugin/sandadmin/config/app.php'], [], '非法路径'];
+        yield '重复登记' => [[self::KERNEL_ROUTE, self::KERNEL_ROUTE], [], '重复'];
+        yield '无摘要' => [[self::KERNEL_ROUTE, 'plugin/demo/route.php'], [], '缺少摘要登记'];
+        yield '有摘要但未进路由清单' => [[self::KERNEL_ROUTE], ['plugin/demo/config/route.php'], '未登记进 plugin-routes.json'];
     }
 
     /**
-     * @param array<mixed, mixed> $value
-     * @return array<mixed, mixed>
+     * @param list<string> $routes
+     * @param list<string> $files
      */
-    private function sortRecursive(array $value): array
+    #[DataProvider('invalidRoutes')]
+    public function testInvalidRouteRegistrationFailsClosed(array $routes, array $files, string $message): void
     {
-        if (!array_is_list($value)) {
-            ksort($value, SORT_STRING);
+        foreach ($files as $file) {
+            $this->host->write($file, "<?php\n");
         }
-        foreach ($value as $key => $item) {
-            if (is_array($item)) {
-                $value[$key] = $this->sortRecursive($item);
-            }
-        }
+        $this->host->signAssembly($routes);
 
-        return $value;
+        $this->assertRejected($message);
     }
 
-    private function createScratchDir(string $prefix): string
+    public function testSymlinksFailClosed(): void
     {
-        $base = rtrim(sys_get_temp_dir(), '/\\') . '/' . $prefix . bin2hex(random_bytes(6));
-        $this->mkdir($base);
-        $canonical = realpath($base);
-        $resolved = is_string($canonical) ? $canonical : $base;
-        $this->scratchDirs[] = $resolved;
+        $outside = $this->outside();
+        $outside->write('escape.json', '{}');
+        $this->host->link($outside->root . '/escape.json', 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID . '/translations/escape.json');
 
-        return $resolved;
+        $this->assertRejected('符号链接');
     }
 
-    private function mkdir(string $dir): void
+    public function testSymlinkedPluginConfigFailsClosed(): void
     {
-        if (!is_dir($dir) && !mkdir($dir, 0755, true) && !is_dir($dir)) {
-            self::fail('无法创建目录：' . $dir);
-        }
+        $outside = $this->outside();
+        $outside->write('config/app.php', "<?php\nreturn [];\n");
+        $this->host->link($outside->root, 'plugin/linked');
+
+        $this->assertRejected('符号链接');
     }
 
-    private function writeFile(string $file, string $content): void
+    public function testPointerSymlinkEscapeFailsClosed(): void
     {
-        $this->mkdir(dirname($file));
-        if (file_put_contents($file, $content) === false) {
-            self::fail('无法写入文件：' . $file);
-        }
+        $outside = $this->outside();
+        $outside->writeJson('current.json', ['release_id' => HostFixture::RELEASE_ID]);
+        $this->host->remove('config/plugin/sandadmin/assembly/current.json');
+        $this->host->link($outside->root . '/current.json', 'config/plugin/sandadmin/assembly/current.json');
+
+        $this->assertRejected('越出装配根目录');
     }
 
-    private function removeTree(string $path): void
+    public function testReleaseSymlinkEscapeFailsClosed(): void
     {
-        if (is_link($path) || is_file($path)) {
-            @unlink($path);
-            return;
-        }
-        if (!is_dir($path)) {
-            return;
-        }
-        $entries = scandir($path);
-        if (is_array($entries)) {
-            foreach ($entries as $entry) {
-                if ($entry === '.' || $entry === '..') {
-                    continue;
-                }
-                $this->removeTree($path . '/' . $entry);
-            }
-        }
-        @rmdir($path);
+        $outside = $this->outside();
+        $this->host->remove('config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID);
+        $this->host->link($outside->root, 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID);
+
+        $this->assertRejected('越出装配根目录');
+    }
+
+    public function testCompiledBuildRejectsOtherAssemblyRoot(): void
+    {
+        rename($this->host->assemblyDir(), $this->host->root . '/other-assembly');
+
+        $this->assertRejected('只读装配根目录', new KernelPathOptions(
+            assemblyRoot: $this->host->root . '/other-assembly',
+            assemblyEnabled: true,
+            readEnvironment: false,
+        ));
+    }
+
+    public function testCustomPluginDirFailsClosed(): void
+    {
+        $this->assertRejected('插件目录', new KernelPathOptions(
+            pluginDir: $this->outside()->root,
+            assemblyEnabled: true,
+            readEnvironment: false,
+        ));
+    }
+
+    private function outside(): HostFixture
+    {
+        $outside = new HostFixture('sand-assembly-outside-');
+        $this->outsideDirs[] = $outside;
+
+        return $outside;
+    }
+
+    private function verify(?KernelPathOptions $options = null): ?AssemblySnapshot
+    {
+        return AssemblyIntegrityGuard::verify(KernelPaths::fromHostRoot(
+            $this->host->root,
+            options: $options ?? new KernelPathOptions(assemblyEnabled: true, readEnvironment: false),
+        ));
+    }
+
+    private function assertRejected(string $message, ?KernelPathOptions $options = null): void
+    {
+        $this->expectException(KernelLocationException::class);
+        $this->expectExceptionMessage($message);
+        $this->verify($options);
     }
 }

@@ -20,6 +20,9 @@ final readonly class KernelPaths
 {
     private const RELEASE_ID_PATTERN = '/^[A-Za-z0-9._-]+$/';
 
+    /** D04：正式 Packagist 发包取得授权前保持 false，任何 vendor 内核都拒启。 */
+    private const VENDOR_RELEASE_AUTHORIZED = false;
+
     private function __construct(
         private KernelMode $mode,
         private string $hostRoot,
@@ -86,6 +89,9 @@ final readonly class KernelPaths
         if ($hasVendor) {
             $vendorVersion = $adapter->readVersion($normalizedHost, $vendorRoot);
             $violation = $adapter->violationReason($normalizedHost, $vendorRoot);
+            if ($violation === null && !self::vendorReleaseAuthorized()) {
+                $violation = '内核尚未取得正式 Packagist 发包授权，vendor 模式关闭';
+            }
             if ($violation !== null) {
                 throw KernelLocationException::forbiddenVendorSource($vendorRoot, $vendorVersion, $violation);
             }
@@ -124,9 +130,12 @@ final readonly class KernelPaths
             $normalizedHost . '/public',
         );
 
-        $assemblyRoot = self::resolveAssemblyRoot($normalizedHost, $runtimeRoot, $opts);
-        $activeAssemblyOverride = self::resolveActiveAssemblyOverride($normalizedHost, $assemblyRoot, $opts);
-        $assemblyEnabled = self::resolveAssemblyEnabled($opts, $activeAssemblyOverride !== null);
+        $assemblySwitch = AssemblySwitch::read($normalizedHost, $kernelRoot);
+        $assemblyRoot = self::resolveAssemblyRoot($normalizedHost, $runtimeRoot, $opts, $assemblySwitch);
+        $activeAssemblyOverride = self::resolveActiveAssemblyOverride($normalizedHost, $assemblyRoot, $opts, $assemblySwitch);
+        // 开关文件写明 false 时任何调用方选项都不能打开；激活路径与目录存在性不参与判定。
+        $assemblyEnabled = $assemblySwitch->enabled !== false
+            && ($opts->assemblyEnabled ?? $assemblySwitch->enabled ?? false);
 
         return new self(
             mode: $mode,
@@ -334,29 +343,10 @@ final readonly class KernelPaths
         );
     }
 
-
-    private static function resolveAssemblyEnabled(KernelPathOptions $options, bool $explicitOverride): bool
+    private static function vendorReleaseAuthorized(): bool
     {
-        if ($options->assemblyEnabled !== null) {
-            return $options->assemblyEnabled;
-        }
-        if ($explicitOverride) {
-            return true;
-        }
-        if (!function_exists('config')) {
-            return false;
-        }
-        $value = config('plugin.sandadmin.assembly.enabled');
-        if (is_bool($value)) {
-            return $value;
-        }
-        if (is_string($value)) {
-            return in_array(strtolower(trim($value)), ['1', 'true', 'yes', 'on'], true);
-        }
-
-        return false;
+        return self::VENDOR_RELEASE_AUTHORIZED;
     }
-
 
     private function assertFileInsideAssembly(string $file): void
     {
@@ -424,6 +414,7 @@ final readonly class KernelPaths
         string $hostRoot,
         string $runtimeRoot,
         KernelPathOptions $options,
+        AssemblySwitch $assemblySwitch,
     ): string {
         if ($options->assemblyRoot !== null && $options->assemblyRoot !== '') {
             return self::resolveAgainstHost($hostRoot, $options->assemblyRoot);
@@ -436,9 +427,8 @@ final readonly class KernelPaths
             }
         }
 
-        $configRoot = self::readAssemblyConfigString('root');
-        if ($configRoot !== null) {
-            return self::resolveAgainstHost($hostRoot, $configRoot);
+        if ($assemblySwitch->root !== null) {
+            return self::resolveAgainstHost($hostRoot, $assemblySwitch->root);
         }
 
         // 只读部署/构建期固化装配目录优先于运行期可写装配目录
@@ -454,6 +444,7 @@ final readonly class KernelPaths
         string $hostRoot,
         string $assemblyRoot,
         KernelPathOptions $options,
+        AssemblySwitch $assemblySwitch,
     ): ?string {
         if ($options->activeReleaseId !== null && $options->activeReleaseId !== '') {
             self::assertSafeReleaseId($options->activeReleaseId, 'KernelPathOptions::activeReleaseId');
@@ -465,32 +456,17 @@ final readonly class KernelPaths
             return self::resolveAgainstHost($hostRoot, $options->activeAssemblyPath);
         }
 
-        $configRelease = self::readAssemblyConfigString('active_release');
-        if ($configRelease !== null) {
-            self::assertSafeReleaseId($configRelease, 'config/plugin/sandadmin/assembly.php');
+        if ($assemblySwitch->activeRelease !== null) {
+            self::assertSafeReleaseId($assemblySwitch->activeRelease, 'config/plugin/sandadmin/assembly.php');
 
-            return $assemblyRoot . '/releases/' . $configRelease;
+            return $assemblyRoot . '/releases/' . $assemblySwitch->activeRelease;
         }
 
-        $configPath = self::readAssemblyConfigString('active_path');
-        if ($configPath !== null) {
-            return self::resolveAgainstHost($hostRoot, $configPath);
+        if ($assemblySwitch->activePath !== null) {
+            return self::resolveAgainstHost($hostRoot, $assemblySwitch->activePath);
         }
 
         return null;
-    }
-
-    private static function readAssemblyConfigString(string $key): ?string
-    {
-        if (!function_exists('config')) {
-            return null;
-        }
-        $value = config('plugin.sandadmin.assembly.' . $key);
-        if (!is_string($value) || trim($value) === '') {
-            return null;
-        }
-
-        return trim($value);
     }
 
     private static function assertSafeReleaseId(string $releaseId, string $source): void

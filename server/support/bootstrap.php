@@ -64,28 +64,32 @@ if (!class_exists(\Sandadmin\Bootstrap\KernelLocationGuard::class)) {
     throw new \RuntimeException('SandAdmin 内核缺失：未检测到可用内核源码或正式发包内核，拒绝启动。');
 }
 $kernelPaths = \Sandadmin\Bootstrap\KernelLocationGuard::assert(base_path());
+// 装配代次的签名与摘要校验先于一切配置与启动回调；此后各阶段只用这一份快照。
+$assemblySnapshot = \Sandadmin\Infra\AssemblyIntegrityGuard::verify($kernelPaths);
 
 Config::clear();
-support\App::loadAllConfig(['route']);
-// 正式发包模式（模式 V）下内核位于 vendor/，需显式挂载其 config/ 到 plugin.sandadmin 命名空间。
-if ($kernelPaths->isVendor() && is_dir($kernelPaths->kernelConfigDir())) {
-    Config::load($kernelPaths->kernelConfigDir(), ['route'], 'plugin.sandadmin');
-}
-// 自定义 SAND_PLUGIN_DIR 指向非默认目录时，补充加载业务插件配置。
-$defaultPluginDir = rtrim(str_replace('\\', '/', base_path() . '/plugin'), '/');
-if ($kernelPaths->pluginDir() !== $defaultPluginDir && is_dir($kernelPaths->pluginDir())) {
-    foreach (Util::scanDir($kernelPaths->pluginDir(), false) as $pluginName) {
-        if ($pluginName === 'sandadmin') {
-            continue;
-        }
-        $pluginConfigDir = $kernelPaths->pluginDir($pluginName . '/config');
-        if (is_dir($pluginConfigDir)) {
-            Config::load($pluginConfigDir, ['route'], "plugin.$pluginName");
+if ($assemblySnapshot !== null) {
+    \Sandadmin\Infra\AssemblyConfig::mount($assemblySnapshot, ['route']);
+} else {
+    support\App::loadAllConfig(['route']);
+    // 正式发包模式（模式 V）下内核位于 vendor/，需显式挂载其 config/ 到 plugin.sandadmin 命名空间。
+    if ($kernelPaths->isVendor() && is_dir($kernelPaths->kernelConfigDir())) {
+        Config::load($kernelPaths->kernelConfigDir(), ['route'], 'plugin.sandadmin');
+    }
+    // 自定义 SAND_PLUGIN_DIR 指向非默认目录时，补充加载业务插件配置。
+    $defaultPluginDir = rtrim(str_replace('\\', '/', base_path() . '/plugin'), '/');
+    if ($kernelPaths->pluginDir() !== $defaultPluginDir && is_dir($kernelPaths->pluginDir())) {
+        foreach (Util::scanDir($kernelPaths->pluginDir(), false) as $pluginName) {
+            if ($pluginName === 'sandadmin') {
+                continue;
+            }
+            $pluginConfigDir = $kernelPaths->pluginDir($pluginName . '/config');
+            if (is_dir($pluginConfigDir)) {
+                Config::load($pluginConfigDir, ['route'], "plugin.$pluginName");
+            }
         }
     }
 }
-// 配置加载完成后刷新一次路径解析，使 config/plugin/sandadmin/assembly.php 配置生效。
-$kernelPaths = \Sandadmin\Infra\KernelPaths::fromHostRoot(base_path());
 if ($timezone = config('app.default_timezone')) {
     date_default_timezone_set($timezone);
 }
@@ -162,16 +166,16 @@ foreach (config('plugin', []) as $firm => $projects) {
     }
 }
 
+if ($assemblySnapshot !== null) {
+    \Sandadmin\Infra\AssemblyRoute::load([]);
+
+    return;
+}
+
 // 插件路由入口不再扫目录，走契约构建期生成的 JSON 清单
-// （优先读取激活装配代次的 plugin-routes.json，否则回落内核 config/plugin-routes.generated.json，
-// 不用 require 变量路径——避免触碰 TypePHP 动态加载禁令）。
+// （不用 require 变量路径——避免触碰 TypePHP 动态加载禁令）。
 $paths = [config_path()];
-// 装配代次默认关闭；一旦显式启用，必须先通过固定只读根、边界、成员摘要、
-// 路由登记与代次签名的完整验证。验证失败或缺激活代次一律拒启，禁止回落旧清单。
-$activeAssembly = \Sandadmin\Infra\AssemblyIntegrityGuard::validatedActiveAssembly($kernelPaths);
-$pluginRouteManifest = $activeAssembly !== null
-    ? $activeAssembly . '/plugin-routes.json'
-    : $kernelPaths->kernelConfigDir('plugin-routes.generated.json');
+$pluginRouteManifest = $kernelPaths->kernelConfigDir('plugin-routes.generated.json');
 if (is_file($pluginRouteManifest)) {
     $manifestRaw = file_get_contents($pluginRouteManifest);
     $manifest = $manifestRaw === false ? null : json_decode($manifestRaw, true);

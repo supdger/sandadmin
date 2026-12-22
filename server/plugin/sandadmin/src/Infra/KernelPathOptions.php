@@ -10,6 +10,7 @@ namespace Sandadmin\Infra;
 /**
  * KernelPaths 路径覆写选项（支持只读部署挂载与单测隔离）。
  * 所有字段留空时按默认宿主目录与环境覆写变量解析。
+ * assemblyEnabled 不能打开宿主已写明 enabled=false 的装配机制。
  */
 final readonly class KernelPathOptions
 {
