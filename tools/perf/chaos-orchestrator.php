@@ -22,9 +22,16 @@ require_once __DIR__ . '/lib/AuthLogin.php';
 require_once __DIR__ . '/lib/WorkerProcess.php';
 require_once __DIR__ . '/lib/ReportGenerator.php';
 
+foreach ($argv as $argument) {
+    if (preg_match('/\A--(?:password|db-url|session-cookie)(?:=|\z)/', (string) $argument) === 1) {
+        fwrite(STDERR, "口令、数据库 URL 和会话 token 不允许放在命令行；请用 SAND_PERF_PASSWORD、SAND_PERF_DB_URL、SAND_PERF_SESSION_COOKIE 环境变量\n");
+        exit(2);
+    }
+}
+
 $options = getopt('', [
-    'base-url::', 'output:', 'db-type::', 'db-version::', 'db-url::', 'db-container::', 'redis-container::',
-    'redis-down-cmd::', 'redis-up-cmd::', 'username::', 'password::', 'session-cookie::',
+    'base-url::', 'output:', 'db-type::', 'db-version::', 'db-container::', 'redis-container::',
+    'redis-down-cmd::', 'redis-up-cmd::', 'username::',
     'server-root::', 'recovery-timeout::', 'hold-ms::', 'only::', 'quick', 'full', 'dry-run', 'help',
 ]);
 
@@ -41,13 +48,13 @@ if (isset($options['help'])) {
   --base-url=URL              默认 http://127.0.0.1:8791
   --db-type=pgsql|mysql84     数据库类型标注，默认 pgsql
   --db-version=15|17|8.4      数据库版本标注；pgsql 支持 15/17，mysql84 固定 8.4
-  --db-url=URL                数据库管理连接；无 --db-container 时用于切断客户端连接
+  SAND_PERF_DB_URL=URL          数据库管理连接；无 --db-container 时用于切断客户端连接
   --db-container=名称         用 docker restart 注入数据库重启
   --redis-container=名称      用 docker stop/start 注入 Redis 瞬断
   --redis-down-cmd=命令       自定义 Redis 停用命令（与 --redis-up-cmd 成对）
   --redis-up-cmd=命令         自定义 Redis 恢复命令
-  --username/--password       真实登录账号；需配合 --db-url 读取验证码坐标
-  --session-cookie=token      复用已有 64 位会话 token
+  --username=账号               真实登录账号；需配合 SAND_PERF_PASSWORD/SAND_PERF_DB_URL
+  SAND_PERF_SESSION_COOKIE=token 复用已有 64 位会话 token
   --recovery-timeout=秒       恢复等待上限，默认快档 10 秒、全档 30 秒
   --hold-ms=毫秒              故障保持时长，默认快档 1200、全档 3000
   --only=database,redis,worker 只跑指定演练
@@ -90,6 +97,12 @@ foreach ($only as $item) {
         'redis' => 'redis_degradation',
         default => 'worker_restart',
     };
+}
+foreach (['password' => 'SAND_PERF_PASSWORD', 'db-url' => 'SAND_PERF_DB_URL', 'session-cookie' => 'SAND_PERF_SESSION_COOKIE'] as $secretKey => $envName) {
+    $envValue = getenv($envName);
+    if (is_string($envValue) && $envValue !== '') {
+        $options[$secretKey] = $envValue;
+    }
 }
 $port = chaosUrlPort($baseUrl);
 
@@ -220,13 +233,13 @@ function resolveCookie(array $options, string $baseUrl): string
     $cookie = $options['session-cookie'] ?? null;
     if (is_string($cookie) && $cookie !== '') {
         if (preg_match('/\A[0-9a-f]{64}\z/i', $cookie) !== 1) {
-            throw new InvalidArgumentException('--session-cookie 必须是 64 位十六进制会话 token');
+            throw new InvalidArgumentException('SAND_PERF_SESSION_COOKIE 必须是 64 位十六进制会话 token');
         }
         return strtolower($cookie);
     }
     foreach (['username', 'password', 'db-url'] as $key) {
         if (!is_string($options[$key] ?? null) || $options[$key] === '') {
-            throw new InvalidArgumentException('故障演练需要 --session-cookie，或 --username + --password + --db-url 走真实登录');
+            throw new InvalidArgumentException('故障演练需要 SAND_PERF_SESSION_COOKIE，或 --username + SAND_PERF_PASSWORD + SAND_PERF_DB_URL 走真实登录');
         }
     }
     $login = AuthLogin::login(
@@ -266,7 +279,7 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
     } else {
         $dbUrl = stringValue($options, 'db-url');
         if ($dbUrl === null) {
-            throw new InvalidArgumentException('database 演练需要 --db-url；或用 --db-container 指定测试容器');
+            throw new InvalidArgumentException('database 演练需要 SAND_PERF_DB_URL；或用 --db-container 指定测试容器');
         }
         $action = 'terminate_client_connections';
         $killed = (new DbProbe($dbUrl))->terminateClientConnections();

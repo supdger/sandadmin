@@ -55,6 +55,20 @@ final class ScriptArgumentsTest extends TestCase
         $badDb = perfRunCommand(['bash', $root . '/tools/perf/run-chaos.sh', '--self-test', '--db-type=mysql80']);
         self::assertSame(2, $badDb['code']);
         self::assertStringContainsString('pgsql|mysql84', $badDb['output']);
+
+        $secretArg = perfRunCommand(['bash', $root . '/tools/perf/run-benchmark.sh', '--self-test', '--password=secret']);
+        self::assertSame(2, $secretArg['code']);
+        self::assertStringContainsString('未知或不支持的参数', $secretArg['output']);
+
+        $directSecret = perfRunCommand([
+            PHP_BINARY,
+            $root . '/tools/perf/bench-orchestrator.php',
+            '--output=' . sys_get_temp_dir(),
+            '--dry-run',
+            '--db-url=pgsql://example.invalid/db',
+        ]);
+        self::assertSame(2, $directSecret['code']);
+        self::assertStringContainsString('SAND_PERF_DB_URL', $directSecret['output']);
     }
 
     public function testOrchestratorRejectsBadThresholdAndBadModeCombination(): void

@@ -26,9 +26,16 @@ require_once __DIR__ . '/lib/LoadRunner.php';
 require_once __DIR__ . '/lib/ReportGenerator.php';
 require_once __DIR__ . '/lib/WorkerProcess.php';
 
+foreach ($argv as $argument) {
+    if (preg_match('/\A--(?:password|db-url|session-cookie)(?:=|\z)/', (string) $argument) === 1) {
+        fwrite(STDERR, "口令、数据库 URL 和会话 token 不允许放在命令行；请用 SAND_PERF_PASSWORD、SAND_PERF_DB_URL、SAND_PERF_SESSION_COOKIE 环境变量\n");
+        exit(2);
+    }
+}
+
 $options = getopt('', [
     'base-url::', 'output:', 'db-type::', 'db-version::', 'quick', 'full', 'duration::', 'concurrency::', 'rounds::',
-    'username::', 'password::', 'db-url::', 'session-cookie::', 'server-root::', 'threshold::',
+    'username::', 'server-root::', 'threshold::',
     'skip-login', 'dry-run', 'help',
 ]);
 
@@ -48,10 +55,10 @@ if (isset($options['help'])) {
   --server-root=目录      Webman server 目录，默认仓库 server/
   --threshold=场景.键=值  覆盖阈值，可重复；键用 min_/max_/equals_ 前缀
 
-真实鉴权压测参数（二选一）：
-  1. --username=账号 --password=口令 --db-url=pgsql/mysql连接URL
+真实鉴权压测参数（二选一，密钥只走环境变量，避免进入进程参数）：
+  1. --username=账号，并设置 SAND_PERF_PASSWORD、SAND_PERF_DB_URL
      从专用测试库读取验证码坐标，走完整验证码 + 登录链；
-  2. --session-cookie=64位会话token --skip-login
+  2. 设置 SAND_PERF_SESSION_COOKIE=64位会话token，并传 --skip-login
      复用已有会话，跳过登录事务场景，只压鉴权读取/reload/内存。
 
   --dry-run               不访问服务，产出明确标注的形状自测结果。
@@ -85,6 +92,12 @@ if (!is_dir($output) && !mkdir($output, 0775, true) && !is_dir($output)) {
     exit(2);
 }
 $serverRoot = (string) ($options['server-root'] ?? dirname(__DIR__, 2) . '/server');
+foreach (['password' => 'SAND_PERF_PASSWORD', 'db-url' => 'SAND_PERF_DB_URL', 'session-cookie' => 'SAND_PERF_SESSION_COOKIE'] as $secretKey => $envName) {
+    $envValue = getenv($envName);
+    if (is_string($envValue) && $envValue !== '') {
+        $options[$secretKey] = $envValue;
+    }
+}
 $thresholds = parseThresholds($options['threshold'] ?? []);
 $port = urlPort($baseUrl);
 $expected = ['health_light', 'auth_login', 'auth_reads', 'smooth_reload', 'memory_resident'];
@@ -130,13 +143,13 @@ try {
     $cookie = null;
     if ($sessionCookie !== null) {
         if (preg_match('/\A[0-9a-f]{64}\z/i', $sessionCookie) !== 1) {
-            throw new InvalidArgumentException('--session-cookie 必须是 64 位十六进制会话 token');
+            throw new InvalidArgumentException('SAND_PERF_SESSION_COOKIE 必须是 64 位十六进制会话 token');
         }
         $cookie = strtolower($sessionCookie);
     }
     if (!$skipLogin || $cookie === null) {
         if ($username === null || $password === null || $dbUrl === null) {
-            throw new InvalidArgumentException('真实登录压测需要 --username、--password、--db-url；或显式 --session-cookie + --skip-login');
+            throw new InvalidArgumentException('真实登录压测需要 --username 以及 SAND_PERF_PASSWORD、SAND_PERF_DB_URL；或显式 SAND_PERF_SESSION_COOKIE + --skip-login');
         }
         $probe = new DbProbe($dbUrl);
         $login = AuthLogin::login($baseUrl, $probe, $username, $password, AuthLogin::writeHeaders($baseUrl));

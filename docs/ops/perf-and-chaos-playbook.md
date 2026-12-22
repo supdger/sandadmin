@@ -99,21 +99,15 @@ php start.php reload -g
    ```
 
 2. 准备一个专用管理员账号。不要用生产账号。
-3. 准备数据库管理连接 URL，用于读取验证码坐标；口令里有 `@`、`/`、`#` 等字符时必须 URL 编码。
-
-   PostgreSQL 15/17 示例：
+3. 准备数据库管理连接 URL，用于读取验证码坐标；口令里有 `@`、`/`、`#` 等字符时必须 URL 编码。口令、连接 URL 和会话 token 只走环境变量，不放进命令行参数，避免被本机其他用户从进程列表看到。
 
    ```bash
-   DB_URL='pgsql://postgres:password@127.0.0.1:5432/sand_test'
-   DB_TYPE=pgsql   # PostgreSQL 15/17 都是这个类型；版本用 --db-version 标注
+   printf '测试账号口令：'; read -rs SAND_PERF_PASSWORD; echo
+   printf '数据库连接 URL：'; read -rs SAND_PERF_DB_URL; echo
+   export SAND_PERF_PASSWORD SAND_PERF_DB_URL
    ```
 
-   MySQL 8.4 示例：
-
-   ```bash
-   DB_URL='mysql://root:password@127.0.0.1:3306/sand_test'
-   DB_TYPE=mysql84
-   ```
+   PostgreSQL 15/17 连接形如 `pgsql://postgres:口令@127.0.0.1:5432/sand_test`；MySQL 8.4 连接形如 `mysql://root:口令@127.0.0.1:3306/sand_test`。
 
 4. Redis 故障演练需要提前知道测试 Redis 容器名，或准备一对受控停用/恢复命令。
 
@@ -142,9 +136,7 @@ tools/perf/run-benchmark.sh \
   --base-url=http://127.0.0.1:8791 \
   --db-type=pgsql \
   --db-version=17 \
-  --username=bench_admin \
-  --password='专用测试口令' \
-  --db-url='pgsql://postgres:password@127.0.0.1:5432/sand_test'
+  --username=bench_admin
 
 tools/perf/run-chaos.sh \
   --quick \
@@ -153,8 +145,6 @@ tools/perf/run-chaos.sh \
   --db-type=pgsql \
   --db-version=17 \
   --username=bench_admin \
-  --password='专用测试口令' \
-  --db-url='pgsql://postgres:password@127.0.0.1:5432/sand_test' \
   --redis-container=sand-test-redis
 ```
 
@@ -162,8 +152,7 @@ MySQL 8.4 只需要改：
 
 ```bash
 --db-type=mysql84 \
---db-version=8.4 \
---db-url='mysql://root:password@127.0.0.1:3306/sand_test'
+--db-version=8.4
 ```
 
 两次命令使用同一个 `$OUT` 时，第二次报告生成会同时读取 `benchmark-result.json` 与 `chaos-result.json`，得到统一报告。也可以随后手工重生成：
@@ -179,9 +168,7 @@ tools/perf/run-benchmark.sh \
   --full \
   --output="$OUT" \
   --db-type=pgsql \
-  --username=bench_admin \
-  --password='专用测试口令' \
-  --db-url='pgsql://postgres:password@127.0.0.1:5432/sand_test'
+  --username=bench_admin
 ```
 
 可调参数：
@@ -205,9 +192,7 @@ tools/perf/run-benchmark.sh \
   --rounds=20 \
   --output="$OUT" \
   --db-type=pgsql \
-  --username=bench_admin \
-  --password='专用测试口令' \
-  --db-url='pgsql://postgres:password@127.0.0.1:5432/sand_test'
+  --username=bench_admin
 ```
 
 ## 8. 阈值覆盖
@@ -228,9 +213,7 @@ tools/perf/run-benchmark.sh \
   --threshold=memory_resident.max_memory_slope_kib_per_round=32 \
   --output="$OUT" \
   --db-type=pgsql \
-  --username=bench_admin \
-  --password='专用测试口令' \
-  --db-url='pgsql://postgres:password@127.0.0.1:5432/sand_test'
+  --username=bench_admin
 ```
 
 场景名固定为：`health_light`、`auth_login`、`auth_reads`、`smooth_reload`、`memory_resident`。
@@ -242,7 +225,7 @@ tools/perf/run-benchmark.sh \
 两种方式二选一：
 
 1. `--db-container=容器名`：执行 `docker restart --time 1`。
-2. 不传容器、只传 `--db-url`：切断同库其他客户端连接。
+2. 不传容器、只设置 `SAND_PERF_DB_URL`：切断同库其他客户端连接。
 
 通过标准：
 

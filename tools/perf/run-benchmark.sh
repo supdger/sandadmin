@@ -31,7 +31,7 @@ usage() {
   --self-test             用 dry-run 夹具验证脚本链路与报告格式，临时产物自动清理
   --help                  显示帮助
 
-真实鉴权压测：传 --username、--password、--db-url；或 --session-cookie + --skip-login。
+真实鉴权压测：传 --username，并用 SAND_PERF_PASSWORD/SAND_PERF_DB_URL 环境变量；或 SAND_PERF_SESSION_COOKIE + --skip-login。
 完整参数：php tools/perf/bench-orchestrator.php --help
 EOF
 }
@@ -42,7 +42,7 @@ for arg in "$@"; do
     --self-test) SELF_TEST=1 ;;
     --output=*) OUTPUT=${arg#--output=} ;;
     --db-type=*) DB_TYPE=${arg#--db-type=}; ARGS+=("$arg") ;;
-    --base-url=*|--db-version=*|--duration=*|--concurrency=*|--rounds=*|--username=*|--password=*|--db-url=*|--session-cookie=*|--server-root=*|--threshold=*|--quick|--full|--skip-login|--dry-run)
+    --base-url=*|--db-version=*|--duration=*|--concurrency=*|--rounds=*|--username=*|--server-root=*|--threshold=*|--quick|--full|--skip-login|--dry-run)
       ARGS+=("$arg") ;;
     *)
       echo "未知或不支持的参数：$arg" >&2

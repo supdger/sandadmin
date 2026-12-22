@@ -23,10 +23,10 @@ usage() {
   --base-url=URL            默认 http://127.0.0.1:8791
   --db-type=pgsql|mysql84   数据库类型标注
   --db-version=15|17|8.4     数据库版本标注
-  --db-url=URL              数据库连接 URL（用于验证码坐标与无容器断连）
+  SAND_PERF_DB_URL=URL        数据库连接 URL 环境变量（用于验证码坐标与无容器断连）
   --db-container=名称       显式指定测试数据库容器做 docker restart
   --redis-container=名称    显式指定测试 Redis 容器做 docker stop/start
-  --username=账号 --password=口令  或  --session-cookie=64位token
+  --username=账号；口令用 SAND_PERF_PASSWORD，或会话用 SAND_PERF_SESSION_COOKIE
   --only=database,redis,worker     只跑指定演练
   --quick / --full          快档/全档等待口径
   --self-test               dry-run 验证脚本链路和报告格式，临时产物自动清理
@@ -43,7 +43,7 @@ for arg in "$@"; do
     --self-test) SELF_TEST=1 ;;
     --output=*) OUTPUT=${arg#--output=} ;;
     --db-type=*) DB_TYPE=${arg#--db-type=}; ARGS+=("$arg") ;;
-    --base-url=*|--db-version=*|--db-url=*|--db-container=*|--redis-container=*|--redis-down-cmd=*|--redis-up-cmd=*|--username=*|--password=*|--session-cookie=*|--server-root=*|--recovery-timeout=*|--hold-ms=*|--only=*|--quick|--full|--dry-run)
+    --base-url=*|--db-version=*|--db-container=*|--redis-container=*|--redis-down-cmd=*|--redis-up-cmd=*|--username=*|--server-root=*|--recovery-timeout=*|--hold-ms=*|--only=*|--quick|--full|--dry-run)
       ARGS+=("$arg") ;;
     *)
       echo "未知或不支持的参数：$arg" >&2
