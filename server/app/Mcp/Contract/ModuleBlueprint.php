@@ -48,10 +48,7 @@ final readonly class ModuleBlueprint
         }
 
         $fields = [];
-        $rawFields = $data['fields'] ?? [];
-        if (!is_array($rawFields)) {
-            throw new InvalidArgumentException('fields 必须是数组');
-        }
+        $rawFields = self::requiredArray($data, 'fields');
         foreach ($rawFields as $field) {
             if (!is_array($field)) {
                 throw new InvalidArgumentException('fields 的每一项必须是对象');
@@ -60,10 +57,7 @@ final readonly class ModuleBlueprint
         }
 
         $tombstones = [];
-        $rawTombstones = $data['tombstones'] ?? [];
-        if (!is_array($rawTombstones)) {
-            throw new InvalidArgumentException('tombstones 必须是数组');
-        }
+        $rawTombstones = self::optionalArray($data, 'tombstones');
         foreach ($rawTombstones as $tombstone) {
             if (!is_array($tombstone)) {
                 throw new InvalidArgumentException('tombstones 的每一项必须是对象');
@@ -74,10 +68,7 @@ final readonly class ModuleBlueprint
         }
 
         $metrics = [];
-        $rawMetrics = $data['fixed_metrics'] ?? [];
-        if (!is_array($rawMetrics)) {
-            throw new InvalidArgumentException('fixed_metrics 必须是数组');
-        }
+        $rawMetrics = self::optionalArray($data, 'fixed_metrics');
         foreach ($rawMetrics as $metric) {
             if (!is_array($metric)) {
                 throw new InvalidArgumentException('fixed_metrics 的每一项必须是对象');
@@ -90,7 +81,7 @@ final readonly class ModuleBlueprint
         if (!$writeTier instanceof WriteTier) {
             throw new InvalidArgumentException('write_tier 不是合法写档位');
         }
-        $productionEnabled = $data['production_enabled'] ?? false;
+        $productionEnabled = array_key_exists('production_enabled', $data) ? $data['production_enabled'] : false;
         if (!is_bool($productionEnabled)) {
             throw new InvalidArgumentException('production_enabled 必须是布尔值');
         }
@@ -119,6 +110,37 @@ final readonly class ModuleBlueprint
         $value = $data[$key] ?? null;
         if (!is_string($value) || $value === '') {
             throw new InvalidArgumentException($key . ' 必须是非空字符串');
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @return array<mixed>
+     */
+    private static function requiredArray(array $data, string $key): array
+    {
+        $value = $data[$key] ?? null;
+        if (!is_array($value)) {
+            throw new InvalidArgumentException($key . ' 必须是数组');
+        }
+
+        return $value;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @return array<mixed>
+     */
+    private static function optionalArray(array $data, string $key): array
+    {
+        if (!array_key_exists($key, $data)) {
+            return [];
+        }
+        $value = $data[$key];
+        if (!is_array($value)) {
+            throw new InvalidArgumentException($key . ' 必须是数组');
         }
 
         return $value;

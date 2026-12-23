@@ -28,7 +28,7 @@ final readonly class FixedMetricBlueprint
     /** @param array<string, mixed> $data */
     public static function fromArray(array $data): self
     {
-        $suppression = $data['complementary_suppression_fields'] ?? [];
+        $suppression = array_key_exists('complementary_suppression_fields', $data) ? $data['complementary_suppression_fields'] : [];
         if (!is_array($suppression)) {
             throw new InvalidArgumentException('complementary_suppression_fields 必须是字符串数组');
         }
@@ -88,7 +88,7 @@ final readonly class FixedMetricBlueprint
     /** @param array<string, mixed> $data */
     private static function optionalBool(array $data, string $key): bool
     {
-        $value = $data[$key] ?? false;
+        $value = array_key_exists($key, $data) ? $data[$key] : false;
         if (!is_bool($value)) {
             throw new InvalidArgumentException($key . ' 必须是布尔值');
         }

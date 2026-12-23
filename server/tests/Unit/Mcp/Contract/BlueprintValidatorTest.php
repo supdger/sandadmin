@@ -184,6 +184,36 @@ final class BlueprintValidatorTest extends TestCase
         }
     }
 
+    public function testExplicitNullsDoNotCountAsSafeDefaults(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $fields = self::arrayAt($blueprint, 'fields');
+        $field = self::objectAt($fields, 0);
+        $field['required'] = null;
+        $fields[0] = $field;
+        $blueprint['fields'] = $fields;
+        self::assertTrue(self::hasErrorAt($this->validator->validate($blueprint), '$.fields[0].required'));
+
+        $blueprint = self::exampleBlueprint();
+        $blueprint['tombstones'] = null;
+        self::assertTrue(self::hasErrorAt($this->validator->validate($blueprint), '$.tombstones'));
+
+        $blueprint = self::exampleBlueprint();
+        $blueprint['fixed_metrics'] = null;
+        self::assertTrue(self::hasErrorAt($this->validator->validate($blueprint), '$.fixed_metrics'));
+
+        $blueprint = self::exampleBlueprint();
+        $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+        $metric = self::objectAt($metrics, 0);
+        $metric['free_slice_enabled'] = null;
+        $metrics[0] = $metric;
+        $blueprint['fixed_metrics'] = $metrics;
+        self::assertTrue(self::hasErrorAt(
+            $this->validator->validate($blueprint),
+            '$.fixed_metrics[0].free_slice_enabled',
+        ));
+    }
+
     public function testJsonObjectsAreNotAcceptedAsLists(): void
     {
         $blueprint = self::exampleBlueprint();

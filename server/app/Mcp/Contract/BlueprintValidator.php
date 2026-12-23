@@ -435,7 +435,7 @@ final class BlueprintValidator
                 );
             }
 
-            if (($field['required'] ?? false) !== false && !is_bool($field['required'] ?? null)) {
+            if (array_key_exists('required', $field) && !is_bool($field['required'])) {
                 $errors[] = new ValidationError(
                     'invalid_type',
                     $path . '.required',
@@ -537,7 +537,7 @@ final class BlueprintValidator
      */
     private function validateTombstones(array $document, array $fieldNames, array &$errors): void
     {
-        $tombstones = $document['tombstones'] ?? [];
+        $tombstones = array_key_exists('tombstones', $document) ? $document['tombstones'] : [];
         if (!is_array($tombstones)) {
             $errors[] = new ValidationError(
                 'invalid_type',
@@ -628,7 +628,7 @@ final class BlueprintValidator
      */
     private function validateFixedMetrics(array $document, array $fieldNames, array &$errors): void
     {
-        $metrics = $document['fixed_metrics'] ?? [];
+        $metrics = array_key_exists('fixed_metrics', $document) ? $document['fixed_metrics'] : [];
         if (!is_array($metrics)) {
             $errors[] = new ValidationError(
                 'invalid_type',
@@ -757,7 +757,7 @@ final class BlueprintValidator
                     '明确写 true 或 false；敏感统计必须显式标记。',
                 );
             }
-            $freeSlice = $metric['free_slice_enabled'] ?? false;
+            $freeSlice = array_key_exists('free_slice_enabled', $metric) ? $metric['free_slice_enabled'] : false;
             if (!is_bool($freeSlice)) {
                 $errors[] = new ValidationError(
                     'invalid_type',

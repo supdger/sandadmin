@@ -25,7 +25,7 @@ final readonly class FieldBlueprint
     /** @param array<string, mixed> $data */
     public static function fromArray(array $data): self
     {
-        $protectionValue = $data['protection'] ?? FieldProtection::default()->value;
+        $protectionValue = array_key_exists('protection', $data) ? $data['protection'] : FieldProtection::default()->value;
         if (!is_string($protectionValue)) {
             throw new InvalidArgumentException('protection 必须是字符串');
         }
@@ -33,9 +33,13 @@ final readonly class FieldBlueprint
         if (!$protection instanceof FieldProtection) {
             throw new InvalidArgumentException('protection 不是合法保护级别');
         }
-        $semantic = $data['semantic'] ?? null;
-        if ($semantic !== null && !is_string($semantic)) {
-            throw new InvalidArgumentException('semantic 必须是字符串');
+        $semantic = null;
+        if (array_key_exists('semantic', $data)) {
+            $semanticValue = $data['semantic'];
+            if (!is_string($semanticValue)) {
+                throw new InvalidArgumentException('semantic 必须是字符串');
+            }
+            $semantic = $semanticValue;
         }
 
         return new self(
@@ -62,7 +66,7 @@ final readonly class FieldBlueprint
     /** @param array<string, mixed> $data */
     private static function optionalBool(array $data, string $key): bool
     {
-        $value = $data[$key] ?? false;
+        $value = array_key_exists($key, $data) ? $data[$key] : false;
         if (!is_bool($value)) {
             throw new InvalidArgumentException($key . ' 必须是布尔值');
         }
