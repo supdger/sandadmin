@@ -239,7 +239,8 @@ final class PackageOps
         if ($denied !== null) {
             return $denied;
         }
-        $replayed = $this->idempotentOutcome($idempotencyKey, self::payloadHash('plugin_install', '', 'upload', false, hash('sha256', $bytes)), $requestId);
+        $payloadFingerprint = self::uploadFingerprint($fileName, hash('sha256', $bytes));
+        $replayed = $this->idempotentOutcome($idempotencyKey, self::payloadHash('plugin_install', '', 'upload', false, $payloadFingerprint), $requestId);
         if ($replayed !== null) {
             return $replayed;
         }
@@ -258,7 +259,7 @@ final class PackageOps
         }
         $fileId = $this->storePackage($fileName, $bytes, $actor->userId);
 
-        return $this->enqueue($actor, 'plugin_install', $code, 'upload', null, $entry['version'], false, null, $fileId, $requestId, $idempotencyKey, hash('sha256', $bytes));
+        return $this->enqueue($actor, 'plugin_install', $code, 'upload', null, $entry['version'], false, null, $fileId, $requestId, $idempotencyKey, $payloadFingerprint);
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
@@ -331,8 +332,12 @@ final class PackageOps
         $packageFileId = (is_int($packageFileRaw) || (is_string($packageFileRaw) && ctype_digit($packageFileRaw))) ? (int) $packageFileRaw : null;
         $payloadFingerprint = null;
         if ($source === 'upload' && $packageFileId !== null && $packageFileId > 0) {
-            $storedSha = $this->connection->fetchOne('SELECT sha256 FROM sand_system_file WHERE id = ?', [$packageFileId]);
-            $payloadFingerprint = is_string($storedSha) && $storedSha !== '' ? $storedSha : null;
+            $fileRow = $this->connection->fetchAssociative('SELECT sha256, original_name FROM sand_system_file WHERE id = ?', [$packageFileId]);
+            $storedSha = is_array($fileRow) ? ($fileRow['sha256'] ?? null) : null;
+            $storedName = is_array($fileRow) ? ($fileRow['original_name'] ?? null) : null;
+            $payloadFingerprint = is_string($storedSha) && $storedSha !== '' && is_string($storedName)
+                ? self::uploadFingerprint($storedName, $storedSha)
+                : null;
         }
         $hash = is_string($row['request_hash'] ?? null) ? rtrim($row['request_hash']) : '';
         if ($hash === '') {
@@ -705,6 +710,14 @@ final class PackageOps
         }
 
         return 'pkg_' . substr(hash('sha256', $key), 0, 32);
+    }
+
+    private static function uploadFingerprint(string $fileName, string $bytesSha256): string
+    {
+        $safeName = $fileName === '' ? '安装包.json' : $fileName;
+        $storedName = mb_substr($safeName, 0, 255);
+
+        return hash('sha256', hash('sha256', $storedName) . ':' . $bytesSha256);
     }
 
     private static function payloadHash(
