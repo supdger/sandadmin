@@ -629,6 +629,8 @@ final class RoleService
             return;
         }
         $adminCodes = implode(', ', array_map(static fn (string $code): string => "'" . $code . "'", PermissionRegistry::ADMIN_CODES));
+        $adminTrue = $this->dialect()->booleanLiteral(true);
+        $adminFalse = $this->dialect()->booleanLiteral(false);
         $this->connection->executeStatement(
             'UPDATE sand_system_user SET is_admin = CASE WHEN EXISTS ('
             . 'SELECT 1 FROM sand_system_user_role ur'
@@ -636,13 +638,9 @@ final class RoleService
             . ' LEFT JOIN sand_system_role_permission rp ON rp.role_id = r.id'
             . ' WHERE ur.user_id = sand_system_user.id'
             . ' AND (r.is_super OR rp.permission_code IN (' . $adminCodes . '))'
-            . ') THEN :admin_true ELSE :admin_false END, update_time = CURRENT_TIMESTAMP'
+            . ') THEN ' . $adminTrue . ' ELSE ' . $adminFalse . ' END, update_time = CURRENT_TIMESTAMP'
             . ' WHERE id IN (:ids)',
-            [
-                'admin_true' => (int) $this->dialect()->booleanValue(true),
-                'admin_false' => (int) $this->dialect()->booleanValue(false),
-                'ids' => $userIds,
-            ],
+            ['ids' => $userIds],
             ['ids' => ArrayParameterType::INTEGER],
         );
     }

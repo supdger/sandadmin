@@ -105,9 +105,9 @@ final class DictService
     public function createType(array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?string $idempotencyKey = null): array
     {
         $draft = $this->typeDraft($body);
-        $this->assertTypeAvailable($draft['name'], $draft['code'], null);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'dict.type.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
+                $this->assertTypeAvailable($draft['name'], $draft['code'], null);
                 $inserted = $this->dialect()->insertAndReturn(
                     $this->connection,
                     'INSERT INTO sand_system_dict_type (code, name, remark, created_by, updated_by)'
@@ -192,9 +192,9 @@ final class DictService
     {
         $draft = $this->itemDraft($body);
         $this->requireType($typeId);
-        $this->assertItemAvailable($typeId, $draft['label'], $draft['value'], null);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'dict.item.create.' . $typeId, $body, function () use ($typeId, $draft, $actor, $requestId, $ip, $device): array {
+                $this->assertItemAvailable($typeId, $draft['label'], $draft['value'], null);
                 if ($draft['is_default']) {
                     $this->connection->executeStatement(
                         'UPDATE sand_system_dict_item SET is_default = false WHERE type_id = ? AND is_default',

@@ -373,19 +373,49 @@ final class OrgFlowTest extends TestCase
         );
         $this->assertSame('disabled', $postKept['status']);
 
+        $userDept = self::$kernel->depts->create(
+            ['name' => '甲测保留部门'],
+            $this->actor,
+            'req-st-d3',
+            '127.0.0.1',
+            null,
+        );
+        $userRole = self::$kernel->roles->create(
+            ['name' => '甲测保留角色'],
+            $this->actor,
+            'req-st-r3',
+            '127.0.0.1',
+            null,
+        );
         $user = self::$kernel->users->create([
             'nickname' => '甲测停用用户',
             'phone' => '13700009021',
             'password' => 'temp-pass-1',
-            'dept_id' => $dept['id'],
-            'role_ids' => [$role['id']],
+            'dept_id' => $userDept['id'],
+            'role_ids' => [$userRole['id']],
             'status' => 'disabled',
         ], $this->actor, 'req-st-u1', '127.0.0.1', null);
+        self::$kernel->depts->update(
+            OrgSql::int($userDept['id']),
+            ['name' => '甲测保留部门', 'status' => 'disabled'],
+            $this->actor,
+            'req-st-d4',
+            '127.0.0.1',
+            null,
+        );
+        self::$kernel->roles->update(
+            OrgSql::int($userRole['id']),
+            ['name' => '甲测保留角色', 'status' => 'disabled'],
+            $this->actor,
+            'req-st-r4',
+            '127.0.0.1',
+            null,
+        );
         $userKept = self::$kernel->users->update(OrgSql::int($user['id']), [
             'nickname' => '甲测停用用户改',
             'phone' => '13700009021',
-            'dept_id' => $dept['id'],
-            'role_ids' => [$role['id']],
+            'dept_id' => $userDept['id'],
+            'role_ids' => [$userRole['id']],
         ], $this->actor, 'req-st-u2', '127.0.0.1', null);
         $this->assertSame('disabled', $userKept['status']);
 

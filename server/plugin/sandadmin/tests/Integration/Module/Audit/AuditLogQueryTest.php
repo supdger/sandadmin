@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Module\Audit;
 
+use Doctrine\DBAL\Types\Types;
 use Sandadmin\Domain\Audit\AuditModuleOption;
 use Sandadmin\Infra\Audit\AuditModuleOptions;
 use Sandadmin\Module\Audit\AuditLogQueryService;
@@ -135,6 +136,8 @@ final class AuditLogQueryTest extends OrgCase
             'device_label' => 'PHPUnit',
             'user_agent' => 'PHPUnit/Test',
             'login_time' => $loginTime,
+        ], [
+            'succeeded' => Types::BOOLEAN,
         ]);
     }
 
@@ -167,6 +170,8 @@ final class AuditLogQueryTest extends OrgCase
             'device_label' => 'PHPUnit',
             'request_id' => 'req-' . $module . '-' . $createTime,
             'create_time' => $createTime,
+        ], [
+            'succeeded' => Types::BOOLEAN,
         ]);
     }
 }

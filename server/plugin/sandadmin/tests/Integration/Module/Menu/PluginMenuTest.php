@@ -27,7 +27,7 @@ final class PluginMenuTest extends TestCase
 {
     private const FIXTURES = __DIR__ . '/../../../Fixtures/plugin';
     private const TMP = __DIR__ . '/../../../tmp/menu-plugin';
-    private const PLUGIN_CODES = ['sand-hello', 'sand-ghost', 'sand-bad', 'sand-closed'];
+    private const PLUGIN_CODES = ['sand-hello', 'sand-ghost', 'sand-bad', 'sand-closed', 'aaa', 'acme', 'bbb', 'user'];
 
     private static Connection $conn;
     private OrgActor $super;
@@ -54,7 +54,7 @@ final class PluginMenuTest extends TestCase
     private static function wipe(): void
     {
         self::$conn->executeStatement(
-            'DELETE FROM sand_system_plugin WHERE code IN (?, ?, ?, ?)',
+            'DELETE FROM sand_system_plugin WHERE code IN (' . implode(',', array_fill(0, count(self::PLUGIN_CODES), '?')) . ')',
             self::PLUGIN_CODES,
         );
     }
@@ -62,7 +62,7 @@ final class PluginMenuTest extends TestCase
     protected function setUp(): void
     {
         self::wipe();
-        $this->super = new OrgActor(1, '超管', null, true, ['*']);
+        $this->super = new OrgActor(0, '超管', null, true, ['*']);
         self::clearDir(self::TMP);
         mkdir(self::TMP, 0777, true);
     }
