@@ -4,7 +4,7 @@
 
 ## 1. 前提
 
-- 只在 SandAdmin 1.x 源码开发构建里使用：`server/.sand-dev-build` 存在，且 `server/build-manifest.json` 是 `{"build_kind":"development"}`。
+- 只在 SandAdmin 1.x 源码开发构建里使用：`server/build-manifest.json` 是 `{"build_kind":"development"}`。
 - PHP 使用仓库要求的 8.4+，依赖已执行 `composer install`。
 - 不要在生产环境接入。`APP_ENV=production`、生产标记或编译制品会直接拒绝启动。
 

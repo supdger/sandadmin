@@ -32,10 +32,10 @@ final class StdioProtocolTest extends TestCase
         $tools = $this->request(2, 'tools/list');
         $toolsResult = $tools['result'] ?? null;
         self::assertIsArray($toolsResult);
-        $toolList = $toolsResult['tools'] ?? null;
-        self::assertIsArray($toolList);
+        $toolEntries = $toolsResult['tools'] ?? null;
+        self::assertIsArray($toolEntries);
         $names = [];
-        foreach ($toolList as $tool) {
+        foreach ($toolEntries as $tool) {
             if (is_array($tool) && is_string($tool['name'] ?? null)) {
                 $names[] = $tool['name'];
             }
@@ -95,9 +95,9 @@ final class StdioProtocolTest extends TestCase
         $parseError = $this->server->handleLine('{not-json');
         self::assertNotNull($parseError);
         $decoded = $this->decodeObject($parseError);
-        $errorObject = $decoded['error'] ?? null;
-        self::assertIsArray($errorObject);
-        self::assertSame(-32700, $errorObject['code'] ?? null);
+        $errorDetails = $decoded['error'] ?? null;
+        self::assertIsArray($errorDetails);
+        self::assertSame(-32700, $errorDetails['code'] ?? null);
     }
 
     /**

@@ -6,8 +6,8 @@ declare(strict_types=1);
 
 namespace App\Mcp\Dev;
 
-/** 共享生成物与迁移命名空间的本地文件锁。 */
-final class FileLockManager
+/** 共享生成物与迁移命名空间的本地文件锁存取。 */
+final class FileLockStore
 {
     public function __construct(private readonly string $lockDirectory)
     {

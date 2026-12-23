@@ -6,7 +6,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Unit\Mcp\Dev;
 
-use App\Mcp\Dev\FileLockManager;
+use App\Mcp\Dev\FileLockStore;
 use App\Mcp\Dev\PathPolicy;
 use App\Mcp\Dev\WriteGuardException;
 use PHPUnit\Framework\TestCase;
@@ -18,18 +18,18 @@ final class FileLockTest extends TestCase
     {
         $directory = sys_get_temp_dir() . '/sand-dev-lock-test-' . bin2hex(random_bytes(6));
         mkdir($directory, 0775, true);
-        $manager = new FileLockManager($directory);
-        $first = $manager->acquire('shared:server/plugin/sandadmin/config/route.generated.php');
+        $locks = new FileLockStore($directory);
+        $first = $locks->acquire('shared:server/plugin/sandadmin/config/route.generated.php');
 
         try {
-            $manager->acquire('shared:server/plugin/sandadmin/config/route.generated.php');
+            $locks->acquire('shared:server/plugin/sandadmin/config/route.generated.php');
             self::fail('同一路径的第二把锁应竞争失败');
         } catch (WriteGuardException $error) {
             self::assertSame('WRITE_LOCK_BUSY', $error->errorCode);
         }
 
         $first->release();
-        $second = $manager->acquire('shared:server/plugin/sandadmin/config/route.generated.php');
+        $second = $locks->acquire('shared:server/plugin/sandadmin/config/route.generated.php');
         $second->release();
 
         foreach (glob($directory . '/*.lock') ?: [] as $file) {

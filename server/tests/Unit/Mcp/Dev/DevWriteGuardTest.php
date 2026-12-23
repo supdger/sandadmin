@@ -118,10 +118,10 @@ final class DevWriteGuardTest extends TestCase
             self::assertSame('WRITE_MIGRATION_IMMUTABLE', $error->errorCode);
         }
 
-        $newMigration = 'server/plugin/sandadmin/database/migrations/0002_create_example.sql';
-        $newRegistration = $guard->registerExecution('bp-migration-new', [$newMigration], 'tester');
-        $result = $guard->writeFile($newRegistration['execution_id'], $newMigration, "CREATE TABLE example (id int);\n");
-        self::assertSame($newMigration, $result['path']);
+        $nextMigration = 'server/plugin/sandadmin/database/migrations/0002_create_example.sql';
+        $nextRegistration = $guard->registerExecution('bp-migration-new', [$nextMigration], 'tester');
+        $result = $guard->writeFile($nextRegistration['execution_id'], $nextMigration, "CREATE TABLE example (id int);\n");
+        self::assertSame($nextMigration, $result['path']);
     }
 
     /** @return array{0: string, 1: string} */

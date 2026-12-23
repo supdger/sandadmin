@@ -66,12 +66,12 @@ final class EnvironmentGuard
             $appEnv = is_string($envValue) && trim($envValue) !== '' ? $envValue : null;
         }
         if ($appEnv === null) {
-            $appEnv = self::readAppEnvFromDotEnv(rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env');
+            $appEnv = self::readAppEnv(rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env');
         }
         self::assertDevEnvironment($appEnv, $serverRoot);
     }
 
-    private static function readAppEnvFromDotEnv(string $file): ?string
+    private static function readAppEnv(string $file): ?string
     {
         $content = is_file($file) && is_readable($file) ? file($file, FILE_IGNORE_NEW_LINES) : false;
         if (!is_array($content)) {

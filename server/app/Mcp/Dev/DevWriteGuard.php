@@ -17,13 +17,13 @@ final class DevWriteGuard
 {
     private const MAX_WRITE_BYTES = 2097152;
 
-    private readonly FileLockManager $locks;
+    private readonly FileLockStore $locks;
 
     public function __construct(
         private readonly string $repoRoot,
         private readonly string $stateDirectory,
     ) {
-        $this->locks = new FileLockManager($stateDirectory . '/locks');
+        $this->locks = new FileLockStore($stateDirectory . '/locks');
     }
 
     /**
@@ -258,8 +258,8 @@ final class DevWriteGuard
             if (is_link($cursor)) {
                 throw new WriteGuardException('WRITE_PATH_INVALID', '目标路径不能穿过符号链接', ['path' => $relativePath]);
             }
-            $real = realpath($cursor);
-            if (!is_string($real) || ($real !== $root && !str_starts_with($real, $root . '/'))) {
+            $resolved = realpath($cursor);
+            if (!is_string($resolved) || ($resolved !== $root && !str_starts_with($resolved, $root . '/'))) {
                 throw new WriteGuardException('WRITE_PATH_INVALID', '目标路径越过仓库根目录', ['path' => $relativePath]);
             }
         }
@@ -365,7 +365,7 @@ final class DevWriteGuard
     }
 
     /** @throws WriteGuardException */
-    private function writeDifferenceReport(string $executionId, string $path, ?string $expectedHash, ?string $actualHash, string $proposedContent): string
+    private function writeDifferenceReport(string $executionId, string $path, ?string $expectedHash, ?string $observedHash, string $proposedContent): string
     {
         $safeName = preg_replace('/[^A-Za-z0-9_.-]+/', '_', $path);
         if (!is_string($safeName)) {
@@ -393,7 +393,7 @@ final class DevWriteGuard
         $report = implode("\n", [
             'path: ' . $path,
             'expected_sha256: ' . ($expectedHash ?? '<none>'),
-            'actual_sha256: ' . ($actualHash ?? '<missing>'),
+            'actual_sha256: ' . ($observedHash ?? '<missing>'),
             'safety: 不要强制覆盖；先由人工核对差异，再决定重新登记或手工合并。',
             '',
             $firstDifference,
