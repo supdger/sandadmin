@@ -46,6 +46,7 @@ final class SchemaInspector
             }
         }
         $tables = [];
+        $columnState = [];
         $steps = [];
         foreach ($upFiles as $file) {
             $content = file_get_contents($directory . '/' . $file);
@@ -53,16 +54,26 @@ final class SchemaInspector
                 continue;
             }
             $steps[$file] = [
-                'create_table' => preg_match_all('/\bCREATE\s+TABLE\b/i', $content),
+                'create_table' => preg_match_all('/\bCREATE\s+(?:UNLOGGED\s+)?TABLE\b/i', $content),
                 'alter_table' => preg_match_all('/\bALTER\s+TABLE\b/i', $content),
                 'create_index' => preg_match_all('/\bCREATE\s+(?:UNIQUE\s+)?INDEX\b/i', $content),
             ];
-            foreach ($this->extractTables($content) as $table => $columns) {
-                $tables[$table] = [
-                    'columns' => $columns,
-                    'first_seen_in' => $file,
-                ];
+            foreach ($this->extractCreateTables($content) as $table => $columns) {
+                if (!isset($tables[$table])) {
+                    $tables[$table] = [
+                        'columns' => $columns,
+                        'first_seen_in' => $file,
+                    ];
+                }
+                if (!isset($columnState[$table])) {
+                    $columnState[$table] = $columns;
+                }
             }
+            $columnState = $this->applyAlterTables($content, $columnState);
+        }
+        foreach ($tables as $table => $entry) {
+            $entry['columns'] = $columnState[$table] ?? [];
+            $tables[$table] = $entry;
         }
         ksort($tables);
         $upNames = array_map(
@@ -91,30 +102,177 @@ final class SchemaInspector
     }
 
     /** @return array<string, list<string>> */
-    private function extractTables(string $sql): array
+    private function extractCreateTables(string $sql): array
     {
         $tables = [];
+        $cursor = 0;
+        $pattern = '/\bCREATE\s+(?:UNLOGGED\s+)?TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?([A-Za-z0-9_.]+)["`]?\s*\(/i';
+        while (preg_match($pattern, $sql, $match, PREG_OFFSET_CAPTURE, $cursor) === 1) {
+            $found = $match[0][0];
+            $foundAt = $match[0][1];
+            $table = $match[1][0];
+            $openAt = $foundAt + strlen($found) - 1;
+            $section = $this->tableBody($sql, $openAt);
+            if ($section !== null) {
+                $tables[$table] = $this->extractColumns($section['body']);
+                $cursor = $section['end'] + 1;
+            } else {
+                $cursor = $openAt + 1;
+            }
+        }
+
+        return $tables;
+    }
+
+    /** @return array{body: string, end: int}|null */
+    private function tableBody(string $sql, int $openAt): ?array
+    {
+        $depth = 0;
+        $quote = null;
+        $length = strlen($sql);
+        for ($index = $openAt; $index < $length; $index++) {
+            $char = $sql[$index];
+            if ($quote !== null) {
+                if ($char === $quote) {
+                    if (($sql[$index + 1] ?? '') === $quote) {
+                        $index++;
+                    } else {
+                        $quote = null;
+                    }
+                }
+                continue;
+            }
+            if ($char === "'" || $char === '"' || $char === '`') {
+                $quote = $char;
+                continue;
+            }
+            if ($char === '(') {
+                $depth++;
+                continue;
+            }
+            if ($char !== ')') {
+                continue;
+            }
+            $depth--;
+            if ($depth === 0) {
+                return ['body' => substr($sql, $openAt + 1, $index - $openAt - 1), 'end' => $index];
+            }
+        }
+
+        return null;
+    }
+
+    /** @return list<string> */
+    private function extractColumns(string $body): array
+    {
+        $withoutComments = preg_replace('/--[^\r\n]*/', '', $body);
+        $clean = is_string($withoutComments) ? $withoutComments : $body;
+        $columns = [];
+        foreach ($this->splitDefinitions($clean) as $definition) {
+            $definition = trim($definition, " \t\n\r,");
+            if ($definition === '' || preg_match('/^(constraint|primary|unique|foreign|check|exclude|key|fulltext|spatial)\b/i', $definition) === 1) {
+                continue;
+            }
+            if (preg_match('/^["`]?([A-Za-z0-9_]+)["`]?\s+/', $definition, $match) === 1) {
+                $columns[] = $match[1];
+            }
+        }
+
+        return array_values(array_unique($columns));
+    }
+
+    /** @return list<string> */
+    private function splitDefinitions(string $body): array
+    {
+        $parts = [];
+        $start = 0;
+        $depth = 0;
+        $quote = null;
+        $length = strlen($body);
+        for ($index = 0; $index < $length; $index++) {
+            $char = $body[$index];
+            if ($quote !== null) {
+                if ($char === $quote) {
+                    if (($body[$index + 1] ?? '') === $quote) {
+                        $index++;
+                    } else {
+                        $quote = null;
+                    }
+                }
+                continue;
+            }
+            if ($char === "'" || $char === '"' || $char === '`') {
+                $quote = $char;
+                continue;
+            }
+            if ($char === '(') {
+                $depth++;
+            } elseif ($char === ')') {
+                $depth--;
+            } elseif ($char === ',' && $depth === 0) {
+                $parts[] = trim(substr($body, $start, $index - $start));
+                $start = $index + 1;
+            }
+        }
+        $parts[] = trim(substr($body, $start));
+
+        return array_values(array_filter($parts, static fn (string $part): bool => $part !== ''));
+    }
+
+    /**
+     * @param array<string, list<string>> $tables
+     *
+     * @return array<string, list<string>>
+     */
+    private function applyAlterTables(string $sql, array $tables): array
+    {
         $count = preg_match_all(
-            '/CREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?([A-Za-z0-9_.]+)["`]?\s*\((.*?)\)\s*;/is',
+            '/\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?["`]?([A-Za-z0-9_.]+)["`]?\s+(.*?);/is',
             $sql,
-            $matches,
+            $statements,
             PREG_SET_ORDER,
         );
         if (!is_int($count) || $count < 1) {
-            return [];
+            return $tables;
         }
-        foreach ($matches as $match) {
-            $columns = [];
-            foreach (preg_split('/\r?\n/', $match[2]) ?: [] as $line) {
-                $line = trim($line, " \t,");
-                if ($line === '' || preg_match('/^(constraint|primary|unique|foreign|check|exclude)\b/i', $line) === 1) {
-                    continue;
-                }
-                if (preg_match('/^["`]?([A-Za-z0-9_]+)["`]?\s+/', $line, $columnMatch) === 1) {
-                    $columns[] = $columnMatch[1];
+        foreach ($statements as $statement) {
+            $table = $statement[1];
+            $body = $statement[2];
+            if (!isset($tables[$table])) {
+                continue;
+            }
+            $columns = $tables[$table];
+            $operationCount = preg_match_all(
+                '/\bADD\s+COLUMN\s+(?:IF\s+NOT\s+EXISTS\s+)?["`]?([A-Za-z0-9_]+)["`]?'
+                . '|\bDROP\s+COLUMN\s+(?:IF\s+EXISTS\s+)?["`]?([A-Za-z0-9_]+)["`]?'
+                . '|\bRENAME\s+COLUMN\s+["`]?([A-Za-z0-9_]+)["`]?\s+TO\s+["`]?([A-Za-z0-9_]+)["`]?/i',
+                $body,
+                $operations,
+                PREG_SET_ORDER,
+            );
+            if (!is_int($operationCount) || $operationCount < 1) {
+                continue;
+            }
+            foreach ($operations as $operation) {
+                $added = $operation[1] ?? '';
+                $dropped = $operation[2] ?? '';
+                $oldName = $operation[3] ?? '';
+                $nextName = $operation[4] ?? '';
+                if ($added !== '' && !in_array($added, $columns, true)) {
+                    $columns[] = $added;
+                } elseif ($dropped !== '') {
+                    $columns = array_values(array_filter(
+                        $columns,
+                        static fn (string $column): bool => $column !== $dropped,
+                    ));
+                } elseif ($oldName !== '' && $nextName !== '') {
+                    $position = array_search($oldName, $columns, true);
+                    if (is_int($position)) {
+                        $columns[$position] = $nextName;
+                    }
                 }
             }
-            $tables[$match[1]] = array_values(array_unique($columns));
+            $tables[$table] = array_values(array_unique($columns));
         }
 
         return $tables;
