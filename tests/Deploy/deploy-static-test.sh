@@ -124,6 +124,7 @@ require_grep '127\.0\.0\.1:8791' deploy/nginx/sandadmin.conf '通用 Nginx 反�
 require_grep '127\.0\.0\.1:8791' deploy/bt-panel/nginx-bt.conf '宝塔 Nginx 反代 8791'
 require_grep 'listen 443 ssl;' deploy/bt-panel/nginx-bt.conf '宝塔默认 HTTPS 反代入口'
 require_grep 'return 301 https://' deploy/bt-panel/nginx-bt.conf '宝塔 80 端口只跳转 HTTPS'
+require_grep '证书没签发成功就不要合并 HTTPS 模板' docs/install/bt-panel.md '宝塔证书先于 HTTPS 配置'
 require_grep 'listen 8080;' deploy/nginx/docker.conf 'Docker Nginx 容器内监听 8080'
 require_grep 'proxy_pass http://127\.0\.0\.1:8791;' deploy/nginx/docker.conf 'Docker Nginx 只回环反代后端 8791'
 reject_grep 'server:8791|resolver 127\.0\.0\.11|sandadmin_api' deploy/nginx/docker.conf 'Docker Nginx 不再依赖可直连后端容器'
