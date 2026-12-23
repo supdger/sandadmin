@@ -274,12 +274,12 @@ final class BlueprintValidator
 
         $baselineVersion = self::stringValue($baselineDocument, 'schema_version');
         $candidateVersion = self::stringValue($candidateDocument, 'schema_version');
-        $canCompareDeletionVersions = self::isContractVersion($baselineVersion) && self::isContractVersion($candidateVersion);
+        $versionsComparable = self::isContractVersion($baselineVersion) && self::isContractVersion($candidateVersion);
         $baselineFields = self::activeFieldsById($baselineDocument);
         $candidateFields = self::activeFieldsById($candidateDocument);
         $baselineTombstones = self::tombstonesById($baselineDocument);
         $candidateTombstones = self::tombstonesById($candidateDocument);
-        $candidateFieldsByName = self::activeFieldsByName($candidateDocument);
+        $fieldsByName = self::activeFieldsByName($candidateDocument);
 
         foreach ($baselineTombstones as $fieldId => $baselineTombstone) {
             $candidateTombstone = $candidateTombstones[$fieldId] ?? null;
@@ -310,7 +310,7 @@ final class BlueprintValidator
             if ($sameIdField !== null) {
                 continue;
             }
-            $sameNameField = $candidateFieldsByName[$baselineField['name']] ?? null;
+            $sameNameField = $fieldsByName[$baselineField['name']] ?? null;
             if ($sameNameField !== null && $sameNameField['field_id'] !== $fieldId) {
                 $errors[] = new ValidationError(
                     'published_field_id_changed',
@@ -351,7 +351,7 @@ final class BlueprintValidator
                 );
             }
             if (
-                $canCompareDeletionVersions
+                $versionsComparable
                 && $baselineVersion !== null
                 && $candidateVersion !== null
                 && (
