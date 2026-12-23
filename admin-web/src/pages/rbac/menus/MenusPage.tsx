@@ -174,6 +174,9 @@ export function MenusPage() {
 
   const items = useMemo(() => tree.data?.items ?? [], [tree.data]);
   const menuVersion = tree.data?.menu_version ?? 0;
+  const hasFilters = Boolean(keyword || source);
+  // 过滤后看到的是残缺同级列表，不能把它当成完整排序坐标。
+  const canReorder = canUpdate && !hasFilters;
 
   // 写操作返回的新 menu_version 先写回缓存，避免连续两次写用旧版本被 409。
   const applyMenuVersion = (result: { menu_version?: number }) => {
@@ -379,7 +382,7 @@ export function MenusPage() {
     const zone = dropTarget?.key === node.key ? dropTarget.zone : 'after';
     setDragKey(null);
     setDropTarget(null);
-    if (!key || key === node.key) return;
+    if (!key || key === node.key || hasFilters) return;
     const resolved = resolveDropMove({ items, dragKey: key, targetKey: node.key, zone });
     if (!resolved.ok) {
       if (resolved.reason === 'depth') {
@@ -414,7 +417,7 @@ export function MenusPage() {
           return (
             // 必须 inline：块级元素会把树形展开箭头挤到上一行。
             <div className="inline-flex items-center gap-2">
-              {canUpdate && !node.locked?.move ? (
+              {canReorder && !node.locked?.move ? (
                 <Tooltip content={t('menus.dragTooltip')}>
                   <span
                     draggable
@@ -536,7 +539,7 @@ export function MenusPage() {
                 onVisibleChange={(v) => setMoreOpenKey(v ? node.key : null)}
                 render={
                   <Dropdown.Menu>
-                    {canUpdate && node.type !== 'group' ? (
+                    {canReorder && node.type !== 'group' ? (
                       <Dropdown.Item
                         onClick={() => {
                           setMoreOpenKey(null);
@@ -547,7 +550,7 @@ export function MenusPage() {
                         {t('menus.moveToGroup')}
                       </Dropdown.Item>
                     ) : null}
-                    {canUpdate && row && !node.locked?.move ? (
+                    {canReorder && row && !node.locked?.move ? (
                       <>
                         <Dropdown.Item
                           icon={<IconArrowUp />}
@@ -598,10 +601,8 @@ export function MenusPage() {
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t, items, keyword, canUpdate, canCreate, canDelete, menuVersion],
+    [t, items, keyword, canUpdate, canReorder, canCreate, canDelete, menuVersion],
   );
-
-  const hasFilters = Boolean(keyword || source);
 
   if (tree.isError || tree.isPaused) {
     const forbidden = isAdminApiError(tree.error) && tree.error.httpStatus === 403;
@@ -774,7 +775,7 @@ export function MenusPage() {
         visible={moveNode !== null}
         title={t('menus.moveModal.title')}
         okText={t('menus.moveModal.ok')}
-        okButtonProps={{ disabled: !moveParent }}
+        okButtonProps={{ disabled: !moveParent || hasFilters }}
         cancelText={t('common:actions.cancel')}
         onCancel={() => setMoveNode(null)}
         onOk={() => {

@@ -185,6 +185,22 @@ describe('MenusPage', () => {
     switches.forEach((sw) => expect(sw).toBeDisabled());
   });
 
+  it('hides reorder controls while the tree is filtered', async () => {
+    setToken('mock-admin-token');
+    renderPage('/system/menu?keyword=%E5%B8%AE%E5%8A%A9');
+    const table = await tableRegion();
+    expect(within(table).getByText('帮助文档')).toBeInTheDocument();
+
+    expect(document.querySelector('[draggable="true"]')).toBeNull();
+    const linkRow = within(table).getByText('帮助文档').closest('tr')!;
+    await userEvent.click(
+      within(linkRow).getByRole('button', { name: '更多' }),
+    );
+    expect(screen.queryByText('上移')).not.toBeInTheDocument();
+    expect(screen.queryByText('下移')).not.toBeInTheDocument();
+    expect(screen.queryByText('移动到分组')).not.toBeInTheDocument();
+  });
+
   it('moves a menu up through the row actions and offers undo', async () => {
     setToken('mock-admin-token');
     let moveBody: Record<string, unknown> | null = null;
