@@ -145,6 +145,33 @@ assert_file_contains '升级完成' "$TMP/success.out" '升级成功提示'
   cat "$UPGRADE_TEST_LOG" >&2
   exit 1
 }
+# systemd stop 失败必须原样阻断，不能继续切制品和迁移。
+mkdir -p "$TMP/bin"
+cat > "$TMP/bin/systemctl" <<'EOS'
+#!/bin/sh
+printf 'systemctl-%s
+' "$1" >> "$UPGRADE_TEST_LOG"
+[ "${SYSTEMD_TEST_FAIL:-0}" = "1" ] && exit 17
+exit 0
+EOS
+chmod +x "$TMP/bin/systemctl"
+: > "$UPGRADE_TEST_LOG"
+set +e
+SYSTEMD_TEST_FAIL=1 PATH="$TMP/bin:$PATH" bash deploy/release-artifact.sh upgrade "$TMP/sandadmin-v2.tar.gz" "$BASE" --recovery-point=test-backup-1 --systemd-service=sandadmin >"$TMP/systemd-stop-fail.out" 2>&1
+code=$?
+set -e
+[ "$code" = "1" ] || {
+  echo "FAIL systemctl stop 失败应阻断（实际 $code）" >&2
+  cat "$TMP/systemd-stop-fail.out" >&2
+  exit 1
+}
+assert_file_contains '当前服务未能停止' "$TMP/systemd-stop-fail.out" 'systemd stop 失败提示'
+[ "$(cat "$UPGRADE_TEST_LOG")" = $'systemctl-stop' ] || {
+  echo 'FAIL systemctl stop 失败后仍继续升级' >&2
+  cat "$UPGRADE_TEST_LOG" >&2
+  exit 1
+}
+
 [ "$(cat "$BASE/shared/runtime/upload.txt")" = "keep" ] || { echo 'FAIL 共享 runtime 未保留' >&2; exit 1; }
 cmp -s "$BASE/current/server/.env" <(printf 'DB_TYPE=pgsql\nDB_HOST=127.0.0.1\n') || { echo 'FAIL .env 未带入新版制品' >&2; exit 1; }
 

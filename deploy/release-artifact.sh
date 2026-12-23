@@ -131,8 +131,10 @@ switch_current() {
 
 stop_service() {
   if [ -n "$SYSTEMD_SERVICE" ]; then
-    systemctl stop "$SYSTEMD_SERVICE"
-    return 0
+    if systemctl stop "$SYSTEMD_SERVICE"; then
+      return 0
+    fi
+    return 1
   fi
   if [ -f "$BASE/current/server/start.php" ]; then
     (cd "$BASE/current/server" && "$PHP_BIN" start.php stop)
@@ -142,8 +144,10 @@ stop_service() {
 start_service() {
   local release_dir=$1
   if [ -n "$SYSTEMD_SERVICE" ]; then
-    systemctl start "$SYSTEMD_SERVICE"
-    return 0
+    if systemctl start "$SYSTEMD_SERVICE"; then
+      return 0
+    fi
+    return 1
   fi
   (cd "$release_dir/server" && "$PHP_BIN" start.php start -d)
 }
