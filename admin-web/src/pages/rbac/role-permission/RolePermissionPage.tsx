@@ -299,13 +299,14 @@ export function RolePermissionPage() {
             }
           >
             <Radio.Group
-              type="button"
+              type="card"
+              className="w-full"
               value={permScope}
               disabled={readonly}
               onChange={(e) => setPermScope(e.target.value as PermScope)}
             >
               {SCOPE_ORDER.map((scope) => (
-                <Radio key={scope} value={scope}>
+                <Radio key={scope} value={scope} className="min-w-44 flex-1">
                   <div className="flex flex-col">
                     <Typography.Text>
                       {t(`permission.scopeOptions.${scope}.label`)}

@@ -6,6 +6,8 @@
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
     <!-- Generic placeholder; replaced at runtime from VITE_APP_NAME. -->
     <title>SandAdmin</title>
+    <!-- Vite may emit shared Semi CSS before the entry CSS; fix the cascade-layer order before either file loads. -->
+    <style>@layer theme, base, semi, components, utilities;</style>
   </head>
   <body>
     <div id="root"></div>

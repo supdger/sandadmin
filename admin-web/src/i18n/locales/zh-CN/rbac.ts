@@ -190,7 +190,7 @@ export default {
       deleteLinkBody: '删除后左侧菜单里不再有这个链接，不能恢复。',
       deleteGroupTitle: '删除「{{name}}」？',
       deleteGroupBody:
-        '里面的 {{count}} 个菜单会自动移回它们原来的分组；你加的外部链接会一起删除。此操作不能撤销。',
+        '里面还有 {{count}} 个菜单。先把它们移走或删除，才能删这个分组。',
       deleteGroupEmptyBody: '删除后不能恢复。',
       resetTitle: '把菜单恢复成默认的样子？',
       resetBody:

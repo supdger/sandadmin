@@ -405,7 +405,7 @@ export function MenusPage() {
         dataIndex: 'title',
         width: 280,
         render: (_v, node) => {
-          const renamed = Boolean(node.original_title);
+          const renamed = Boolean(node.original_title && node.original_title !== node.title);
           const isRecentlyAdded = Boolean(
             node.new_until && new Date(node.new_until).getTime() > Date.now(),
           );
