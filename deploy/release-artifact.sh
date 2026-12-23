@@ -3,7 +3,7 @@
 # 停流量入口 → 切换制品 → 受控迁移 → 启动 → /health/ready 的顺序执行。
 # 用法：
 #   deploy/release-artifact.sh install <制品.tar.gz> <部署根目录>
-#   deploy/release-artifact.sh upgrade <制品.tar.gz> <部署根目录> --recovery-point=<备份或快照引用> [--systemd-service=<服务名>]
+#   deploy/release-artifact.sh upgrade <制品.tar.gz> <部署根目录> --recovery-point=<备份或快照引用> [--systemd-service=<服务名>|--supervisor-program=<程序名>]
 # PHP_BIN 可指定宝塔具体 PHP 8.4 路径；SAND_HEALTH_READY_URL 可覆盖就绪探针地址。
 set -euo pipefail
 
@@ -24,15 +24,21 @@ shift 2 || true
 
 RECOVERY_POINT=""
 SYSTEMD_SERVICE=""
+SUPERVISOR_PROGRAM=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --recovery-point=*) RECOVERY_POINT=${1#*=} ;;
     --systemd-service=*) SYSTEMD_SERVICE=${1#*=} ;;
+    --supervisor-program=*) SUPERVISOR_PROGRAM=${1#*=} ;;
     *) echo "FAIL 未知参数：$1" >&2; exit 2 ;;
   esac
   shift
 done
 
+if [ -n "$SYSTEMD_SERVICE" ] && [ -n "$SUPERVISOR_PROGRAM" ]; then
+  echo "FAIL --systemd-service 与 --supervisor-program 只能二选一。" >&2
+  exit 2
+fi
 if [ "$MODE" = "upgrade" ] && [ -z "$RECOVERY_POINT" ]; then
   echo "FAIL 升级必须传 --recovery-point=<数据库备份或快照引用>；拿不到恢复点就暂停升级。" >&2
   exit 2
@@ -136,6 +142,12 @@ stop_service() {
     fi
     return 1
   fi
+  if [ -n "$SUPERVISOR_PROGRAM" ]; then
+    if command -v supervisorctl >/dev/null 2>&1 && supervisorctl stop "$SUPERVISOR_PROGRAM"; then
+      return 0
+    fi
+    return 1
+  fi
   if [ -f "$BASE/current/server/start.php" ]; then
     (cd "$BASE/current/server" && "$PHP_BIN" start.php stop)
   fi
@@ -145,6 +157,12 @@ start_service() {
   local release_dir=$1
   if [ -n "$SYSTEMD_SERVICE" ]; then
     if systemctl start "$SYSTEMD_SERVICE"; then
+      return 0
+    fi
+    return 1
+  fi
+  if [ -n "$SUPERVISOR_PROGRAM" ]; then
+    if command -v supervisorctl >/dev/null 2>&1 && supervisorctl start "$SUPERVISOR_PROGRAM"; then
       return 0
     fi
     return 1

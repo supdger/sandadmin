@@ -147,6 +147,14 @@ assert_file_contains '升级完成' "$TMP/success.out" '升级成功提示'
 }
 # systemd stop 失败必须原样阻断，不能继续切制品和迁移。
 mkdir -p "$TMP/bin"
+cat > "$TMP/bin/supervisorctl" <<'EOS'
+#!/bin/sh
+printf 'supervisorctl-%s
+' "$1" >> "$UPGRADE_TEST_LOG"
+[ "${SUPERVISOR_TEST_FAIL:-0}" = "1" ] && exit 18
+exit 0
+EOS
+chmod +x "$TMP/bin/supervisorctl"
 cat > "$TMP/bin/systemctl" <<'EOS'
 #!/bin/sh
 printf 'systemctl-%s
@@ -168,6 +176,19 @@ set -e
 assert_file_contains '当前服务未能停止' "$TMP/systemd-stop-fail.out" 'systemd stop 失败提示'
 [ "$(cat "$UPGRADE_TEST_LOG")" = $'systemctl-stop' ] || {
   echo 'FAIL systemctl stop 失败后仍继续升级' >&2
+  cat "$UPGRADE_TEST_LOG" >&2
+  exit 1
+}
+
+# supervisor 托管时必须停/起 supervisor 程序本身，不能绕过守护器直接停 Webman。
+: > "$UPGRADE_TEST_LOG"
+PATH="$TMP/bin:$PATH" bash deploy/release-artifact.sh upgrade "$TMP/sandadmin-v2.tar.gz" "$BASE" --recovery-point=test-backup-1 --supervisor-program=sandadmin >"$TMP/supervisor.out" 2>&1
+assert_file_contains '升级完成' "$TMP/supervisor.out" 'supervisor 升级成功提示'
+[ "$(cat "$UPGRADE_TEST_LOG")" = $'supervisorctl-stop
+migrate
+supervisorctl-start
+ready' ] || {
+  echo 'FAIL supervisor 升级动作顺序错误' >&2
   cat "$UPGRADE_TEST_LOG" >&2
   exit 1
 }

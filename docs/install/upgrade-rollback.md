@@ -48,7 +48,7 @@ sudo env PHP_BIN=/www/server/php/84/bin/php bash release-artifact.sh upgrade "$P
 rm -f release-artifact.sh
 ```
 
-不用 systemd 时去掉 `--systemd-service=sandadmin`。脚本固定按这个顺序执行：
+用 supervisor 时把 `--systemd-service=sandadmin` 换成 `--supervisor-program=sandadmin`；只有手工直接守护 Webman 时才两个参数都不传。脚本固定按这个顺序执行：
 
 1. 解包并校验新版制品，确认生产路由表没有开发登录、开发 MCP、演示路由；
 2. 停止当前服务，阻断升级期间流量；
