@@ -43,27 +43,24 @@ services:
     init: true
     read_only: true
     working_dir: /opt/sandadmin/server
-    command:
-      - php
-      - webman
-      - sand:install
-      - --db-type=${SAND_DB_TYPE:?set SAND_DB_TYPE to pgsql or mysql}
-      - --db-host=${SAND_DB_HOST:?set SAND_DB_HOST}
-      - --db-port=${SAND_DB_PORT:?set SAND_DB_PORT}
-      - --db-name=${SAND_DB_NAME:-sandadmin}
-      - --db-user=${SAND_DB_USER:-sandadmin}
-      - --db-tls-mode=verify-full
-      - --db-tls-ca=/run/db-tls/ca.crt
-      - --admin-username=${SAND_ADMIN_USERNAME:-admin}
-      - --admin-phone=${SAND_ADMIN_PHONE:-13900001111}
-      - --admin-nickname=${SAND_ADMIN_NICKNAME:-系统管理员}
-      - --no-interaction
+    # profile 内变量不能用 `:?` 强制插值：Compose 在过滤 profile 前就会展开它们，
+    # 会让未启用的数据库/安装变量挡住正式应用启动。首装入口脚本会在真正执行前逐项检查。
+    command: ["/bin/sh", "/usr/local/bin/setup-install.sh"]
     environment:
-      SAND_INSTALL_DB_PASSWORD: ${SAND_DB_PASSWORD:?set SAND_DB_PASSWORD}
-      SAND_INSTALL_ADMIN_PASSWORD: ${SAND_ADMIN_PASSWORD:?set SAND_ADMIN_PASSWORD}
+      SAND_DB_TYPE: ${SAND_DB_TYPE:-}
+      SAND_DB_HOST: ${SAND_DB_HOST:-}
+      SAND_DB_PORT: ${SAND_DB_PORT:-}
+      SAND_DB_NAME: ${SAND_DB_NAME:-sandadmin}
+      SAND_DB_USER: ${SAND_DB_USER:-sandadmin}
+      SAND_ADMIN_USERNAME: ${SAND_ADMIN_USERNAME:-admin}
+      SAND_ADMIN_PHONE: ${SAND_ADMIN_PHONE:-13900001111}
+      SAND_ADMIN_NICKNAME: ${SAND_ADMIN_NICKNAME:-系统管理员}
+      SAND_INSTALL_DB_PASSWORD: ${SAND_DB_PASSWORD:-}
+      SAND_INSTALL_ADMIN_PASSWORD: ${SAND_ADMIN_PASSWORD:-}
     tmpfs:
       - /tmp
     volumes:
+      - ./docker/prod/setup-install.sh:/usr/local/bin/setup-install.sh:ro
       - ${SANDADMIN_RELEASE_DIR:?set SANDADMIN_RELEASE_DIR to the unpacked release directory}:/opt/sandadmin:rw
       - ${SANDADMIN_RUNTIME_DIR:?set SANDADMIN_RUNTIME_DIR to a persistent runtime directory}:/opt/sandadmin/server/runtime:rw
       - ${SAND_DB_TLS_DIR}/app:/run/db-tls:ro
@@ -102,13 +99,15 @@ services:
     restart: unless-stopped
     logging: *sand-logging
 
+  # 数据库密码也用 `:-` 而不是 `:?`；未启用 profile 不能挡住其他部署。
+  # 对应 profile 真正启动时，首装脚本会先检查；数据库初始化日志也会明确暴露缺失配置。
   postgres17:
     profiles: ["pgsql17"]
     image: postgres:17-alpine
     environment:
       POSTGRES_DB: ${SAND_DB_NAME:-sandadmin}
       POSTGRES_USER: ${SAND_DB_USER:-sandadmin}
-      POSTGRES_PASSWORD: ${SAND_DB_PASSWORD:?set SAND_DB_PASSWORD}
+      POSTGRES_PASSWORD: ${SAND_DB_PASSWORD:-}
     command:
       - "-c"
       - "ssl=on"
@@ -138,7 +137,7 @@ services:
     environment:
       POSTGRES_DB: ${SAND_DB_NAME:-sandadmin}
       POSTGRES_USER: ${SAND_DB_USER:-sandadmin}
-      POSTGRES_PASSWORD: ${SAND_DB_PASSWORD:?set SAND_DB_PASSWORD}
+      POSTGRES_PASSWORD: ${SAND_DB_PASSWORD:-}
     command:
       - "-c"
       - "ssl=on"
@@ -168,8 +167,8 @@ services:
     environment:
       MYSQL_DATABASE: ${SAND_DB_NAME:-sandadmin}
       MYSQL_USER: ${SAND_DB_USER:-sandadmin}
-      MYSQL_PASSWORD: ${SAND_DB_PASSWORD:?set SAND_DB_PASSWORD}
-      MYSQL_ROOT_PASSWORD: ${SAND_DB_ROOT_PASSWORD:?set SAND_DB_ROOT_PASSWORD}
+      MYSQL_PASSWORD: ${SAND_DB_PASSWORD:-}
+      MYSQL_ROOT_PASSWORD: ${SAND_DB_ROOT_PASSWORD:-}
     command:
       - --binlog_expire_logs_seconds=604800
       - --max_binlog_size=100M
