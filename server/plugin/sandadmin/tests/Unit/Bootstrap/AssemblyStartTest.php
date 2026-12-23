@@ -74,6 +74,23 @@ final class AssemblyStartTest extends TestCase
         self::assertSame(HostFixture::RELEASE_ID, $result['release']);
     }
 
+    public function testConfigFileCanLazyReadVerifiedConfigWhileMounting(): void
+    {
+        $this->host->write('config/log.php', <<<'PHP'
+<?php
+return ['default' => ['handlers' => [['class' => Monolog\Handler\NullHandler::class, 'constructor' => []]]]];
+PHP);
+        $this->host->write('config/process.php', <<<'PHP'
+<?php
+return ['webman' => ['constructor' => ['logger' => support\Log::channel('default')]]];
+PHP);
+        $this->host->signAssembly(self::ROUTES, self::BOOT_FILES);
+
+        $result = $this->start('app');
+
+        self::assertNull($result['error']);
+    }
+
     public function testSnapshotExecutesFrozenBytesAfterVerifiedFilesChange(): void
     {
         $this->host->write('plugin/demo/config/route.generated.php', "<?php\ntrace('route:generated');\nWebman\\Route::get('/generated', static fn (): string => '');\n");

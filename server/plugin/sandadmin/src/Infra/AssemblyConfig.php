@@ -54,6 +54,7 @@ final class AssemblyConfig extends Config
         self::$config = [self::SNAPSHOT_KEY => $snapshot];
         foreach ($snapshot->configRoots as $configRoot => $prefix) {
             self::$loaded = false;
+            self::$configPath = self::streamConfigRoot($snapshot, $configRoot) ?? '';
             $tree = self::readTree($snapshot, $configRoot, $excludeNames);
             foreach ($prefix === null ? [] : array_reverse(explode('.', $prefix)) as $segment) {
                 $tree = [$segment => $tree];
@@ -61,6 +62,7 @@ final class AssemblyConfig extends Config
             self::$config = array_replace_recursive(self::$config, $tree);
             self::formatConfig();
         }
+        self::$configPath = '';
         self::$loaded = true;
         self::$flatCache = [];
         self::assertBootEntries($snapshot);
@@ -76,6 +78,22 @@ final class AssemblyConfig extends Config
         AssemblyFileStream::register();
 
         return require AssemblyFileStream::uriFor($file);
+    }
+
+    /** 装配模式下 Config::get 装载期惰性读取也落到快照内存流。 */
+    private static function streamConfigRoot(AssemblySnapshot $snapshot, string $configRoot): ?string
+    {
+        foreach ($snapshot->files as $relative => $file) {
+            if (!str_starts_with($relative, $configRoot . '/') || !str_ends_with($relative, '.php')) {
+                continue;
+            }
+            $inside = substr($relative, strlen($configRoot) + 1);
+            $root = substr($file, 0, -strlen($inside));
+
+            return AssemblyFileStream::uriFor(rtrim($root, '/'));
+        }
+
+        return null;
     }
 
     /**
