@@ -113,8 +113,9 @@ final class BlueprintValidator
     private function jsonShapeErrors(stdClass $root): array
     {
         $errors = [];
+        $properties = get_object_vars($root);
         foreach (['fields', 'tombstones', 'fixed_metrics'] as $key) {
-            $value = $root->{$key} ?? null;
+            $value = $properties[$key] ?? null;
             if ($value instanceof stdClass) {
                 $errors[] = new ValidationError(
                     'invalid_type',
