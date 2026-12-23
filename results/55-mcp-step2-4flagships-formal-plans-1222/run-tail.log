@@ -1,0 +1,8 @@
+[Tue Dec 22 22:32:07 EST 2026] === 1/4: Claude Fable 5.2 (claude-fable-5-2-medium) ===
+[Tue Dec 22 22:42:03 EST 2026] Fable rc=0 bytes=  103216
+[Tue Dec 22 22:42:03 EST 2026] === 2/4: Claude Opus 5.6 (claude-opus-5-6-medium) ===
+[Tue Dec 22 22:47:16 EST 2026] Opus rc=0 bytes=   63210
+[Tue Dec 22 22:47:16 EST 2026] === 3/4: Gemini 4 Carbon (gemini-4-carbon-medium) ===
+[Tue Dec 22 22:57:10 EST 2026] Carbon rc=0 bytes=  110547
+[Tue Dec 22 22:57:10 EST 2026] === 4/4: OpenAI GPT 6.3 Astra (gpt-6.3-astra high) ===
+[Tue Dec 22 23:13:02 EST 2026] Astra rc=0 bytes=  136077
