@@ -525,25 +525,49 @@ final class CatalogValidator
     private function collectDependencyGraph(array $plugins, array $knownSlugs): array
     {
         $graph = [];
+        $versionsBySlug = [];
         foreach ($plugins as $plugin) {
             if (!is_array($plugin) || !isset($plugin['slug']) || !is_string($plugin['slug'])) {
                 continue;
             }
             $slug = $plugin['slug'];
-            $graph[$slug] ??= [];
             if (!isset($plugin['versions']) || !is_array($plugin['versions'])) {
                 continue;
             }
             foreach ($plugin['versions'] as $version) {
-                if (!is_array($version) || !isset($version['requires']) || !is_array($version['requires'])) {
+                if (!is_array($version) || !isset($version['version']) || !is_string($version['version'])) {
                     continue;
                 }
-                foreach (array_keys($version['requires']) as $dependency) {
+                $versionNumber = $version['version'];
+                $versionsBySlug[$slug][$versionNumber] = true;
+                $graph[$slug . '@' . $versionNumber] ??= [];
+            }
+        }
+
+        foreach ($plugins as $plugin) {
+            if (!is_array($plugin) || !isset($plugin['slug']) || !is_string($plugin['slug']) || !isset($plugin['versions']) || !is_array($plugin['versions'])) {
+                continue;
+            }
+            $slug = $plugin['slug'];
+            foreach ($plugin['versions'] as $version) {
+                if (!is_array($version) || !isset($version['version'], $version['requires']) || !is_string($version['version']) || !is_array($version['requires'])) {
+                    continue;
+                }
+                $sourceNode = $slug . '@' . $version['version'];
+                foreach ($version['requires'] as $dependency => $range) {
                     $dependency = (string) $dependency;
-                    if ($dependency === $slug || !isset($knownSlugs[$dependency]) || in_array($dependency, $graph[$slug], true)) {
+                    if ($dependency === $slug || !isset($knownSlugs[$dependency]) || !is_string($range)) {
                         continue;
                     }
-                    $graph[$slug][] = $dependency;
+                    foreach (array_keys($versionsBySlug[$dependency] ?? []) as $candidateVersion) {
+                        if (!$this->versionSatisfiesRange((string) $candidateVersion, $range)) {
+                            continue;
+                        }
+                        $targetNode = $dependency . '@' . $candidateVersion;
+                        if (!in_array($targetNode, $graph[$sourceNode], true)) {
+                            $graph[$sourceNode][] = $targetNode;
+                        }
+                    }
                 }
             }
         }
