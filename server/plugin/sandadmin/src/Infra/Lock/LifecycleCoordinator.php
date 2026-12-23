@@ -126,6 +126,60 @@ final class LifecycleCoordinator
     }
 
     /**
+     * 恢复一张已持久化的 queued/running 申请：重新授予 L2 租约并把新的严格递增 fence
+     * 原子绑回原申请。 crashed executor 留下的过期租约会按持久 executor/fence 核验后接管；
+     * 正常步骤间已释放租约时则直接恢复。 repairTicket 可先在同一个授予事务内补齐旧行缺失的
+     * request_hash/actor 列，修补与 fence 绑定同生共死，绝不先裸写后拿锁。
+     *
+     * @param callable(DatabaseLease, Connection): void|null $repairTicket
+     * @throws LockUnavailable
+     */
+    public function resume(SingleFlightTicket $ticket, ?callable $repairTicket = null): ExecutionGrant
+    {
+        if (!in_array($ticket->state, ['queued', 'running'], true)) {
+            throw new LockUnavailable('terminal_state', '已结案申请禁止恢复执行：' . $ticket->requestId);
+        }
+        $this->orderGuard->enter(LockLevel::L0Idempotency, $ticket->requestId);
+        $this->orderGuard->enter(LockLevel::L1SingleFlight, $ticket->requestId);
+        try {
+            $this->orderGuard->assertCanAcquire(LockLevel::L2LifecycleLease, $this->lifecycleResource->key());
+            $expectedOwner = $ticket->executorId !== null && $ticket->fenceToken !== null ? $ticket->executorId : null;
+            $expectedFence = $expectedOwner !== null ? $ticket->fenceToken : null;
+            $repair = $repairTicket === null ? null : \Closure::fromCallable($repairTicket);
+            $lease = $this->leaseBackend->acquireAtomically(
+                $this->lifecycleResource,
+                $this->policy->ttlMs,
+                function (DatabaseLease $candidate, Connection $transaction) use ($ticket, $repair): void {
+                    if ($repair instanceof \Closure) {
+                        $repair->__invoke($candidate, $transaction);
+                    }
+                    $this->singleFlight->bindFence($ticket, $candidate->fenceToken(), $candidate->ownerId(), $transaction);
+                },
+                $expectedOwner,
+                $expectedFence,
+            );
+            if (!$lease instanceof DatabaseLease) {
+                throw new LockUnavailable('lease_busy', '生命周期执行租约仍由其他执行器持有，不排队');
+            }
+            $this->orderGuard->enter(LockLevel::L2LifecycleLease, $this->lifecycleResource->key());
+        } catch (\Throwable $error) {
+            $this->orderGuard->leave(LockLevel::L1SingleFlight, $ticket->requestId);
+            $this->orderGuard->leave(LockLevel::L0Idempotency, $ticket->requestId);
+            throw $error;
+        }
+
+        $renewer = new LeaseRenewer(
+            $this->leaseBackend,
+            $lease,
+            $this->policy,
+            $this->keeper,
+            $this->clock,
+        );
+
+        return new ExecutionGrant($ticket, $renewer);
+    }
+
+    /**
      * 过期执行器接管：四信号核验后，按旧 owner、原申请与 fence 在同一授予事务内原子认领；
      * 绑定失败会随事务整体回滚，绝不在本地退守卫后留下裸租约。
      *
@@ -189,7 +243,7 @@ final class LifecycleCoordinator
      * DDL 返回后再次复核。MySQL 隐式提交不能把失效授权伪装成持续有效。
      *
      * @template T
-     * @param callable(): T $operation
+     * @param callable(Connection): T $operation 回调收到的连接就是持有 L3 锁的固定物理连接
      * @return T
      * @throws LockUnavailable
      */
@@ -208,12 +262,9 @@ final class LifecycleCoordinator
             $this->assertOpenIntent($grant, 'L3 获取后（' . $dialect->value . '）');
 
             $work = \Closure::fromCallable($operation);
-            $result = $grant->renewer->runProtected(static function () use ($migrationGate, $work): mixed {
-                $output = $work->__invoke();
-                $migrationGate->assertOwnership();
-
-                return $output;
-            });
+            $result = $grant->renewer->runProtected(
+                static fn (): mixed => $migrationGate->executeOnLockedConnection($work),
+            );
 
             $this->assertOpenIntent($grant, 'DDL 返回后（' . $dialect->value . '）');
 
@@ -235,7 +286,7 @@ final class LifecycleCoordinator
      * 允许在 bootstrapMode 下直接使用 L3 迁移锁完成基础建表。
      *
      * @template T
-     * @param callable(): T $operation
+     * @param callable(Connection): T $operation 回调收到的连接就是持有 L3 锁的固定物理连接
      * @return T
      * @throws LockUnavailable
      */
@@ -253,10 +304,8 @@ final class LifecycleCoordinator
             $migrationGate->acquire();
             $migrationGate->assertOwnership();
             $work = \Closure::fromCallable($operation);
-            $result = $work->__invoke();
-            $migrationGate->assertOwnership();
 
-            return $result;
+            return $migrationGate->executeOnLockedConnection($work);
         } finally {
             try {
                 $migrationGate->release();
@@ -310,17 +359,24 @@ final class LifecycleCoordinator
 
     /**
      * 在租约保护事务内提交最终状态并按逆序释放 L2/L1/L0。
+     * beforeSettle 可写入业务账本/发布指针；它与单飞终态处于同一事务，
+     * 任一步失败整体回滚，禁止账本已改而申请仍 running 的裂口。
      *
+     * @param callable(Connection): void|null $beforeSettle
      * @throws LockUnavailable
      */
-    public function complete(ExecutionGrant $grant, string $targetState): void
+    public function complete(ExecutionGrant $grant, string $targetState, ?callable $beforeSettle = null): void
     {
         $lease = $grant->renewer->assertAlive();
 
         try {
             $this->leaseBackend->runInTransaction(
                 $lease,
-                function (Connection $transaction) use ($grant, $lease, $targetState): void {
+                function (Connection $transaction) use ($grant, $lease, $targetState, $beforeSettle): void {
+                    if ($beforeSettle !== null) {
+                        $write = \Closure::fromCallable($beforeSettle);
+                        $write->__invoke($transaction);
+                    }
                     $this->singleFlight->settle($grant->ticket, $lease->fenceToken(), $targetState, $transaction);
                 },
             );

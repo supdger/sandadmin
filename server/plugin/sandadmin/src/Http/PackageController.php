@@ -27,12 +27,12 @@ final class PackageController
 
     public function install(Request $request, string $plugin_code): Response
     {
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->install($plugin_code, $actor, $requestId));
+        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->install($plugin_code, $actor, $requestId, $this->idempotencyKey($request)));
     }
 
     public function upgrade(Request $request, string $plugin_code): Response
     {
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->upgrade($plugin_code, $actor, $requestId));
+        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->upgrade($plugin_code, $actor, $requestId, $this->idempotencyKey($request)));
     }
 
     public function uninstall(Request $request, string $plugin_code): Response
@@ -40,12 +40,12 @@ final class PackageController
         $body = $request->post();
         $purge = is_array($body) && ($body['purge_data'] ?? null) === true;
 
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->uninstall($plugin_code, $purge, $actor, $requestId));
+        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->uninstall($plugin_code, $purge, $actor, $requestId, $this->idempotencyKey($request)));
     }
 
     public function upgradeAll(Request $request): Response
     {
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->upgradeAll($actor, $requestId));
+        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->upgradeAll($actor, $requestId, $this->idempotencyKey($request)));
     }
 
     public function upload(Request $request): Response
@@ -61,7 +61,7 @@ final class PackageController
         }
         $fileName = is_string($name) && $name !== '' ? $name : 'package';
 
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->upload($fileName, $bytes, $actor, $requestId));
+        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->upload($fileName, $bytes, $actor, $requestId, $this->idempotencyKey($request)));
     }
 
     public function show(Request $request, string $plugin_code): Response
@@ -71,7 +71,7 @@ final class PackageController
 
     public function startUpdate(Request $request): Response
     {
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->startUpdate($actor, $requestId));
+        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->startUpdate($actor, $requestId, $this->idempotencyKey($request)));
     }
 
     /**
@@ -123,6 +123,13 @@ final class PackageController
 
             return $this->send(ApiOutcome::unexpected($error, $requestId));
         }
+    }
+
+    private function idempotencyKey(Request $request): ?string
+    {
+        $key = $request->header('idempotency-key');
+
+        return is_string($key) && trim($key) !== '' ? trim($key) : null;
     }
 
     private function failEarly(Request $request, int $status, string $code, string $message): Response

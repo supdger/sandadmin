@@ -10,6 +10,10 @@ namespace Sandadmin\Tests\Integration\Module\Package;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Lock\DatabaseLeaseLock;
+use Sandadmin\Infra\Lock\LifecycleLeasePolicy;
+use Sandadmin\Infra\Lock\LockRegistry;
+use Sandadmin\Infra\Lock\LockResource;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Org\OrgActor;
@@ -221,7 +225,11 @@ final class PackageOpsTest extends TestCase
         self::assertSame('plugin_install', $row['kind']);
         self::assertSame('flow', $row['target_code']);
         self::assertSame('queued', $row['state']);
-        self::assertSame('package-ops', $row['executor_id']);
+        self::assertNull($row['executor_id']);
+        self::assertIsString($row['request_hash'] ?? null);
+        self::assertSame(64, strlen($row['request_hash']));
+        self::assertSame('user', $row['actor_type']);
+        self::assertSame('user:' . self::$superId, $row['actor_ref']);
     }
 
     public function testInstallBusyWhenAnotherRequestRunning(): void
@@ -232,6 +240,96 @@ final class PackageOpsTest extends TestCase
 
         self::assertSame(409, $denied['status']);
         self::assertSame(ErrorCodeRegistry::PLUGIN_BUSY, $denied['body']['code']);
+    }
+
+    public function testSameIdempotencyKeyReplaysAndDifferentBodyConflicts(): void
+    {
+        $this->opsOn();
+        $key = 'pkg-integration-idem-1';
+        $first = $this->ops->install('flow', $this->super, 'req-idem-a', $key);
+        self::assertSame(200, $first['status']);
+        $firstData = $first['body']['data'] ?? null;
+        self::assertIsArray($firstData);
+
+        $replay = $this->ops->install('flow', $this->super, 'req-idem-b', $key);
+        self::assertSame(200, $replay['status']);
+        self::assertSame($firstData, $replay['body']['data'] ?? null, '同键同体必须返回原申请而不是新建');
+
+        $count = self::$conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE request_id = ?',
+            [$key],
+        );
+        self::assertSame(1, OrgSql::int($count));
+        self::$conn->executeStatement(
+            'UPDATE sand_system_lifecycle_request SET state = \'succeeded\', progress = 100 WHERE request_id = ?',
+            [$key],
+        );
+        $this->installPlugin('flow', '1.0.0');
+        $terminalReplay = $this->ops->install('flow', $this->super, 'req-idem-terminal', $key);
+        self::assertSame(200, $terminalReplay['status'], '已完成终态上的同键同体重放不得变成已安装冲突');
+        $terminalData = $terminalReplay['body']['data'] ?? null;
+        self::assertIsArray($terminalData);
+        self::assertSame('succeeded', $terminalData['state'] ?? null);
+        self::$conn->executeStatement('DELETE FROM sand_system_lifecycle_request WHERE request_id = ?', [$key]);
+
+        $conflictKey = 'pkg-integration-idem-2';
+        $uninstallKeep = $this->ops->uninstall('flow', false, $this->super, 'req-idem-c', $conflictKey);
+        self::assertSame(200, $uninstallKeep['status']);
+        $uninstallPurge = $this->ops->uninstall('flow', true, $this->super, 'req-idem-d', $conflictKey);
+        self::assertSame(409, $uninstallPurge['status']);
+        self::assertSame(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, $uninstallPurge['body']['code']);
+    }
+
+    public function testExpiredCrashedExecutorLeaseIsTakenOverAndProgressResumes(): void
+    {
+        $this->opsOn();
+        $accepted = $this->ops->install('flow', $this->super, 'req-crash', 'pkg-integration-crash-1');
+        self::assertSame(200, $accepted['status']);
+        $data = $accepted['body']['data'] ?? null;
+        self::assertIsArray($data);
+        $publicId = $data['request_id'] ?? null;
+        self::assertIsString($publicId);
+
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $crashedConn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        $oldOwner = str_repeat('c', 32);
+        $registry = LockRegistry::fromArray([
+            LifecycleLeasePolicy::LIFECYCLE_RESOURCE => ['backend' => 'database'],
+        ]);
+        $oldLock = new DatabaseLeaseLock($crashedConn, $registry, $oldOwner);
+        $oldLease = $oldLock->acquire(LockResource::create(LifecycleLeasePolicy::LIFECYCLE_RESOURCE, LockResource::BACKEND_DATABASE));
+        self::assertNotNull($oldLease);
+        $crashedConn->close();
+
+        self::$conn->executeStatement(
+            'UPDATE sand_system_lifecycle_request SET state = :state, progress = 30, executor_id = :executor_id,'
+            . ' fence_token = :fence_token WHERE public_id = :public_id',
+            [
+                'state' => 'running',
+                'executor_id' => $oldOwner,
+                'fence_token' => $oldLease->fenceToken(),
+                'public_id' => $publicId,
+            ],
+        );
+        self::$conn->executeStatement(
+            'UPDATE sand_system_lock SET update_time = :past, expire_time = :soon WHERE lock_key = :key',
+            [
+                'past' => '2020-01-01 00:00:00.000',
+                'soon' => '2020-01-01 00:00:01.000',
+                'key' => LifecycleLeasePolicy::LIFECYCLE_RESOURCE,
+            ],
+        );
+
+        $this->ops->advance($publicId);
+
+        $row = $this->requestRow($publicId);
+        self::assertSame('running', $row['state']);
+        self::assertSame(60, OrgSql::int($row['progress'] ?? null));
+        self::assertSame($oldLease->fenceToken() + 1, OrgSql::int($row['fence_token'] ?? null));
+        self::assertNotSame($oldOwner, $row['executor_id']);
+        self::assertIsString($row['request_hash'] ?? null);
+        self::assertSame(64, strlen($row['request_hash']));
     }
 
     public function testInstallUnknownAndAlreadyInstalled(): void

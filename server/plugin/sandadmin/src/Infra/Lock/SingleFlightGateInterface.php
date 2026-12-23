@@ -20,6 +20,17 @@ interface SingleFlightGateInterface
      * 登记并占领唯一活动申请槽（不排队）；同键同摘要幂等命中并返回原申请凭证，
      * 同键异摘要抛 idempotency_conflict，已有活动申请抛 single_flight_busy。
      *
+     * details 只承载申请本身的持久元数据；幂等摘要必须覆盖同样的业务字段。
+     *
+     * @param array{
+     *   from_version?: ?string,
+     *   to_version?: ?string,
+     *   purge_data?: bool,
+     *   items?: ?string,
+     *   requested_by?: ?int,
+     *   executor_id?: ?string,
+     *   stage?: ?string
+     * } $details
      * @throws LockUnavailable
      */
     public function claim(
@@ -30,6 +41,7 @@ interface SingleFlightGateInterface
         string $kind = 'system_upgrade',
         string $targetCode = 'host',
         ?int $packageFileId = null,
+        array $details = [],
     ): SingleFlightTicket;
 
     /**

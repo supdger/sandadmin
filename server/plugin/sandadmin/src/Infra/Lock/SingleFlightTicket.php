@@ -42,6 +42,8 @@ final class SingleFlightTicket
         public readonly string $kind = 'system_upgrade',
         public readonly string $targetCode = 'host',
         public readonly string $state = 'queued',
+        public readonly ?string $executorId = null,
+        public readonly ?int $fenceToken = null,
     ) {
         if ($requestId === '' || $requestHash === '') {
             throw new \InvalidArgumentException('requestId 与 requestHash 不能为空');
@@ -60,6 +62,9 @@ final class SingleFlightTicket
         }
         if (!in_array($state, self::STATES, true)) {
             throw new \InvalidArgumentException('不支持的生命周期申请状态：' . $state);
+        }
+        if ($fenceToken !== null && $fenceToken <= 0) {
+            throw new \InvalidArgumentException('fenceToken 必须为正整数');
         }
     }
 }

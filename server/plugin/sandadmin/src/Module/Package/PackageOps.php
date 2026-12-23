@@ -8,12 +8,20 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Infra\Lock\DatabaseLease;
+use Sandadmin\Infra\Lock\DatabaseReleaseStore;
+use Sandadmin\Infra\Lock\ExecutionGrant;
+use Sandadmin\Infra\Lock\LifecycleCoordinator;
+use Sandadmin\Infra\Lock\LifecycleRuntime;
+use Sandadmin\Infra\Lock\LockUnavailable;
+use Sandadmin\Infra\Lock\SingleFlightTicket;
 use Sandadmin\Infra\Plugin\PluginResidue;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
@@ -124,11 +132,15 @@ final class PackageOps
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
-    public function install(string $code, OrgActor $actor, string $requestId): array
+    public function install(string $code, OrgActor $actor, string $requestId, ?string $idempotencyKey = null): array
     {
         $denied = $this->guard($actor, $requestId, false);
         if ($denied !== null) {
             return $denied;
+        }
+        $replayed = $this->idempotentOutcome($idempotencyKey, self::payloadHash('plugin_install', $code, 'official', false), $requestId);
+        if ($replayed !== null) {
+            return $replayed;
         }
         $entry = $this->catalogEntry($code);
         if ($entry === null) {
@@ -138,15 +150,19 @@ final class PackageOps
             return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_ALREADY_INSTALLED, '「' . $entry['name'] . '」已经装好了', [], $requestId);
         }
 
-        return $this->enqueue($actor, 'plugin_install', $code, 'official', null, $entry['version'], false, null, null, $requestId);
+        return $this->enqueue($actor, 'plugin_install', $code, 'official', null, $entry['version'], false, null, null, $requestId, $idempotencyKey);
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
-    public function upgrade(string $code, OrgActor $actor, string $requestId): array
+    public function upgrade(string $code, OrgActor $actor, string $requestId, ?string $idempotencyKey = null): array
     {
         $denied = $this->guard($actor, $requestId, false);
         if ($denied !== null) {
             return $denied;
+        }
+        $replayed = $this->idempotentOutcome($idempotencyKey, self::payloadHash('plugin_upgrade', $code, 'official', false), $requestId);
+        if ($replayed !== null) {
+            return $replayed;
         }
         $entry = $this->catalogEntry($code);
         if ($entry === null) {
@@ -160,15 +176,19 @@ final class PackageOps
             return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_VERSION_INCOMPATIBLE, '不能装比现在更旧的版本', [], $requestId);
         }
 
-        return $this->enqueue($actor, 'plugin_upgrade', $code, 'official', $current, $entry['latest_version'], false, null, null, $requestId);
+        return $this->enqueue($actor, 'plugin_upgrade', $code, 'official', $current, $entry['latest_version'], false, null, null, $requestId, $idempotencyKey);
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
-    public function uninstall(string $code, bool $deletePluginRow, OrgActor $actor, string $requestId): array
+    public function uninstall(string $code, bool $deletePluginRow, OrgActor $actor, string $requestId, ?string $idempotencyKey = null): array
     {
         $denied = $this->guard($actor, $requestId, false);
         if ($denied !== null) {
             return $denied;
+        }
+        $replayed = $this->idempotentOutcome($idempotencyKey, self::payloadHash('plugin_uninstall', $code, 'official', $deletePluginRow), $requestId);
+        if ($replayed !== null) {
+            return $replayed;
         }
         $entry = $this->catalogEntry($code);
         if ($entry === null || $this->installedVersion($code) === null) {
@@ -176,15 +196,19 @@ final class PackageOps
         }
         $current = $this->installedVersion($code);
 
-        return $this->enqueue($actor, 'plugin_uninstall', $code, 'official', $current, null, $deletePluginRow, null, null, $requestId);
+        return $this->enqueue($actor, 'plugin_uninstall', $code, 'official', $current, null, $deletePluginRow, null, null, $requestId, $idempotencyKey);
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
-    public function upgradeAll(OrgActor $actor, string $requestId): array
+    public function upgradeAll(OrgActor $actor, string $requestId, ?string $idempotencyKey = null): array
     {
         $denied = $this->guard($actor, $requestId, false);
         if ($denied !== null) {
             return $denied;
+        }
+        $replayed = $this->idempotentOutcome($idempotencyKey, self::payloadHash('plugin_upgrade_batch', '*', 'official', false), $requestId);
+        if ($replayed !== null) {
+            return $replayed;
         }
         $items = [];
         foreach ($this->marketItems() as $item) {
@@ -202,18 +226,22 @@ final class PackageOps
         }
         $encoded = json_encode($items, JSON_UNESCAPED_UNICODE);
         if (!is_string($encoded)) {
-            return ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, '系统出了点问题，请稍后再试', [], $requestId);
+            return ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
         }
 
-        return $this->enqueue($actor, 'plugin_upgrade_batch', '*', 'official', null, null, false, $encoded, null, $requestId);
+        return $this->enqueue($actor, 'plugin_upgrade_batch', '*', 'official', null, null, false, $encoded, null, $requestId, $idempotencyKey);
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
-    public function upload(string $fileName, string $bytes, OrgActor $actor, string $requestId): array
+    public function upload(string $fileName, string $bytes, OrgActor $actor, string $requestId, ?string $idempotencyKey = null): array
     {
         $denied = $this->guard($actor, $requestId, false);
         if ($denied !== null) {
             return $denied;
+        }
+        $replayed = $this->idempotentOutcome($idempotencyKey, self::payloadHash('plugin_install', '', 'upload', false, hash('sha256', $bytes)), $requestId);
+        if ($replayed !== null) {
+            return $replayed;
         }
         $blocked = $this->rejectUpload($fileName, $bytes, $requestId);
         if ($blocked !== null) {
@@ -230,15 +258,19 @@ final class PackageOps
         }
         $fileId = $this->storePackage($fileName, $bytes, $actor->userId);
 
-        return $this->enqueue($actor, 'plugin_install', $code, 'upload', null, $entry['version'], false, null, $fileId, $requestId);
+        return $this->enqueue($actor, 'plugin_install', $code, 'upload', null, $entry['version'], false, null, $fileId, $requestId, $idempotencyKey, hash('sha256', $bytes));
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
-    public function startUpdate(OrgActor $actor, string $requestId): array
+    public function startUpdate(OrgActor $actor, string $requestId, ?string $idempotencyKey = null): array
     {
         $denied = $this->guard($actor, $requestId, true);
         if ($denied !== null) {
             return $denied;
+        }
+        $replayed = $this->idempotentOutcome($idempotencyKey, self::payloadHash('system_upgrade', 'host', 'official', false), $requestId);
+        if ($replayed !== null) {
+            return $replayed;
         }
         $status = $this->statusBody();
         if ($status['update_available'] !== true || !is_string($status['latest_version'])) {
@@ -256,10 +288,11 @@ final class PackageOps
             null,
             null,
             $requestId,
+            $idempotencyKey,
         );
     }
 
-    /** 轮询时往前走一阶段。只推进本模块写下的申请，不碰别的行。 */
+    /** 轮询时往前走一阶段；每次状态跃迁都重新领证、绑定 fence，并在租约事务内提交。 */
     public function advance(string $publicId): void
     {
         if (!PackageGate::opsEnabled()) {
@@ -270,49 +303,221 @@ final class PackageOps
         }
         $publicId = strtolower($publicId);
         $row = $this->connection->fetchAssociative(
-            'SELECT id, kind, target_code, from_version, to_version, purge_data, state, stage_key, progress, items'
-            . ' FROM sand_system_lifecycle_request WHERE public_id = ? AND executor_id = ?'
+            'SELECT id, kind, target_code, source, from_version, to_version, purge_data, state, stage_key, progress, items,'
+            . ' request_id, request_hash, actor_ref, executor_id, fence_token, package_file_id'
+            . ' FROM sand_system_lifecycle_request WHERE public_id = ?'
             . ' AND state IN (\'queued\', \'running\')',
-            [$publicId, self::EXECUTOR],
+            [$publicId],
         );
         if ($row === false) {
             return;
         }
+        $storedExecutor = is_string($row['executor_id'] ?? null) ? $row['executor_id'] : null;
+        if (!$this->ownedByPackageFlow($storedExecutor)) {
+            return;
+        }
         $kind = is_string($row['kind'] ?? null) ? $row['kind'] : '';
-        $this->connection->transactional(function () use ($row, $kind): void {
-            $next = $this->nextStep($kind, is_string($row['stage_key'] ?? null) ? $row['stage_key'] : null, OrgSql::int($row['progress'] ?? 0));
-            if ($next['done']) {
-                if ($this->collectContracts($kind, OrgSql::int($row['id'] ?? 0)) !== null) {
-                    return;
-                }
-                $this->apply($row);
-                $this->connection->executeStatement(
-                    'UPDATE sand_system_lifecycle_request SET state = \'succeeded\', stage = :stage, stage_key = :stage_key,'
-                    . ' progress = 100, finish_time = CURRENT_TIMESTAMP, heartbeat_time = CURRENT_TIMESTAMP WHERE id = :id',
-                    ['stage' => '已完成', 'stage_key' => $next['stage_key'], 'id' => $row['id']],
+        $target = is_string($row['target_code'] ?? null) ? $row['target_code'] : '';
+        $source = is_string($row['source'] ?? null) ? $row['source'] : '';
+        $requestKey = is_string($row['request_id'] ?? null) ? $row['request_id'] : '';
+        $state = is_string($row['state'] ?? null) ? $row['state'] : '';
+        if ($requestKey === '' || $kind === '' || $target === '' || $source === '' || $state === '') {
+            return;
+        }
+        $items = is_string($row['items'] ?? null) ? $row['items'] : null;
+        $fromVersion = is_string($row['from_version'] ?? null) ? $row['from_version'] : null;
+        $toVersion = is_string($row['to_version'] ?? null) ? $row['to_version'] : null;
+        $purge = $this->booleanValue($row['purge_data'] ?? null);
+        $packageFileRaw = $row['package_file_id'] ?? null;
+        $packageFileId = (is_int($packageFileRaw) || (is_string($packageFileRaw) && ctype_digit($packageFileRaw))) ? (int) $packageFileRaw : null;
+        $payloadFingerprint = null;
+        if ($source === 'upload' && $packageFileId !== null && $packageFileId > 0) {
+            $storedSha = $this->connection->fetchOne('SELECT sha256 FROM sand_system_file WHERE id = ?', [$packageFileId]);
+            $payloadFingerprint = is_string($storedSha) && $storedSha !== '' ? $storedSha : null;
+        }
+        $hash = is_string($row['request_hash'] ?? null) ? rtrim($row['request_hash']) : '';
+        if ($hash === '') {
+            $hashTarget = $source === 'upload' ? '' : $target;
+            $hash = self::payloadHash($kind, $hashTarget, $source, $purge, $payloadFingerprint);
+        }
+        $actorRef = is_string($row['actor_ref'] ?? null) && $row['actor_ref'] !== '' ? $row['actor_ref'] : 'legacy';
+        $fenceRaw = $row['fence_token'] ?? null;
+        $fence = (is_int($fenceRaw) || (is_string($fenceRaw) && ctype_digit($fenceRaw))) ? (int) $fenceRaw : null;
+        try {
+            $ticket = new SingleFlightTicket(
+                $requestKey,
+                $hash,
+                $source,
+                $actorRef,
+                false,
+                $kind,
+                $target,
+                $state,
+                $storedExecutor,
+                $fence,
+            );
+        } catch (\InvalidArgumentException) {
+            return;
+        }
+
+        $executorName = self::EXECUTOR . ':' . gethostname() . ':' . getmypid();
+        $coordinator = LifecycleRuntime::coordinator($this->connection, $executorName);
+        $repair = static function (DatabaseLease $lease, Connection $transaction) use ($requestKey, $hash, $actorRef): void {
+            $transaction->executeStatement(
+                'UPDATE sand_system_lifecycle_request SET'
+                . ' request_hash = CASE WHEN request_hash IS NULL OR TRIM(request_hash) = \'\' THEN :request_hash ELSE request_hash END,'
+                . ' actor_type = CASE WHEN actor_type IS NULL OR actor_type = \'\' THEN \'user\' ELSE actor_type END,'
+                . ' actor_ref = CASE WHEN actor_ref IS NULL OR actor_ref = \'\' THEN :actor_ref ELSE actor_ref END'
+                . ' WHERE request_id = :request_id',
+                ['request_hash' => $hash, 'actor_ref' => $actorRef, 'request_id' => $requestKey],
+            );
+        };
+        try {
+            $grant = $coordinator->resume($ticket, $repair);
+        } catch (LockUnavailable) {
+            return;
+        }
+
+        $next = $this->nextStep($kind, is_string($row['stage_key'] ?? null) ? $row['stage_key'] : null, OrgSql::int($row['progress'] ?? 0));
+        if (!$next['done']) {
+            try {
+                $coordinator->runGuardedTransaction(
+                    $grant,
+                    function (Connection $transaction) use ($row, $next, $grant): void {
+                        $this->writeProgressStep($transaction, OrgSql::int($row['id'] ?? 0), $grant->fenceToken(), $next);
+                    },
+                );
+                $coordinator->abort($grant);
+            } catch (\Throwable $error) {
+                $this->abortQuietly($coordinator, $grant);
+                error_log('生命周期阶段推进失败 ' . $error::class . ': ' . $error->getMessage());
+            }
+
+            return;
+        }
+
+        $failure = $this->contractFailure($kind);
+        try {
+            if ($failure !== null) {
+                $coordinator->complete(
+                    $grant,
+                    'failed',
+                    function (Connection $transaction) use ($row, $grant, $failure): void {
+                        $this->writeFailureDetails(
+                            $transaction,
+                            OrgSql::int($row['id'] ?? 0),
+                            $grant->fenceToken(),
+                            $failure['stage'],
+                            $failure['error_code'],
+                            $failure['message'],
+                        );
+                    },
                 );
 
                 return;
             }
-            $this->connection->executeStatement(
-                'UPDATE sand_system_lifecycle_request SET state = \'running\', stage = :stage, stage_key = :stage_key,'
-                . ' progress = :progress, start_time = COALESCE(start_time, CURRENT_TIMESTAMP), heartbeat_time = CURRENT_TIMESTAMP WHERE id = :id',
-                [
-                    'stage' => $next['stage'],
-                    'stage_key' => $next['stage_key'],
-                    'progress' => $next['progress'],
-                    'id' => $row['id'],
-                ],
+            $coordinator->complete(
+                $grant,
+                'succeeded',
+                function (Connection $transaction) use ($row, $next, $grant): void {
+                    $this->apply($row, $transaction, $grant->fenceToken());
+                    $this->writeSuccessDetails($transaction, OrgSql::int($row['id'] ?? 0), $grant->fenceToken(), $next['stage_key']);
+                },
             );
-        });
+        } catch (\Throwable $error) {
+            // 终态事务整体回滚后，立即按持久申请重新领证并补写 failed；补写也走同一租约门禁。
+            error_log('生命周期终态提交失败 ' . $error::class . ': ' . $error->getMessage());
+            $this->markTerminalFailure($coordinator, $ticket, $repair, OrgSql::int($row['id'] ?? 0));
+        }
     }
 
-    /**
-     * 插件类申请收尾前重跑契约收集与冲突检查。返回 null 表示通过或本类
-     * 申请不查；返回非空说明申请已标 failed——冲突检查在写产物之前返回、
-     * apply 也没跑过，标 failed 就等于回到原状态，启动期哈希守卫照旧兜底。
-     */
-    private function collectContracts(string $kind, int $requestId): ?string
+    /** @param callable(DatabaseLease, Connection): void $repair */
+    private function markTerminalFailure(
+        LifecycleCoordinator $coordinator,
+        SingleFlightTicket $ticket,
+        callable $repair,
+        int $requestDbId,
+    ): void {
+        try {
+            $grant = $coordinator->resume($ticket, $repair);
+            $coordinator->complete(
+                $grant,
+                'failed',
+                function (Connection $transaction) use ($requestDbId, $grant): void {
+                    $this->writeFailureDetails(
+                        $transaction,
+                        $requestDbId,
+                        $grant->fenceToken(),
+                        ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR),
+                        ErrorCodeRegistry::INTERNAL_ERROR,
+                        ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR),
+                    );
+                },
+            );
+        } catch (\Throwable $failure) {
+            error_log('生命周期失败终态补写失败 ' . $failure::class . ': ' . $failure->getMessage());
+        }
+    }
+
+    /** @param array{done: bool, stage: string, stage_key: string|null, progress: int} $next */
+    private function writeProgressStep(Connection $transaction, int $requestDbId, int $fenceToken, array $next): void
+    {
+        $affectedRows = $transaction->executeStatement(
+            'UPDATE sand_system_lifecycle_request SET state = \'running\', stage = :stage, stage_key = :stage_key,'
+            . ' progress = :progress, start_time = COALESCE(start_time, CURRENT_TIMESTAMP), heartbeat_time = CURRENT_TIMESTAMP'
+            . ' WHERE id = :id AND fence_token = :fence_token AND state IN (\'queued\', \'running\')',
+            [
+                'stage' => $next['stage'],
+                'stage_key' => $next['stage_key'],
+                'progress' => $next['progress'],
+                'id' => $requestDbId,
+                'fence_token' => $fenceToken,
+            ],
+        );
+        if ($affectedRows !== 1) {
+            throw new LockUnavailable('fence_mismatch', 'lifecycle progress write fence mismatch; transaction rolled back');
+        }
+    }
+
+    private function writeSuccessDetails(Connection $transaction, int $requestDbId, int $fenceToken, ?string $stageKey): void
+    {
+        $affectedRows = $transaction->executeStatement(
+            'UPDATE sand_system_lifecycle_request SET stage = :stage, stage_key = :stage_key, heartbeat_time = CURRENT_TIMESTAMP'
+            . ' WHERE id = :id AND fence_token = :fence_token AND state = \'running\'',
+            ['stage' => '已完成', 'stage_key' => $stageKey, 'id' => $requestDbId, 'fence_token' => $fenceToken],
+        );
+        if ($affectedRows !== 1) {
+            throw new LockUnavailable('fence_mismatch', 'lifecycle success detail fence mismatch; transaction rolled back');
+        }
+    }
+
+    private function writeFailureDetails(
+        Connection $transaction,
+        int $requestDbId,
+        int $fenceToken,
+        string $stage,
+        string $errorCode,
+        string $message,
+    ): void {
+        $affectedRows = $transaction->executeStatement(
+            'UPDATE sand_system_lifecycle_request SET rolled_back = true, stage = :stage,'
+            . ' error_code = :error_code, error_message = :error_message, heartbeat_time = CURRENT_TIMESTAMP'
+            . ' WHERE id = :id AND fence_token = :fence_token AND state = \'running\'',
+            [
+                'stage' => $stage,
+                'error_code' => $errorCode,
+                'error_message' => mb_substr($message, 0, 480),
+                'id' => $requestDbId,
+                'fence_token' => $fenceToken,
+            ],
+        );
+        if ($affectedRows !== 1) {
+            throw new LockUnavailable('fence_mismatch', 'lifecycle failure detail fence mismatch; transaction rolled back');
+        }
+    }
+
+    /** @return array{stage: string, error_code: string, message: string}|null */
+    private function contractFailure(string $kind): ?array
     {
         if (!in_array($kind, self::PLUGIN_KINDS, true)) {
             return null;
@@ -321,14 +526,12 @@ final class PackageOps
             $report = ContractBuild::collectPlugins($this->repoRoot);
         } catch (\Throwable $error) {
             error_log('契约收集失败 ' . $error::class . ': ' . $error->getMessage());
-            $this->markFailed(
-                $requestId,
-                '契约收集异常',
-                ErrorCodeRegistry::INTERNAL_ERROR,
-                '契约收集异常：' . $error->getMessage(),
-            );
 
-            return '契约收集异常';
+            return [
+                'stage' => '契约收集异常',
+                'error_code' => ErrorCodeRegistry::INTERNAL_ERROR,
+                'message' => '契约收集异常：' . $error->getMessage(),
+            ];
         }
         if ($report['result'] === 'ok') {
             return null;
@@ -337,25 +540,29 @@ final class PackageOps
         if ($reasons === []) {
             $reasons = $report['warnings'];
         }
-        $message = '插件契约与现有声明冲突：' . implode('；', $reasons);
-        $this->markFailed($requestId, '契约冲突', ErrorCodeRegistry::PLUGIN_CONTRACT_CONFLICT, $message);
 
-        return $message;
+        return [
+            'stage' => '契约冲突',
+            'error_code' => ErrorCodeRegistry::PLUGIN_CONTRACT_CONFLICT,
+            'message' => '插件契约与现有声明冲突：' . implode('；', $reasons),
+        ];
     }
 
-    private function markFailed(int $requestId, string $stage, string $errorCode, string $message): void
+    private function ownedByPackageFlow(?string $executorId): bool
     {
-        $this->connection->executeStatement(
-            'UPDATE sand_system_lifecycle_request SET state = \'failed\', rolled_back = true, stage = :stage,'
-            . ' error_code = :error_code, error_message = :error_message,'
-            . ' finish_time = CURRENT_TIMESTAMP, heartbeat_time = CURRENT_TIMESTAMP WHERE id = :id',
-            [
-                'stage' => $stage,
-                'error_code' => $errorCode,
-                'error_message' => mb_substr($message, 0, 480),
-                'id' => $requestId,
-            ],
-        );
+        return $executorId === null
+            || $executorId === ''
+            || $executorId === self::EXECUTOR
+            || (strlen($executorId) === 32 && ctype_xdigit($executorId));
+    }
+
+    private function abortQuietly(LifecycleCoordinator $coordinator, ExecutionGrant $grant): void
+    {
+        try {
+            $coordinator->abort($grant);
+        } catch (\Throwable $error) {
+            error_log('生命周期租约释放失败 ' . $error::class . ': ' . $error->getMessage());
+        }
     }
 
     /** @return array{status: int, body: array<string, mixed>}|null */
@@ -372,13 +579,6 @@ final class PackageOps
 
             return ApiOutcome::fail(403, $update ? ErrorCodeRegistry::SYSTEM_UPDATE_OPERATION_FORBIDDEN : ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, $message, [], $requestId);
         }
-        $busy = $this->connection->fetchOne(
-            'SELECT 1 FROM sand_system_lifecycle_request WHERE state IN (\'queued\', \'running\') LIMIT 1',
-        );
-        if ($busy !== false && $busy !== null) {
-            return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_BUSY, '刚才已经有别的安装或升级开始了，做完后再试', [], $requestId);
-        }
-
         return null;
     }
 
@@ -422,56 +622,130 @@ final class PackageOps
         ?string $items,
         ?int $packageFileId,
         string $requestId,
+        ?string $idempotencyKey = null,
+        ?string $payloadFingerprint = null,
     ): array {
-        $dialect = $this->resolveDialect();
-        $clientKey = 'pkg_' . bin2hex(random_bytes(16));
-        $params = [
-            'kind' => $kind,
-            'target' => $target,
-            'from_version' => $fromVersion,
-            'to_version' => $toVersion,
-            'source' => $source,
-            'purge' => (int) $dialect->booleanValue($deletePluginRow),
-            'by' => $actor->userId,
-            'request_id' => $clientKey,
-            'executor' => self::EXECUTOR,
-            'package_file_id' => $packageFileId,
-            'items' => $items,
-        ];
-        $idColumn = '';
-        $idValue = '';
-        $idPolicy = LegacyIdPolicy::current();
-        if ($idPolicy->useExplicitId(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, 'Sandadmin\\Module\\Package\\PackageOps::enqueue')) {
-            $params['id'] = $idPolicy->nextFor(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, 'Sandadmin\\Module\\Package\\PackageOps::enqueue');
-            $idColumn = 'id, ';
-            $idValue = ':id, ';
+        $clientKey = self::clientRequestKey($idempotencyKey);
+        $hashTarget = $source === 'upload' ? '' : $target;
+        $requestHash = self::payloadHash($kind, $hashTarget, $source, $deletePluginRow, $payloadFingerprint);
+        try {
+            LifecycleRuntime::flightGate($this->connection)->claim(
+                $clientKey,
+                $requestHash,
+                $source,
+                'user:' . $actor->userId,
+                $kind,
+                $target,
+                $packageFileId,
+                [
+                    'from_version' => $fromVersion,
+                    'to_version' => $toVersion,
+                    'purge_data' => $deletePluginRow,
+                    'items' => $items,
+                    'requested_by' => $actor->userId,
+                    'executor_id' => null,
+                ],
+            );
+        } catch (LockUnavailable $error) {
+            if ($error->reason() === 'idempotency_conflict') {
+                return ApiOutcome::fail(409, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, ErrorText::forCode(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED), [], $requestId);
+            }
+
+            return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_BUSY, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_BUSY), [], $requestId);
         }
-        // insertAndReturn 不带参数类型；0/1 经比较表达式写入，PostgreSQL 得 boolean、MySQL 得 0/1。
-        $inserted = $dialect->insertAndReturn(
-            $this->connection,
-            'INSERT INTO sand_system_lifecycle_request ('
-            . ' ' . $idColumn . 'kind, target_code, from_version, to_version, source, purge_data, package_file_id, items, state, stage, progress,'
-            . ' requested_by, request_id, executor_id'
-            . ' ) VALUES ('
-            . ' ' . $idValue . ':kind, :target, :from_version, :to_version, :source, (:purge <> 0), :package_file_id, '
-            . $dialect->jsonParameter(':items') . ', \'queued\', \'排队中\', 0,'
-            . ' :by, :request_id, :executor'
-            . ' )',
-            $params,
-            'sand_system_lifecycle_request',
-            ['public_id'],
+
+        $row = $this->connection->fetchAssociative(
+            'SELECT ' . $this->resolveDialect()->textExpression('public_id') . ' AS public_id, state'
+            . ' FROM sand_system_lifecycle_request WHERE request_id = ?',
+            [$clientKey],
         );
-        $publicId = $inserted['public_id'] ?? null;
+        if (!is_array($row) || !is_string($row['public_id'] ?? null)) {
+            return ApiOutcome::fail(500, ErrorCodeRegistry::INTERNAL_ERROR, ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR), [], $requestId);
+        }
 
         return ApiOutcome::ok([
-            'request_id' => is_string($publicId) ? $publicId : '',
-            'state' => 'queued',
+            'request_id' => $row['public_id'],
+            'state' => is_string($row['state'] ?? null) ? $row['state'] : 'queued',
         ], $requestId);
     }
 
-    /** 只把上传字节存成安装包文件，不解析成可执行代码。 */
+    /** @return array{status: int, body: array<string, mixed>}|null */
+    private function idempotentOutcome(?string $idempotencyKey, string $requestHash, string $requestId): ?array
+    {
+        if ($idempotencyKey === null || trim($idempotencyKey) === '') {
+            return null;
+        }
+        $clientKey = self::clientRequestKey($idempotencyKey);
+        $row = $this->connection->fetchAssociative(
+            'SELECT ' . $this->resolveDialect()->textExpression('public_id') . ' AS public_id, state, request_hash'
+            . ' FROM sand_system_lifecycle_request WHERE request_id = ?',
+            [$clientKey],
+        );
+        if (!is_array($row)) {
+            return null;
+        }
+        $storedHash = is_string($row['request_hash'] ?? null) ? rtrim($row['request_hash']) : '';
+        if ($storedHash === '' || !hash_equals($storedHash, $requestHash)) {
+            return ApiOutcome::fail(409, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, ErrorText::forCode(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED), [], $requestId);
+        }
+
+        return ApiOutcome::ok([
+            'request_id' => is_string($row['public_id'] ?? null) ? $row['public_id'] : '',
+            'state' => is_string($row['state'] ?? null) ? $row['state'] : 'queued',
+        ], $requestId);
+    }
+
+    private static function clientRequestKey(?string $idempotencyKey): string
+    {
+        if ($idempotencyKey === null || trim($idempotencyKey) === '') {
+            return 'pkg_' . bin2hex(random_bytes(16));
+        }
+        $key = trim($idempotencyKey);
+        if (strlen($key) <= 64 && preg_match('/^[A-Za-z0-9._:-]+$/', $key) === 1) {
+            return $key;
+        }
+
+        return 'pkg_' . substr(hash('sha256', $key), 0, 32);
+    }
+
+    private static function payloadHash(
+        string $kind,
+        string $target,
+        string $source,
+        bool $deletePluginRow,
+        ?string $payloadFingerprint = null,
+    ): string {
+        $encoded = json_encode([
+            'kind' => $kind,
+            'target_code' => $target,
+            'source' => $source,
+            'purge_data' => $deletePluginRow,
+            'package_fingerprint' => $payloadFingerprint,
+        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!is_string($encoded)) {
+            throw new \RuntimeException('lifecycle payload hash encoding failed');
+        }
+
+        return hash('sha256', $encoded);
+    }
+
+    private function booleanValue(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === 't' || $value === '1';
+    }
+
+    /** 只把上传字节存成安装包文件，不解析成可执行代码；同一人重传同字节直接复用原文件行。 */
     private function storePackage(string $fileName, string $bytes, int $uploaderId): int
     {
+        $sha256 = hash('sha256', $bytes);
+        $existing = $this->connection->fetchOne(
+            'SELECT id FROM sand_system_file WHERE sha256 = :sha256 AND purpose = \'package\' AND uploader_id = :uploader_id ORDER BY id LIMIT 1',
+            ['sha256' => $sha256, 'uploader_id' => $uploaderId],
+        );
+        if ((is_int($existing) || (is_string($existing) && ctype_digit($existing))) && (int) $existing > 0) {
+            return (int) $existing;
+        }
+
         $stream = fopen('php://temp', 'w+b');
         if ($stream === false) {
             throw new \RuntimeException('无法准备安装包文件');
@@ -489,7 +763,7 @@ final class PackageOps
         $params = [
             'original_name' => mb_substr($safeName, 0, 255),
             'size_bytes' => strlen($bytes),
-            'sha256' => hash('sha256', $bytes),
+            'sha256' => $sha256,
             'storage_key' => $key,
             'uploader_id' => $uploaderId,
         ];
@@ -521,7 +795,7 @@ final class PackageOps
     /**
      * @param array<string, mixed> $row
      */
-    private function apply(array $row): void
+    private function apply(array $row, Connection $transaction, int $fenceToken): void
     {
         $kind = is_string($row['kind'] ?? null) ? $row['kind'] : '';
         $code = is_string($row['target_code'] ?? null) ? $row['target_code'] : '';
@@ -529,7 +803,7 @@ final class PackageOps
             $version = is_string($row['to_version'] ?? null) ? $row['to_version'] : '1.2.0';
             $encoded = json_encode($version, JSON_UNESCAPED_UNICODE);
             $dialect = $this->resolveDialect();
-            $this->connection->executeStatement(
+            $transaction->executeStatement(
                 'INSERT INTO sand_system_setting (' . $dialect->identifier('key') . ', ' . $dialect->identifier('value') . ', group_code)'
                 . ' VALUES (\'host.version\', ' . $dialect->jsonParameter(':value') . ', \'basic\') '
                 . $dialect->upsertClause(['key'], ['value' => null, 'update_time' => 'CURRENT_TIMESTAMP']),
@@ -539,16 +813,17 @@ final class PackageOps
             return;
         }
         if ($kind === 'plugin_uninstall') {
-            $purge = ($row['purge_data'] ?? null) === true || ($row['purge_data'] ?? null) === 1
-                || ($row['purge_data'] ?? null) === 't' || ($row['purge_data'] ?? null) === '1';
+            $purge = $this->booleanValue($row['purge_data'] ?? null);
             if ($purge) {
-                $this->connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$code]);
+                $transaction->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$code]);
             } else {
-                $this->connection->executeStatement(
+                $fromVersion = is_string($row['from_version'] ?? null) ? $row['from_version'] : null;
+                $transaction->executeStatement(
                     'UPDATE sand_system_plugin SET state = \'uninstalled\', uninstall_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP WHERE code = ?',
                     [$code],
                 );
-                (new PluginResidue($this->connection))->suspend($code, new \DateTimeImmutable());
+                $this->retirePluginRelease($transaction, $code, $this->expectedPluginRelease($transaction, $code, $fromVersion), $fenceToken);
+                (new PluginResidue($transaction))->suspend($code, new \DateTimeImmutable());
             }
 
             return;
@@ -557,9 +832,16 @@ final class PackageOps
             foreach (self::CATALOG as $entry) {
                 $current = $this->installedVersion($entry['code']);
                 if ($current !== null && $current !== $entry['latest_version']) {
-                    $this->connection->executeStatement(
+                    $transaction->executeStatement(
                         'UPDATE sand_system_plugin SET version = :version, update_time = CURRENT_TIMESTAMP WHERE code = :code',
                         ['version' => $entry['latest_version'], 'code' => $entry['code']],
+                    );
+                    $this->switchPluginRelease(
+                        $transaction,
+                        $entry['code'],
+                        $this->expectedPluginRelease($transaction, $entry['code'], $current),
+                        self::releaseId($entry['code'], $entry['latest_version']),
+                        $fenceToken,
                     );
                 }
             }
@@ -574,9 +856,9 @@ final class PackageOps
         $sha = hash('sha256', $code . '-' . $version);
         // 不删数据的卸载只把 state 改成 uninstalled，行还在。再装必须更新这行，
         // 否则唯一约束会挡住插入，扩展位覆盖也会被级联删掉。
-        $kept = $this->connection->fetchOne('SELECT id FROM sand_system_plugin WHERE code = ?', [$code]);
+        $kept = $transaction->fetchOne('SELECT id FROM sand_system_plugin WHERE code = ?', [$code]);
         if ($kept === false && $kind === 'plugin_install') {
-            $this->connection->executeStatement(
+            $transaction->executeStatement(
                 'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
                 . ' VALUES (:code, :name, :version, :host, :sha, \'installed\')',
                 [
@@ -588,13 +870,76 @@ final class PackageOps
                 ],
             );
         } else {
-            $this->connection->executeStatement(
+            $transaction->executeStatement(
                 'UPDATE sand_system_plugin SET version = :version, state = \'installed\', uninstall_time = NULL, update_time = CURRENT_TIMESTAMP WHERE code = :code',
                 ['version' => $version, 'code' => $code],
             );
         }
+        $fromVersion = is_string($row['from_version'] ?? null) ? $row['from_version'] : null;
+        $this->switchPluginRelease(
+            $transaction,
+            $code,
+            $this->expectedPluginRelease($transaction, $code, $kind === 'plugin_install' ? null : $fromVersion),
+            self::releaseId($code, $version),
+            $fenceToken,
+        );
         if ($kind === 'plugin_install') {
-            (new PluginResidue($this->connection))->resume($code, new \DateTimeImmutable());
+            (new PluginResidue($transaction))->resume($code, new \DateTimeImmutable());
+        }
+    }
+
+    private static function releaseId(string $code, string $version): string
+    {
+        return 'rel_' . substr(hash('sha256', $code . '@' . $version), 0, 32);
+    }
+
+    /** 旧数据尚未回填 active_release_id 时按 null 兼容一次；新数据必须使用申请单 from_version 推导的预期制品。 */
+    private function expectedPluginRelease(Connection $transaction, string $code, ?string $fromVersion): ?string
+    {
+        if ($fromVersion === null) {
+            return null;
+        }
+        $active = $transaction->fetchOne('SELECT active_release_id FROM sand_system_plugin WHERE code = ?', [$code]);
+        if (!is_string($active) || $active === '') {
+            return null;
+        }
+
+        return self::releaseId($code, $fromVersion);
+    }
+
+    private function switchPluginRelease(
+        Connection $transaction,
+        string $code,
+        ?string $expectedReleaseId,
+        string $targetReleaseId,
+        int $fenceToken,
+    ): void {
+        (new DatabaseReleaseStore($transaction, $code))->compareAndSwitch(
+            self::EXECUTOR,
+            $this->repoRoot . '/server/plugin/' . $code,
+            $expectedReleaseId,
+            $targetReleaseId,
+            $fenceToken,
+            $transaction,
+        );
+    }
+
+    private function retirePluginRelease(Connection $transaction, string $code, ?string $expectedReleaseId, int $fenceToken): void
+    {
+        $affectedRows = $transaction->executeStatement(
+            'UPDATE sand_system_plugin SET active_release_id = NULL, pending_release_id = NULL,'
+            . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP'
+            . ' WHERE code = :target_code'
+            . ' AND COALESCE(active_release_id, \'\') = COALESCE(:expected_release_id, \'\')'
+            . ' AND :fence_token = COALESCE((SELECT MAX(fence_token) FROM sand_system_lifecycle_request), 0)',
+            [
+                'target_code' => $code,
+                'expected_release_id' => $expectedReleaseId,
+                'fence_token' => $fenceToken,
+            ],
+        );
+        if ($affectedRows !== 1) {
+            throw new LockUnavailable('release_conflict', 'release retire conditional update missed; transaction rolled back');
         }
     }
 

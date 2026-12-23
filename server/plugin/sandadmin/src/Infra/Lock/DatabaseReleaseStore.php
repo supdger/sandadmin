@@ -81,12 +81,11 @@ final class DatabaseReleaseStore implements ReleaseSwitchStoreInterface
             . ' WHERE code = :target_code'
             . ' AND COALESCE(active_release_id, \'\') = COALESCE(:expected_release_id, \'\')'
             . ' AND :fence_token = COALESCE(('
-            . 'SELECT MAX(fence_token) FROM sand_system_lifecycle_request WHERE target_code = :fence_target_code'
+            . 'SELECT MAX(fence_token) FROM sand_system_lifecycle_request'
             . '), 0)',
             [
                 'target_release_id' => $targetReleaseId,
                 'target_code' => $this->targetCode,
-                'fence_target_code' => $this->targetCode,
                 'expected_release_id' => $expectedReleaseId,
                 'fence_token' => $fenceToken,
             ],
@@ -99,8 +98,7 @@ final class DatabaseReleaseStore implements ReleaseSwitchStoreInterface
     private function maxLifecycleFence(Connection $conn): int
     {
         $value = $conn->executeQuery(
-            'SELECT COALESCE(MAX(fence_token), 0) FROM sand_system_lifecycle_request WHERE target_code = :target_code',
-            ['target_code' => $this->targetCode],
+            'SELECT COALESCE(MAX(fence_token), 0) FROM sand_system_lifecycle_request',
         )->fetchOne();
         if (!is_int($value) && !(is_string($value) && ctype_digit($value))) {
             throw new LockUnavailable('grant_unknown', '生命周期 fence 上限读取失败：' . $this->targetCode);

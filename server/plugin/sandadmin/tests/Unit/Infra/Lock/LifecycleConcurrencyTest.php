@@ -733,6 +733,7 @@ final class MemorySingleFlight implements SingleFlightGateInterface
         string $kind = 'system_upgrade',
         string $targetCode = 'host',
         ?int $packageFileId = null,
+        array $details = [],
     ): SingleFlightTicket {
         if (isset($this->seenTickets[$requestId])) {
             $seen = $this->seenTickets[$requestId];
@@ -852,6 +853,8 @@ final class MemoryMigrationGate implements MigrationGateInterface
 
     private int $checks = 0;
 
+    private ?Connection $conn = null;
+
     public function __construct(
         private readonly string $targetId,
         private readonly bool $dropAfterStart = false,
@@ -880,6 +883,19 @@ final class MemoryMigrationGate implements MigrationGateInterface
             $this->held = false;
             throw new LockUnavailable('session_broken', '迁移锁物理会话已断开');
         }
+    }
+
+    public function executeOnLockedConnection(callable $work): mixed
+    {
+        $this->assertOwnership();
+        if (!$this->conn instanceof Connection) {
+            $this->conn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        }
+        $run = \Closure::fromCallable($work);
+        $result = $run->__invoke($this->conn);
+        $this->assertOwnership();
+
+        return $result;
     }
 
     public function release(): void

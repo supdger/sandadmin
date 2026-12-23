@@ -103,9 +103,9 @@ final class DatabaseLeaseLock
             }
             $fence = (int) $fenceRaw;
             $unexpired = is_string($owner) && $owner !== '' && $expire !== null && $expire > $now;
-            if ($expectedOwnerId !== null) {
+            if ($expectedOwnerId !== null && is_string($owner) && $owner !== '') {
                 // 接管比较必须在同一条行锁内完成：owner 或 fence 已变化说明他人抢先/原主复活，
-                // 绝不能只凭“当前可拿”继续抢占。
+                // 绝不能只凭“当前可拿”继续抢占。锁行已空时不比较旧 owner，允许原申请正常恢复。
                 if ($owner !== $expectedOwnerId || $fence !== $expectedFenceToken) {
                     $this->conn->rollBack();
                     throw new LockUnavailable('takeover_conflict', '接管核验的 owner/fence 已变化，拒绝抢占执行租约');

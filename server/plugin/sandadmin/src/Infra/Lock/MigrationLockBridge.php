@@ -27,7 +27,7 @@ final class MigrationLockBridge implements MigrationGateInterface
     private bool $sessionBroken = false;
 
     public function __construct(
-        Connection $conn,
+        private readonly Connection $conn,
         private readonly string $targetId,
     ) {
         if ($targetId === '') {
@@ -75,6 +75,16 @@ final class MigrationLockBridge implements MigrationGateInterface
                 $error,
             );
         }
+    }
+
+    public function executeOnLockedConnection(callable $work): mixed
+    {
+        $this->assertOwnership();
+        $run = \Closure::fromCallable($work);
+        $result = $run->__invoke($this->conn);
+        $this->assertOwnership();
+
+        return $result;
     }
 
     public function release(): void

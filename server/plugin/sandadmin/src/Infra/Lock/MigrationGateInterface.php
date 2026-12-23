@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Lock;
 
+use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Migration\MigrationDialect;
 
 /**
@@ -26,6 +27,16 @@ interface MigrationGateInterface
 
     /** 复核原始物理会话仍持有该迁移锁；重连换代必须失败。 */
     public function assertOwnership(): void;
+
+    /**
+     * 在持有锁的同一物理连接上执行迁移 DDL/查询。
+     * 实现方必须把原固定连接传给回调，禁止让调用方另开连接执行 DDL。
+     *
+     * @template T
+     * @param callable(Connection): T $work
+     * @return T
+     */
+    public function executeOnLockedConnection(callable $work): mixed;
 
     /** 释放目标库迁移锁并弃用固定物理会话。 */
     public function release(): void;

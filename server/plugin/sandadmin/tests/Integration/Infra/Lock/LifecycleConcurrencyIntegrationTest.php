@@ -27,6 +27,7 @@ use Sandadmin\Infra\Lock\LockUnavailable;
 use Sandadmin\Infra\Lock\MigrationLockBridge;
 use Sandadmin\Infra\Lock\ReleaseSwitchLock;
 use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationLock;
 
 /**
  * N03 真库并发验收：真实入口争抢、幂等重放、异常接管、失权阻断终态/发布、DDL 窗口复核。
@@ -220,15 +221,14 @@ final class LifecycleConcurrencyIntegrationTest extends TestCase
         $this->connDdl->executeStatement('CREATE TABLE ' . self::DDL_TABLE . ' (id bigint NOT NULL PRIMARY KEY)');
     }
 
-    private function sleepInDatabase(float $seconds): void
+    private function sleepInDatabase(Connection $conn, float $seconds): void
     {
-        self::assertNotNull($this->connDdl);
         if ($this->isMysql()) {
-            $this->connDdl->executeQuery('SELECT SLEEP(' . number_format($seconds, 1, '.', '') . ')')->fetchOne();
+            $conn->executeQuery('SELECT SLEEP(' . number_format($seconds, 1, '.', '') . ')')->fetchOne();
 
             return;
         }
-        $this->connDdl->executeQuery('SELECT pg_sleep(' . number_format($seconds, 1, '.', '') . ')')->fetchOne();
+        $conn->executeQuery('SELECT pg_sleep(' . number_format($seconds, 1, '.', '') . ')')->fetchOne();
     }
 
     public function testRealConcurrentEntryCompetitionUsesDatabaseConstraints(): void
@@ -478,17 +478,21 @@ final class LifecycleConcurrencyIntegrationTest extends TestCase
         $result = $coord->runMigration(
             $grant,
             $migrationGate,
-            function () use ($migrationGate): string {
-                self::assertNotNull($this->connDdl);
-                $this->connDdl->executeStatement(
+            function (Connection $migrationConn) use ($migrationGate, $connC): string {
+                self::assertSame($connC, $migrationConn, '迁移回调必须收到持有 L3 锁的同一连接对象');
+                $dialect = $migrationGate->dialect();
+                $before = MigrationLock::physicalSessionId($migrationConn, $dialect);
+                $migrationConn->executeStatement(
                     'ALTER TABLE ' . self::DDL_TABLE . ' ADD COLUMN short_probe_col int NULL',
                 );
+                $after = MigrationLock::physicalSessionId($migrationConn, $dialect);
+                self::assertSame($before, $after, 'DDL 前后必须是同一物理会话');
 
-                return $migrationGate->dialect()->value;
+                return $dialect->value . ':' . $after;
             },
         );
 
-        self::assertSame($expectedDialect->value, $result);
+        self::assertStringStartsWith($expectedDialect->value . ':', $result);
         self::assertFalse($migrationGate->isHeld());
         $coord->complete($grant, 'succeeded');
         self::assertSame('succeeded', $this->requestRow('ddl-ok-req-1')['state']);
@@ -517,12 +521,12 @@ final class LifecycleConcurrencyIntegrationTest extends TestCase
             $coord->runMigration(
                 $grant,
                 $migrationGate,
-                function (): string {
-                    self::assertNotNull($this->connDdl);
-                    $this->connDdl->executeStatement(
+                function (Connection $migrationConn) use ($connC): string {
+                    self::assertSame($connC, $migrationConn, '长 DDL 必须使用持有 L3 锁的同一连接对象');
+                    $migrationConn->executeStatement(
                         'ALTER TABLE ' . self::DDL_TABLE . ' ADD COLUMN long_probe_col int NULL',
                     );
-                    $this->sleepInDatabase(5.5);
+                    $this->sleepInDatabase($migrationConn, 5.5);
 
                     return 'ddl_landed';
                 },
