@@ -26,6 +26,11 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
 
     private readonly int $maxBytes;
 
+    /** @var resource|null */
+    private $rotationLock = null;
+
+    private int $rotationLockDepth = 0;
+
     /** @phpstan-param 100|200|250|300|400|500|550|600 $level */
     public function __construct(
         string $filename,
@@ -58,8 +63,18 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
             $formatted = substr($formatted, 0, $this->maxBytes - 1) . "\n";
             $record['formatted'] = $formatted;
         }
-        $this->rotateWhenOversized(strlen($formatted));
-        parent::write($record);
+        if (!$this->acquireRotationLock()) {
+            parent::write($record);
+
+            return;
+        }
+        try {
+            $this->closeStaleStream();
+            $this->rotateWhenOversized(strlen($formatted));
+            parent::write($record);
+        } finally {
+            $this->releaseRotationLock();
+        }
     }
 
     protected function rotate(): void
@@ -68,6 +83,61 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
         $this->pruneOverflowFiles();
     }
 
+    /** @return resource|null */
+    private function rotationLockResource()
+    {
+        if (is_resource($this->rotationLock)) {
+            return $this->rotationLock;
+        }
+        $lock = @fopen($this->filename . '.rotate.lock', 'c');
+        if (is_resource($lock)) {
+            $this->rotationLock = $lock;
+        }
+
+        return $this->rotationLock;
+    }
+
+    private function acquireRotationLock(): bool
+    {
+        if ($this->rotationLockDepth > 0) {
+            ++$this->rotationLockDepth;
+
+            return true;
+        }
+        $lock = $this->rotationLockResource();
+        if (!is_resource($lock) || !flock($lock, LOCK_EX)) {
+            return false;
+        }
+        $this->rotationLockDepth = 1;
+
+        return true;
+    }
+
+    private function releaseRotationLock(): void
+    {
+        --$this->rotationLockDepth;
+        if ($this->rotationLockDepth === 0 && is_resource($this->rotationLock)) {
+            flock($this->rotationLock, LOCK_UN);
+        }
+    }
+
+    private function closeStaleStream(): void
+    {
+        if (!is_resource($this->stream) || $this->url === null) {
+            return;
+        }
+        $pathStat = @stat($this->url);
+        $streamStat = fstat($this->stream);
+        if ($pathStat === false || $streamStat === false
+            || $pathStat['dev'] !== $streamStat['dev']
+            || $pathStat['ino'] !== $streamStat['ino']
+        ) {
+            fclose($this->stream);
+            $this->stream = null;
+        }
+    }
+
+    /** 调用方必须已持有 rotationLock；锁同时保护写流替换、归档改名和容量清理。 */
     private function rotateWhenOversized(int $incomingBytes): void
     {
         $current = $this->url;
@@ -79,35 +149,13 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
         if (!is_int($size) || $size + $incomingBytes <= $this->maxBytes) {
             return;
         }
-
-        $lockPath = $this->filename . '.rotate.lock';
-        $lock = @fopen($lockPath, 'c');
-        if (!is_resource($lock)) {
-            return;
+        if (is_resource($this->stream)) {
+            fclose($this->stream);
+            $this->stream = null;
         }
-        try {
-            if (!flock($lock, LOCK_EX)) {
-                return;
-            }
-            try {
-                clearstatcache(true, $current);
-                $size = is_file($current) ? filesize($current) : 0;
-                if (!is_int($size) || $size + $incomingBytes <= $this->maxBytes) {
-                    return;
-                }
-                if (is_resource($this->stream)) {
-                    fclose($this->stream);
-                    $this->stream = null;
-                }
-                $archive = $this->nextArchivePath($current);
-                if (@rename($current, $archive)) {
-                    $this->pruneOverflowFiles();
-                }
-            } finally {
-                flock($lock, LOCK_UN);
-            }
-        } finally {
-            fclose($lock);
+        $archive = $this->nextArchivePath($current);
+        if (@rename($current, $archive)) {
+            $this->pruneOverflowFiles();
         }
     }
 
@@ -159,7 +207,13 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
         }
         usort(
             $candidates,
-            static fn (array $left, array $right): int => $right['mtime'] <=> $left['mtime'],
+            static function (array $left, array $right): int {
+                if ($left['mtime'] !== $right['mtime']) {
+                    return $right['mtime'] <=> $left['mtime'];
+                }
+
+                return strcmp($right['path'], $left['path']);
+            },
         );
         // maxFiles 含当前活动文件；超出部分从最旧文件开始删除。
         foreach (array_slice($candidates, max(0, $this->maxFiles - 1)) as $row) {

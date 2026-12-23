@@ -74,4 +74,56 @@ final class SizeRotatingFileHandlerTest extends TestCase
         self::assertIsInt($size);
         self::assertLessThanOrEqual(65536, $size);
     }
+
+    public function testWriterReopensCurrentFileAfterAnotherWorkerRotates(): void
+    {
+        $handler = new SizeRotatingFileHandler($this->dir . '/app.log', 5, Logger::DEBUG, 65536);
+        $logger = new Logger('test');
+        $logger->pushHandler($handler);
+
+        $logger->info('first-worker-line');
+        $current = $handler->getUrl();
+        self::assertIsString($current);
+        $archive = preg_replace('/\.log$/', '.000001.log', $current);
+        self::assertIsString($archive);
+        self::assertTrue(rename($current, $archive));
+
+        $logger->info('second-worker-line');
+        $handler->close();
+
+        $archiveText = file_get_contents($archive);
+        $currentText = file_get_contents($current);
+        self::assertIsString($archiveText);
+        self::assertIsString($currentText);
+        self::assertStringContainsString('first-worker-line', $archiveText);
+        self::assertStringNotContainsString('second-worker-line', $archiveText);
+        self::assertStringContainsString('second-worker-line', $currentText);
+    }
+
+    public function testSameTimePruneKeepsHigherSequence(): void
+    {
+        $handler = new SizeRotatingFileHandler($this->dir . '/app.log', 3, Logger::DEBUG, 65536);
+        $logger = new Logger('test');
+        $logger->pushHandler($handler);
+        $current = $handler->getUrl();
+        self::assertIsString($current);
+        $archiveOf = static fn (int $sequence): string => (string) preg_replace(
+            '/\.log$/',
+            sprintf('.%06d.log', $sequence),
+            $current,
+        );
+        file_put_contents($archiveOf(1), "older\n");
+        file_put_contents($archiveOf(2), "newer\n");
+        $sameTime = time() - 60;
+        touch($archiveOf(1), $sameTime);
+        touch($archiveOf(2), $sameTime);
+
+        $logger->info('seed-current-file');
+        $logger->info(str_repeat('x', 70000));
+        $handler->close();
+
+        self::assertFileDoesNotExist($archiveOf(1));
+        self::assertFileExists($archiveOf(2));
+        self::assertFileExists($archiveOf(3));
+    }
 }
