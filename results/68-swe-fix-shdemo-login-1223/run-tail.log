@@ -1,0 +1,86 @@
+仍在比对迁移和实际表结构。这个步骤必须一次找全缺失表，不能只把日志里冒出来的两张表补上，否则老板切一个页面又会冒下一张。
+
+OA 缺表已补齐，且又抓到一个隐藏接口 bug（公告接口误查宿主不存在的 `role.delete_time` 列）并已最小修复。收口前我还要处理登录链最后一个已知噪音：dev-login 仍尝试写一张已退役、根本不存在的旧操作日志表。这个项目规约若明确“旧操作日志只读不写新行”，正确修法就是停止这次无效写入，而不是把退役表再建回来。
+
+已修好，并已用真实浏览器重新点过一遍。现在 `http://127.0.0.1:5173/` 可以点「一键进入」，4 个 OA 页面都能打开，独立验收结论是：**通过**。
+
+## 真实原因
+
+最主要的原因不是前端按钮坏了，而是**演示库 MySQL 整个没了**：
+
+- 原来这个演示库是一个手工启动的 MySQL，数据放在 `sh-demo/mysql8.4/data`。
+- 这个数据目录已经丢失，MySQL 也停了，所以点「一键进入」时登录请求拿不到数据，后端返回 500，前端就统一显示「系统出了点问题，请稍后再试」。
+
+顺藤摸瓜还修了 4 个真实问题：
+
+1. 另一个开发登录地址明明登记成“免登录可访问”，却被组织权限中间件误拦。
+2. 旧系统登录审计还按老表结构写数据，新表结构对不上，导致登录审计写不进去。
+3. 开发登录一次会重复写两条审计，也已改成一次登录只记一条。
+4. OA 插件有 3 个迁移版本漏执行，导致楼宇、分类等接口缺表；另有一个公告接口误查了宿主表不存在的字段。
+
+## 修了什么
+
+- 重建并恢复了本地演示库，启动在 `127.0.0.1:3307`。
+- 修复开发登录中间件放行逻辑。
+- 新增宿主侧正确的登录审计写入链，替换旧的错误写入。
+- 移除开发登录里对已退役旧操作日志表的无效写入。
+- 补齐 OA 缺失的 3 张表：`sand_oa_building_categories`、`sand_oa_building_profiles`、`sand_oa_lease_intents`。
+- 修复 OA 公告接口错误查询字段。
+- 让 MySQL、后端、前端都脱离本次任务进程常驻；没有启动 Docker，也没有裸跑 `nohup mysqld`。
+
+主要改动文件包括：
+
+- [OrgContextMiddleware.php](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/server/src/Http/Middleware/OrgContextMiddleware.php)
+- [container.php](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/server/config/container.php)
+- [LoginLogWriter.php](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/server/src/Module/Auth/LoginLogWriter.php)
+- [LoginAuditListener.php](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/server/src/Module/Auth/LoginAuditListener.php)
+- [LegacyLoginBridge.php](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/server/app/bootstrap/LegacyLoginBridge.php)
+- [DevLoginController.php](file:///Users/code/htdocs/shenghai/sh-demo/sandadmin/server/app/controller/DevLoginController.php)
+- `plugins/sand-oa` 与运行副本里的 `NoticeRepository.php`
+
+## 真实浏览器验收结果
+
+独立验收报告和截图在这里：[REPORT.md](file:///Users/supdger/agent-work/assistant/68-swe-fix-shdemo-login-1223/final-verification/REPORT.md)
+
+验收结果：
+
+- 全新浏览器打开 `http://127.0.0.1:5173/` 正常。
+- 真实点击「一键进入」成功进入后台。
+- 没有出现「系统出了点问题，请稍后再试」。
+- 4 个页面都正常打开：
+  - `/plugin/sand-oa/assets`
+  - `/plugin/sand-oa/contracts`
+  - `/plugin/sand-oa/cost-contracts`
+  - `/plugin/sand-oa/cost-payment-records`
+- 全程 **229 个 API 响应全部 200**。
+- **0 个 4xx/5xx，0 个浏览器 console error，0 个白屏**。
+- 点击一次登录，审计表恰好新增 1 条成功登录记录，没有重复写。
+- 验收期间后端日志没有新增 `username_input`、缺表、审计写入失败或 500 错误。
+
+服务确认仍在监听：
+
+- 前端 `5173`：node PID `38544`，顶层启动进程 PPID `1`
+- 后端 `8791`：webman master PID `58746`，PPID `1`
+- MySQL `3307`：mysqld PID `35591`，PPID `1`
+
+## 必须如实说明的两件事
+
+1. **12 月 16 日之后产生过的演示数据无法恢复**  
+   原 MySQL 数据目录已经丢失，不是单纯服务停止；只能用 12 月 16 日备份恢复。因此成本合同、收付款等后来新增的演示数据现在是空列表，但页面和接口本身已经正常。
+
+2. **“常驻”是指本任务退出后服务不退**  
+   现在服务已经脱离本次任务进程。MySQL 还由系统启动项监管；但前端和后端目前不是开机自启服务，电脑重启后可能需要再拉起。若要做成开机自动恢复，需要单独授权配置系统级启动项。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / high / Devin；`sessions.db` 记录 `model=swe-2-1-high`
+- 子 Agent：`dv-implementer 94819093 = swe-2-1-high → 实际未单独记录`；`dv-scout 1545cca6 = swe-2-1-high → 实际未单独记录`；`dv-verifier e2a8baa2 = swe-2-1-high → 实际未单独记录`；`dv-implementer 9533e80d = swe-2-1-high → 实际未单独记录`；`dv-implementer 92b872b7 = swe-2-1-high → 实际未单独记录`；`dv-verifier 263f4ebc = swe-2-1-high → 实际未单独记录`
+
+## 任务记录
+
+- 已修改：sh-demo 内登录中间件、登录审计链、开发登录控制器、OA 公告查询；重建本地演示库并补 3 张 OA 缺表；新增 MySQL 本机启动项；验收产物在任务目录
+- 已验证：真实浏览器点击与 4 个 OA 页面通过；229 个 API 全 200；登录审计准确落库；日志零新增错误；`phpunit`、PHPStan、前端 typecheck、命名检查均按改动范围通过；5173/8791/3307 均仍监听
+- 已提交/已部署：未提交 git；未做外部部署；本地服务已重启并常驻
+- 未完成：12 月 16 日后的演示数据不可恢复；开机自启覆盖前端/后端未配置
+
+=== RUN COMPLETE ===
