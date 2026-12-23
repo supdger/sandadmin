@@ -6,11 +6,17 @@ declare(strict_types=1);
 
 namespace App\Mcp\Dev;
 
-/** 本地 .env 读取器：按需取单个键，不把整份环境文件载入内存。 */
+use Dotenv\Dotenv;
+
+/** 本地 .env 读取器：复用宿主 phpdotenv 语义，但不写入进程环境。 */
 final class DotEnvReader
 {
     public static function value(string $key, string $file): ?string
     {
+        $fileValue = self::fileValue($key, $file);
+        if ($fileValue !== null) {
+            return $fileValue;
+        }
         $process = getenv($key);
         if (is_string($process) && trim($process) !== '') {
             return trim($process);
@@ -19,47 +25,21 @@ final class DotEnvReader
         if (is_string($super) && trim($super) !== '') {
             return trim($super);
         }
-        if (!is_file($file) || !is_readable($file)) {
-            return null;
-        }
-        $handle = fopen($file, 'rb');
-        if ($handle === false) {
-            return null;
-        }
-        try {
-            while (($line = fgets($handle)) !== false) {
-                $parsed = self::parseLine($line);
-                if ($parsed !== null && $parsed[0] === $key) {
-                    return $parsed[1];
-                }
-            }
-        } finally {
-            fclose($handle);
-        }
 
         return null;
     }
 
-    /** @return array{string, string}|null */
-    private static function parseLine(string $line): ?array
+    private static function fileValue(string $key, string $file): ?string
     {
-        $trimmed = trim($line);
-        if ($trimmed === '' || str_starts_with($trimmed, '#')) {
+        if (!is_file($file) || !is_readable($file)) {
             return null;
         }
-        if (preg_match('/^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/', $trimmed, $match) !== 1) {
+        $values = Dotenv::createArrayBacked(dirname($file), basename($file))->load();
+        $value = $values[$key] ?? null;
+        if (!is_string($value) || trim($value) === '') {
             return null;
         }
-        $raw = trim($match[2]);
-        if (preg_match('/^"((?:\\\\.|[^"])*)"/', $raw, $quoted) === 1) {
-            return [$match[1], stripcslashes($quoted[1])];
-        }
-        if (preg_match("/^'([^']*)'/", $raw, $quoted) === 1) {
-            return [$match[1], $quoted[1]];
-        }
-        $withoutComment = preg_replace('/\s+#.*$/', '', $raw);
-        $value = trim(is_string($withoutComment) ? $withoutComment : $raw);
 
-        return $value === '' ? null : [$match[1], $value];
+        return trim($value);
     }
 }

@@ -109,6 +109,16 @@ final class ProbeOutputTest extends TestCase
         self::assertSame('pgsql', $urlDatabase['configured_type'] ?? null);
         self::assertSame('DB_URL', $urlDatabase['type_source'] ?? null);
         self::assertSame(false, $urlDatabase['read_replica_registered'] ?? null);
+
+        file_put_contents($root . '/server/.env', "DATABASE_KIND = mysql\nDB_TYPE = pgsql\nDB_TYPE = \${DATABASE_KIND}\n");
+        $referencedDatabase = $this->arrayAt((new ProjectInspector($root))->inspect(), 'database');
+        self::assertSame('mysql', $referencedDatabase['configured_type'] ?? null);
+        self::assertSame('DB_TYPE', $referencedDatabase['type_source'] ?? null);
+
+        file_put_contents($root . '/server/.env', "DATABASE_URL = mysql://user:secret@db.invalid/example\nDB_URL = \${DATABASE_URL}\n");
+        $referencedUrlDatabase = $this->arrayAt((new ProjectInspector($root))->inspect(), 'database');
+        self::assertSame('mysql', $referencedUrlDatabase['configured_type'] ?? null);
+        self::assertSame('DB_URL', $referencedUrlDatabase['type_source'] ?? null);
     }
 
     public function testConventionProbeReturnsBoundaryRules(): void
