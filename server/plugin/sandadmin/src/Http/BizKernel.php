@@ -155,9 +155,9 @@ final readonly class BizKernel
         } catch (OrgException $error) {
             return self::response(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $effectiveRequestId));
         }
-        if ($this->plugins instanceof PluginRegistry && $this->executionCatalog instanceof PluginExecutionCatalog) {
+        if ($this->executionCatalog instanceof PluginExecutionCatalog) {
             $pluginCode = $this->executionCatalog->pluginForHttp($method, $path, $handlerKey);
-            if (is_string($pluginCode) && $this->plugins->installedVersion($pluginCode) === null) {
+            if (is_string($pluginCode) && $scope->installedVersion($pluginCode) === null) {
                 return self::response(ApiOutcome::fail(
                     403,
                     ErrorCodeRegistry::PLUGIN_DISABLED,

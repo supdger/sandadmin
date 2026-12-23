@@ -151,6 +151,42 @@ final class ConnectionRegistryTest extends TestCase
         self::assertFalse(InventoryOrderController::$entered);
     }
 
+    public function testFrozenPluginStateReturnsDeniedResponse(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $plugins = new MemoryPluginRegistry();
+        $catalog = new PluginExecutionCatalog([[
+            'method' => 'GET',
+            'path' => '/inventory/ping',
+            'handler' => self::INVENTORY_HANDLER,
+            'plugin' => 'inventory',
+            'permission_kind' => 'single',
+            'permission_codes' => ['sand_inventory:ping:read'],
+            'invoker' => InventoryHttpInvoker::instance(),
+        ]]);
+        $freezeScope = \Closure::bind(
+            static fn (): mixed => $registry->resolvePluginScope($plugins),
+            null,
+            BizKernel::class,
+        );
+        self::assertInstanceOf(\Closure::class, $freezeScope);
+        $freezeScope();
+
+        $kernel = BizKernel::fromRegistry(
+            $registry,
+            null,
+            $catalog,
+            new FixedPrincipalProvider(new OrgActor(1, 'tester', null, false, ['sand_inventory:ping:read'])),
+        );
+        $response = $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request(), 'req-frozen-plugin-state');
+
+        self::assertSame(403, $response->getStatusCode());
+        $body = json_decode($response->rawBody(), true);
+        self::assertIsArray($body);
+        self::assertSame('PLUGIN_DISABLED', $body['code'] ?? null);
+        self::assertFalse(InventoryOrderController::$entered);
+    }
+
     public function testPluginHttpAuthenticationAndPermissionRegression(): void
     {
         $anonymousRegistry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
