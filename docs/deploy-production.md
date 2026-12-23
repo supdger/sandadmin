@@ -418,7 +418,7 @@ logging:
 
 单个服务最多约保留 250 MiB 当前与压缩前滚动日志（实际磁盘占用还受 Docker 管理影响）。改派生编排时不能删除上限；如果改用 `local` 或其他 driver，也必须设置等价的大小与份数上限。
 
-容器 stdout 上限不是应用持久日志的替代品。当前默认配置同时给应用文件日志加硬容量阀：`webman.log` 与 `security.log` 每个滚动文件 2 MiB，滚动文件总数分别为 184/185 个（含活动文件），两路合计约 738 MiB 封顶；守护进程模式的 `stdout.log` 由应用内 `log_retention` 进程每秒修剪到 50 MiB 以内，`workerman.log` 由启动入口显式截断到约 10 MiB。异常洪峰下容量阀优先保护磁盘；要长期完整保留审计证据，必须同时接外置日志平台或独立日志卷监控。
+容器 stdout 上限不是应用持久日志的替代品。当前默认配置同时给应用文件日志加硬容量阀：`webman.log` 与 `security.log` 每个滚动文件 2 MiB，滚动文件总数分别为 184/185 个（含活动文件），两路合计约 738 MiB 封顶；守护进程模式的 `stdout.log` 由应用内 `log_retention` 进程每秒修剪到 50 MiB 以内，`workerman.log` 由 Workerman 内置默认上限截断到约 10 MiB。异常洪峰下容量阀优先保护磁盘；要长期完整保留审计证据，必须同时接外置日志平台或独立日志卷监控。
 
 检查配置不启动容器：
 
@@ -428,7 +428,7 @@ docker compose --env-file .env.compose -f docker-compose.prod.yml config --quiet
 
 ## 7. 宿主机日志容量基线
 
-应用默认配置已经带两层保护：`webman.log` 与 `security.log` 使用有界大小滚动，`stdout.log` 由 `log_retention` 进程每秒修剪，`workerman.log` 由启动入口显式限制在约 10 MiB。宿主机部署仍必须保留 logrotate 作为独立兜底，防止应用进程异常退出后旧文件继续占盘或人为改动配置。
+应用默认配置已经带两层保护：`webman.log` 与 `security.log` 使用有界大小滚动，`stdout.log` 由 `log_retention` 进程每秒修剪，`workerman.log` 由 Workerman 内置默认上限限制在约 10 MiB。宿主机部署仍必须保留 logrotate 作为独立兜底，防止应用进程异常退出后旧文件继续占盘或人为改动配置。
 
 复制 [deploy/logrotate-sandadmin.conf](deploy/logrotate-sandadmin.conf) 到 `/etc/logrotate.d/sandadmin`，改项目路径和运行用户。核心策略：
 

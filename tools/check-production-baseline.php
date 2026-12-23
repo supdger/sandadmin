@@ -108,10 +108,10 @@ $check(
     'sand:install 的 InstallEnvironment::connectDbal 必须复用带 PDO TLS driverOptions 的内核连接',
 );
 
-$start = $read('server/start.php');
+$workerCapTest = $read('server/plugin/sandadmin/tests/Unit/Infra/Log/WorkerLogCapTest.php');
 $check(
-    str_contains($start, 'Worker::$logFileMaxSize = 10 * 1024 * 1024'),
-    'server/start.php 缺少 workerman.log 10 MiB 显式容量上限',
+    str_contains($workerCapTest, 'ReflectionProperty') && str_contains($workerCapTest, "'logFileMaxSize'") && str_contains($workerCapTest, '10 * 1024 * 1024'),
+    '缺少 workerman.log 内置容量上限回归测试',
 );
 
 $worker = $read('server/plugin/sandadmin/src/Infra/Log/LogRetentionWorker.php');
