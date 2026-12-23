@@ -324,6 +324,73 @@ final class DatabaseLeaseLockTest extends TestCase
         $lockA->release($renewed);
     }
 
+    public function testMysqlLeaseGuardStaysValidAcrossStatusClockTick(): void
+    {
+        if (!$this->isMysql()) {
+            self::assertFalse($this->isMysql(), 'MySQL 会话代次稳定回归只在 MySQL 集成库执行');
+
+            return;
+        }
+        self::assertNotNull($this->connA);
+        $lockA = $this->lock($this->connA, str_repeat('a', 32));
+        $resource = LockResource::create('host.cache.cleanup', LockResource::BACKEND_DATABASE);
+        $lease = $lockA->acquire($resource);
+        self::assertInstanceOf(DatabaseLease::class, $lease);
+
+        $deadline = microtime(true) + 1.2;
+        do {
+            $this->connA->beginTransaction();
+            try {
+                $lockA->guard($lease, $this->connA);
+            } finally {
+                if ($this->connA->isTransactionActive()) {
+                    $this->connA->rollBack();
+                }
+            }
+            usleep(50_000);
+        } while (microtime(true) < $deadline);
+        $lockA->release($lease);
+    }
+
+    public function testMysqlRestrictedApplicationUserCanAcquireLease(): void
+    {
+        if (!$this->isMysql()) {
+            self::assertFalse($this->isMysql(), 'MySQL 受限账号回归只在 MySQL 集成库执行');
+
+            return;
+        }
+        self::assertNotNull($this->connA);
+        self::assertIsString(self::$url);
+        $params = DatabaseUrlParser::parse(self::$url);
+        $database = $params['dbname'] ?? null;
+        if (!is_string($database) || $database === '') {
+            self::fail('MySQL 测试 URL 缺少 dbname');
+        }
+        $user = 'sand_lease_restricted';
+        $password = 'sand_lease_restricted_pw';
+        $quotedUser = "'" . $user . "'@'%'";
+        try {
+            $this->connA->executeStatement('CREATE USER IF NOT EXISTS ' . $quotedUser . " IDENTIFIED BY '" . $password . "'");
+            $this->connA->executeStatement(
+                'GRANT SELECT, INSERT, UPDATE, DELETE ON `' . str_replace('`', '``', $database) . '`.sand_system_lock TO ' . $quotedUser,
+            );
+            $params['user'] = $user;
+            $params['password'] = $password;
+            $restricted = DriverManager::getConnection($params);
+            try {
+                $lock = $this->lock($restricted, str_repeat('r', 32));
+                $resource = LockResource::create('host.cache.cleanup', LockResource::BACKEND_DATABASE);
+                $lease = $lock->acquire($resource);
+                self::assertInstanceOf(DatabaseLease::class, $lease, '只有业务表权限的 MySQL 账号也必须能证明物理会话代次');
+                $lock->release($lease);
+            } finally {
+                $restricted->close();
+            }
+        } finally {
+            $this->connA->executeStatement('DROP USER IF EXISTS ' . $quotedUser);
+        }
+    }
+
     public function testRenewAfterExpiryRejected(): void
     {
         self::assertNotNull($this->connA);

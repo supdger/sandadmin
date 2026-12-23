@@ -705,7 +705,7 @@ final class OrgFlowTest extends TestCase
             $this->assertSame(403, $phar['status']);
             $accepted = $ops->install('flow', $owner, 'req-pkg-prod');
             $this->assertSame(200, $accepted['status']);
-            $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE executor_id = 'package-ops'"));
+            $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE target_code = 'flow' AND executor_id IS NULL AND state = 'queued'"));
         });
     }
 

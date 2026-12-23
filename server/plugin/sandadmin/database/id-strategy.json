@@ -118,7 +118,7 @@
       "write_strategy": "legacy_id_policy",
       "target_strategy": "application_snowflake",
       "writers": [
-        "Sandadmin\\Module\\Package\\PackageOps::enqueue"
+        "Sandadmin\\Infra\\Lock\\DatabaseFlightGate::insertTicket"
       ],
       "cutover_gate": "leased_floor_with_target_recovery_and_approval"
     },

@@ -134,7 +134,10 @@ final class PackageContractLifecycleTest extends TestCase
                 $this->finishUpgrade($ops, $owner, 'plugin_upgrade');
                 $this->assertSame(['1.1.0', 'disabled', 'disabled'], $this->flowRow(), '升级不得启用已停用插件');
 
-                self::$conn->executeStatement("UPDATE sand_system_plugin SET version = '1.0.0' WHERE code = 'flow'");
+                self::$conn->executeStatement(
+                    "UPDATE sand_system_plugin SET version = '1.0.0', active_release_id = ? WHERE code = 'flow'",
+                    [self::releaseId('flow', '1.0.0')],
+                );
                 $registry->recordEnable('flow');
                 $this->finishUpgrade($ops, $owner, 'plugin_upgrade_batch');
                 $this->assertSame(['1.1.0', 'enabled', 'enabled'], $this->flowRow(), '升级不得停掉已启用插件');
@@ -146,6 +149,222 @@ final class PackageContractLifecycleTest extends TestCase
         } finally {
             self::removeTree($repo);
         }
+    }
+
+    public function testReinstallAfterCliKeepUninstallReplacesPreservedRelease(): void
+    {
+        $repo = $this->makeRepo();
+        try {
+            self::copyTree(self::fixtureDir('sand-hello'), $repo . '/server/plugin/sand-hello');
+            $this->withPackageOpsEnabled(function () use ($repo): void {
+                $owner = $this->ownerActor('13700088003', 'pkgreinstall', '契约重装人');
+                $ops = new PackageOps(self::$conn, $repo);
+                $accepted = $ops->install('flow', $owner, 'req-pkg-reinstall-install');
+                $this->assertSame(200, $accepted['status']);
+                $this->advanceToEnd($ops, $this->requestId($accepted));
+                $this->finishUpgrade($ops, $owner, 'plugin_upgrade');
+                $upgradedRelease = self::releaseId('flow', '1.1.0');
+                $this->assertSame($upgradedRelease, self::$conn->fetchOne(
+                    "SELECT active_release_id FROM sand_system_plugin WHERE code = 'flow'",
+                ));
+
+                (new DbalPluginRegistry(self::$conn))->recordUninstall('flow', false);
+                $this->assertSame($upgradedRelease, self::$conn->fetchOne(
+                    "SELECT active_release_id FROM sand_system_plugin WHERE code = 'flow'",
+                ), 'CLI 共享账本保留卸载前发布指针');
+
+                $reinstall = $ops->install('flow', $owner, 'req-pkg-reinstall-redo');
+                $this->assertSame(200, $reinstall['status']);
+                $requestId = $this->requestId($reinstall);
+                $this->advanceToEnd($ops, $requestId);
+                $this->assertSame('succeeded', self::$conn->fetchOne(
+                    'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
+                    [$requestId],
+                ));
+                $this->assertSame(self::releaseId('flow', '1.0.0'), self::$conn->fetchOne(
+                    "SELECT active_release_id FROM sand_system_plugin WHERE code = 'flow'",
+                ));
+                $this->assertSame('disabled', self::$conn->fetchOne(
+                    "SELECT state FROM sand_system_plugin WHERE code = 'flow'",
+                ));
+            });
+        } finally {
+            self::removeTree($repo);
+        }
+    }
+
+    public function testStaleUninstallDoesNotRetireUpgradedRelease(): void
+    {
+        $repo = $this->makeRepo();
+        try {
+            self::copyTree(self::fixtureDir('sand-hello'), $repo . '/server/plugin/sand-hello');
+            $this->withPackageOpsEnabled(function () use ($repo): void {
+                $owner = $this->ownerActor('13700088004', 'pkgstaleuninstall', '契约旧卸载人');
+                $ops = new PackageOps(self::$conn, $repo);
+                $accepted = $ops->install('flow', $owner, 'req-pkg-stale-install');
+                $this->assertSame(200, $accepted['status']);
+                $this->advanceToEnd($ops, $this->requestId($accepted));
+                $this->finishUpgrade($ops, $owner, 'plugin_upgrade');
+                $upgradedRelease = self::releaseId('flow', '1.1.0');
+
+                $stale = $ops->uninstall('flow', false, $owner, 'req-pkg-stale-uninstall');
+                $this->assertSame(200, $stale['status']);
+                $requestId = $this->requestId($stale);
+                self::$conn->executeStatement(
+                    'UPDATE sand_system_lifecycle_request SET previous_release_id = ? WHERE public_id = ?',
+                    [self::releaseId('flow', '1.0.0'), $requestId],
+                );
+                $this->advanceToEnd($ops, $requestId);
+
+                $this->assertSame('failed', self::$conn->fetchOne(
+                    'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
+                    [$requestId],
+                ));
+                $this->assertSame($upgradedRelease, self::$conn->fetchOne(
+                    "SELECT active_release_id FROM sand_system_plugin WHERE code = 'flow'",
+                ), '过期卸载不得清掉升级后的发布指针');
+                $this->assertSame('1.1.0', self::$conn->fetchOne(
+                    "SELECT version FROM sand_system_plugin WHERE code = 'flow'",
+                ));
+                $this->assertNotSame('uninstalled', self::$conn->fetchOne(
+                    "SELECT state FROM sand_system_plugin WHERE code = 'flow'",
+                ));
+
+                $purge = $ops->uninstall('flow', true, $owner, 'req-pkg-stale-purge');
+                $this->assertSame(200, $purge['status']);
+                $purgeRequestId = $this->requestId($purge);
+                self::$conn->executeStatement(
+                    'UPDATE sand_system_lifecycle_request SET previous_release_id = ? WHERE public_id = ?',
+                    [self::releaseId('flow', '1.0.0'), $purgeRequestId],
+                );
+                $this->advanceToEnd($ops, $purgeRequestId);
+                $this->assertSame('failed', self::$conn->fetchOne(
+                    'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
+                    [$purgeRequestId],
+                ));
+                $this->assertSame($upgradedRelease, self::$conn->fetchOne(
+                    "SELECT active_release_id FROM sand_system_plugin WHERE code = 'flow'",
+                ), '过期清数据卸载不得删掉升级后的插件');
+            });
+        } finally {
+            self::removeTree($repo);
+        }
+    }
+
+    public function testUninstallQueuedBeforeUpgradeCommitDoesNotPassAsFresh(): void
+    {
+        $repo = $this->makeRepo();
+        try {
+            self::copyTree(self::fixtureDir('sand-hello'), $repo . '/server/plugin/sand-hello');
+            $this->withPackageOpsEnabled(function () use ($repo): void {
+                $owner = $this->ownerActor('13700088007', 'pkgraceuninstall', '竞态卸载人');
+                $ops = new PackageOps(self::$conn, $repo);
+                $accepted = $ops->install('flow', $owner, 'req-pkg-race-install');
+                $this->assertSame(200, $accepted['status']);
+                $this->advanceToEnd($ops, $this->requestId($accepted));
+
+                $stale = $ops->uninstall('flow', false, $owner, 'req-pkg-race-uninstall');
+                $this->assertSame(200, $stale['status']);
+                $requestId = $this->requestId($stale);
+                $upgradedRelease = self::releaseId('flow', '1.1.0');
+                // 模拟升级恰好在校验后、登记前结案：登记读到新指针，但 from_version 仍是旧版。
+                self::$conn->executeStatement(
+                    "UPDATE sand_system_plugin SET version = '1.1.0', active_release_id = ? WHERE code = 'flow'",
+                    [$upgradedRelease],
+                );
+                self::$conn->executeStatement(
+                    'UPDATE sand_system_lifecycle_request SET previous_release_id = ? WHERE public_id = ?',
+                    [$upgradedRelease, $requestId],
+                );
+                $this->advanceToEnd($ops, $requestId);
+
+                $this->assertSame(['failed', 'STALE_VERSION'], self::$conn->fetchNumeric(
+                    'SELECT state, error_code FROM sand_system_lifecycle_request WHERE public_id = ?',
+                    [$requestId],
+                ));
+                $this->assertSame(['1.1.0', $upgradedRelease], self::$conn->fetchNumeric(
+                    "SELECT version, active_release_id FROM sand_system_plugin WHERE code = 'flow'",
+                ), '版本已前进时，过期卸载不得按新指针继续删插件');
+                $this->assertNotSame('uninstalled', self::$conn->fetchOne(
+                    "SELECT state FROM sand_system_plugin WHERE code = 'flow'",
+                ));
+            });
+        } finally {
+            self::removeTree($repo);
+        }
+    }
+
+    public function testWebUpgradeAfterCliUpgradeUsesQueuedReleaseSnapshot(): void
+    {
+        $repo = $this->makeRepo();
+        try {
+            self::copyTree(self::fixtureDir('sand-hello'), $repo . '/server/plugin/sand-hello');
+            $this->withPackageOpsEnabled(function () use ($repo): void {
+                $owner = $this->ownerActor('13700088005', 'pkgcliupgrade', '契约离线升级人');
+                $ops = new PackageOps(self::$conn, $repo);
+                $accepted = $ops->install('flow', $owner, 'req-pkg-cli-upgrade-install');
+                $this->assertSame(200, $accepted['status']);
+                $this->advanceToEnd($ops, $this->requestId($accepted));
+
+                (new DbalPluginRegistry(self::$conn))->recordInstall('flow', '流程审批', '1.0.5', str_repeat('c', 64));
+                $this->assertSame(self::releaseId('flow', '1.0.0'), self::$conn->fetchOne(
+                    "SELECT active_release_id FROM sand_system_plugin WHERE code = 'flow'",
+                ), 'CLI 共享账本当前只升版本，不同步搬发布指针');
+
+                $upgrade = $ops->upgrade('flow', $owner, 'req-pkg-cli-upgrade-web');
+                $this->assertSame(200, $upgrade['status']);
+                $requestId = $this->requestId($upgrade);
+                $this->advanceToEnd($ops, $requestId);
+                $this->assertSame('succeeded', self::$conn->fetchOne(
+                    'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
+                    [$requestId],
+                ));
+                $this->assertSame(self::releaseId('flow', '1.1.0'), self::$conn->fetchOne(
+                    "SELECT active_release_id FROM sand_system_plugin WHERE code = 'flow'",
+                ));
+            });
+        } finally {
+            self::removeTree($repo);
+        }
+    }
+
+    public function testKeepUninstallAfterCliUpgradeUsesQueuedReleaseSnapshot(): void
+    {
+        $repo = $this->makeRepo();
+        try {
+            self::copyTree(self::fixtureDir('sand-hello'), $repo . '/server/plugin/sand-hello');
+            $this->withPackageOpsEnabled(function () use ($repo): void {
+                $owner = $this->ownerActor('13700088006', 'pkgcliuninstall', '契约离线卸载人');
+                $ops = new PackageOps(self::$conn, $repo);
+                $accepted = $ops->install('flow', $owner, 'req-pkg-cli-uninstall-install');
+                $this->assertSame(200, $accepted['status']);
+                $this->advanceToEnd($ops, $this->requestId($accepted));
+
+                (new DbalPluginRegistry(self::$conn))->recordInstall('flow', '流程审批', '1.0.5', str_repeat('c', 64));
+                $uninstall = $ops->uninstall('flow', false, $owner, 'req-pkg-cli-uninstall-web');
+                $this->assertSame(200, $uninstall['status']);
+                $requestId = $this->requestId($uninstall);
+                $this->advanceToEnd($ops, $requestId);
+
+                $this->assertSame('succeeded', self::$conn->fetchOne(
+                    'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
+                    [$requestId],
+                ));
+                $this->assertSame('uninstalled', self::$conn->fetchOne(
+                    "SELECT state FROM sand_system_plugin WHERE code = 'flow'",
+                ));
+                $this->assertNull(self::$conn->fetchOne(
+                    "SELECT active_release_id FROM sand_system_plugin WHERE code = 'flow'",
+                ));
+            });
+        } finally {
+            self::removeTree($repo);
+        }
+    }
+
+    private static function releaseId(string $code, string $version): string
+    {
+        return 'rel_' . substr(hash('sha256', $code . '@' . $version), 0, 32);
     }
 
     private function finishUpgrade(PackageOps $ops, OrgActor $owner, string $kind): void

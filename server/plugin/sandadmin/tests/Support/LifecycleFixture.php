@@ -40,7 +40,7 @@ final class LifecycleFixture
             'error_message' => null,
             'requested_by' => $requesterId,
             'request_id' => 'fx_' . bin2hex(random_bytes(8)),
-            'executor_id' => 'package-ops',
+            'executor_id' => null,
             'create_time' => '2026-01-02T03:04:05+00:00',
             'start_time' => '2026-01-02T03:05:00+00:00',
             'finish_time' => null,

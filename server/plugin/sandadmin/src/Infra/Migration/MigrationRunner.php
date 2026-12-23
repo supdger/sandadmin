@@ -29,6 +29,8 @@ final class MigrationRunner
     /** @var array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string}|null */
     private ?array $protectedTarget = null;
 
+    private ?string $protectedPhysicalSession = null;
+
     /** @param (\Closure(string, string): void)|null $onTableLocked 回退窗口持排他表锁后、执行删表前的同步钩子（仅用于集成测试协调迟到连接，生产默认 null） */
     public function __construct(
         private readonly Connection $conn,
@@ -1540,6 +1542,7 @@ final class MigrationRunner
         $this->assertNoOuterTransaction();
         $this->lock->assertOwnership();
         $this->protectedTarget = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+        $this->protectedPhysicalSession = MigrationLock::physicalSessionId($this->conn, $this->dialect());
     }
 
     /** @return array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string} */
@@ -1561,6 +1564,10 @@ final class MigrationRunner
         $actual = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
         if (self::hashCanonical($actual) !== self::hashCanonical($this->protectedTarget)) {
             throw new MigrationConsistencyException('迁移物理目标在会话中发生变化，拒绝继续执行或结案');
+        }
+        $physicalSession = MigrationLock::physicalSessionId($this->conn, $this->dialect());
+        if ($this->protectedPhysicalSession === null || $physicalSession !== $this->protectedPhysicalSession) {
+            throw new MigrationConsistencyException('迁移 SQL 不在持有迁移锁的同一物理会话内，拒绝继续执行或结案');
         }
     }
 
@@ -1659,12 +1666,14 @@ final class MigrationRunner
             if (@pg_query($native, $sql) === false) {
                 throw new MigrationException('迁移 SQL 执行失败');
             }
+            $this->assertProtectedSession();
 
             return;
         }
         if ($native instanceof \PDO) {
             $native->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
             $native->exec($sql);
+            $this->assertProtectedSession();
 
             return;
         }

@@ -43,6 +43,8 @@ final class DbalPluginRegistryTest extends TestCase
             . ' desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\','
             . ' state_version INTEGER NOT NULL DEFAULT 1,'
             . ' migration_namespace VARCHAR(64),'
+            . ' active_release_id VARCHAR(64),'
+            . ' pending_release_id VARCHAR(64),'
             . ' uninstall_time DATETIME,'
             . ' update_time DATETIME)',
             'CREATE TABLE sand_system_schedule ('
@@ -51,6 +53,7 @@ final class DbalPluginRegistryTest extends TestCase
             . ' plugin_code VARCHAR(64),'
             . ' suspend_time DATETIME,'
             . ' update_time DATETIME)',
+            'CREATE TABLE sand_system_lifecycle_request (fence_token INTEGER)',
             'CREATE TABLE sand_system_plugin_extension ('
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
             . ' plugin_code VARCHAR(64),'
@@ -59,6 +62,7 @@ final class DbalPluginRegistryTest extends TestCase
         ] as $sql) {
             $this->conn->executeStatement($sql);
         }
+        $this->conn->executeStatement('INSERT INTO sand_system_lifecycle_request (fence_token) VALUES (1)');
         $this->registry = new DbalPluginRegistry($this->conn);
     }
 
@@ -281,9 +285,35 @@ final class DbalPluginRegistryTest extends TestCase
 
     private function applyWeb(string $kind, string $code, string $version): void
     {
+        $previousRelease = null;
+        $snapshotCode = $kind === 'plugin_upgrade_batch' ? 'flow' : $code;
+        if ($kind !== 'plugin_install') {
+            $storedRelease = $this->conn->fetchOne('SELECT active_release_id FROM sand_system_plugin WHERE code = ?', [$snapshotCode]);
+            $previousRelease = is_string($storedRelease) && $storedRelease !== '' ? $storedRelease : null;
+        }
+        $items = null;
+        if ($kind === 'plugin_upgrade_batch') {
+            $encodedItems = json_encode([[
+                'code' => 'flow',
+                'from_version' => '1.0.0',
+                'to_version' => $version,
+                'state' => 'queued',
+                'previous_release_id' => $previousRelease,
+            ]], JSON_UNESCAPED_UNICODE);
+            $items = is_string($encodedItems) ? $encodedItems : null;
+        }
         (new \ReflectionMethod(PackageOps::class, 'apply'))->invoke(
             new PackageOps($this->conn),
-            ['kind' => $kind, 'target_code' => $code, 'to_version' => $version],
+            [
+                'kind' => $kind,
+                'target_code' => $code,
+                'from_version' => $kind === 'plugin_install' ? null : '1.0.0',
+                'to_version' => $version,
+                'items' => $items,
+                'previous_release_id' => $previousRelease,
+            ],
+            $this->conn,
+            1,
         );
     }
 

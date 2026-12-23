@@ -10,6 +10,8 @@ namespace Sandadmin\Tests\Unit\Module\Package;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Driver\PDO\MySQL\Driver as MysqlDriver;
 use Doctrine\DBAL\Driver\PDO\PgSQL\Driver as PostgresqlDriver;
+use Doctrine\DBAL\Platforms\MySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Doctrine\DBAL\Result;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
@@ -72,68 +74,10 @@ final class PackageOpsDialectTest extends TestCase
     public function testInstallPostgresqlUsesDialectInsert(): void
     {
         $connection = $this->mockConnection(false);
-        $connection->expects($this->exactly(2))
-            ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, false);
-        $result = $this->createMock(Result::class);
-        $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
-        $executed = null;
-        $connection->expects($this->once())
-            ->method('executeQuery')
-            ->willReturnCallback(function (string $sql, array $params) use (&$executed, $result): Result {
-                $executed = ['sql' => $sql, 'params' => $params];
-
-                return $result;
-            });
-
-        $accepted = (new PackageOps($connection))->install('flow', $this->actor(), 'req-pg');
-
-        self::assertSame(200, $accepted['status']);
-        $data = $accepted['body']['data'] ?? null;
-        self::assertIsArray($data);
-        self::assertSame(self::PUBLIC_ID, $data['request_id'] ?? null);
-        self::assertIsArray($executed);
-        self::assertStringContainsString('CAST(:items AS', $executed['sql']);
-        self::assertStringContainsString('(:purge <> 0), :package_file_id,', $executed['sql']);
-        self::assertStringEndsWith('"public_id"', $executed['sql']);
-        self::assertSame(0, $executed['params']['purge'] ?? null);
-        self::assertNull($executed['params']['items'] ?? null);
-    }
-
-    public function testUpgradeAllPostgresqlBindsItemsAsJsonText(): void
-    {
-        $connection = $this->mockConnection(false);
-        $connection->expects($this->exactly(3))
-            ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, '1.0.0', false);
-        $result = $this->createMock(Result::class);
-        $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
-        $executed = null;
-        $connection->expects($this->once())
-            ->method('executeQuery')
-            ->willReturnCallback(function (string $sql, array $params) use (&$executed, $result): Result {
-                $executed = ['sql' => $sql, 'params' => $params];
-
-                return $result;
-            });
-
-        $accepted = (new PackageOps($connection))->upgradeAll($this->actor(), 'req-batch');
-
-        self::assertSame(200, $accepted['status']);
-        self::assertIsArray($executed);
-        self::assertSame(
-            '[{"code":"flow","from_version":"1.0.0","to_version":"1.1.0","state":"queued"}]',
-            $executed['params']['items'] ?? null,
-        );
-        self::assertStringContainsString('CAST(:items AS', $executed['sql']);
-    }
-
-    public function testUninstallMysqlReadsPublicIdBackByAutoId(): void
-    {
-        $connection = $this->mockConnection(true);
-        $connection->expects($this->exactly(3))
-            ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, '1.0.0', '1.0.0');
+        $connection->expects($this->exactly(2))->method('fetchOne')->willReturnOnConsecutiveCalls(false, false);
+        $empty = $this->createMock(Result::class);
+        $empty->method('fetchAssociative')->willReturn(false);
+        $connection->expects($this->once())->method('executeQuery')->willReturn($empty);
         $insert = null;
         $connection->expects($this->once())
             ->method('executeStatement')
@@ -142,16 +86,80 @@ final class PackageOpsDialectTest extends TestCase
 
                 return 1;
             });
-        $connection->expects($this->once())->method('lastInsertId')->willReturn(84);
-        $result = $this->createMock(Result::class);
-        $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
+        $connection->expects($this->once())
+            ->method('fetchAssociative')
+            ->willReturn(['public_id' => self::PUBLIC_ID, 'state' => 'queued']);
+
+        $accepted = (new PackageOps($connection))->install('flow', $this->actor(), 'req-pg');
+
+        self::assertSame(200, $accepted['status']);
+        $data = $accepted['body']['data'] ?? null;
+        self::assertIsArray($data);
+        self::assertSame(self::PUBLIC_ID, $data['request_id'] ?? null);
+        self::assertIsArray($insert);
+        self::assertStringContainsString('CAST(:items AS jsonb)', $insert['sql']);
+        self::assertStringContainsString(':purge_data,', $insert['sql']);
+        self::assertFalse($insert['params']['purge_data'] ?? true);
+        self::assertArrayHasKey('items', $insert['params']);
+        self::assertNull($insert['params']['items']);
+        self::assertArrayHasKey('previous_release_id', $insert['params']);
+        self::assertNull($insert['params']['previous_release_id']);
+        self::assertIsString($insert['params']['request_hash'] ?? null);
+        self::assertSame(64, strlen($insert['params']['request_hash']));
+    }
+
+    public function testUpgradeAllPostgresqlBindsItemsAsJsonText(): void
+    {
+        $connection = $this->mockConnection(false);
+        $connection->expects($this->exactly(3))->method('fetchOne')->willReturnOnConsecutiveCalls('1.0.0', false, 'rel-old');
+        $empty = $this->createMock(Result::class);
+        $empty->method('fetchAssociative')->willReturn(false);
+        $connection->expects($this->once())->method('executeQuery')->willReturn($empty);
+        $insert = null;
+        $connection->expects($this->once())
+            ->method('executeStatement')
+            ->willReturnCallback(function (string $sql, array $params) use (&$insert): int {
+                $insert = ['sql' => $sql, 'params' => $params];
+
+                return 1;
+            });
+        $connection->expects($this->once())
+            ->method('fetchAssociative')
+            ->willReturn(['public_id' => self::PUBLIC_ID, 'state' => 'queued']);
+
+        $accepted = (new PackageOps($connection))->upgradeAll($this->actor(), 'req-batch');
+
+        self::assertSame(200, $accepted['status']);
+        self::assertIsArray($insert);
+        self::assertSame(
+            '[{"code":"flow","from_version":"1.0.0","to_version":"1.1.0","state":"queued","previous_release_id":"rel-old"}]',
+            $insert['params']['items'] ?? null,
+        );
+        self::assertStringContainsString('CAST(:items AS jsonb)', $insert['sql']);
+    }
+
+    public function testUninstallMysqlReadsPublicIdBackByRequestId(): void
+    {
+        $connection = $this->mockConnection(true);
+        $connection->expects($this->exactly(3))->method('fetchOne')->willReturnOnConsecutiveCalls('1.0.0', '1.0.0', 'rel-old');
+        $empty = $this->createMock(Result::class);
+        $empty->method('fetchAssociative')->willReturn(false);
+        $connection->expects($this->once())->method('executeQuery')->willReturn($empty);
+        $insert = null;
+        $connection->expects($this->once())
+            ->method('executeStatement')
+            ->willReturnCallback(function (string $sql, array $params) use (&$insert): int {
+                $insert = ['sql' => $sql, 'params' => $params];
+
+                return 1;
+            });
         $readBack = null;
         $connection->expects($this->once())
-            ->method('executeQuery')
-            ->willReturnCallback(function (string $sql, array $params) use (&$readBack, $result): Result {
+            ->method('fetchAssociative')
+            ->willReturnCallback(function (string $sql, array $params) use (&$readBack): array {
                 $readBack = ['sql' => $sql, 'params' => $params];
 
-                return $result;
+                return ['public_id' => self::PUBLIC_ID, 'state' => 'queued'];
             });
 
         $accepted = (new PackageOps($connection))->uninstall('flow', true, $this->actor(), 'req-mysql');
@@ -161,14 +169,12 @@ final class PackageOpsDialectTest extends TestCase
         self::assertIsArray($data);
         self::assertSame(self::PUBLIC_ID, $data['request_id'] ?? null);
         self::assertIsArray($insert);
-        self::assertStringContainsString('(:purge <> 0), :package_file_id, :items,', $insert['sql']);
-        self::assertSame(1, $insert['params']['purge'] ?? null);
+        self::assertStringContainsString(':purge_data,', $insert['sql']);
+        self::assertTrue($insert['params']['purge_data'] ?? false);
+        self::assertSame('rel-old', $insert['params']['previous_release_id'] ?? null);
         self::assertIsArray($readBack);
-        self::assertSame(
-            'SELECT `public_id` FROM `sand_system_lifecycle_request` WHERE `id` = :__sand_key',
-            $readBack['sql'],
-        );
-        self::assertSame(['__sand_key' => 84], $readBack['params']);
+        self::assertStringContainsString('CAST(public_id AS CHAR) AS public_id', $readBack['sql']);
+        self::assertCount(1, $readBack['params']);
     }
 
     public function testSystemUpgradeUpsertPostgresqlSql(): void
@@ -208,7 +214,7 @@ final class PackageOpsDialectTest extends TestCase
         self::invokePrivate(
             new PackageOps($connection),
             'apply',
-            [['kind' => 'system_upgrade', 'target_code' => 'host', 'to_version' => '1.2.0']],
+            [['kind' => 'system_upgrade', 'target_code' => 'host', 'to_version' => '1.2.0'], $connection, 1],
         );
 
         self::assertIsArray($executed);
@@ -246,15 +252,44 @@ final class PackageOpsDialectTest extends TestCase
     public function testApplyUninstallReadsMysqlBooleanOne(): void
     {
         $connection = $this->mockConnection(true);
+        $statements = [];
         $connection->expects($this->once())
+            ->method('fetchAssociative')
+            ->willReturn(['version' => '1.0.0', 'state' => 'disabled']);
+        $connection->expects($this->exactly(2))
             ->method('executeStatement')
-            ->with('DELETE FROM sand_system_plugin WHERE code = ?', ['flow'])
-            ->willReturn(1);
+            ->willReturnCallback(function (string $sql) use (&$statements): int {
+                $statements[] = $sql;
+
+                return 1;
+            });
 
         self::invokePrivate(
             new PackageOps($connection),
             'apply',
-            [['kind' => 'plugin_uninstall', 'target_code' => 'flow', 'purge_data' => 1]],
+            [['kind' => 'plugin_uninstall', 'target_code' => 'flow', 'from_version' => '1.0.0', 'purge_data' => 1], $connection, 1],
+        );
+
+        self::assertCount(2, $statements);
+        self::assertStringContainsString('active_release_id = NULL', $statements[0]);
+        self::assertSame('DELETE FROM sand_system_plugin WHERE code = ?', $statements[1]);
+    }
+
+    public function testApplyUninstallRejectsChangedVersionBeforeWriting(): void
+    {
+        $connection = $this->mockConnection(true);
+        $connection->expects($this->once())
+            ->method('fetchAssociative')
+            ->willReturn(['version' => '1.1.0', 'state' => 'disabled']);
+        $connection->expects($this->never())->method('executeStatement');
+
+        $this->expectException(\Sandadmin\Infra\Lock\LockUnavailable::class);
+        $this->expectExceptionMessage('plugin version changed');
+
+        self::invokePrivate(
+            new PackageOps($connection),
+            'apply',
+            [['kind' => 'plugin_uninstall', 'target_code' => 'flow', 'from_version' => '1.0.0', 'purge_data' => 1], $connection, 1],
         );
     }
 
@@ -310,6 +345,7 @@ final class PackageOpsDialectTest extends TestCase
         $connection = $this->createMock(Connection::class);
         $connection->method('getDriver')->willReturn($mysql ? new MysqlDriver() : new PostgresqlDriver());
         $connection->method('getParams')->willReturn(['serverVersion' => $mysql ? '8.4.0' : '15.0']);
+        $connection->method('getDatabasePlatform')->willReturn($mysql ? new MySQLPlatform() : new PostgreSQLPlatform());
 
         return $connection;
     }

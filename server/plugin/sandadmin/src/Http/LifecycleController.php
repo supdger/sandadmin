@@ -39,16 +39,16 @@ final class LifecycleController
             if ($runtime === null) {
                 return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), $envelopeId);
             }
+            $actor = $runtime->actors->actor($request);
+            $outcome = LifecycleHttp::show($runtime->requests, $actor, $request_id, $envelopeId);
+            if ($outcome['status'] !== 200) {
+                return $this->respond($outcome['status'], $outcome['body'], $envelopeId);
+            }
             $kernel = BizKernel::fromWebman();
             if ($kernel !== null) {
                 (new PackageOps($kernel->connection))->advance($request_id);
             }
-            $outcome = LifecycleHttp::show(
-                $runtime->requests,
-                $runtime->actors->actor($request),
-                $request_id,
-                $envelopeId,
-            );
+            $outcome = LifecycleHttp::show($runtime->requests, $actor, $request_id, $envelopeId);
 
             return $this->respond($outcome['status'], $outcome['body'], $envelopeId);
         } catch (Throwable $error) {

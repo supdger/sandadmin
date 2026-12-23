@@ -48,17 +48,37 @@ final class DatabaseLeaseLock
 
     /**
      * 领取租约；已被未过期持有人占用时返回 null（已知忙）。
+     * 可选 beforeCommit 在同一授予事务内执行绑定写入；任一步失败整体回滚，
+     * 避免先拿到租约、后绑定失败留下无申请单背书的活动执行权。
+     * 接管场景必须同时传期望旧 owner/fence；行锁内不一致即失败，不得误抢新执行器。
      *
+     * @param callable(DatabaseLease, Connection): void|null $beforeCommit
      * @throws LockUnavailable 错误或结果不明（grant_unknown/commit_unknown/frozen/unregistered）
      */
-    public function acquire(LockResource $resource, int $ttlMs = self::DEFAULT_TTL_MS): ?DatabaseLease
-    {
+    public function acquire(
+        LockResource $resource,
+        int $ttlMs = self::DEFAULT_TTL_MS,
+        ?callable $beforeCommit = null,
+        ?string $expectedOwnerId = null,
+        ?int $expectedFenceToken = null,
+    ): ?DatabaseLease {
         $this->assertResource($resource);
         $this->assertTtl($ttlMs);
+        if (($expectedOwnerId === null) !== ($expectedFenceToken === null)) {
+            throw new \InvalidArgumentException('接管核验的 expectedOwnerId 与 expectedFenceToken 必须同时提供');
+        }
+        if ($expectedOwnerId !== null && $expectedOwnerId === '') {
+            throw new \InvalidArgumentException('接管核验的 expectedOwnerId 不能为空');
+        }
+        if ($expectedFenceToken !== null && $expectedFenceToken <= 0) {
+            throw new \InvalidArgumentException('接管核验的 expectedFenceToken 必须为正');
+        }
+        $this->assertStandaloneTransaction('授予');
         $token = random_bytes(32);
         $fence = 0;
         $expireAt = null;
         $generation = '';
+        $lease = null;
         $this->conn->beginTransaction();
         try {
             $generation = $this->sessionGeneration();
@@ -76,20 +96,29 @@ final class DatabaseLeaseLock
                 throw new LockUnavailable('grant_unknown', '锁行占位后读取缺失：' . $resource->key());
             }
             $owner = $row['owner_id'];
-            if (is_string($owner) && $owner !== '') {
-                $expire = $this->parseTime($row['expire_time']);
-                // 临界到期相等按已过期处理：排他截止点本身不属于持有人
-                if ($expire !== null && $expire > $now) {
-                    $this->conn->rollBack();
-
-                    return null;
-                }
-            }
+            $expire = $this->parseTime($row['expire_time']);
             $fenceRaw = $row['fence_token'];
             if (!is_int($fenceRaw) && !(is_string($fenceRaw) && ctype_digit($fenceRaw))) {
                 throw new LockUnavailable('grant_unknown', 'fence_token 读数非法：' . $resource->key());
             }
             $fence = (int) $fenceRaw;
+            $unexpired = is_string($owner) && $owner !== '' && $expire !== null && $expire > $now;
+            if ($expectedOwnerId !== null && is_string($owner) && $owner !== '') {
+                // 接管比较必须在同一条行锁内完成：owner 或 fence 已变化说明他人抢先/原主复活，
+                // 绝不能只凭“当前可拿”继续抢占。锁行已空时不比较旧 owner，允许原申请正常恢复。
+                if ($owner !== $expectedOwnerId || $fence !== $expectedFenceToken) {
+                    $this->conn->rollBack();
+                    throw new LockUnavailable('takeover_conflict', '接管核验的 owner/fence 已变化，拒绝抢占执行租约');
+                }
+                if ($unexpired) {
+                    $this->conn->rollBack();
+                    throw new LockUnavailable('takeover_conflict', '接管核验时旧租约仍未过期，拒绝脑裂接管');
+                }
+            } elseif ($unexpired) {
+                $this->conn->rollBack();
+
+                return null;
+            }
             if ($fence >= PHP_INT_MAX) {
                 $this->conn->rollBack();
                 throw new LockUnavailable('frozen', 'fence_token 已达 signed bigint 上限，锁冻结：' . $resource->key());
@@ -113,6 +142,11 @@ final class DatabaseLeaseLock
                 ],
                 ['lease_token' => ParameterType::BINARY],
             );
+            $lease = DatabaseLease::create($resource, $this->ownerId, $token, $fence, $ttlMs, ($this->clock)(), $generation);
+            if ($beforeCommit !== null) {
+                $binding = \Closure::fromCallable($beforeCommit);
+                $binding->__invoke($lease, $this->conn);
+            }
         } catch (LockUnavailable $unavailable) {
             $this->rollbackQuietly();
             throw $unavailable;
@@ -128,7 +162,7 @@ final class DatabaseLeaseLock
             $this->discardSession();
             throw new LockUnavailable('commit_unknown', '锁授予提交结果不明', $error);
         }
-        return DatabaseLease::create($resource, $this->ownerId, $token, $fence, $ttlMs, ($this->clock)(), $generation);
+        return $lease;
     }
 
     /**
@@ -142,6 +176,7 @@ final class DatabaseLeaseLock
         if ($lease->expired($clock)) {
             throw new LockUnavailable('expired', '本地保守截止已过，不得续租：' . $lease->resource()->key());
         }
+        $this->assertStandaloneTransaction('续租');
         $expireAt = null;
         $this->conn->beginTransaction();
         try {
@@ -194,6 +229,7 @@ final class DatabaseLeaseLock
      */
     public function release(DatabaseLease $lease): void
     {
+        $this->assertStandaloneTransaction('释放');
         $this->conn->beginTransaction();
         try {
             $row = $this->lockRow($lease->resource());
@@ -323,8 +359,8 @@ final class DatabaseLeaseLock
     }
 
     /**
-     * 当前物理主库会话代次。MySQL 用 server_uuid + 启动秒 + connection_id，
-     * PostgreSQL 用 postmaster 启动时间 + backend pid + backend_start；进程重启或
+     * 当前物理主库会话代次。MySQL 用 server_uuid + connection_id + 服务端保存的
+     * 会话内随机标记（重连/重启后必然消失并重建），PostgreSQL 用 postmaster 启动时间 + backend pid + backend_start；进程重启或
      * 会话重建后代次必然改变，无法可靠证明时直接失败，不用应用侧时间或连接对象猜测。
      */
     private function sessionGeneration(): string
@@ -332,8 +368,6 @@ final class DatabaseLeaseLock
         if ($this->dialect === LockDialect::Mysql) {
             $row = $this->conn->executeQuery(
                 'SELECT @@server_uuid AS server_uuid, CONNECTION_ID() AS connection_id,'
-                . ' UNIX_TIMESTAMP() AS now_epoch,'
-                . ' (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = \'UPTIME\') AS uptime,'
                 . ' @@global.read_only AS read_only, @@global.super_read_only AS super_read_only',
             )->fetchAssociative();
             if (!is_array($row)) {
@@ -346,20 +380,21 @@ final class DatabaseLeaseLock
             if (!$readOnlyOff || !$superWritable) {
                 throw new LockUnavailable('cross_backend', 'MySQL 当前会话不是可写主库');
             }
+            $sessionMark = $this->conn->fetchOne('SELECT @sandadmin_lock_session_generation');
+            if (!is_string($sessionMark) || $sessionMark === '') {
+                $this->conn->executeStatement('SET @sandadmin_lock_session_generation = UUID()');
+                $sessionMark = $this->conn->fetchOne('SELECT @sandadmin_lock_session_generation');
+            }
             $uuid = $row['server_uuid'] ?? null;
             $connectionId = $row['connection_id'] ?? null;
-            $nowEpoch = $row['now_epoch'] ?? null;
-            $uptime = $row['uptime'] ?? null;
             if (!is_string($uuid) || $uuid === ''
                 || (!is_int($connectionId) && !(is_string($connectionId) && ctype_digit($connectionId)))
-                || (!is_int($nowEpoch) && !(is_string($nowEpoch) && ctype_digit($nowEpoch)))
-                || (!is_int($uptime) && !(is_string($uptime) && ctype_digit($uptime)))
+                || !is_string($sessionMark) || $sessionMark === ''
             ) {
                 throw new LockUnavailable('grant_unknown', 'MySQL 会话代次字段无法证明');
             }
-            $bootEpoch = (int) $nowEpoch - (int) $uptime;
 
-            return 'mysql:' . hash('sha256', $uuid . ':' . $bootEpoch . ':' . (int) $connectionId);
+            return 'mysql:' . hash('sha256', $uuid . ':' . (int) $connectionId . ':' . $sessionMark);
         }
 
         $row = $this->conn->executeQuery(
@@ -414,6 +449,16 @@ final class DatabaseLeaseLock
         }
 
         return $time->format('Y-m-d H:i:s.vP');
+    }
+
+    private function assertStandaloneTransaction(string $operation): void
+    {
+        if ($this->conn->isTransactionActive()) {
+            throw new LockUnavailable(
+                'transaction_nested',
+                '数据库租约' . $operation . '必须拥有最终提交边界，禁止嵌在外层事务内',
+            );
+        }
     }
 
     private function rollbackQuietly(): void
