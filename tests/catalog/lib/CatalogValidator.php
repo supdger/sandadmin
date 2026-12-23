@@ -418,7 +418,7 @@ final class CatalogValidator
 
     private function isReservedSlug(string $slug): bool
     {
-        if ($this->isReservedIdentifierOrCombination($slug) || $this->isReservedIdentifierOrCombination($this->pluginStem($slug))) {
+        if ($this->isReservedName($slug) || $this->isReservedName($this->pluginStem($slug))) {
             return true;
         }
 
@@ -432,7 +432,7 @@ final class CatalogValidator
         return false;
     }
 
-    private function isReservedIdentifierOrCombination(string $identifier): bool
+    private function isReservedName(string $identifier): bool
     {
         $normalizedIdentifier = $this->normalizeIdentifier($identifier);
         foreach (self::RESERVED_IDENTIFIERS as $reserved) {
