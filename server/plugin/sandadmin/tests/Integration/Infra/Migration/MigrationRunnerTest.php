@@ -11,6 +11,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Health\ReadinessChecker;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
@@ -27,6 +29,7 @@ use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationRetirement;
+use Sandadmin\Infra\Migration\SqlStatementSplitter;
 
 /**
  * 迁移执行器真库验证：空库 → 0001…0014 → 回退到 0003 → 再升级到核心边界；D01 退役的 0015–0040 不再执行，
@@ -48,6 +51,8 @@ final class MigrationRunnerTest extends TestCase
     private ?Connection $conn = null;
 
     private string|false $appEnvBackup = false;
+
+    private ?string $extendedDir = null;
 
     public static function setUpBeforeClass(): void
     {
@@ -93,6 +98,11 @@ final class MigrationRunnerTest extends TestCase
         if ($this->conn instanceof Connection) {
             $this->conn->close();
             $this->conn = null;
+        }
+        if ($this->extendedDir !== null) {
+            array_map(unlink(...), glob($this->extendedDir . '/*') ?: []);
+            rmdir($this->extendedDir);
+            $this->extendedDir = null;
         }
     }
 
@@ -164,6 +174,231 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame(0, $this->countRows(
             'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
         ));
+    }
+
+    /** @return array<string, array{?string}> 升级起点：账本里已记录的最高版本，null 为空库 */
+    public static function retirementStartingPoints(): array
+    {
+        return ['空库' => [null], '0014' => ['0014'], '部分历史区间' => ['0025'], '完整 0040' => ['0040']];
+    }
+
+    /** @dataProvider retirementStartingPoints */
+    #[\PHPUnit\Framework\Attributes\DataProvider('retirementStartingPoints')]
+    public function testPostRetirementVersionsUpgradeRollbackAndRecover(?string $history): void
+    {
+        $this->resetSchema();
+        [$catalog, $schema] = $this->extendedCatalog();
+        $runner = new MigrationRunner(
+            $this->conn(),
+            $catalog,
+            new ManualRecoveryPoint('integration-test'),
+            'phpunit',
+            $schema,
+            $this->downPolicy(),
+        );
+        if ($history !== null) {
+            $this->installHistory($runner, $catalog, $history);
+        }
+        $entry = $history === null ? [...self::versionsUp(1, 14), '0041'] : ['0041'];
+
+        // 中断恢复：空库批次跨过退役区间，恢复计划必须与执行计划一致。
+        $attemptId = $this->upgradeThenCapture($runner, '0041', $entry);
+        $this->interruptAndRecover($runner, $attemptId, '0041', 'sand_system_probe_alpha');
+        $this->assertExecuted(['0041'], $runner->upgrade('0041'));
+        $this->assertExecuted(['0042'], $runner->upgrade());
+        $this->assertExecuted([], $runner->upgrade());
+        $this->assertReadiness($catalog, true, '0042');
+
+        $floor = $history ?? '0010';
+        $report = $runner->downgrade('host', $floor);
+        $this->assertExecuted($history === null ? ['0042', '0041', ...self::versionsDown(14, 11)] : ['0042', '0041'], $report);
+        $lowest = $this->conn()->fetchOne(
+            'SELECT id FROM sand_system_migration_attempt WHERE batch_id = :batch AND version = :version',
+            ['batch' => $report['batch_id'], 'version' => $history === null ? '0011' : '0041'],
+        );
+        self::assertIsString($lowest);
+        $runner->reconcile($lowest, 'finalize', 'integration-down-evidence');
+        $this->assertReadiness($catalog, false, $history === null ? '0010' : '0014');
+        if ($history !== null && $history > '0014') {
+            try {
+                $runner->downgrade('host', '0014');
+                self::fail('D01 退役区间不得执行 down');
+            } catch (MigrationException $exception) {
+                self::assertStringContainsString('D01 退役迁移', $exception->getMessage());
+            }
+        }
+
+        $again = $history === null ? [...self::versionsUp(11, 14), '0041', '0042'] : ['0041', '0042'];
+        $attemptId = $this->upgradeThenCapture($runner, null, $again);
+        $this->interruptAndRecover($runner, $attemptId, '0042', 'sand_system_probe_beta');
+        $this->assertExecuted(['0042'], $runner->upgrade());
+        $this->assertReadiness($catalog, true, '0042');
+        self::assertSame([], $runner->status()['pending']);
+    }
+
+    /** 退役规则生效前持久化的批次，计划摘要含 0015–0040，仍须可复核。 */
+    public function testAttemptPersistedBeforeRetirementRemainsVerifiable(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $batchId = $runner->upgrade()['batch_id'];
+        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
+        $schema = MigrationSchema::fromFile(self::migrationsDir() . '/schema-contract.json');
+        $target = MigrationDownPolicy::probeTarget($this->conn(), self::dialect());
+        $planHash = (new \ReflectionMethod($runner, 'planHash'))
+            ->invoke($runner, 'up', $catalog->forNamespace('host'), $schema, $target);
+        $this->conn()->executeStatement(
+            'UPDATE sand_system_migration_attempt SET plan_hash = :hash WHERE batch_id = :batch',
+            ['hash' => $planHash, 'batch' => $batchId],
+        );
+        $attemptId = $this->conn()->fetchOne(
+            "SELECT id FROM sand_system_migration_attempt WHERE version = '0014'",
+        );
+        self::assertIsString($attemptId);
+
+        $runner->reconcile($attemptId, 'finalize', 'integration-legacy-plan');
+        self::assertSame([], $runner->status()['open_attempts']);
+    }
+
+    /**
+     * 真实宿主迁移加两份探针迁移（0041/0042），结构清单按本库实测探针补齐。
+     *
+     * @return array{MigrationCatalog, MigrationSchema}
+     */
+    private function extendedCatalog(): array
+    {
+        $dir = sys_get_temp_dir() . '/sand-retire-' . bin2hex(random_bytes(6));
+        mkdir($dir);
+        $this->extendedDir = $dir;
+        foreach (glob(self::migrationsDir() . '/*.sql') ?: [] as $path) {
+            copy($path, $dir . '/' . basename($path));
+        }
+        $probes = ['0041' => 'sand_system_probe_alpha', '0042' => 'sand_system_probe_beta'];
+        foreach ($probes as $version => $table) {
+            $header = "-- 迁移版本（release_version）：1.2.0\n";
+            file_put_contents("{$dir}/{$version}_add_{$table}.sql", $header . "CREATE TABLE {$table} (id INT NOT NULL PRIMARY KEY);\n");
+            file_put_contents("{$dir}/{$version}_add_{$table}.down.sql", $header . "DROP TABLE {$table};\n");
+        }
+        $catalog = MigrationCatalog::load(['host' => $dir]);
+        $document = MigrationSchema::fromFile(self::migrationsDir() . '/schema-contract.json')->document();
+        $namespaces = $document['namespaces'];
+        self::assertIsArray($namespaces);
+        $host = $namespaces['host'];
+        self::assertIsArray($host);
+        ['versions' => $versions, 'managed_objects' => $managed, 'down_terminal' => $downTerminal, 'files' => $files] = $host;
+        self::assertIsArray($versions);
+        self::assertIsArray($managed);
+        self::assertIsArray($downTerminal);
+        self::assertIsArray($files);
+        $boundary = $versions['0040'];
+        self::assertIsArray($boundary);
+        $objects = $boundary['objects'];
+        self::assertIsArray($objects);
+        foreach ($catalog->forNamespace('host') as $file) {
+            if (!isset($probes[$file->version])) {
+                continue;
+            }
+            $before = MigrationSchema::probeObjects($this->conn(), self::dialect());
+            $this->conn()->executeStatement(trim($file->sql()));
+            $added = array_diff_key(MigrationSchema::probeObjects($this->conn(), self::dialect()), $before);
+            $this->conn()->executeStatement('DROP TABLE ' . $probes[$file->version]);
+            $objects = [...$objects, ...$added];
+            $managed = [...$managed, ...array_keys($added)];
+            $versions[$file->version] = ['complete' => true, 'evidence' => 'phpunit', 'objects' => $objects];
+            $downTerminal[$file->version] = str_pad((string) ((int) $file->version - 1), 4, '0', STR_PAD_LEFT);
+            $files[$file->version] = [
+                'up' => [
+                    'name' => $file->name,
+                    'sha256' => $file->checksum,
+                    'steps' => MigrationSchema::stepsForSql($file->sql(), $file->version, 'up', self::dialect()),
+                ],
+                'down' => [
+                    'name' => $file->downName,
+                    'sha256' => $file->downChecksum(),
+                    'steps' => MigrationSchema::stepsForSql($file->downSql(), $file->version, 'down', self::dialect()),
+                ],
+            ];
+        }
+        $namespaces['host'] = ['versions' => $versions, 'managed_objects' => $managed, 'down_terminal' => $downTerminal, 'files' => $files] + $host;
+        $document['namespaces'] = $namespaces;
+
+        return [$catalog, MigrationSchema::fromDocument($document)];
+    }
+
+    /** 复现退役前装出的库：执行冻结 SQL 并记账到指定版本。 */
+    private function installHistory(MigrationRunner $runner, MigrationCatalog $catalog, string $through): void
+    {
+        $runner->upgrade('0014');
+        $native = $this->conn()->getNativeConnection();
+        self::assertInstanceOf(\PDO::class, $native);
+        $ledger = new MigrationLedger($this->conn());
+        foreach ($catalog->forNamespace('host') as $file) {
+            if (!MigrationRetirement::isRetired($file) || $file->version > $through) {
+                continue;
+            }
+            foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+                $native->exec($statement);
+            }
+            $ledger->record($file, 'up', 'applied', $file->name, $file->checksum, 'phpunit', 0);
+        }
+    }
+
+    /** @param list<string> $expected */
+    private function upgradeThenCapture(MigrationRunner $runner, ?string $to, array $expected): string
+    {
+        $report = $runner->upgrade($to);
+        $this->assertExecuted($expected, $report);
+        $id = $this->conn()->fetchOne(
+            'SELECT id FROM sand_system_migration_attempt WHERE batch_id = :batch AND version = :version',
+            ['batch' => $report['batch_id'], 'version' => $expected[count($expected) - 1]],
+        );
+        self::assertIsString($id);
+
+        return $id;
+    }
+
+    /** 模拟最后一步结案前中断：MySQL 先按证据 finalize，两库都验证恢复原结构后 abort。 */
+    private function interruptAndRecover(MigrationRunner $runner, string $attemptId, string $version, string $table): void
+    {
+        $interrupt = function (string $state) use ($attemptId, $version): void {
+            $this->conn()->executeStatement(
+                "DELETE FROM sand_system_schema_migration WHERE namespace = 'host' AND version = :version",
+                ['version' => $version],
+            );
+            $this->conn()->executeStatement(
+                'UPDATE sand_system_migration_attempt SET state = :state, open_slot = 1 WHERE id = :id',
+                ['state' => $state, 'id' => $attemptId],
+            );
+        };
+        if (self::dialect() === MigrationDialect::Mysql) {
+            $interrupt('sql_done');
+            $runner->reconcile($attemptId, 'finalize', 'integration-finalize-evidence');
+            self::assertSame([], $runner->status()['open_attempts']);
+        }
+        $interrupt('executing');
+        $this->conn()->executeStatement('DROP TABLE ' . $table);
+        $runner->reconcile($attemptId, 'abort', 'integration-abort-evidence');
+        self::assertSame([], $runner->status()['open_attempts']);
+    }
+
+    /**
+     * @param list<string> $expected
+     * @param array{executed: list<array{version: string}>} $report
+     */
+    private function assertExecuted(array $expected, array $report): void
+    {
+        self::assertSame($expected, array_column($report['executed'], 'version'));
+    }
+
+    private function assertReadiness(MigrationCatalog $catalog, bool $ready, string $current): void
+    {
+        $database = new ProcessDatabase(['url' => self::$url, 'connect_timeout' => 2]);
+        $database->beginUse();
+        $status = ReadinessChecker::migrationStatus($database, $catalog);
+        $database->close();
+        self::assertSame($ready, $status['ok']);
+        self::assertSame($current, $status['current']);
+        self::assertSame('0042', $status['expected']);
     }
 
     public function testReleasedIdNodeRowBlocksDown(): void
@@ -1118,6 +1353,12 @@ final class MigrationRunnerTest extends TestCase
         }
 
         return (int) $value;
+    }
+
+    /** @return list<string> */
+    private static function versionsUp(int $from, int $to): array
+    {
+        return array_reverse(self::versionsDown($to, $from));
     }
 
     /** @return list<string> 从 $from 递减到 $to 的四位迁移版本号 */

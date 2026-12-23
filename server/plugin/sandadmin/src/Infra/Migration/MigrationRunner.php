@@ -244,10 +244,8 @@ final class MigrationRunner
                 : [];
             $applied = $this->appliedKeys($rows);
             $pending = array_values(array_filter(
-                $this->catalog->all(),
-                static fn (MigrationFile $file): bool
-                    => !isset($applied[$file->namespace . "\0" . $file->version])
-                    && !MigrationRetirement::isRetired($file),
+                MigrationRetirement::sequence($this->catalog->all()),
+                static fn (MigrationFile $file): bool => !isset($applied[$file->namespace . "\0" . $file->version]),
             ));
             $target = null;
             try {
@@ -494,12 +492,9 @@ final class MigrationRunner
         $rows = $this->ledger->rows();
         $applied = $this->appliedKeys($rows);
         $pending = [];
-        foreach ($this->catalog->all() as $file) {
+        foreach (MigrationRetirement::sequence($this->catalog->all()) as $file) {
             $key = $file->namespace . "\0" . $file->version;
             if (isset($applied[$key])) {
-                continue;
-            }
-            if (MigrationRetirement::isRetired($file)) {
                 continue;
             }
             if ($to !== null && $file->version > $to) {
@@ -1292,16 +1287,14 @@ final class MigrationRunner
      * 用同批次已持久化尝试枚举可能的原计划。plan hash 是单向摘要，不能反解 --to；
      * 但版本空间只有四位连续编号，可以枚举所有包含已创建尝试前缀的连续候选并逐一验摘要。
      * 找不到唯一证据时拒绝结案，绝不按当前目录末尾反向猜测。
+     * 新批次按当前可执行序列生成（与执行阶段一样跳过退役版本）；完整目录序列仅用于复核
+     * 退役规则生效前已持久化的批次，两者都必须与意图里的计划摘要逐字节吻合。
      *
      * @return list<list<MigrationFile>>
      */
     private function candidatePlansForAttempt(MigrationAttempt $attempt): array
     {
         $files = $this->catalog->forNamespace($attempt->namespace);
-        $byVersion = [];
-        foreach ($files as $file) {
-            $byVersion[$file->version] = $file;
-        }
         $batchVersions = [];
         $selfCount = 0;
         foreach ($this->journal->batchAttempts($attempt->batchId) as $item) {
@@ -1319,51 +1312,27 @@ final class MigrationRunner
         }
         $batchVersions = $uniqueVersions;
         sort($batchVersions, SORT_STRING);
+        $lowestBatch = $batchVersions[0];
+        $highestBatch = $batchVersions[count($batchVersions) - 1];
+        $up = $attempt->direction === 'up';
 
         $candidates = [];
-        if ($attempt->direction === 'up') {
-            $start = $batchVersions[0];
-            $highestBatch = $batchVersions[count($batchVersions) - 1];
-            foreach (array_keys($byVersion) as $end) {
-                if ($end < $highestBatch) {
-                    continue;
-                }
-                $plan = [];
-                $continuous = true;
-                for ($version = (int) $start; $version <= (int) $end; ++$version) {
-                    $key = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
-                    if (!isset($byVersion[$key])) {
-                        $continuous = false;
-                        break;
-                    }
-                    $plan[] = $byVersion[$key];
-                }
-                if (!$continuous || !$this->planContainsAttemptPrefix($plan, $batchVersions)) {
-                    continue;
-                }
-                $candidates[] = $plan;
-            }
-
-            return $candidates;
-        }
-
-        $start = $batchVersions[count($batchVersions) - 1];
-        $lowestBatch = $batchVersions[0];
-        for ($end = (int) $lowestBatch; $end >= 1; --$end) {
+        foreach ([MigrationRetirement::sequence($files), $files] as $sequence) {
+            // 从批次入口沿执行方向逐版延伸，每个覆盖到批次末端的前缀都是一个候选。
             $plan = [];
-            $continuous = true;
-            for ($version = (int) $start; $version >= $end; --$version) {
-                $key = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
-                if (!isset($byVersion[$key]) || !$byVersion[$key]->hasDown()) {
-                    $continuous = false;
+            foreach ($up ? $sequence : array_reverse($sequence) as $file) {
+                if ($up ? $file->version < $lowestBatch : $file->version > $highestBatch) {
+                    continue;
+                }
+                if (!$up && !$file->hasDown()) {
                     break;
                 }
-                $plan[] = $byVersion[$key];
+                $plan[] = $file;
+                if (($up ? $file->version >= $highestBatch : $file->version <= $lowestBatch)
+                    && $this->planContainsAttemptPrefix($plan, $batchVersions)) {
+                    $candidates[] = $plan;
+                }
             }
-            if (!$continuous || !$this->planContainsAttemptPrefix($plan, $batchVersions)) {
-                continue;
-            }
-            $candidates[] = $plan;
         }
 
         return $candidates;

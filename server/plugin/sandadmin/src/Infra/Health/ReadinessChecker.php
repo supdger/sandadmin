@@ -15,7 +15,6 @@ use Sandadmin\Infra\Migration\LedgerRow;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
-use Sandadmin\Infra\Migration\MigrationFile;
 use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationRetirement;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
@@ -179,10 +178,7 @@ final class ReadinessChecker
             static fn (LedgerRow $row): bool => $row->namespace === 'host',
         ));
         $consistent = LedgerConsistency::problems($files, $rows) === [];
-        $activeFiles = array_values(array_filter(
-            $files,
-            static fn (MigrationFile $file): bool => !MigrationRetirement::isRetired($file),
-        ));
+        $activeFiles = MigrationRetirement::sequence($files);
         $rowsByVersion = [];
         foreach ($rows as $row) {
             $rowsByVersion[$row->version] = $row;
