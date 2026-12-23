@@ -119,6 +119,7 @@ $invalidExpectations = [
     'table-prefix-containment.json' => '表前缀存在包含冲突',
     'dependency-version-range-mismatch.json' => '依赖版本范围无匹配',
     'dependency-cycle.json' => '存在多插件依赖环',
+    'dependency-uninstallable-release.json' => '依赖版本无可安装组合',
 ];
 foreach ($invalidExpectations as $file => $expected) {
     $assertInvalidCatalog('非法夹具 ' . $file, __DIR__ . '/fixtures/invalid/' . $file, $expected);

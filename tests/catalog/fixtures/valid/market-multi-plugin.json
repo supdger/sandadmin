@@ -99,7 +99,7 @@
           "unsupported_database_notices": {},
           "notes": "双库身份与访问控制插件测试夹具。",
           "requires": {
-            "sand-ai": ">=1.0.0 <2.0.0"
+            "sand-ai": ">=1.0.0 <3.0.0"
           }
         },
         {
@@ -198,7 +198,47 @@
             "mysql": "这个插件需要使用 PostgreSQL 15 或更高版本及 vector 扩展，当前 MySQL 环境不能安装。请先准备 PostgreSQL，或等待明确支持 MySQL 的版本。"
           },
           "requires": {
-            "sand-iam": ">=2.0.0 <3.0.0"
+            "sand-iam": ">=1.0.0 <3.0.0"
+          },
+          "notes": "仅 PostgreSQL 且带插件依赖的测试夹具。"
+        },
+        {
+          "version": "2.0.0",
+          "release_tag": "v2.0.0",
+          "release_time": "2026-12-05T00:00:00Z",
+          "artifact": {
+            "file_name": "sand-ai-2.0.0.zip",
+            "download_url": "https://github.com/supdger/sand-ai/releases/download/v2.0.0/sand-ai-2.0.0.zip",
+            "sha256": "2f68c0c965b36b14ce4239555ddb8b7f679f7e3f4a337e257991505fb7548fff",
+            "size_bytes": 2048000,
+            "signature": {
+              "algorithm": "ed25519",
+              "key_id": "sandadmin-release-2026",
+              "signature_url": "https://github.com/supdger/sand-ai/releases/download/v2.0.0/sand-ai-2.0.0.zip.asc",
+              "signature_sha256": "8a5744bc4728ccf94970493b1d29a665691842b8d60d119bec4175c84de9ba3f"
+            },
+            "sbom": {
+              "file_name": "sand-ai-2.0.0.cdx.json",
+              "download_url": "https://github.com/supdger/sand-ai/releases/download/v2.0.0/sand-ai-2.0.0.cdx.json",
+              "sha256": "ac57803343e353730eb50fe9a84bf35acd59d3c5c51f388c7d281005534687d7"
+            }
+          },
+          "kernel_api": {
+            "min": "1.0.0"
+          },
+          "database_requirements": {
+            "pgsql": {
+              "min_version": "15.0",
+              "extensions": {
+                "required": [
+                  "vector"
+                ],
+                "optional": []
+              }
+            }
+          },
+          "unsupported_database_notices": {
+            "mysql": "这个插件需要使用 PostgreSQL 15 或更高版本及 vector 扩展，当前 MySQL 环境不能安装。请先准备 PostgreSQL，或等待明确支持 MySQL 的版本。"
           },
           "notes": "仅 PostgreSQL 且带插件依赖的测试夹具。"
         }

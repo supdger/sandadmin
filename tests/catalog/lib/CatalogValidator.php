@@ -185,7 +185,7 @@ final class CatalogValidator
             }
         }
 
-        array_push($errors, ...$this->validateDependencyCycles($this->collectDependencyGraph($plugins, $slugs)));
+        array_push($errors, ...$this->validateDependencyResolutions($plugins, $slugs));
 
         return $errors;
     }
@@ -520,116 +520,186 @@ final class CatalogValidator
     /**
      * @param array<mixed> $plugins
      * @param array<string,bool> $knownSlugs
-     * @return array<string,list<string>>
+     * @return list<string>
      */
-    private function collectDependencyGraph(array $plugins, array $knownSlugs): array
+    private function validateDependencyResolutions(array $plugins, array $knownSlugs): array
     {
-        $graph = [];
-        $versionsBySlug = [];
-        foreach ($plugins as $plugin) {
-            if (!is_array($plugin) || !isset($plugin['slug']) || !is_string($plugin['slug'])) {
-                continue;
-            }
-            $slug = $plugin['slug'];
-            if (!isset($plugin['versions']) || !is_array($plugin['versions'])) {
-                continue;
-            }
-            foreach ($plugin['versions'] as $version) {
-                if (!is_array($version) || !isset($version['version']) || !is_string($version['version'])) {
-                    continue;
-                }
-                $versionNumber = $version['version'];
-                $versionsBySlug[$slug][$versionNumber] = true;
-                $graph[$slug . '@' . $versionNumber] ??= [];
-            }
-        }
-
-        foreach ($plugins as $plugin) {
-            if (!is_array($plugin) || !isset($plugin['slug']) || !is_string($plugin['slug']) || !isset($plugin['versions']) || !is_array($plugin['versions'])) {
-                continue;
-            }
-            $slug = $plugin['slug'];
-            foreach ($plugin['versions'] as $version) {
-                if (!is_array($version) || !isset($version['version'], $version['requires']) || !is_string($version['version']) || !is_array($version['requires'])) {
-                    continue;
-                }
-                $sourceNode = $slug . '@' . $version['version'];
-                foreach ($version['requires'] as $dependency => $range) {
-                    $dependency = (string) $dependency;
-                    if ($dependency === $slug || !isset($knownSlugs[$dependency]) || !is_string($range)) {
-                        continue;
-                    }
-                    foreach (array_keys($versionsBySlug[$dependency] ?? []) as $candidateVersion) {
-                        if (!$this->versionSatisfiesRange((string) $candidateVersion, $range)) {
-                            continue;
-                        }
-                        $targetNode = $dependency . '@' . $candidateVersion;
-                        if (!in_array($targetNode, $graph[$sourceNode], true)) {
-                            $graph[$sourceNode][] = $targetNode;
-                        }
-                    }
-                }
-            }
-        }
-
-        return $graph;
-    }
-
-    /** @param array<string,list<string>> $graph @return list<string> */
-    private function validateDependencyCycles(array $graph): array
-    {
+        $versionsBySlug = $this->collectVersionMap($plugins, $knownSlugs);
         $errors = [];
-        $state = [];
-        $stack = [];
-        $seenCycles = [];
-        $visit = function (string $node) use (&$visit, &$state, &$stack, &$seenCycles, &$errors, $graph): void {
-            $state[$node] = 'visiting';
-            $stack[] = $node;
-            foreach ($graph[$node] ?? [] as $dependency) {
-                if (($state[$dependency] ?? null) === 'visiting') {
-                    $position = array_search($dependency, $stack, true);
-                    if ($position !== false) {
-                        $cycle = array_slice($stack, $position);
-                        $key = $this->canonicalCycleKey($cycle);
-                        if (!isset($seenCycles[$key])) {
-                            $seenCycles[$key] = true;
-                            $errors[] = '存在多插件依赖环：' . implode(' -> ', $cycle) . ' -> ' . $dependency;
-                        }
-                    }
+        foreach ($versionsBySlug as $slug => $versions) {
+            foreach (array_keys($versions) as $version) {
+                $version = (string) $version;
+                if ($this->resolveRelease($slug, $version, $versionsBySlug, true) !== null) {
                     continue;
                 }
-                if (!isset($state[$dependency])) {
-                    $visit($dependency);
+                if ($this->resolveRelease($slug, $version, $versionsBySlug, false) === null) {
+                    $errors[] = '依赖版本无可安装组合：' . $slug . ' ' . $version;
+                } else {
+                    $errors[] = '存在多插件依赖环：' . $slug . ' ' . $version . ' 没有可安装的无环版本组合';
                 }
-            }
-            array_pop($stack);
-            $state[$node] = 'done';
-        };
-
-        foreach (array_keys($graph) as $node) {
-            if (!isset($state[$node])) {
-                $visit($node);
             }
         }
 
         return $errors;
     }
 
-    /** @param list<string> $cycle */
-    private function canonicalCycleKey(array $cycle): string
+    /**
+     * @param array<mixed> $plugins
+     * @param array<string,bool> $knownSlugs
+     * @return array<string,array<string,array<string,string>>>
+     */
+    private function collectVersionMap(array $plugins, array $knownSlugs): array
     {
-        if ($cycle === []) {
-            return '';
-        }
-        $minPosition = 0;
-        foreach ($cycle as $position => $node) {
-            if ($node < $cycle[$minPosition]) {
-                $minPosition = $position;
+        $versionsBySlug = [];
+        foreach ($plugins as $plugin) {
+            if (!is_array($plugin) || !isset($plugin['slug']) || !is_string($plugin['slug']) || !isset($plugin['versions']) || !is_array($plugin['versions'])) {
+                continue;
+            }
+            $slug = $plugin['slug'];
+            foreach ($plugin['versions'] as $version) {
+                if (!is_array($version) || !isset($version['version']) || !is_string($version['version'])) {
+                    continue;
+                }
+                $requires = [];
+                if (isset($version['requires']) && is_array($version['requires'])) {
+                    foreach ($version['requires'] as $dependency => $range) {
+                        $dependency = (string) $dependency;
+                        if ($dependency === $slug || !isset($knownSlugs[$dependency]) || !is_string($range)) {
+                            continue;
+                        }
+                        $requires[$dependency] = $range;
+                    }
+                }
+                $versionsBySlug[$slug][$version['version']] = $requires;
             }
         }
-        $rotated = array_merge(array_slice($cycle, $minPosition), array_slice($cycle, 0, $minPosition));
 
-        return implode('->', $rotated);
+        return $versionsBySlug;
+    }
+
+    /**
+     * @param array<string,array<string,array<string,string>>> $versionsBySlug
+     * @return array<string,string>|null
+     */
+    private function resolveRelease(string $slug, string $version, array $versionsBySlug, bool $acyclic): ?array
+    {
+        return $this->searchInstallSet([$slug => $version], $versionsBySlug, $acyclic, new ArrayObject());
+    }
+
+    /**
+     * @param array<string,string> $assignment
+     * @param array<string,array<string,array<string,string>>> $versionsBySlug
+     * @param ArrayObject<string,bool> $dead
+     * @return array<string,string>|null
+     */
+    private function searchInstallSet(array $assignment, array $versionsBySlug, bool $acyclic, ArrayObject $dead): ?array
+    {
+        $key = $this->installSetKey($assignment);
+        if (isset($dead[$key])) {
+            return null;
+        }
+        $result = $this->searchInstallStep($assignment, $versionsBySlug, $acyclic, $dead);
+        if ($result === null) {
+            $dead[$key] = true;
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param array<string,string> $assignment
+     * @param array<string,array<string,array<string,string>>> $versionsBySlug
+     * @param ArrayObject<string,bool> $dead
+     * @return array<string,string>|null
+     */
+    private function searchInstallStep(array $assignment, array $versionsBySlug, bool $acyclic, ArrayObject $dead): ?array
+    {
+        foreach ($assignment as $slug => $version) {
+            foreach ($versionsBySlug[$slug][$version] ?? [] as $dependency => $range) {
+                $dependency = (string) $dependency;
+                if (isset($assignment[$dependency])) {
+                    if (!$this->versionSatisfiesRange($assignment[$dependency], $range)) {
+                        return null;
+                    }
+                    continue;
+                }
+
+                foreach (array_keys($versionsBySlug[$dependency] ?? []) as $candidate) {
+                    $candidate = (string) $candidate;
+                    if (!$this->versionSatisfiesRange($candidate, $range)) {
+                        continue;
+                    }
+                    $next = $assignment;
+                    $next[$dependency] = $candidate;
+                    if ($acyclic && $this->assignmentHasCycle($next, $versionsBySlug)) {
+                        continue;
+                    }
+                    $result = $this->searchInstallSet($next, $versionsBySlug, $acyclic, $dead);
+                    if ($result !== null) {
+                        return $result;
+                    }
+                }
+
+                return null;
+            }
+        }
+
+        if ($acyclic && $this->assignmentHasCycle($assignment, $versionsBySlug)) {
+            return null;
+        }
+
+        return $assignment;
+    }
+
+    /** @param array<string,string> $assignment */
+    private function installSetKey(array $assignment): string
+    {
+        $parts = [];
+        foreach ($assignment as $slug => $version) {
+            $parts[] = $slug . '=' . $version;
+        }
+        sort($parts);
+
+        return implode(';', $parts);
+    }
+
+    /**
+     * @param array<string,string> $assignment
+     * @param array<string,array<string,array<string,string>>> $versionsBySlug
+     */
+    private function assignmentHasCycle(array $assignment, array $versionsBySlug): bool
+    {
+        $state = [];
+        $visit = function (string $slug) use (&$visit, &$state, $assignment, $versionsBySlug): bool {
+            if (($state[$slug] ?? null) === 'visiting') {
+                return true;
+            }
+            if (($state[$slug] ?? null) === 'done') {
+                return false;
+            }
+            $state[$slug] = 'visiting';
+            $requires = $versionsBySlug[$slug][$assignment[$slug]] ?? [];
+            foreach ($requires as $dependency => $range) {
+                $dependency = (string) $dependency;
+                if (!isset($assignment[$dependency]) || !$this->versionSatisfiesRange($assignment[$dependency], $range)) {
+                    continue;
+                }
+                if ($visit($dependency)) {
+                    return true;
+                }
+            }
+            $state[$slug] = 'done';
+
+            return false;
+        };
+
+        foreach (array_keys($assignment) as $slug) {
+            if ($visit((string) $slug)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /** 只比较点分数字版本，供最低版本与内核 API 边界使用。 */
