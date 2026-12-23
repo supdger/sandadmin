@@ -12,8 +12,11 @@ use Sandadmin\Infra\Db\ProcessDatabase;
 /** 从权威安装账本读取受管插件集合；读不到时不猜、不扫目录。 */
 final class AssemblyPluginSetProvider
 {
-    /** @return list<string> */
-    public static function installedPlugins(?ProcessDatabase $database = null): array
+    /**
+     * @param bool $ledgerOptional 仅首装前使用：库可连但账本表尚未建立时视为零插件
+     * @return list<string>
+     */
+    public static function installedPlugins(?ProcessDatabase $database = null, bool $ledgerOptional = false): array
     {
         $database ??= ProcessDatabase::fromWebman();
         if (!$database instanceof ProcessDatabase) {
@@ -21,6 +24,9 @@ final class AssemblyPluginSetProvider
         }
 
         try {
+            if ($ledgerOptional && !$database->dbal()->createSchemaManager()->tablesExist(['sand_system_plugin'])) {
+                return [];
+            }
             $rows = $database->dbal()->fetchFirstColumn(
                 "SELECT code FROM sand_system_plugin WHERE state = 'installed' ORDER BY code",
             );

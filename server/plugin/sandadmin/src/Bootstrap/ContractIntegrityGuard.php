@@ -14,6 +14,7 @@ use Sandadmin\Contract\Build\AssemblyPublisher;
 use Sandadmin\Contract\Build\AssemblyVerification;
 use Sandadmin\Contract\GeneratedIntegrity;
 use Sandadmin\Infra\BuildKind;
+use Sandadmin\Module\Setup\SetupService;
 use Webman\Bootstrap;
 
 /**
@@ -83,7 +84,7 @@ final class ContractIntegrityGuard implements Bootstrap
         $workerCount = config('process.webman.count', 1);
         $maxEnv = getenv('SAND_DB_TOTAL_CONNECTIONS');
         $maxConnections = is_string($maxEnv) && ctype_digit($maxEnv) && (int) $maxEnv > 0 ? (int) $maxEnv : null;
-        $expectedPlugins = $compiled ? AssemblyPluginSetProvider::installedPlugins() : null;
+        $expectedPlugins = $compiled ? self::expectedPlugins($serverRoot) : null;
         $verification = new AssemblyVerification(
             trustFile: $trustFile,
             expectedPlugins: $expectedPlugins,
@@ -96,4 +97,19 @@ final class ContractIntegrityGuard implements Bootstrap
         AssemblyRuntime::mount($pointerFile, $verification);
     }
 
+    /**
+     * 权威受管插件集合。首装前（无安装锁）可能还没有配置或安装账本，
+     * 此时期望零插件；已落安装锁的实例读不到账本一律拒启。
+     *
+     * @return list<string>
+     */
+    private static function expectedPlugins(string $serverRoot): array
+    {
+        $setup = new SetupService($serverRoot);
+        if ($setup->hasInstallLock()) {
+            return AssemblyPluginSetProvider::installedPlugins();
+        }
+
+        return $setup->hasExistingConfig() ? AssemblyPluginSetProvider::installedPlugins(ledgerOptional: true) : [];
+    }
 }

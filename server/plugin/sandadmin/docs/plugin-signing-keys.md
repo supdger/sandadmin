@@ -25,6 +25,10 @@
   `tools/package-trust-root-check.php` 校验 schema、kid 范围、密钥长度、
   base64、重复项与指纹。该参数是构建期显式输入，不是运行时环境变量，
   也不能放宽验签。
+- 出正式包还必须给 `--assembly-signing-key-file <path>` 和
+  `--assembly-signing-key-id <kid>`：构建用该私钥签署不可变装配并激活
+  `assembly/current.json`，kid 对应公钥须在注入的信任根内；缺任一项不出包。
+  私钥文件只读取、不进包。
 - 信任根 schema：`version` 固定 1，`keys` 是对象列表，`revoked_kids`
   是 kid 列表；schema 严格闭合，未知字段按损坏处理。每个 key 对象为：
 

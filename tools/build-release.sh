@@ -4,10 +4,13 @@
 # server 下 composer install --no-dev → 第三方测试文件与 vendor 非运行文件剔除 → vendor 按
 # tools/strip-vendor-extra.php 名单剔除非运行文件（tests/docs/示例/CI
 # 元信息，autoload 覆盖路径豁免）→ admin-web/ 前端构建并把 dist 并入
-# server/public → 自检 → 打 tar.gz。
+# server/public → 生成已签名的不可变装配并原子激活 → 自检 → 打 tar.gz。
 #
 #   tools/build-release.sh [版本号] [--self-check] [--package-trust-root <path>]
+#       [--assembly-signing-key-file <path> --assembly-signing-key-id <kid>]
 #
+# 编译制品启动时只认已签名的装配，出包必须给装配签名私钥，且 kid 对应公钥在
+# 制品信任根内；私钥只读取、不进包。--self-check 不给私钥时用一次性临时密钥。
 # --self-check 跑完整剔除链与全部自检断言但不打 tar.gz、不产出制品，
 # 供 CI 快档复用本脚本做发布门禁。
 # 打出的包追加登记进 dist/releases.txt（版本号、包名、sha256、构建时间，
@@ -24,6 +27,8 @@ DIST="$ROOT/dist"
 SELF_CHECK=0
 VERSION=""
 TRUST_ROOT=""
+SIGNING_KEY=""
+SIGNING_KID=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --self-check)
@@ -38,24 +43,38 @@ while [ "$#" -gt 0 ]; do
             TRUST_ROOT="$2"
             shift 2
             ;;
+        --assembly-signing-key-file|--assembly-signing-key-id)
+            if [ "$#" -lt 2 ]; then
+                echo "FAIL $1 缺少参数值" >&2
+                exit 2
+            fi
+            if [ "$1" = "--assembly-signing-key-file" ]; then SIGNING_KEY="$2"; else SIGNING_KID="$2"; fi
+            shift 2
+            ;;
         *)
             VERSION="$1"
             shift
             ;;
     esac
 done
+if [ -n "$SIGNING_KEY$SIGNING_KID" ] || [ "$SELF_CHECK" = "0" ]; then
+    if [ ! -f "$SIGNING_KEY" ] || [ -z "$SIGNING_KID" ]; then
+        echo "FAIL 出包需要装配签名私钥：--assembly-signing-key-file <path> --assembly-signing-key-id <kid>" >&2
+        exit 2
+    fi
+fi
 VERSION="${VERSION:-$(git -C "$ROOT" describe --tags --always 2>/dev/null || date +%Y%m%d)}"
 PKG="sandadmin-$VERSION"
 WORK="$DIST/build-$PKG"
 OUT="$DIST/$PKG.tar.gz"
 
-echo "== 1/8 导出 HEAD 到 $WORK"
+echo "== 1/9 导出 HEAD 到 $WORK"
 rm -rf "$WORK"
 mkdir -p "$WORK"
 git -C "$ROOT" archive --format=tar "--prefix=$PKG/" HEAD | tar -x -C "$WORK"
 SRC="$WORK/$PKG"
 
-echo "== 2/8 校验并注入插件签名信任根，剔除开发专用代码并标记编译制品"
+echo "== 2/9 校验并注入插件签名信任根，剔除开发专用代码并标记编译制品"
 if [ -n "$TRUST_ROOT" ]; then
     php "$ROOT/tools/package-trust-root-check.php" "$TRUST_ROOT" --require-official
     cp "$TRUST_ROOT" "$SRC/server/plugin/sandadmin/config/package-trust-root.json"
@@ -68,7 +87,7 @@ fi
 php "$ROOT/tools/strip-dev.php" "$SRC"
 printf '%s\n' '{"build_kind":"compiled"}' > "$SRC/server/build-manifest.json"
 
-echo "== 3/8 composer install --no-dev --optimize-autoloader"
+echo "== 3/9 composer install --no-dev --optimize-autoloader"
 # webman/console 的安装骨架在部分环境会覆盖 server/webman；先保住仓内入口，
 # composer 结束后立即恢复，保证安装命令的预检分流不进包丢失。
 cp -p "$SRC/server/webman" "$WORK/sand-webman"
@@ -79,7 +98,7 @@ rm -f "$WORK/sand-webman"
 # 骨架发布脚本会回填 windows.php、插件前端测试文件等，需按清单宽容复剔
 php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
 
-echo "== 4/8 剔除第三方测试文件与 vendor 非运行文件"
+echo "== 4/9 剔除第三方测试文件与 vendor 非运行文件"
 # 第三方包自带的测试文件（*.test.*、*.spec.*、__tests__、前端载荷内 tests/）
 php "$ROOT/tools/strip-vendor-tests.php" "$SRC"
 # vendor 非运行文件：tests/docs/示例/CI 元信息等按名单剔除，autoload 覆盖路径豁免
@@ -91,7 +110,7 @@ php "$ROOT/tools/strip-vendor-extra.php" "$SRC"
 # 必须在 dump-autoload 之后，否则 classmap 里的已删文件条目会误报
 php "$ROOT/tools/check-no-dev-login.php" --dir "$SRC"
 
-echo "== 5/8 admin-web/ 前端构建（剔除后源码 → dist → 并入 server/public）"
+echo "== 5/9 admin-web/ 前端构建（剔除后源码 → dist → 并入 server/public）"
 # 发布包必须带构建产物，Node/pnpm 不满足直接失败
 node -e 'const [m,n]=process.versions.node.split(".").map(Number);process.exit(m>20||(m===20&&n>=19)?0:1)' \
     || { echo "FAIL 需要 Node ≥20.19（当前 $(node -v 2>/dev/null || echo 未安装)）" >&2; exit 1; }
@@ -111,7 +130,24 @@ cp -R "$SRC/admin-web/dist/." "$SRC/server/public/"
 # msw postinstall 会往 public/ 重新铺 mockServiceWorker.js，一并清掉
 rm -rf "$SRC/admin-web/node_modules" "$SRC/admin-web/dist" "$SRC/admin-web/public/mockServiceWorker.js"
 
-echo "== 6/8 自检：清单路径不存在、compiled 构建清单、无开发构建标记、无 .env/密钥残留"
+echo "== 6/9 生成已签名的不可变装配并原子激活"
+# 装配绑定宿主文件摘要：必须排在全部剔除、依赖安装与配置落位之后
+if [ -z "$SIGNING_KEY" ]; then
+    SIGNING_KEY="$WORK/selfcheck.key"
+    SIGNING_KID="selfcheck-ephemeral"
+    php -r '
+$pair = sodium_crypto_sign_keypair();
+file_put_contents($argv[1], base64_encode(sodium_crypto_sign_secretkey($pair)));
+$trust = json_decode((string) file_get_contents($argv[2]), true);
+$trust["keys"][] = ["kid" => $argv[3], "alg" => "Ed25519", "public_key" => base64_encode(sodium_crypto_sign_publickey($pair))];
+file_put_contents($argv[2], json_encode($trust, JSON_PRETTY_PRINT));
+' "$SIGNING_KEY" "$SRC/server/plugin/sandadmin/config/package-trust-root.json" "$SIGNING_KID"
+fi
+ASSEMBLY="$SRC/server/config/plugin/sandadmin/assembly"
+php "$SRC/tools/contract-build" --assembly "$ASSEMBLY" --build-kind compiled \
+    --signing-key-file "$SIGNING_KEY" --signing-key-id "$SIGNING_KID" --activate
+
+echo "== 7/9 自检：清单路径不存在、compiled 构建清单、无开发构建标记、无 .env/密钥残留"
 php "$ROOT/tools/strip-dev.php" "$SRC" --verify
 php -r '
 $file = $argv[1];
@@ -195,7 +231,7 @@ fi
 php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --verify
 php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --check-classmap
 
-echo "== 7/8 自检：PHP 语法与 dev-only 引用扫描"
+echo "== 8/9 自检：PHP 语法与 dev-only 引用扫描"
 find "$SRC" -name '*.php' -not -path '*/vendor/*' -not -path '*/node_modules/*' -print0 \
     | xargs -0 -n 50 php -l > /dev/null
 # 发布包里的安装命令必须仍在完整框架引导前分流；缺 .env 时应返回非零并给安装提示，
@@ -217,7 +253,7 @@ php "$ROOT/tools/check-dev-refs.php" --dir "$SRC"
 # 前端产物已并入 server/public，免登录入口断言对全包再扫一遍
 php "$ROOT/tools/check-no-dev-login.php" --dir "$SRC"
 
-echo "== 8/8 自检：生产启动守卫路径（ProductionDebugGuard）"
+echo "== 9/9 自检：生产启动守卫路径（ProductionDebugGuard）"
 php -r '
 $root = $argv[1];
 require $root . "/server/vendor/autoload.php";
@@ -232,6 +268,17 @@ if ($dev) {
 }
 $guard::assertDevChainOff("production", $dev, getenv("SAND_DEV_LOGIN"), getenv("SAND_MCP_DEV_TOKEN"));
 echo "PASS 生产启动守卫自检通过\n";
+// 与装配守卫同口径复核最终制品树（新装实例零插件）
+$server = realpath($root . "/server");
+$manifest = Sandadmin\Contract\GeneratedIntegrity::assertAssembly(
+    $server . "/config/plugin/sandadmin/assembly/current.json",
+    Sandadmin\Contract\Build\AssemblyVerification::production(
+        $server . "/plugin/sandadmin/config/package-trust-root.json",
+        [],
+        $server,
+    ),
+);
+echo "PASS 激活装配验签与摘要复核通过（" . $manifest["release_id"] . "）\n";
 ' "$SRC"
 
 if [ "$SELF_CHECK" = "1" ]; then

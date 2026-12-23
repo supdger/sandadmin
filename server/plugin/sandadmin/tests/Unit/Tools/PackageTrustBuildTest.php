@@ -45,6 +45,14 @@ final class PackageTrustBuildTest extends TestCase
         self::assertStringContainsString('$SRC/server/plugin/sandadmin/config/package-trust-root.json', $content);
     }
 
+    public function testReleaseScriptRefusesArtifactWithoutAssemblySigningKey(): void
+    {
+        $script = dirname(__DIR__, 6) . '/tools/build-release.sh';
+        exec('bash ' . escapeshellarg($script) . ' no-key 2>&1', $output, $code);
+        self::assertSame(2, $code, implode("\n", $output));
+        self::assertStringContainsString('--assembly-signing-key-file', implode("\n", $output));
+    }
+
     public function testTrustRootCheckerAcceptsOfficialAndRejectsTestKey(): void
     {
         $root = dirname(__DIR__, 6);
