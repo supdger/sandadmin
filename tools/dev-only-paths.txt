@@ -37,6 +37,12 @@ rm server/plugin/sandadmin/src/Infra/Mcp/McpGate.php
 rm server/plugin/sandadmin/src/Infra/Mcp/WindowRateLimiter.php
 rm server/plugin/sandadmin/src/Infra/Mcp/LogAuditSink.php
 rm server/plugin/sandadmin/config/mcp.php
+# 本地 stdio 开发 MCP 与外部 Agent 引导包：只服务源码开发机
+rm server/app/Mcp/Dev
+rm server/bin/sand-dev-mcp
+rm server/tests
+rm docs/mcp-dev-kit
+rm .mcp.json.example
 
 # ── 测试与开发期门禁/工具，发布包不携带 ───────────────────────
 rm server/plugin/sandadmin/tests

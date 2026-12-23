@@ -1,0 +1,23 @@
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+// SPDX-License-Identifier: MIT
+
+use App\Mcp\Dev\DevServerFactory;
+use App\Mcp\Dev\ProductionEnvironmentException;
+
+require dirname(__DIR__) . '/vendor/autoload.php';
+
+$serverRoot = dirname(__DIR__);
+$repoRoot = dirname(__DIR__, 2);
+
+try {
+    $server = DevServerFactory::create($serverRoot, $repoRoot);
+} catch (ProductionEnvironmentException $error) {
+    fwrite(STDERR, $error->errorCode . ': ' . $error->getMessage() . PHP_EOL);
+    exit(69);
+}
+
+exit($server->run());
