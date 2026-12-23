@@ -312,7 +312,7 @@
       ]
     },
     {
-      "slug": "sand-legacy-report",
+      "slug": "123",
       "display_name": "历史报表插件",
       "summary": "已退役的历史报表导出能力，仅保留识别与迁移元数据。",
       "license": "MIT",

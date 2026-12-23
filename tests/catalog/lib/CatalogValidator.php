@@ -527,6 +527,7 @@ final class CatalogValidator
         $versionsBySlug = $this->collectVersionMap($plugins, $knownSlugs);
         $errors = [];
         foreach ($versionsBySlug as $slug => $versions) {
+            $slug = (string) $slug;
             foreach (array_keys($versions) as $version) {
                 $version = (string) $version;
                 if ($this->resolveRelease($slug, $version, $versionsBySlug, true) !== null) {
@@ -615,6 +616,7 @@ final class CatalogValidator
     private function searchInstallStep(array $assignment, array $versionsBySlug, bool $acyclic, ArrayObject $dead): ?array
     {
         foreach ($assignment as $slug => $version) {
+            $slug = (string) $slug;
             foreach ($versionsBySlug[$slug][$version] ?? [] as $dependency => $range) {
                 $dependency = (string) $dependency;
                 if (isset($assignment[$dependency])) {
