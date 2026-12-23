@@ -330,13 +330,13 @@ function purityIsTextFile(string $path): bool
     return in_array($extension, TEXT_EXTENSIONS, true) || in_array(str_replace('\\', '/', $path), REGISTERED_SCRIPT_FILES, true);
 }
 
-function purityIsRegisteredBinaryFile(string $path): bool
+function purityIsBinaryFile(string $path): bool
 {
     $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
     return in_array($extension, REGISTERED_BINARY_EXTENSIONS, true);
 }
 
-function purityIsRegisteredScriptFile(string $path): bool
+function purityIsScriptFile(string $path): bool
 {
     $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
     return in_array($extension, ['sh', 'bash', 'zsh', 'py', 'rb', 'pl'], true)
@@ -385,7 +385,7 @@ function purityScanAiResidue(string $root, array $files, array &$violations): in
             continue;
         }
         if (!purityIsTextFile($rel)) {
-            if (purityIsRegisteredBinaryFile($rel) || purityIsRegisteredScriptFile($rel)) {
+            if (purityIsBinaryFile($rel) || purityIsScriptFile($rel)) {
                 continue;
             }
             purityAdd($violations, 'CORE_UNREGISTERED_FILE_TYPE', 'scan_fail_closed', '扫描范围内出现未知扩展名或未登记的二进制/脚本文件，禁止静默跳过', $rel);
@@ -698,13 +698,22 @@ function purityScanDatabase(string $root, array $files, ?string $schemaDump, boo
             $expected = array_values(array_unique(array_merge($pgCore, $mysqlCore)));
             sort($expected);
             foreach (['pgsql', 'mysql'] as $driver) {
-                $dumpTableSource = $decoded[$driver] ?? $decoded['tables'][$driver] ?? null;
+                $driverEvidence = $decoded[$driver] ?? $decoded['tables'][$driver] ?? null;
+                $dumpTableSource = $driverEvidence;
                 if (is_array($dumpTableSource) && is_array($dumpTableSource['tables'] ?? null)) {
                     $dumpTableSource = $dumpTableSource['tables'];
                 }
                 if (!is_array($dumpTableSource)) {
                     purityAdd($violations, 'DB_SCHEMA_DUMP_DRIVER_MISSING', 'dual_database_empty_install', "schema dump 缺少 {$driver} 表清单", $schemaDump);
                     continue;
+                }
+                if ($requireSchemaDump) {
+                    $evidenceKind = is_array($driverEvidence) ? ($driverEvidence['evidence'] ?? null) : null;
+                    $migrationFiles = is_array($driverEvidence) ? ($driverEvidence['migration_files'] ?? null) : null;
+                    $expectedMigrationFiles = $driver === 'pgsql' ? count($pg) : count($mysql);
+                    if ($evidenceKind !== 'actual-empty-install-migration-probe' || !is_int($migrationFiles) || $migrationFiles !== $expectedMigrationFiles) {
+                        purityAdd($violations, 'DB_SCHEMA_DUMP_EVIDENCE_INVALID', 'dual_database_empty_install', "strict 模式 {$driver} 证据必须来自同一候选真实空库迁移现场探针，手写表名数组或跨候选证据无效", $schemaDump);
+                    }
                 }
                 if ($requireSchemaDump && $dumpTableSource === []) {
                     purityAdd($violations, 'DB_SCHEMA_DUMP_DRIVER_EMPTY', 'dual_database_empty_install', "strict 模式空安装证据缺少 {$driver} 实表清单", $schemaDump);

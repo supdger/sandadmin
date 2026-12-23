@@ -86,7 +86,7 @@ foreach (releaseManifestListEntries($root) as $rel) {
     $files[$rel] = ['sha256' => $hash];
 }
 
-$devCrudMcpForbiddenPaths = [
+$devMcpPaths = [
     'server/plugin/sandadmin/src/Infra/Mcp/Dev/**',
     'server/plugin/sandadmin/src/Infra/Mcp/DevTokenVerifier.php',
     'server/plugin/sandadmin/src/Infra/Mcp/McpGate.php',
@@ -95,7 +95,7 @@ $devCrudMcpForbiddenPaths = [
     'server/plugin/sandadmin/src/Http/McpController.php',
     'server/plugin/sandadmin/config/mcp.php',
 ];
-$devCrudMcpForbiddenSymbols = [
+$devMcpSymbols = [
     'SAND_MCP_DEV_TOKEN',
     'mcp:dev',
     '/api/admin/mcp',
@@ -116,10 +116,10 @@ $manifest = [
         'server/webman',
         'server/vendor/autoload.php',
     ],
-    'forbidden' => $devCrudMcpForbiddenPaths,
+    'forbidden' => $devMcpPaths,
     'dev_crud_mcp_zero' => [
-        'forbidden_paths' => $devCrudMcpForbiddenPaths,
-        'forbidden_symbols' => $devCrudMcpForbiddenSymbols,
+        'forbidden_paths' => $devMcpPaths,
+        'forbidden_symbols' => $devMcpSymbols,
     ],
 ];
 

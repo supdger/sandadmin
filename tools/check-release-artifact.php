@@ -611,37 +611,37 @@ function releaseScanAuthoritativeManifest(string $root, array $files, string $re
         releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', '权威发行清单 forbidden 必须是数组', $releaseManifest);
     }
 
-    $actualFiles = [];
-    $actualLinks = [];
+    $artifactFiles = [];
+    $artifactLinks = [];
     foreach ($files as $rel) {
         $full = $root . '/' . $rel;
         if (is_link($full)) {
             $target = readlink($full);
             if (is_string($target)) {
-                $actualLinks[$rel] = $target;
+                $artifactLinks[$rel] = $target;
             }
             continue;
         }
         if (is_file($full)) {
-            $actualFiles[$rel] = true;
+            $artifactFiles[$rel] = true;
         }
     }
 
     foreach ($manifestHashes as $path => $expectedHash) {
-        if (!isset($actualFiles[$path])) {
+        if (!isset($artifactFiles[$path])) {
             releaseAdd($violations, 'RELEASE_MANIFEST_FILE_MISSING', 'release_manifest', "权威发行清单登记文件缺失：{$path}", $path);
             continue;
         }
-        $actualHash = hash_file('sha256', $root . '/' . $path);
-        if (!is_string($actualHash)) {
+        $fileHash = hash_file('sha256', $root . '/' . $path);
+        if (!is_string($fileHash)) {
             releaseAdd($violations, 'RELEASE_MANIFEST_FILE_UNREADABLE', 'release_manifest', "权威发行清单登记文件不可读：{$path}", $path);
             continue;
         }
-        if (strtolower($actualHash) !== strtolower($expectedHash)) {
+        if (strtolower($fileHash) !== strtolower($expectedHash)) {
             releaseAdd($violations, 'RELEASE_MANIFEST_HASH_MISMATCH', 'release_manifest', "权威发行清单 sha256 不符：{$path}", $path);
         }
     }
-    foreach (array_keys($actualFiles) as $path) {
+    foreach (array_keys($artifactFiles) as $path) {
         if (!isset($manifestHashes[$path])) {
             releaseAdd($violations, 'RELEASE_MANIFEST_UNLISTED_FILE', 'release_manifest', "发行包含权威清单未登记文件：{$path}", $path);
         }
@@ -651,13 +651,13 @@ function releaseScanAuthoritativeManifest(string $root, array $files, string $re
             releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', '权威发行清单 symlinks 含非法条目', $releaseManifest);
             continue;
         }
-        if (!array_key_exists($path, $actualLinks)) {
+        if (!array_key_exists($path, $artifactLinks)) {
             releaseAdd($violations, 'RELEASE_MANIFEST_FILE_MISSING', 'release_manifest', "权威发行清单登记软链接缺失：{$path}", $path);
-        } elseif ($actualLinks[$path] !== $target) {
+        } elseif ($artifactLinks[$path] !== $target) {
             releaseAdd($violations, 'RELEASE_MANIFEST_SYMLINK_MISMATCH', 'release_manifest', "权威发行清单软链接目标不符：{$path}", $path);
         }
     }
-    foreach ($actualLinks as $path => $target) {
+    foreach ($artifactLinks as $path => $target) {
         if (!array_key_exists($path, $manifestLinks)) {
             releaseAdd($violations, 'RELEASE_MANIFEST_UNLISTED_FILE', 'release_manifest', "发行包含权威清单未登记软链接：{$path}", $path);
         }

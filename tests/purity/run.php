@@ -121,7 +121,7 @@ function purityTestRun(string $script, array $args): array
     return ['code' => $code, 'output' => $output, 'json' => is_array($decoded) ? $decoded : null];
 }
 
-function purityTestBuildReleaseManifest(string $repoRoot, string $artifact, string $out): void
+function purityTestMakeManifest(string $repoRoot, string $artifact, string $out): void
 {
     $result = purityTestRun($repoRoot . '/tools/build-release-manifest.php', [
         '--src=' . $artifact,
@@ -233,7 +233,7 @@ try {
         '合法生产发行包携带权威清单通过',
         static function (string $base) use ($cleanArtifact, $scratchRoot, $repoRoot): string {
             purityTestCopyTree($cleanArtifact, $base . '/artifact');
-            purityTestBuildReleaseManifest($repoRoot, $base . '/artifact', $scratchRoot . '/authoritative-release-manifest.json');
+            purityTestMakeManifest($repoRoot, $base . '/artifact', $scratchRoot . '/authoritative-release-manifest.json');
             return $base . '/artifact';
         },
         $releaseScript,
@@ -250,7 +250,7 @@ try {
         '权威发行清单 sha256 漂移被拦截',
         static function (string $base) use ($cleanArtifact, $scratchRoot, $repoRoot): string {
             purityTestCopyTree($cleanArtifact, $base . '/artifact');
-            purityTestBuildReleaseManifest($repoRoot, $base . '/artifact', $scratchRoot . '/hash-release-manifest.json');
+            purityTestMakeManifest($repoRoot, $base . '/artifact', $scratchRoot . '/hash-release-manifest.json');
             purityTestWrite($base . '/artifact/server/config/app.php', "<?php\n\nreturn ['debug' => true];\n");
             return $base . '/artifact';
         },
@@ -268,7 +268,7 @@ try {
         '权威发行清单未登记新增文件被拦截',
         static function (string $base) use ($cleanArtifact, $scratchRoot, $repoRoot): string {
             purityTestCopyTree($cleanArtifact, $base . '/artifact');
-            purityTestBuildReleaseManifest($repoRoot, $base . '/artifact', $scratchRoot . '/unlisted-release-manifest.json');
+            purityTestMakeManifest($repoRoot, $base . '/artifact', $scratchRoot . '/unlisted-release-manifest.json');
             purityTestWrite($base . '/artifact/server/plugin/sandadmin/src/Extra.php', "<?php\n");
             return $base . '/artifact';
         },
@@ -287,7 +287,7 @@ try {
         static function (string $base) use ($cleanArtifact, $scratchRoot, $repoRoot): string {
             purityTestCopyTree($cleanArtifact, $base . '/artifact');
             $manifestFile = $scratchRoot . '/no-dev-check-release-manifest.json';
-            purityTestBuildReleaseManifest($repoRoot, $base . '/artifact', $manifestFile);
+            purityTestMakeManifest($repoRoot, $base . '/artifact', $manifestFile);
             $manifest = json_decode((string) file_get_contents($manifestFile), true);
             unset($manifest['dev_crud_mcp_zero']);
             purityTestWrite($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
@@ -659,9 +659,26 @@ try {
     );
 
     purityTestCase(
+        '手写表名数组不能冒充真实空安装证据',
+        static function (string $base) use ($cleanCore, $scratchRoot): string {
+            purityTestWrite($scratchRoot . '/handwritten-schema-dump.json', json_encode(['pgsql' => ['sand_system_user'], 'mysql' => ['sand_system_user']], JSON_UNESCAPED_SLASHES) . "\n");
+            return $cleanCore;
+        },
+        $coreScript,
+        ['--root={target}', '--mode=strict', '--json', '--schema-dump=' . $scratchRoot . '/handwritten-schema-dump.json'],
+        1,
+        false,
+        ['DB_SCHEMA_DUMP_EVIDENCE_INVALID'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
         '空安装 schema dump 与契约不一致被拦截',
         static function (string $base) use ($cleanCore, $scratchRoot): string {
-            purityTestWrite($scratchRoot . '/bad-schema-dump.json', json_encode(['pgsql' => ['sand_system_wrong'], 'mysql' => ['sand_system_user']], JSON_UNESCAPED_SLASHES) . "\n");
+            $evidence = static fn (array $tables): array => ['tables' => $tables, 'evidence' => 'actual-empty-install-migration-probe', 'migration_files' => 1];
+            purityTestWrite($scratchRoot . '/bad-schema-dump.json', json_encode(['pgsql' => $evidence(['sand_system_wrong']), 'mysql' => $evidence(['sand_system_user'])], JSON_UNESCAPED_SLASHES) . "\n");
             return $cleanCore;
         },
         $coreScript,

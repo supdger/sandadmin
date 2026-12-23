@@ -83,10 +83,10 @@ try {
 
     if (isset($options['schema_dump'])) {
         $driver = $dialect === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
-        $finalTables = referenceTableNames($snapshot ?? []);
+        $installTables = referenceTableNames($snapshot);
         $dump = [
             $driver => [
-                'tables' => $finalTables,
+                'tables' => $installTables,
                 'evidence' => 'actual-empty-install-migration-probe',
                 'migration_files' => count($files),
             ],
@@ -174,7 +174,7 @@ function referenceTableNames(array $objects): array
         $name = substr($key, strlen('table:'));
         $parts = explode('.', $name);
         $table = end($parts);
-        if (is_string($table) && $table !== '') {
+        if ($table !== '') {
             $tables[] = strtolower($table);
         }
     }
