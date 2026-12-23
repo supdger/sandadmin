@@ -93,13 +93,13 @@ final class McpDispatcher
     /**
      * @param array<string, mixed> $params
      *
-     * @return array<string, mixed>
+     * @return array<string, mixed>|\stdClass
      */
-    private function invoke(string $method, array $params): array
+    private function invoke(string $method, array $params): array|\stdClass
     {
         return match ($method) {
             'initialize' => $this->initialize(),
-            'ping' => [],
+            'ping' => new \stdClass(),
             'tools/list' => ['tools' => $this->tools->list()],
             'tools/call' => $this->callTool($params),
             'resources/list' => ['resources' => $this->resources->list()],

@@ -83,6 +83,14 @@ final class StdioProtocolTest extends TestCase
         self::assertIsArray($promptResult['messages'] ?? null);
     }
 
+    public function testPingResultIsJsonObject(): void
+    {
+        self::assertSame(
+            '{"jsonrpc":"2.0","id":30,"result":{}}',
+            $this->server->handleLine('{"jsonrpc":"2.0","id":30,"method":"ping","params":{}}'),
+        );
+    }
+
     public function testNotificationsAndErrorsFollowJsonRpc(): void
     {
         self::assertNull($this->server->handleLine('{"jsonrpc":"2.0","method":"notifications/initialized","params":{}}'));
