@@ -170,7 +170,7 @@ final class SchemaInspector
         $columns = [];
         foreach ($this->splitDefinitions($clean) as $definition) {
             $definition = trim($definition, " \t\n\r,");
-            if ($definition === '' || preg_match('/^(constraint|primary|unique|foreign|check|exclude|key|fulltext|spatial)\b/i', $definition) === 1) {
+            if ($definition === '' || preg_match('/^(constraint|primary|unique|foreign|check|exclude|fulltext|spatial)\b/i', $definition) === 1) {
                 continue;
             }
             if (preg_match('/^["`]?([A-Za-z0-9_]+)["`]?\s+/', $definition, $match) === 1) {
@@ -248,18 +248,38 @@ final class SchemaInspector
                 . '|\bRENAME\s+COLUMN\s+["`]?([A-Za-z0-9_]+)["`]?\s+TO\s+["`]?([A-Za-z0-9_]+)["`]?/i',
                 $body,
                 $operations,
-                PREG_SET_ORDER,
+                PREG_SET_ORDER | PREG_OFFSET_CAPTURE,
             );
             if (!is_int($operationCount) || $operationCount < 1) {
                 continue;
             }
-            foreach ($operations as $operation) {
-                $added = $operation[1] ?? '';
-                $dropped = $operation[2] ?? '';
-                $oldName = $operation[3] ?? '';
-                $nextName = $operation[4] ?? '';
+            foreach ($operations as $operationIndex => $operation) {
+                $fullMatch = $operation[0];
+                $added = self::capturedName($operation, 1);
+                $dropped = self::capturedName($operation, 2);
+                $oldName = self::capturedName($operation, 3);
+                $nextName = self::capturedName($operation, 4);
                 if ($added !== '' && !in_array($added, $columns, true)) {
-                    $columns[] = $added;
+                    $insertAt = null;
+                    $afterColumn = '';
+                    $tailStart = $fullMatch[1] + strlen($fullMatch[0]);
+                    $nextFullMatch = $operations[$operationIndex + 1][0] ?? null;
+                    $tailEnd = is_array($nextFullMatch) ? $nextFullMatch[1] : strlen($body);
+                    $tail = substr($body, $tailStart, max(0, $tailEnd - $tailStart));
+                    if (preg_match('/\bAFTER\s+["`]?([A-Za-z0-9_]+)["`]?/i', $tail, $afterMatch) === 1) {
+                        $afterColumn = $afterMatch[1];
+                    }
+                    if ($afterColumn !== '') {
+                        $afterPosition = array_search($afterColumn, $columns, true);
+                        if (is_int($afterPosition)) {
+                            $insertAt = $afterPosition + 1;
+                        }
+                    }
+                    if ($insertAt === null) {
+                        $columns[] = $added;
+                    } else {
+                        array_splice($columns, $insertAt, 0, [$added]);
+                    }
                 } elseif ($dropped !== '') {
                     $columns = array_values(array_filter(
                         $columns,
@@ -276,6 +296,17 @@ final class SchemaInspector
         }
 
         return $tables;
+    }
+
+    /** @param array<int, mixed> $operation */
+    private static function capturedName(array $operation, int $index): string
+    {
+        $part = $operation[$index] ?? null;
+        if (!is_array($part) || !isset($part[0]) || !is_string($part[0])) {
+            return '';
+        }
+
+        return $part[0];
     }
 
     /** @return array<string, mixed> */

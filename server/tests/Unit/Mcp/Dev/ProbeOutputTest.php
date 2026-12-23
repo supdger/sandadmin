@@ -74,10 +74,17 @@ final class ProbeOutputTest extends TestCase
         self::assertNotContains('sample_time', $metricColumns);
         self::assertNotContains('cpu_percent', $metricColumns);
 
+        $setting = $this->arrayAt($tables, 'sand_system_setting');
+        self::assertSame(['key', 'value', 'group_code', 'create_time', 'update_time'], $setting['columns'] ?? null);
+
         $mysql = $this->arrayAt($dialects, 'mysql');
         $mysqlTables = $this->arrayAt($mysql, 'tables');
         self::assertArrayHasKey('sand_system_user', $mysqlTables);
         self::assertArrayHasKey('sand_ai_confirmation', $mysqlTables);
+        $mysqlSetting = $this->arrayAt($mysqlTables, 'sand_system_setting');
+        self::assertSame(['key', 'value', 'group_code', 'create_time', 'update_time'], $mysqlSetting['columns'] ?? null);
+        $mysqlMetric = $this->arrayAt($mysqlTables, 'sand_system_metric_sample');
+        self::assertSame($metricColumns, $mysqlMetric['columns'] ?? null);
 
         $note = $result['note'] ?? null;
         self::assertIsString($note);
