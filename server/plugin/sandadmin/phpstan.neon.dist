@@ -16,6 +16,8 @@ parameters:
         - ../../../tools/strip-vendor-tests.php
         - ../../../tools/accept-kill9-selfheal.php
         - ../../../tools/check-error-i18n.php
+        - ../../../tests/fixtures/probe-plugins/sand-probe/src/Service/ExampleService.php
+        - ../../../tests/fixtures/probe-plugins/sand-probe/src/Controller/ExampleController.php
 
 rules:
     # 常驻进程安全（3i §8.3）：src//app/ 禁可变静态属性与 $GLOBALS，

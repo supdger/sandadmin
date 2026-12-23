@@ -4,23 +4,30 @@
   "version": "0.1.0",
   "license": "MIT",
   "kernel_api_min": "1.0.0",
-  "databases": ["pgsql","mysql"],
-  "supported_databases": ["pgsql","mysql"],
+  "kernel_api_max": "1.9.9",
+  "databases": [
+    "pgsql",
+    "mysql"
+  ],
+  "supported_databases": [
+    "pgsql",
+    "mysql"
+  ],
   "database_requirements": {
-      "pgsql": {
-          "min_version": "15",
-          "extensions": {
-              "required": [],
-              "optional": []
-          }
-      },
-      "mysql": {
-          "min_version": "8.4",
-          "extensions": {
-              "required": [],
-              "optional": []
-          }
+    "pgsql": {
+      "min_version": "15",
+      "extensions": {
+        "required": [],
+        "optional": []
       }
+    },
+    "mysql": {
+      "min_version": "8.4",
+      "extensions": {
+        "required": [],
+        "optional": []
+      }
+    }
   },
   "permissions": [
     "sand_probe:record:read"
@@ -42,12 +49,10 @@
       "sort": 100
     }
   ],
-  "migrations": {
-    "namespace": "sand-probe",
-    "directories": {
-        "pgsql": "database/migrations/pgsql",
-        "mysql": "database/migrations/mysql"
-    }
+  "x_n00_migration_fixture": {
+    "transitional": true,
+    "entry": "tests/fixtures/probe-plugins",
+    "release_payload": false
   },
   "table_prefix": "sand_probe_",
   "namespace": "plugin\\sandprobe\\src",

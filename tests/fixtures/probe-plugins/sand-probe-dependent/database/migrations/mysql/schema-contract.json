@@ -1,12 +1,156 @@
 {
-  "dialect": "mysql",
-  "format_version": 1,
-  "namespaces": {
-    "sand-probe-dependent": {
-      "managed_objects": [],
-      "down_terminal": {},
-      "files": {},
-      "versions": {}
-    }
-  }
+    "dialect": "mysql",
+    "format_version": 1,
+    "namespaces": {
+        "sand-probe-dependent": {
+            "down_terminal": {
+                "0001": "0000"
+            },
+            "files": {
+                "0001": {
+                    "down": {
+                        "name": "0001_create_record.down.sql",
+                        "sha256": "6107c3b3bee52a20d8a2e061320e6b6857efdf0689c6a9b08c4f7fee68fc6869",
+                        "steps": [
+                            {
+                                "kind": "drop_table",
+                                "seq": 1,
+                                "sha256": "2d48da62a7e87c7ffc28ac6698c294f36a2bdaeaadbce590c6699fef1a21e801"
+                            }
+                        ]
+                    },
+                    "up": {
+                        "name": "0001_create_record.sql",
+                        "sha256": "34d191e8849b777473ae90f559ab5ae95f3e1bbb2c87b72e7c3d53714f2b6627",
+                        "steps": [
+                            {
+                                "kind": "create_table",
+                                "seq": 1,
+                                "sha256": "8c7d05e5c4157b5f90ca28ced720a3713fb227bcaa6bb069d54080a8b6c9ef29"
+                            }
+                        ]
+                    }
+                }
+            },
+            "managed_objects": [
+                "table:mysql.sand_probe_dependent_record"
+            ],
+            "versions": {
+                "0000": {
+                    "complete": true,
+                    "evidence": "plugin-scaffold-empty-boundary",
+                    "objects": []
+                },
+                "0001": {
+                    "complete": true,
+                    "evidence": "plugin-scaffold-reference-shape",
+                    "objects": {
+                        "table:mysql.sand_probe_dependent_record": {
+                            "collation": "utf8mb4_bin",
+                            "columns": {
+                                "content": {
+                                    "collation": "utf8mb4_bin",
+                                    "comment": null,
+                                    "default": null,
+                                    "extra": "",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "text"
+                                },
+                                "create_time": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": "CURRENT_TIMESTAMP",
+                                    "extra": "default_generated",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "datetime"
+                                },
+                                "delete_time": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": null,
+                                    "extra": "",
+                                    "generation": null,
+                                    "nullable": true,
+                                    "type": "datetime"
+                                },
+                                "id": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": null,
+                                    "extra": "",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "bigint"
+                                },
+                                "status": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": "1",
+                                    "extra": "",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "smallint"
+                                },
+                                "title": {
+                                    "collation": "utf8mb4_bin",
+                                    "comment": null,
+                                    "default": null,
+                                    "extra": "",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "varchar(128)"
+                                },
+                                "update_time": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": "CURRENT_TIMESTAMP",
+                                    "extra": "default_generated",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "datetime"
+                                }
+                            },
+                            "comment": null,
+                            "constraints": {
+                                "PRIMARY": {
+                                    "check_clause": null,
+                                    "columns": [
+                                        "id"
+                                    ],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "primary_key",
+                                    "update_rule": null
+                                }
+                            },
+                            "engine": "InnoDB",
+                            "indexes": {
+                                "PRIMARY": {
+                                    "keys": [
+                                        {
+                                            "column": "id",
+                                            "direction": "A",
+                                            "expression": null,
+                                            "prefix_length": null
+                                        }
+                                    ],
+                                    "type": "btree",
+                                    "unique": true,
+                                    "visible": true
+                                }
+                            },
+                            "triggers": [],
+                            "type": "table"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "x_n00_transition": "插件迁移发行接入前的脚手架参考结构；发行 ZIP 暂不携带 migrations，仅限源码与测试夹具入口使用"
 }
+

@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "license": "MIT",
   "kernel_api_min": "1.0.0",
+  "kernel_api_max": "1.9.9",
   "databases": [
     "pgsql",
     "mysql"
@@ -48,12 +49,10 @@
       "sort": 100
     }
   ],
-  "migrations": {
-    "namespace": "sand-probe-dependent",
-    "directories": {
-      "pgsql": "database/migrations/pgsql",
-      "mysql": "database/migrations/mysql"
-    }
+  "x_n00_migration_fixture": {
+    "transitional": true,
+    "entry": "tests/fixtures/probe-plugins",
+    "release_payload": false
   },
   "table_prefix": "sand_probe_dependent_",
   "namespace": "plugin\\sandprobedependent\\src",
@@ -67,7 +66,7 @@
     "route_prefix": "/plugin/sand-probe-dependent"
   },
   "requires": {
-    "sand-probe": ">=0.1.0 <1.0.0"
+    "sand-probe": "0.1.0,0.9.9"
   },
   "description": "显式依赖 sand-probe 的生命周期探针插件，用于验证依赖缺失阻断、反向依赖阻断卸载与联动启停。"
 }

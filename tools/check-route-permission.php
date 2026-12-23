@@ -122,14 +122,38 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         $violations[] = "contract: {$problem}";
     }
 
-    /** @var array<string, array<string, mixed>> $ops method+空格+path => operation */
-    $ops = [];
-    foreach ($doc['operations'] as $op) {
-        /** @var array<string, mixed> $op */
-        $ops[strtolower((string) $op['method']) . ' ' . (string) $op['path']] = $op;
+    $operations = $doc['operations'];
+    foreach (glob($serverDir . '/plugin/*/contract/openapi.yaml') ?: [] as $pluginContract) {
+        $pluginCode = basename(dirname(dirname((string) $pluginContract)));
+        if ($pluginCode === 'sandadmin') {
+            continue;
+        }
+        $pluginDoc = ContractDoc::parse((string) $pluginContract, $pluginCode);
+        foreach ($pluginDoc['problems'] as $problem) {
+            $violations[] = "contract: {$problem}";
+        }
+        foreach ($pluginDoc['operations'] as $operation) {
+            $operations[] = $operation;
+        }
     }
 
-    $classIndex = buildClassIndex($serverDir . '/plugin/sandadmin/src', $serverDir . '/plugin/sandadmin/app', $serverDir . '/app');
+    /** @var array<string, array<string, mixed>> $ops method+空格+path => operation */
+    $ops = [];
+    foreach ($operations as $op) {
+        /** @var array<string, mixed> $op */
+        $key = strtolower((string) $op['method']) . ' ' . (string) $op['path'];
+        if (isset($ops[$key])) {
+            $violations[] = 'contract: 路由 ' . $key . ' 在宿主与插件契约中重复声明';
+            continue;
+        }
+        $ops[$key] = $op;
+    }
+
+    $scanDirs = [$serverDir . '/plugin/sandadmin/src', $serverDir . '/plugin/sandadmin/app', $serverDir . '/app'];
+    foreach (glob($serverDir . '/plugin/*/src') ?: [] as $pluginSrc) {
+        $scanDirs[] = (string) $pluginSrc;
+    }
+    $classIndex = buildClassIndex(...$scanDirs);
     $routeFiles = [];
     foreach (glob($serverDir . '/plugin/*/config/route.generated.php') ?: [] as $generated) {
         $routeFiles['server/' . substr($generated, strlen($serverDir . '/'))] = $generated;
@@ -155,10 +179,8 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         // 标识符）；凡不是「动词 + 单引号路径 + [Class::class,'m']」的形态一律判违规。
         foreach (routeCallSites($content) as $site) {
             $tail = substr($content, $site['offset']);
-            if (preg_match(
-                '/^(?:\\\\?[\\w\\\\]+\\\\)?Route::(?:' . implode('|', ROUTE_METHODS) . ")\\s*\\(\\s*'[^']+'\\s*,\\s*\\[[^\\]]+\\]/",
-                $tail,
-            ) !== 1) {
+            if (!isRecognizedGeneratedRouteShape($tail)) {
+
                 $violations[] = "{$rel}:{$site['line']} 未识别的 Route::{$site['method']} 形态，门禁无法对账";
             }
         }
@@ -188,7 +210,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
                 $methodName = $mm[1];
             }
             $key = $verb . ' ' . $path;
-            $generatedRoutes[$key] = ['class' => $className, 'method' => $methodName, 'file' => $rel];
+            $generatedRoutes[$key] = ['class' => $className, 'method' => $methodName, 'file' => $rel, 'wrapped' => false, 'handler' => ''];
             $op = $ops[$key] ?? null;
             if ($op === null) {
                 $violations[] = "{$rel}: {$verb} {$path} 在契约中没有对应 operation";
@@ -200,11 +222,36 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
                 $violations[] = "{$rel}: {$verb} {$path} handler 不一致：契约 {$expected}，路由 {$routeHandler}";
             }
         }
+        foreach (parsePluginEntryRoutes($content) as $route) {
+            $verb = $route['method'];
+            $path = $route['path'];
+            $key = $verb . ' ' . $path;
+            if (strtolower($route['callback_method']) !== $verb || $route['callback_path'] !== $path) {
+                $violations[] = "{$rel}: {$verb} {$path} PluginHttpEntry 登记数据与外层路由不一致";
+                continue;
+            }
+            $generatedRoutes[$key] = [
+                'class' => '',
+                'method' => '',
+                'file' => $rel,
+                'wrapped' => true,
+                'handler' => $route['handler'],
+            ];
+            $op = $ops[$key] ?? null;
+            if ($op === null) {
+                $violations[] = "{$rel}: {$verb} {$path} 在契约中没有对应 operation";
+                continue;
+            }
+            $expected = ltrim((string) $op['handler'], '\\');
+            if ($expected !== '' && strcasecmp($expected, $route['handler']) !== 0) {
+                $violations[] = "{$rel}: {$verb} {$path} handler 不一致：契约 {$expected}，路由 {$route['handler']}";
+            }
+        }
     }
 
     // 契约 operation → x-permission 与 handler 证据
     $opCount = 0;
-    foreach ($doc['operations'] as $op) {
+    foreach ($operations as $op) {
         /** @var array<string, mixed> $op */
         $opCount++;
         $label = strtolower((string) $op['method']) . ' ' . (string) $op['path']
@@ -224,6 +271,9 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         $key = strtolower((string) $op['method']) . ' ' . (string) $op['path'];
         if (!isset($generatedRoutes[$key])) {
             $violations[] = "契约 {$label}: 生成路由表中找不到对应 Route::{$op['method']} {$op['path']}";
+        }
+        if (($generatedRoutes[$key]['wrapped'] ?? false) === true) {
+            continue;
         }
 
         $evidence = collectHandlerEvidence($classIndex, $className, $methodName);
@@ -316,6 +366,31 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
     } else {
         $decoded = json_decode((string) file_get_contents($routesJson), true);
         $pluginRoutes = is_array($decoded) && is_array($decoded['routes'] ?? null) ? $decoded['routes'] : [];
+        $bindings = is_array($decoded) && is_array($decoded['bindings'] ?? null) ? $decoded['bindings'] : [];
+        foreach ($bindings as $index => $binding) {
+            if (!is_array($binding)) {
+                $violations[] = 'plugin-routes.generated.json: bindings.' . $index . ' 不是对象';
+                continue;
+            }
+            $kind = $binding['permission_kind'] ?? null;
+            $codes = $binding['permission_codes'] ?? null;
+            if (!is_string($kind) || !in_array($kind, ['public', 'authenticated', 'super', 'single', 'any_of', 'all_of'], true)
+                || !is_array($codes) || !array_is_list($codes)) {
+                $violations[] = 'plugin-routes.generated.json: bindings.' . $index . ' 缺少合法权限门槛';
+                continue;
+            }
+            foreach ($codes as $code) {
+                if (!is_string($code) || preg_match('/^[a-z][a-z0-9_]*(:[a-z0-9][a-z0-9_-]*)+$/', $code) !== 1) {
+                    $violations[] = 'plugin-routes.generated.json: bindings.' . $index . ' 权限码形状非法';
+                    break;
+                }
+            }
+            if ((in_array($kind, ['public', 'authenticated', 'super'], true) && $codes !== [])
+                || ($kind === 'single' && count($codes) !== 1)
+                || (in_array($kind, ['any_of', 'all_of'], true) && count($codes) < 2)) {
+                $violations[] = 'plugin-routes.generated.json: bindings.' . $index . ' 权限门槛与权限码数量不符';
+            }
+        }
         foreach ($pluginRoutes as $rel) {
             if (!is_string($rel)) {
                 continue;
@@ -743,6 +818,60 @@ function parseUseLines(string $content): array
     }
 
     return $uses;
+}
+
+/** 生成路由只认两种登记形态：宿主直接控制器数组，或插件 PluginHttpEntry 包装闭包。 */
+function isRecognizedGeneratedRouteShape(string $tail): bool
+{
+    $direct = '/^(?:\\\\?[\w\\\\]+\\\\)?Route::(?:' . implode('|', ROUTE_METHODS) . ")\s*\(\s*'[^']+'\s*,\s*\[[^\]]+\]/";
+    $wrapped = '/^(?:\\\\?[\w\\\\]+\\\\)?Route::(?:' . implode('|', ROUTE_METHODS) . ")\s*\(\s*'[^']+'\s*,\s*(?:\\\\?[A-Za-z_][\w\\\\]*\\\\)?PluginHttpEntry::callback\s*\(/";
+
+    return preg_match($direct, $tail) === 1 || preg_match($wrapped, $tail) === 1;
+}
+
+/** 解码 PHP 单引号字符串主体：只有 \\ 与 \' 是转义，其余反斜杠原样保留。 */
+function phpSingleQuotedBody(string $raw): string
+{
+    $out = '';
+    $length = strlen($raw);
+    for ($i = 0; $i < $length; $i++) {
+        $char = $raw[$i];
+        $next = $i + 1 < $length ? $raw[$i + 1] : '';
+        if ($char === '\\' && ($next === '\\' || $next === "'")) {
+            $out .= $next;
+            $i++;
+            continue;
+        }
+        $out .= $char;
+    }
+
+    return $out;
+}
+
+/**
+ * 解析 PluginHttpEntry::callback 包装路由，返回外层与回调登记数据。
+ *
+ * @return list<array{method: string, path: string, callback_method: string, callback_path: string, handler: string}>
+ */
+function parsePluginEntryRoutes(string $content): array
+{
+    $pattern = '/Route::(' . implode('|', ROUTE_METHODS) . ")\s*\(\s*'([^']+)'\s*,\s*(?:\\\\?[A-Za-z_][\w\\\\]*\\\\)?PluginHttpEntry::callback\s*\(\s*'([^']+)'\s*,\s*'([^']+)'\s*,\s*'((?:\\\\.|[^'])*)'\s*\)\s*\)/";
+    $count = preg_match_all($pattern, $content, $matches, PREG_SET_ORDER);
+    if (!is_int($count) || $count === 0) {
+        return [];
+    }
+    $routes = [];
+    foreach ($matches as $match) {
+        $routes[] = [
+            'method' => strtolower($match[1]),
+            'path' => $match[2],
+            'callback_method' => strtolower($match[3]),
+            'callback_path' => $match[4],
+            'handler' => ltrim(phpSingleQuotedBody($match[5]), '\\'),
+        ];
+    }
+
+    return $routes;
 }
 
 /**

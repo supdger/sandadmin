@@ -4,16 +4,21 @@
   "version": "0.1.0",
   "license": "MIT",
   "kernel_api_min": "1.0.0",
-  "databases": ["pgsql"],
-  "supported_databases": ["pgsql"],
+  "kernel_api_max": "1.9.9",
+  "databases": [
+    "pgsql"
+  ],
+  "supported_databases": [
+    "pgsql"
+  ],
   "database_requirements": {
-      "pgsql": {
-          "min_version": "15",
-          "extensions": {
-              "required": [],
-              "optional": []
-          }
+    "pgsql": {
+      "min_version": "15",
+      "extensions": {
+        "required": [],
+        "optional": []
       }
+    }
   },
   "permissions": [
     "sand_probe_pg:record:read"
@@ -35,11 +40,10 @@
       "sort": 100
     }
   ],
-  "migrations": {
-    "namespace": "sand-probe-pg",
-    "directories": {
-        "pgsql": "database/migrations/pgsql"
-    }
+  "x_n00_migration_fixture": {
+    "transitional": true,
+    "entry": "tests/fixtures/probe-plugins",
+    "release_payload": false
   },
   "table_prefix": "sand_probe_pg_",
   "namespace": "plugin\\sandprobepg\\src",

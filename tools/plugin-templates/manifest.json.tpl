@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "license": "MIT",
   "kernel_api_min": "1.0.0",
+  "kernel_api_max": "1.9.9",
   "databases": {{DATABASES_JSON}},
   "supported_databases": {{DATABASES_JSON}},
   "database_requirements": {{DATABASE_REQUIREMENTS_JSON}},
@@ -17,9 +18,10 @@
       "permission": "{{PERMISSION}}"
     }
   ]{{MENU_SECTION}},
-  "migrations": {
-    "namespace": "{{PLUGIN_CODE}}",
-    "directories": {{MIGRATION_DIRECTORIES_JSON}}
+  "x_n00_migration_fixture": {
+    "transitional": true,
+    "entry": "source-only",
+    "release_payload": false
   },
   "table_prefix": "sand_{{PLUGIN_STEM}}_",
   "namespace": "{{NAMESPACE_JSON}}",

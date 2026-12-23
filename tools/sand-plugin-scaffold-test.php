@@ -149,6 +149,9 @@ try {
         && ($manifest['databases'] ?? null) === ['pgsql', 'mysql']
         && ($manifest['supported_databases'] ?? null) === ['pgsql', 'mysql']
         && ($manifest['uninstall']['data_policy'] ?? null) === 'retain'
+        && ($manifest['kernel_api_max'] ?? null) === '1.9.9'
+        && !isset($manifest['migrations'])
+        && ($manifest['x_n00_migration_fixture']['release_payload'] ?? null) === false
         && ($manifest['ai']['optional'] ?? null) === true
         && !isset($manifest['requires']['sand-ai']),
         '双库、保留数据与可选 AI 声明正确',
@@ -169,7 +172,11 @@ try {
     $mysqlSchema = sstJsonFile($demoDir . '/database/migrations/mysql/schema-contract.json');
     sstAssert(
         is_array($pgSchema) && ($pgSchema['format_version'] ?? null) === 1 && ($pgSchema['dialect'] ?? null) === 'postgres' && isset($pgSchema['namespaces']['sand-demo'])
-        && is_array($mysqlSchema) && ($mysqlSchema['format_version'] ?? null) === 1 && ($mysqlSchema['dialect'] ?? null) === 'mysql' && isset($mysqlSchema['namespaces']['sand-demo']),
+        && is_array($mysqlSchema) && ($mysqlSchema['format_version'] ?? null) === 1 && ($mysqlSchema['dialect'] ?? null) === 'mysql' && isset($mysqlSchema['namespaces']['sand-demo'])
+        && ($pgSchema['namespaces']['sand-demo']['managed_objects'] ?? []) !== []
+        && ($pgSchema['namespaces']['sand-demo']['files']['0001']['up']['sha256'] ?? '') !== ''
+        && ($mysqlSchema['namespaces']['sand-demo']['managed_objects'] ?? []) !== []
+        && ($mysqlSchema['namespaces']['sand-demo']['files']['0001']['down']['sha256'] ?? '') !== '',
         '迁移结构清单根格式正确',
         'schema-contract 缺少 format_version/dialect/namespaces',
         $pass,
@@ -238,6 +245,13 @@ try {
         count(array_filter($zipNames, static fn(string $name): bool => str_contains($name, '../') || str_contains($name, '/vendor/') || str_contains($name, '/node_modules/'))) === 0,
         '发行 ZIP 无路径穿越、vendor 或 node_modules',
         '发现非法 ZIP 条目',
+        $pass,
+        $fail,
+    );
+    sstAssert(
+        count(array_filter($zipNames, static fn(string $name): bool => in_array('migrations', explode('/', strtolower($name)), true))) === 0,
+        '发行 ZIP 不携带 N00 迁移载荷',
+        '发现 migrations ZIP 条目',
         $pass,
         $fail,
     );
@@ -323,7 +337,7 @@ try {
     sstMustRun($copyCommand, '准备非法依赖负例', $pass, $fail);
     $badManifest = sstJsonFile($badDependency . '/manifest.json');
     if (is_array($badManifest)) {
-        $badManifest['requires'] = ['sand-other' => '1.0'];
+        $badManifest['requires'] = ['sand-other' => '^0.1.0'];
         file_put_contents($badDependency . '/manifest.json', json_encode($badManifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
     }
     $lines = [];

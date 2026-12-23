@@ -5,6 +5,8 @@ declare(strict_types=1);
 
 // SandAdmin 1.x N00 插件脚手架与发行 ZIP 打包器。
 
+require_once dirname(__FILE__) . '/sand-plugin-migration-contract.php';
+
 function spiUsage(): void
 {
     echo <<<'TXT'
@@ -259,7 +261,10 @@ function spiBuildZip(string $sourceDir, string $zipPath): void
             spiFail('发行包缺少根文件来源：' . $rootFile);
         }
     }
-    $sourceFiles = spiSourceFiles($sourceDir);
+    $sourceFiles = array_values(array_filter(
+        spiSourceFiles($sourceDir),
+        static fn (array $file): bool => !str_starts_with($file['path'], 'database/migrations/'),
+    ));
     $checker = dirname(__FILE__) . '/sand-plugin-check.php';
     if (is_file($checker)) {
         $checkLines = [];
@@ -506,6 +511,25 @@ $replaces = [
 ];
 
 spiCopyTree(dirname(__FILE__) . '/plugin-templates', $target, $replaces, $withAi, $withFrontend, $db);
+
+$migrationProblems = [];
+foreach ($databases as $driver) {
+    $migrationProblems = array_merge($migrationProblems, spmcWriteExampleContract(
+        $target . '/database/migrations/' . $driver,
+        $app,
+        $tableName,
+        $driver === 'pgsql' ? 'postgres' : 'mysql',
+    ));
+}
+if ($migrationProblems !== []) {
+    foreach ($migrationProblems as $problem) {
+        fwrite(STDERR, $problem . "\n");
+    }
+    if (!$targetExisted) {
+        spiRemoveTree($target);
+    }
+    spiFail('迁移结构清单生成或复核失败，已撤回本次生成');
+}
 
 $checkCommand = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__FILE__) . '/sand-plugin-check.php') . ' --json ' . escapeshellarg($target) . ' 2>&1';
 $checkLines = [];

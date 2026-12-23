@@ -72,40 +72,18 @@ function spcMinVersionOk(string $candidate, string $minimum): bool
 
 function spcDependencyRangeValid(string $range): bool
 {
-    $range = trim($range);
-    if ($range === '' || spcSemver($range)) {
+    $ends = explode(',', trim($range));
+    if (count($ends) !== 2) {
         return false;
     }
-    if (preg_match('/^[\^~]\s*' . '((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))$/', $range) === 1) {
-        return true;
-    }
-    if (str_contains($range, ',')) {
-        $parts = array_map('trim', explode(',', $range));
-        if (count($parts) === 2 && spcSemver($parts[0]) && spcSemver($parts[1])) {
-            return spcCompareVersion($parts[0], $parts[1]) <= 0
-                && spcVersionParts($parts[0])[0] === spcVersionParts($parts[1])[0];
-        }
-    }
-    if (preg_match_all('/(>=|>|<=|<)\s*((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))/', $range, $matches, PREG_SET_ORDER) < 1) {
-        return false;
-    }
-    $consumed = preg_replace('/(>=|>|<=|<)\s*((?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))/', '', $range);
-    if (!is_string($consumed) || trim(str_replace([',', ' '], '', $consumed)) !== '') {
-        return false;
-    }
-    $hasLower = false;
-    $hasUpper = false;
-    foreach ($matches as $match) {
-        if (in_array($match[1], ['>=', '>'], true)) {
-            $hasLower = true;
-        }
-        if (in_array($match[1], ['<=', '<'], true)) {
-            $hasUpper = true;
-        }
-    }
+    $min = trim($ends[0]);
+    $max = trim($ends[1]);
 
-    return $hasLower && $hasUpper;
+    return spcSemver($min) && spcSemver($max)
+        && spcCompareVersion($min, $max) <= 0
+        && spcVersionParts($min)[0] === spcVersionParts($max)[0];
 }
+
 
 /** @return list<array{path:string,full:string,symlink:bool}> */
 function spcScanFiles(string $root): array
@@ -199,7 +177,7 @@ function spcCheckManifest(string $pluginDir, array $manifest, array &$errors): v
         }
     }
 
-    foreach (['version', 'license', 'kernel_api_min', 'table_prefix', 'namespace', 'source_dir'] as $field) {
+    foreach (['version', 'license', 'kernel_api_min', 'kernel_api_max', 'table_prefix', 'namespace', 'source_dir'] as $field) {
         if (!array_key_exists($field, $manifest)) {
             spcError($errors, 'E_MANIFEST_FIELD', 'manifest 缺少必需字段：' . $field, 'manifest.json');
         }
@@ -215,12 +193,8 @@ function spcCheckManifest(string $pluginDir, array $manifest, array &$errors): v
         spcError($errors, 'E_KERNEL_API', 'kernel_api_min 必须是 1.x 语义化版本', 'manifest.json');
     }
     $max = $manifest['kernel_api_max'] ?? null;
-    if ($max !== null) {
-        if (!is_string($max) || !spcSemver($max) || !is_string($min) || spcCompareVersion($min, $max) > 0 || spcVersionParts($min)[0] !== spcVersionParts($max)[0]) {
-            spcError($errors, 'E_KERNEL_API', 'kernel_api_max 只有在真实不兼容边界才可声明，且必须 min ≤ max、同主版本', 'manifest.json');
-        } elseif ($max === '1.9.9') {
-            spcError($errors, 'E_KERNEL_API', 'kernel_api_max 禁止凭空填写 1.9.9', 'manifest.json');
-        }
+    if (!is_string($max) || !spcSemver($max) || !is_string($min) || spcCompareVersion($min, $max) > 0 || spcVersionParts($min)[0] !== spcVersionParts($max)[0]) {
+        spcError($errors, 'E_KERNEL_API', 'kernel_api_min/kernel_api_max 必须都是语义化版本，且 min ≤ max、同主版本', 'manifest.json');
     }
 
     $databases = $manifest['databases'] ?? null;
@@ -388,23 +362,10 @@ function spcCheckManifest(string $pluginDir, array $manifest, array &$errors): v
     }
 
     $migrations = $manifest['migrations'] ?? null;
-    if (!is_array($migrations) || ($migrations['namespace'] ?? null) !== $app || !is_array($migrations['directories'] ?? null)) {
-        spcError($errors, 'E_MIGRATION', 'migrations 必须声明与 app 一致的 namespace 和按方言 directories', 'manifest.json');
-    } elseif (is_array($databases)) {
-        foreach ($databases as $database) {
-            if (!is_string($database) || !in_array($database, ['pgsql', 'mysql'], true)) {
-                continue;
-            }
-            $relative = $migrations['directories'][$database] ?? null;
-            if (!is_string($relative) || !spcValidMigrationDirectory($relative)) {
-                spcError($errors, 'E_MIGRATION', '数据库 ' . $database . ' 迁移目录必须是插件内非空相对路径', 'manifest.json');
-                continue;
-            }
-            if (!is_dir($pluginDir . '/' . $relative)) {
-                spcError($errors, 'E_MIGRATION', '数据库 ' . $database . ' 缺少已声明迁移目录：' . $relative, $relative);
-            }
-        }
+    if (!empty($migrations)) {
+        spcError($errors, 'E_MIGRATION', '发行清单不得声明 migrations；N00 迁移内容只允许留在源码/测试夹具入口，不得进入发行载荷', 'manifest.json');
     }
+
 
     $uninstall = $manifest['uninstall'] ?? null;
     if (!is_array($uninstall) || ($uninstall['data_policy'] ?? null) !== 'retain' || ($uninstall['purge_data_default'] ?? true) !== false) {
@@ -466,6 +427,20 @@ function spcCheckStructure(string $pluginDir, array $manifest, array &$errors): 
     }
 
     $openapi = is_file($pluginDir . '/contract/openapi.yaml') ? file_get_contents($pluginDir . '/contract/openapi.yaml') : false;
+    if (!is_string($openapi) || !str_contains($openapi, 'x-permission:')) {
+        spcError($errors, 'E_PERMISSION_DOMAIN', 'OpenAPI 后端路由必须声明 x-permission', 'contract/openapi.yaml');
+    }
+    $generatedRoute = is_file($pluginDir . '/config/route.generated.php') ? file_get_contents($pluginDir . '/config/route.generated.php') : false;
+    if (!is_string($generatedRoute) || !str_contains($generatedRoute, 'PluginHttpEntry::callback(') || preg_match('/Route::(?:get|post|put|patch|delete)\s*\([^\n]*\[[^\]]+::class/i', $generatedRoute) === 1) {
+        spcError($errors, 'E_ROUTE_DECL', '生成路由必须经 PluginHttpEntry 接入宿主认证、权限与插件状态门禁', 'config/route.generated.php');
+    }
+    $controllerFiles = glob($pluginDir . '/src/Controller/*.php') ?: [];
+    foreach ($controllerFiles as $controllerFile) {
+        $controller = file_get_contents($controllerFile);
+        if (is_string($controller) && str_contains($controller, 'function index') && !str_contains($controller, 'PluginConnectionIdentity')) {
+            spcError($errors, 'E_ROUTE_DECL', '插件控制器必须接收宿主签发连接身份，不得作为匿名控制器直挂', substr($controllerFile, strlen($pluginDir) + 1));
+        }
+    }
     $routes = is_array($manifest['routes'] ?? null) ? $manifest['routes'] : [];
     foreach ($routes as $route) {
         if (!is_array($route) || !is_string($route['path'] ?? null)) {
@@ -477,12 +452,13 @@ function spcCheckStructure(string $pluginDir, array $manifest, array &$errors): 
     }
 
     $tablePrefix = (string) ($manifest['table_prefix'] ?? '');
-    $migrations = $manifest['migrations'] ?? null;
-    $directories = is_array($migrations) && is_array($migrations['directories'] ?? null) ? $migrations['directories'] : [];
-    foreach ($directories as $database => $relativeDir) {
-        if (!is_string($database) || !is_string($relativeDir) || !spcValidMigrationDirectory($relativeDir)) {
-            continue;
+    $directories = [];
+    foreach (is_array($manifest['databases'] ?? null) ? $manifest['databases'] : [] as $database) {
+        if (is_string($database) && in_array($database, ['pgsql', 'mysql'], true)) {
+            $directories[$database] = 'database/migrations/' . $database;
         }
+    }
+    foreach ($directories as $database => $relativeDir) {
         $migrationDir = $pluginDir . '/' . $relativeDir;
         if (!is_dir($migrationDir)) {
             continue;
@@ -614,6 +590,12 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
         }
         $name = str_replace('\\', '/', $stat['name']);
         $names[] = $name;
+        foreach (explode('/', strtolower($name)) as $segment) {
+            if ($segment === 'migrations') {
+                spcError($errors, 'E_MIGRATION', '发行 ZIP 不得携带 migrations 迁移载荷：' . $name);
+                break;
+            }
+        }
         if (!str_ends_with($name, '/')) {
             $archiveFiles[$name] = true;
         }

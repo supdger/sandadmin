@@ -2,11 +2,11 @@
 
 declare(strict_types=1);
 
-use plugin\sandprobe\src\Controller\ExampleController;
+use Sandadmin\Http\PluginHttpEntry;
 use Webman\Route;
 
 if (!defined('SAND_CONTRACT_ROUTE_LOAD')) {
     return [];
 }
 
-Route::get('/api/admin/v1/plugin/sand-probe/records', [ExampleController::class, 'index']);
+Route::get('/api/admin/v1/plugin/sand-probe/records', PluginHttpEntry::callback('GET', '/api/admin/v1/plugin/sand-probe/records', 'plugin\\sandprobeconflict\\src\\Controller\\ExampleController::index'));
