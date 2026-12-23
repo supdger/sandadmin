@@ -23,8 +23,8 @@ final class CatalogValidator
         'sand_system_', 'sand_host_', 'sand_core_', 'sand_kernel_',
     ];
 
-    /** @param list<string> $kernelTrustedKeyIds 内核制品信任根登记的公钥标识。 */
-    public function __construct(private readonly string $schemaFile, private readonly array $kernelTrustedKeyIds = [])
+    /** @param list<string> $trustKeyIds 内核制品信任根登记的公钥标识。 */
+    public function __construct(private readonly string $schemaFile, private readonly array $trustKeyIds = [])
     {
     }
 
@@ -46,14 +46,14 @@ final class CatalogValidator
             return ['data' => null, 'errors' => ['顶层必须是 JSON object']];
         }
 
-        return $this->validateData($data);
+        return $this->validateCatalog($data);
     }
 
     /**
      * @param array<string,mixed> $data
      * @return array{data: array<string,mixed>|null, errors: list<string>}
      */
-    public function validateData(array $data): array
+    public function validateCatalog(array $data): array
     {
         try {
             $schema = json_decode((string) file_get_contents($this->schemaFile), true, 512, JSON_THROW_ON_ERROR);
@@ -141,7 +141,7 @@ final class CatalogValidator
         if (!is_array($trustedKeyIds)) {
             $trustedKeyIds = [];
         }
-        $trustedKeyLookup = array_fill_keys($this->kernelTrustedKeyIds, true);
+        $trustedKeyLookup = array_fill_keys($this->trustKeyIds, true);
         foreach ($trustedKeyIds as $trustedKeyId) {
             if (is_string($trustedKeyId) && !isset($trustedKeyLookup[$trustedKeyId])) {
                 $errors[] = 'distribution.signature.trusted_key_ids 含非内核信任根公钥标识：' . $trustedKeyId;
@@ -150,7 +150,7 @@ final class CatalogValidator
         if ($plugins !== [] && $trustedKeyIds === []) {
             $errors[] = 'distribution.signature.trusted_key_ids 有插件条目时必须登记至少一个可信公钥标识';
         }
-        if ($plugins !== [] && $this->kernelTrustedKeyIds === []) {
+        if ($plugins !== [] && $this->trustKeyIds === []) {
             $errors[] = 'distribution.signature.trusted_key_ids 有插件条目时内核信任根必须登记至少一个公钥标识';
         }
 

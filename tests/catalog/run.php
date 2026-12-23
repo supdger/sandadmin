@@ -8,7 +8,7 @@ declare(strict_types=1);
 require_once __DIR__ . '/lib/CatalogValidator.php';
 
 $root = dirname(__DIR__, 2);
-$kernelTrustedKeyIds = [];
+$trustKeyIds = [];
 foreach (['package-trust-root.json', 'package-trust-test-keys.json'] as $trustFile) {
     $trustJson = file_get_contents($root . '/server/plugin/sandadmin/config/' . $trustFile);
     if (!is_string($trustJson)) {
@@ -17,13 +17,13 @@ foreach (['package-trust-root.json', 'package-trust-test-keys.json'] as $trustFi
     $trust = json_decode($trustJson, true);
     foreach (($trust['keys'] ?? []) as $key) {
         if (is_array($key) && isset($key['kid']) && is_string($key['kid'])) {
-            $kernelTrustedKeyIds[] = $key['kid'];
+            $trustKeyIds[] = $key['kid'];
         }
     }
 }
 $validator = new CatalogValidator(
     $root . '/docs/contracts/catalog.schema.json',
-    array_values(array_unique($kernelTrustedKeyIds)),
+    array_values(array_unique($trustKeyIds)),
 );
 $failures = [];
 $passes = [];
@@ -59,28 +59,13 @@ $assertInvalidCatalog = static function (string $name, string $file, string $exp
     $recordFail($name, '未命中预期错误「' . $expected . '」，实际：' . implode('；', $result['errors']));
 };
 
-$assertInvalidCatalogData = static function (string $name, array $data, string $expected) use ($validator, $recordPass, $recordFail): void {
-    $result = $validator->validateData($data);
+$assertCatalogRejects = static function (string $name, array $catalog, string|array $expectedFragments) use ($validator, $recordPass, $recordFail): void {
+    $result = $validator->validateCatalog($catalog);
     if ($result['errors'] === []) {
         $recordFail($name, '非法目录数据未被拦截');
         return;
     }
-    foreach ($result['errors'] as $error) {
-        if (str_contains($error, $expected)) {
-            $recordPass($name);
-            return;
-        }
-    }
-    $recordFail($name, '未命中预期错误「' . $expected . '」，实际：' . implode('；', $result['errors']));
-};
-
-$assertInvalidCatalogDataAll = static function (string $name, array $data, array $expectedFragments) use ($validator, $recordPass, $recordFail): void {
-    $result = $validator->validateData($data);
-    if ($result['errors'] === []) {
-        $recordFail($name, '非法目录数据未被拦截');
-        return;
-    }
-    foreach ($expectedFragments as $expected) {
+    foreach ((array) $expectedFragments as $expected) {
         $matched = false;
         foreach ($result['errors'] as $error) {
             if (str_contains($error, $expected)) {
@@ -206,13 +191,13 @@ if (!is_array($validCatalog)) {
         } else {
             $mutated['plugins'][0]['versions'][0]['artifact']['sbom']['download_url'] = $badUrl;
         }
-        $assertInvalidCatalogDataAll('非法工件 ' . $caseName, $mutated, ['字符串格式不符合 pattern', '路径未规范化']);
+        $assertCatalogRejects('非法工件 ' . $caseName, $mutated, ['字符串格式不符合 pattern', '路径未规范化']);
     }
 
     $selfDeclaredKey = $validCatalog;
     $selfDeclaredKey['distribution']['signature']['trusted_key_ids'][] = 'self-declared-release-key';
     $selfDeclaredKey['plugins'][0]['versions'][0]['artifact']['signature']['key_id'] = 'self-declared-release-key';
-    $assertInvalidCatalogData('目录自报公钥不能替代内核信任根', $selfDeclaredKey, '不在内核信任根公钥标识集合内');
+    $assertCatalogRejects('目录自报公钥不能替代内核信任根', $selfDeclaredKey, '不在内核信任根公钥标识集合内');
 }
 
 $residue = array_merge(

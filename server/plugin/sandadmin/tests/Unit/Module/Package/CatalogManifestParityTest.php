@@ -14,7 +14,7 @@ use Sandadmin\Module\Package\PluginPackageManifest;
 require_once dirname(__DIR__, 7) . '/tests/catalog/lib/CatalogValidator.php';
 
 /** 目录发行条目与宿主安装闸 manifest 对同一兼容边界必须得出同一放行结论。 */
-final class CatalogPackageManifestCompatibilityTest extends TestCase
+final class CatalogManifestParityTest extends TestCase
 {
     #[DataProvider('compatibilityCases')]
     public function testCatalogAndHostManifestReachSameDecision(
@@ -25,8 +25,8 @@ final class CatalogPackageManifestCompatibilityTest extends TestCase
     ): void {
         $version = $this->releaseVersion($kernelMin, $kernelMax, ['sand-ai' => $requiresRange]);
         $catalog = $this->catalogWithRelease($version);
-        $validator = new \CatalogValidator($this->catalogSchemaFile(), $this->kernelTrustedKeyIds());
-        $catalogResult = $validator->validateData($catalog);
+        $validator = new \CatalogValidator($this->catalogSchemaFile(), $this->trustKeyIds());
+        $catalogResult = $validator->validateCatalog($catalog);
         $catalogValid = $catalogResult['errors'] === [];
 
         $manifestResult = PluginPackageManifest::parse($this->manifestJsonFromRelease($version));
@@ -77,7 +77,7 @@ final class CatalogPackageManifestCompatibilityTest extends TestCase
                     'algorithm' => 'ed25519',
                     'detached' => true,
                     'key_source' => 'kernel_compiled_keyring',
-                    'trusted_key_ids' => [$this->kernelTrustedKeyIds()[0]],
+                    'trusted_key_ids' => [$this->trustKeyIds()[0]],
                 ],
             ],
             'database_policy' => [
@@ -142,7 +142,7 @@ final class CatalogPackageManifestCompatibilityTest extends TestCase
                 'size_bytes' => 1024000,
                 'signature' => [
                     'algorithm' => 'ed25519',
-                    'key_id' => $this->kernelTrustedKeyIds()[0],
+                    'key_id' => $this->trustKeyIds()[0],
                     'signature_url' => 'https://github.com/' . $repository . '/releases/download/v1.0.0/sand-iam-1.0.0.zip.sig',
                     'signature_sha256' => '1d0b24fe2e2ce5d00a2ef8af32f3fbd961cfe5d178c549bdeab96d47f6ce2783',
                 ],
@@ -212,7 +212,7 @@ final class CatalogPackageManifestCompatibilityTest extends TestCase
     }
 
     /** @return list<string> */
-    private function kernelTrustedKeyIds(): array
+    private function trustKeyIds(): array
     {
         $file = dirname(__DIR__, 4) . '/config/package-trust-test-keys.json';
         $raw = file_get_contents($file);
