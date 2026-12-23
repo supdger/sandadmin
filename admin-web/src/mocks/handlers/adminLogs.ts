@@ -111,10 +111,17 @@ const auditLogs: AuditLogItem[] = [
   },
 ];
 
+function filterTime(value: string, endOfDay: boolean): number {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return new Date(`${value}T${endOfDay ? '23:59:59.999' : '00:00:00'}Z`).getTime();
+  }
+  return new Date(value).getTime();
+}
+
 function dateMatches(time: string, start: string, end: string): boolean {
-  const day = time.slice(0, 10);
-  if (start && day < start) return false;
-  if (end && day > end) return false;
+  const at = new Date(time).getTime();
+  if (start && at < filterTime(start, false)) return false;
+  if (end && at > filterTime(end, true)) return false;
   return true;
 }
 
@@ -141,7 +148,7 @@ export default [
     const start = queryParam(url, 'start_time');
     const end = queryParam(url, 'end_time');
     const filtered = loginLogs.filter((item) => {
-      if (keyword && !item.username_input.includes(keyword)) return false;
+      if (keyword && item.username_input.toLowerCase() !== keyword.toLowerCase()) return false;
       if (result && (result === 'success') !== item.succeeded) return false;
       return dateMatches(item.login_time ?? '', start, end);
     });

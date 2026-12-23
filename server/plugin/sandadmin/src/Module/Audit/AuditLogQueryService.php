@@ -39,8 +39,9 @@ final class AuditLogQueryService
         $where = [];
         $params = [];
         if ($filters['keyword'] !== '') {
-            $where[] = $dialect->likeInsensitive('username_input', ':keyword');
-            $params['keyword'] = '%' . $dialect->escapeLike($filters['keyword']) . '%';
+            // 登录账号展示时脱敏；模糊匹配会把被遮住的部分重新变成可枚举信息。
+            $where[] = 'lower(username_input) = lower(:keyword)';
+            $params['keyword'] = $filters['keyword'];
         }
         if ($filters['result'] !== '') {
             $where[] = 'succeeded = :succeeded';
@@ -364,7 +365,7 @@ final class AuditLogQueryService
             return mb_substr($value, 0, 1) . '***' . substr($value, $at);
         }
         $digits = preg_replace('/\D+/', '', $value);
-        if (is_string($digits) && strlen($digits) >= 7 && strlen($digits) === strlen($value)) {
+        if (is_string($digits) && strlen($digits) >= 7 && preg_match('/^\+?[\d\s().-]+$/', $value) === 1) {
             return substr($digits, 0, 3) . '****' . substr($digits, -4);
         }
 

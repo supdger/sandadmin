@@ -9,3 +9,17 @@ export function toDateOnly(value: unknown): string | undefined {
   const match = String(value).match(/^(\d{4}-\d{2}-\d{2})/);
   return match?.[1];
 }
+
+/** 选中的本地日期开始时刻，输出带时区的 ISO；后端按绝对时间过滤。 */
+export function toDayStartIso(value: unknown): string | undefined {
+  const date = toDateOnly(value);
+  if (!date) return undefined;
+  return new Date(`${date}T00:00:00`).toISOString();
+}
+
+/** 选中的本地日期结束时刻，输出带时区的 ISO。 */
+export function toDayEndIso(value: unknown): string | undefined {
+  const date = toDateOnly(value);
+  if (!date) return undefined;
+  return new Date(`${date}T23:59:59.999`).toISOString();
+}

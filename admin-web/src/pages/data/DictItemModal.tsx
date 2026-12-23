@@ -15,7 +15,7 @@ import { useFormIdempotencyKey } from '@/hooks/useFormIdempotencyKey';
 import { adminErrorMessage } from '@/lib/adminError';
 import { isAdminApiError } from '@/lib/adminClient';
 
-const ITEM_VALUE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+const ITEM_VALUE_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 
 /** 8 个预设色；null 表示「默认」色。 */
 const DICT_COLORS = [

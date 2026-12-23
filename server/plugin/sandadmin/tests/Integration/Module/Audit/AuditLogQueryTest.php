@@ -58,6 +58,22 @@ final class AuditLogQueryTest extends OrgCase
         self::assertSame('2001:db8::*', $ipv6['ip']);
     }
 
+    public function testLoginAccountSearchIsExactAndFormattedPhonesStayMasked(): void
+    {
+        $this->insertLoginLog(null, '+86 138 0000 8000', false, 'bad_password', '192.168.31.22', '2026-06-09 13:12:00');
+
+        $service = $this->service();
+        $partial = $service->loginLogs(['keyword' => '138 0000']);
+        self::assertSame(0, $partial['total']);
+
+        $exact = $service->loginLogs(['keyword' => '+86 138 0000 8000']);
+        self::assertSame(1, $exact['total']);
+        self::assertSame('861****8000', $exact['items'][0]['username_input']);
+        $loginTime = $exact['items'][0]['login_time'] ?? null;
+        self::assertIsString($loginTime);
+        self::assertStringEndsWith('+00:00', $loginTime);
+    }
+
     public function testAuditLogsFilterAndRedactLegacySensitiveChanges(): void
     {
         $this->insertAuditLog('user', '编辑了用户张三', 'user', 'u-1', '张三', true, [

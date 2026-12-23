@@ -53,11 +53,15 @@ final class DictException extends \RuntimeException
 
     public static function typeTaken(string $field = 'name'): self
     {
-        return new self(409, ErrorCodeRegistry::DICT_TYPE_TAKEN, ErrorText::forCode(ErrorCodeRegistry::DICT_TYPE_TAKEN), [$field => [ErrorText::forCode(ErrorCodeRegistry::DICT_TYPE_TAKEN)]]);
+        $detail = ErrorText::detail($field === 'code' ? 'dict_type_code_taken' : 'dict_type_name_taken');
+
+        return new self(409, ErrorCodeRegistry::DICT_TYPE_TAKEN, $detail, [$field => [$detail]]);
     }
 
     public static function itemTaken(string $field = 'label'): self
     {
-        return new self(409, ErrorCodeRegistry::DICT_ITEM_TAKEN, ErrorText::forCode(ErrorCodeRegistry::DICT_ITEM_TAKEN), [$field => [ErrorText::forCode(ErrorCodeRegistry::DICT_ITEM_TAKEN)]]);
+        $detail = ErrorText::detail($field === 'value' ? 'dict_item_value_taken' : 'dict_item_label_taken');
+
+        return new self(409, ErrorCodeRegistry::DICT_ITEM_TAKEN, $detail, [$field => [$detail]]);
     }
 }

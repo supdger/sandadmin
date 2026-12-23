@@ -323,6 +323,7 @@ final class DictServiceTest extends TestCase
             self::assertSame(409, $e->status);
             self::assertArrayHasKey('code', $e->fields);
             self::assertArrayNotHasKey('name', $e->fields);
+            self::assertSame('这个分组编码已经存在了', $e->fields['code'][0] ?? null);
         }
     }
 
@@ -412,6 +413,16 @@ final class DictServiceTest extends TestCase
         );
         self::assertSame('exhibition', $created['value']);
 
+        $legacy = $this->dicts->createItem(
+            $typeId,
+            ['label' => 'cksvc旧编码', 'value' => '_legacy'],
+            $this->actor,
+            'cksvc_req_value_legacy',
+            null,
+            null,
+        );
+        self::assertSame('_legacy', $legacy['value']);
+
         try {
             $this->dicts->createItem(
                 $typeId,
@@ -426,6 +437,7 @@ final class DictServiceTest extends TestCase
             self::assertSame(409, $e->status);
             self::assertArrayHasKey('value', $e->fields);
             self::assertArrayNotHasKey('label', $e->fields);
+            self::assertSame('这个选项编码已经存在了', $e->fields['value'][0] ?? null);
         }
 
         try {

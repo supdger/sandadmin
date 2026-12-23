@@ -21,7 +21,7 @@ import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
 import { formatDateTime } from '@/lib/format';
-import { toDateOnly } from './dateOnly';
+import { toDayEndIso, toDayStartIso } from './dateOnly';
 import { useLogQueryState } from './useLogQueryState';
 
 const RESULT_OPTIONS = ['success', 'failed'] as const;
@@ -148,8 +148,8 @@ export function LoginLogsPage() {
           onChange={(_dates, dateString) => {
             const pair = Array.isArray(dateString) ? dateString : [];
             state.setValues({
-              start_time: toDateOnly(pair[0]),
-              end_time: toDateOnly(pair[1]),
+              start_time: toDayStartIso(pair[0]),
+              end_time: toDayEndIso(pair[1]),
               page: 1,
             });
           }}

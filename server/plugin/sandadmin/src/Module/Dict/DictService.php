@@ -28,7 +28,7 @@ final class DictService
     private const COLORS = ['#3491FA', '#13C2C2', '#52C41A', '#7B61FF', '#F77234', '#D83931', '#C7A252', '#8C8C8C'];
 
     private const TYPE_CODE_PATTERN = '/^[a-z][a-z0-9_.-]{1,63}$/';
-    private const ITEM_VALUE_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/';
+    private const ITEM_VALUE_PATTERN = '/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/';
 
     /** @var array<string, string>|null 插件编码 → 显示名，一次请求里只查一次 */
     private ?array $pluginNames = null;
