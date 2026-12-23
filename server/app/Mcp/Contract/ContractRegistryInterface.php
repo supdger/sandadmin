@@ -14,7 +14,7 @@ interface ContractRegistryInterface
      * 注册契约；实现方必须在内部完成单份预检，并强制以权威最新发布基线完成跨版本演进校验。
      *
      * @param ModuleBlueprint|array<string, mixed> $contract
-     * @param ModuleBlueprint|array<string, mixed>|null $publishedBaseline 仅作冷启动权威基线，不得覆盖已登记历史
+     * @param ModuleBlueprint|array<string, mixed>|null $publishedBaseline 仅作调用方一致性断言；权威基线只能来自实现方注入的可信发布历史
      */
     public function register(ModuleBlueprint|array $contract, ModuleBlueprint|array|null $publishedBaseline = null): void;
 

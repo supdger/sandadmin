@@ -20,10 +20,16 @@ final class ContractRegistry implements ContractRegistryInterface
 
     private readonly BlueprintValidator $validator;
 
+    private readonly PublishedContractHistoryInterface $publishedHistory;
+
     /** @param list<ModuleBlueprint|array<string, mixed>> $contracts */
-    public function __construct(array $contracts = [], ?BlueprintValidator $validator = null)
-    {
+    public function __construct(
+        array $contracts,
+        PublishedContractHistoryInterface $publishedHistory,
+        ?BlueprintValidator $validator = null,
+    ) {
         $this->validator = $validator ?? new BlueprintValidator();
+        $this->publishedHistory = $publishedHistory;
         foreach ($contracts as $contract) {
             $this->register($contract);
         }
@@ -34,15 +40,17 @@ final class ContractRegistry implements ContractRegistryInterface
      *
      * @param list<array<string, mixed>> $documents
      */
-    public static function fromValidatedDocuments(array $documents): self
-    {
-        return self::fromDocuments($documents);
+    public static function fromValidatedDocuments(
+        array $documents,
+        PublishedContractHistoryInterface $publishedHistory,
+    ): self {
+        return self::fromDocuments($documents, $publishedHistory);
     }
 
     /** @param list<array<string, mixed>> $documents */
-    public static function fromDocuments(array $documents): self
+    public static function fromDocuments(array $documents, PublishedContractHistoryInterface $publishedHistory): self
     {
-        $registry = new self();
+        $registry = new self([], $publishedHistory);
         foreach ($documents as $document) {
             $registry->register($document);
         }
@@ -52,11 +60,11 @@ final class ContractRegistry implements ContractRegistryInterface
 
     /**
      * 注册契约；同模块新版必须以注册表内的权威最新发布基线为参照通过跨版本演进校验。
-     * 冷启动首次登记非 1.0.0 版本时必须显式提供权威已发布基线；模块已登记后传入基线只能
-     * 与内部权威基线完全一致，任何过期或篡改版本都会拒绝。
+     * 冷启动实例只从注入的可信发布历史读取基线；调用方传入基线仅允许作为一致性断言，
+     * 绝不作为权威来源。可信历史没有该模块时只接受 1.0.0 首次全新发布。
      *
      * @param ModuleBlueprint|array<string, mixed> $contract
-     * @param ModuleBlueprint|array<string, mixed>|null $publishedBaseline 冷启动权威基线；已登记模块不得用它覆盖内部历史
+     * @param ModuleBlueprint|array<string, mixed>|null $publishedBaseline 调用方一致性断言；任何不一致都拒绝
      */
     public function register(ModuleBlueprint|array $contract, ModuleBlueprint|array|null $publishedBaseline = null): void
     {
@@ -86,10 +94,31 @@ final class ContractRegistry implements ContractRegistryInterface
                 throw new InvalidArgumentException('传入基线不是权威最新发布基线，禁止覆盖已登记历史：' . $moduleId);
             }
             $baselineDocument = $authoritativeBaselineDocument;
-        } elseif ($suppliedBaselineDocument !== null) {
-            $baselineDocument = $suppliedBaselineDocument;
-        } elseif ($blueprint->schemaVersion !== '1.0.0') {
-            throw new InvalidArgumentException('冷启动缺少权威已发布基线，拒绝登记非首个契约版本：' . $moduleId);
+        } else {
+            $trustedBaselineDocument = $this->publishedHistory->latestPublished($moduleId);
+            if ($trustedBaselineDocument !== null) {
+                $trustedBaselineErrors = $this->validator->validate($trustedBaselineDocument);
+                if ($trustedBaselineErrors !== []) {
+                    throw self::validationException('可信发布历史基线契约预检失败', $trustedBaselineErrors);
+                }
+                if (self::stringValue($trustedBaselineDocument, 'module_id') !== $moduleId) {
+                    throw new InvalidArgumentException('可信发布历史基线模块不一致，拒绝登记：' . $moduleId);
+                }
+                if (
+                    $suppliedBaselineDocument !== null
+                    && !self::sameDocument($suppliedBaselineDocument, $trustedBaselineDocument)
+                ) {
+                    throw new InvalidArgumentException('传入基线与可信发布历史最新基线不一致，拒绝登记：' . $moduleId);
+                }
+                $baselineDocument = $trustedBaselineDocument;
+            } else {
+                if ($suppliedBaselineDocument !== null) {
+                    throw new InvalidArgumentException('调用方传入基线不是可信发布历史来源，禁止采用：' . $moduleId);
+                }
+                if ($blueprint->schemaVersion !== '1.0.0') {
+                    throw new InvalidArgumentException('冷启动缺少权威已发布基线，拒绝登记非首个契约版本：' . $moduleId);
+                }
+            }
         }
 
         if ($baselineDocument !== null) {
