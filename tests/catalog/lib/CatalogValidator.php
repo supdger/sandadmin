@@ -103,14 +103,21 @@ final class CatalogValidator
             $slugs[$slug] = true;
             $pluginsBySlug[$slug] = $plugin;
 
-            $normalized = $this->normalizeIdentifier($slug);
-            if (isset($normalizedOwners[$normalized])) {
-                $errors[] = 'plugins[' . $index . '].slug 与 plugins[' . $normalizedOwners[$normalized] . '].slug 规范化命名冲突：' . $slug;
-            } else {
-                $normalizedOwners[$normalized] = $index;
+            $stem = $this->pluginStem($slug);
+            $normalizedChecks = [
+                'app' => $this->normalizeIdentifier($slug),
+                'stem' => $this->normalizeIdentifier($stem),
+            ];
+            foreach ($normalizedChecks as $dimension => $normalized) {
+                $ownerKey = $dimension . ':' . $normalized;
+                if (isset($normalizedOwners[$ownerKey])) {
+                    $errors[] = 'plugins[' . $index . '].slug 与 plugins[' . $normalizedOwners[$ownerKey] . '].slug 规范化命名冲突（' . $dimension . '）：' . $slug;
+                } else {
+                    $normalizedOwners[$ownerKey] = $index;
+                }
             }
 
-            $tablePrefix = str_replace('-', '_', $slug) . '_';
+            $tablePrefix = $this->tablePrefixForSlug($slug);
             foreach ($tablePrefixOwners as $otherPrefix => $otherIndex) {
                 if ($tablePrefix === $otherPrefix || str_starts_with($tablePrefix, $otherPrefix) || str_starts_with($otherPrefix, $tablePrefix)) {
                     $errors[] = 'plugins[' . $index . '].slug 与 plugins[' . $otherIndex . '].slug 表前缀存在包含冲突：' . $tablePrefix . ' 与 ' . $otherPrefix;
@@ -397,24 +404,25 @@ final class CatalogValidator
         return str_replace(['-', '_'], '', strtolower($value));
     }
 
+    private function pluginStem(string $slug): string
+    {
+        $stem = str_starts_with($slug, 'sand-') ? substr($slug, 5) : $slug;
+
+        return str_replace('-', '_', $stem);
+    }
+
+    private function tablePrefixForSlug(string $slug): string
+    {
+        return 'sand_' . $this->pluginStem($slug) . '_';
+    }
+
     private function isReservedSlug(string $slug): bool
     {
-        $normalizedSlug = $this->normalizeIdentifier($slug);
-        foreach (self::RESERVED_IDENTIFIERS as $reserved) {
-            if ($normalizedSlug === $this->normalizeIdentifier($reserved)) {
-                return true;
-            }
-        }
-        if ($this->isReservedIdentifierCombination($normalizedSlug)) {
+        if ($this->isReservedIdentifierOrCombination($slug) || $this->isReservedIdentifierOrCombination($this->pluginStem($slug))) {
             return true;
         }
-        foreach (explode('-', $slug) as $segment) {
-            if (in_array($segment, self::RESERVED_IDENTIFIERS, true)) {
-                return true;
-            }
-        }
 
-        $tablePrefix = str_replace('-', '_', $slug) . '_';
+        $tablePrefix = $this->tablePrefixForSlug($slug);
         foreach (self::RESERVED_TABLE_PREFIXES as $reservedPrefix) {
             if (str_starts_with($tablePrefix, $reservedPrefix)) {
                 return true;
@@ -422,6 +430,18 @@ final class CatalogValidator
         }
 
         return false;
+    }
+
+    private function isReservedIdentifierOrCombination(string $identifier): bool
+    {
+        $normalizedIdentifier = $this->normalizeIdentifier($identifier);
+        foreach (self::RESERVED_IDENTIFIERS as $reserved) {
+            if ($normalizedIdentifier === $this->normalizeIdentifier($reserved)) {
+                return true;
+            }
+        }
+
+        return $this->isReservedIdentifierCombination($normalizedIdentifier);
     }
 
     /** 判断去掉分隔符后的标识是否完全由保留字拼接而成。 */
