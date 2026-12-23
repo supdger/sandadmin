@@ -97,12 +97,16 @@ final class RoleSessionRevocationTest extends OrgCase
         self::assertSame(1, $this->authzVersion($otherId));
     }
 
-    public function testSavePermissionsKeepsUnknownLegacyGrants(): void
+    public function testSavePermissionsKeepsForeignLegacyGrantsAndDropsHiddenHostGrants(): void
     {
         $roleId = $this->addRole('历史授权角色', 'self');
         $this->conn->insert('sand_system_role_permission', [
             'role_id' => $roleId,
             'permission_code' => 'plugin:legacy',
+        ]);
+        $this->conn->insert('sand_system_role_permission', [
+            'role_id' => $roleId,
+            'permission_code' => PermissionRegistry::FILE_DELETE,
         ]);
 
         $this->roles()->savePermissions($roleId, [

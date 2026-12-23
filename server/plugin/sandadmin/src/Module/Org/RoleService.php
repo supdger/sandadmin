@@ -375,10 +375,12 @@ final class RoleService
         $affected = 0;
         $this->connection->transactional(function () use ($id, $scope, $deptIds, $codes, $actor, $name, $requestId, $ip, $device, &$affected): void {
             $editable = $this->knownPermissionCodes();
-            // 不在当前可编辑树里的历史/插件授权不属于本次表单状态，保存时原样保留。
+            $hostCodes = array_fill_keys(PermissionRegistry::CODES, true);
+            // 不在当前可编辑树里的历史/插件授权不属于本次表单状态，保存时原样保留；
+            // 宿主已定义权限不得借“隐藏授权”绕过授权树收回。
             $preserved = [];
             foreach ($this->connection->fetchFirstColumn('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$id]) as $code) {
-                if (is_string($code) && !isset($editable[$code]) && !in_array($code, $preserved, true)) {
+                if (is_string($code) && !isset($editable[$code]) && !isset($hostCodes[$code]) && !in_array($code, $preserved, true)) {
                     $preserved[] = $code;
                 }
             }
