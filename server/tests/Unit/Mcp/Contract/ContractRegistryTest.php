@@ -11,7 +11,7 @@ use app\Mcp\Contract\ContractRegistry;
 use app\Mcp\Contract\ModuleBlueprint;
 use app\Mcp\Contract\PublishedContractHistoryException;
 use app\Mcp\Contract\PublishedContractHistoryInterface;
-use app\Mcp\Contract\SignedPublishedContractHistory;
+use app\Mcp\Contract\SignedContractHistory;
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 
@@ -167,7 +167,7 @@ final class ContractRegistryTest extends TestCase
     {
         $baseline = self::minimalBlueprint('trusted_evolution_module', true);
         $fixture = $this->createSignedHistory(['trusted_evolution_module' => [$baseline]]);
-        $history = new SignedPublishedContractHistory($fixture['root'], $fixture['verify_key']);
+        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key']);
         $registry = new ContractRegistry([], $history);
         $candidate = $baseline;
         $candidate['schema_version'] = '1.1.0';
@@ -183,7 +183,7 @@ final class ContractRegistryTest extends TestCase
         $latestBaseline = $expiredBaseline;
         $latestBaseline['schema_version'] = '1.1.0';
         $fixture = $this->createSignedHistory(['trusted_expired_module' => [$expiredBaseline, $latestBaseline]]);
-        $history = new SignedPublishedContractHistory($fixture['root'], $fixture['verify_key']);
+        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key']);
         $registry = new ContractRegistry([], $history);
         $candidate = $latestBaseline;
         $candidate['schema_version'] = '1.2.0';
@@ -197,7 +197,7 @@ final class ContractRegistryTest extends TestCase
     {
         $trustedBaseline = self::minimalBlueprint('trusted_forged_module', true);
         $fixture = $this->createSignedHistory(['trusted_forged_module' => [$trustedBaseline]]);
-        $history = new SignedPublishedContractHistory($fixture['root'], $fixture['verify_key']);
+        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key']);
         $registry = new ContractRegistry([], $history);
         $forgedBaseline = $trustedBaseline;
         $forgedFields = self::arrayAt($forgedBaseline, 'fields');
@@ -226,7 +226,7 @@ final class ContractRegistryTest extends TestCase
     public function testColdStartAcceptsInitialPublicationWhenTrustedHistoryHasNoModule(): void
     {
         $fixture = $this->createSignedHistory([]);
-        $history = new SignedPublishedContractHistory($fixture['root'], $fixture['verify_key']);
+        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key']);
         $registry = new ContractRegistry([], $history);
         $initial = self::minimalBlueprint('first_publication_module', true);
 
@@ -256,7 +256,7 @@ final class ContractRegistryTest extends TestCase
         $root = $this->temporaryDirectory();
 
         $this->expectException(PublishedContractHistoryException::class);
-        new SignedPublishedContractHistory($root, self::signingKeys()['public']);
+        new SignedContractHistory($root, self::signingKeys()['public']);
     }
 
     public function testSignedPublishedHistoryRejectsCorruptedPublishedDocument(): void
@@ -266,7 +266,7 @@ final class ContractRegistryTest extends TestCase
         self::writeFile($fixture['root'] . '/modules/corrupted_history_module/1-1.0.0.json', "{}\n");
 
         $this->expectException(PublishedContractHistoryException::class);
-        new SignedPublishedContractHistory($fixture['root'], $fixture['verify_key']);
+        new SignedContractHistory($fixture['root'], $fixture['verify_key']);
     }
 
     public function testSignedPublishedHistoryRejectsReplacedUnsignedManifest(): void
@@ -295,7 +295,7 @@ final class ContractRegistryTest extends TestCase
         self::writeFile($manifestPath, self::jsonBytes($manifest));
 
         $this->expectException(PublishedContractHistoryException::class);
-        new SignedPublishedContractHistory($fixture['root'], $fixture['verify_key']);
+        new SignedContractHistory($fixture['root'], $fixture['verify_key']);
     }
 
     public function testSignedPublishedHistoryRejectsVersionRollback(): void
@@ -308,7 +308,7 @@ final class ContractRegistryTest extends TestCase
 
         $this->expectException(PublishedContractHistoryException::class);
         $this->expectExceptionMessage('回退');
-        new SignedPublishedContractHistory($fixture['root'], $fixture['verify_key']);
+        new SignedContractHistory($fixture['root'], $fixture['verify_key']);
     }
 
     public function testSignedPublishedHistoryRejectsSequenceGap(): void
@@ -320,7 +320,7 @@ final class ContractRegistryTest extends TestCase
 
         $this->expectException(PublishedContractHistoryException::class);
         $this->expectExceptionMessage('断档');
-        new SignedPublishedContractHistory($fixture['root'], $fixture['verify_key']);
+        new SignedContractHistory($fixture['root'], $fixture['verify_key']);
     }
 
     public function testCallerSuppliedBaselineCannotOverrideRegisteredHistory(): void
@@ -444,12 +444,12 @@ final class ContractRegistryTest extends TestCase
         }
 
         $payload = [
-            'format' => SignedPublishedContractHistory::FORMAT,
+            'format' => SignedContractHistory::FORMAT,
             'modules' => $manifestModules,
         ];
-        $signature = sodium_crypto_sign_detached(SignedPublishedContractHistory::canonicalJson($payload), $keys['secret']);
+        $signature = sodium_crypto_sign_detached(SignedContractHistory::canonicalJson($payload), $keys['secret']);
         $manifest = [
-            'format' => SignedPublishedContractHistory::FORMAT,
+            'format' => SignedContractHistory::FORMAT,
             'modules' => $manifestModules,
             'signature' => base64_encode($signature),
         ];

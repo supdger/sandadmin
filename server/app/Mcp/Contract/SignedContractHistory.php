@@ -17,7 +17,7 @@ use SodiumException;
  * 签名清单覆盖每个模块的完整发布链；加载时校验签名、连续序号、版本单调递增、文件摘要、
  * 文件内容与清单一致性，以及目录中没有多出来的历史文件。任一条件失败都按历史损坏拒绝。
  */
-final class SignedPublishedContractHistory implements PublishedContractHistoryInterface
+final class SignedContractHistory implements PublishedContractHistoryInterface
 {
     public const FORMAT = 'sandadmin-mcp-published-contract-history/v1';
 
