@@ -34,6 +34,7 @@ use Sandadmin\Module\Org\UserExportFile;
 final class PackageOps
 {
     private const EXECUTOR = 'package-ops';
+    private const PACKAGE_FALLBACK_FILE_NAME = '安装包.json';
 
     /** 收尾前要重跑契约收集的申请种类；system_upgrade 不带插件片段，不参与。 */
     private const PLUGIN_KINDS = ['plugin_install', 'plugin_upgrade', 'plugin_uninstall', 'plugin_upgrade_batch'];
@@ -714,7 +715,7 @@ final class PackageOps
 
     private static function uploadFingerprint(string $fileName, string $bytesSha256): string
     {
-        $safeName = $fileName === '' ? '安装包.json' : $fileName;
+        $safeName = $fileName === '' ? self::PACKAGE_FALLBACK_FILE_NAME : $fileName;
         $storedName = mb_substr($safeName, 0, 255);
 
         return hash('sha256', hash('sha256', $storedName) . ':' . $bytesSha256);
@@ -770,7 +771,7 @@ final class PackageOps
         $storage = LocalFileStorage::open(UserExportFile::root());
         $key = $storage->writeStream($stream);
         fclose($stream);
-        $safeName = $fileName === '' ? '安装包.json' : $fileName;
+        $safeName = $fileName === '' ? self::PACKAGE_FALLBACK_FILE_NAME : $fileName;
         $dialect = $this->resolveDialect();
         $params = [
             'original_name' => mb_substr($safeName, 0, 255),
