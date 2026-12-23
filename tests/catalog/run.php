@@ -8,23 +8,42 @@ declare(strict_types=1);
 require_once __DIR__ . '/lib/CatalogValidator.php';
 
 $root = dirname(__DIR__, 2);
-$trustKeyIds = [];
-foreach (['package-trust-root.json', 'package-trust-test-keys.json'] as $trustFile) {
-    $trustJson = file_get_contents($root . '/server/plugin/sandadmin/config/' . $trustFile);
-    if (!is_string($trustJson)) {
-        continue;
+$rootKeyIds = readKeyIds($root . '/server/plugin/sandadmin/config/package-trust-root.json');
+$fixtureKeyIds = array_values(array_unique([
+    ...$rootKeyIds,
+    ...readKeyIds($root . '/server/plugin/sandadmin/config/package-trust-test-keys.json'),
+]));
+$schemaFile = $root . '/docs/contracts/catalog.schema.json';
+$officialValidator = new CatalogValidator($schemaFile, $rootKeyIds);
+$fixtureValidator = new CatalogValidator($schemaFile, $fixtureKeyIds);
+
+/** @return list<string> */
+function readKeyIds(string $file): array
+{
+    $json = file_get_contents($file);
+    if (!is_string($json)) {
+        return [];
     }
-    $trust = json_decode($trustJson, true);
-    foreach (($trust['keys'] ?? []) as $key) {
-        if (is_array($key) && isset($key['kid']) && is_string($key['kid'])) {
-            $trustKeyIds[] = $key['kid'];
+    $trust = json_decode($json, true);
+    if (!is_array($trust)) {
+        return [];
+    }
+    $revoked = [];
+    foreach (($trust['revoked_kids'] ?? []) as $kid) {
+        if (is_string($kid)) {
+            $revoked[$kid] = true;
         }
     }
+    $ids = [];
+    foreach (($trust['keys'] ?? []) as $key) {
+        if (is_array($key) && isset($key['kid']) && is_string($key['kid']) && !isset($revoked[$key['kid']])) {
+            $ids[] = $key['kid'];
+        }
+    }
+
+    return array_values(array_unique($ids));
 }
-$validator = new CatalogValidator(
-    $root . '/docs/contracts/catalog.schema.json',
-    array_values(array_unique($trustKeyIds)),
-);
+
 $failures = [];
 $passes = [];
 
@@ -35,8 +54,8 @@ $recordFail = static function (string $name, string $detail) use (&$failures): v
     $failures[] = $name . '：' . $detail;
 };
 
-$assertValidCatalog = static function (string $name, string $file) use ($validator, $recordPass, $recordFail): void {
-    $result = $validator->validateFile($file);
+$assertValidCatalog = static function (string $name, string $file, ?CatalogValidator $validator = null) use ($fixtureValidator, $recordPass, $recordFail): void {
+    $result = ($validator ?? $fixtureValidator)->validateFile($file);
     if ($result['errors'] === []) {
         $recordPass($name);
         return;
@@ -44,8 +63,8 @@ $assertValidCatalog = static function (string $name, string $file) use ($validat
     $recordFail($name, implode('；', $result['errors']));
 };
 
-$assertInvalidCatalog = static function (string $name, string $file, string $expected) use ($validator, $recordPass, $recordFail): void {
-    $result = $validator->validateFile($file);
+$assertInvalidCatalog = static function (string $name, string $file, string $expected) use ($fixtureValidator, $recordPass, $recordFail): void {
+    $result = $fixtureValidator->validateFile($file);
     if ($result['errors'] === []) {
         $recordFail($name, '非法夹具未被拦截');
         return;
@@ -59,8 +78,8 @@ $assertInvalidCatalog = static function (string $name, string $file, string $exp
     $recordFail($name, '未命中预期错误「' . $expected . '」，实际：' . implode('；', $result['errors']));
 };
 
-$assertCatalogRejects = static function (string $name, array $catalog, string|array $expectedFragments) use ($validator, $recordPass, $recordFail): void {
-    $result = $validator->validateCatalog($catalog);
+$assertCatalogRejects = static function (string $name, array $catalog, string|array $expectedFragments) use ($fixtureValidator, $recordPass, $recordFail): void {
+    $result = $fixtureValidator->validateCatalog($catalog);
     if ($result['errors'] === []) {
         $recordFail($name, '非法目录数据未被拦截');
         return;
@@ -81,7 +100,21 @@ $assertCatalogRejects = static function (string $name, array $catalog, string|ar
     $recordPass($name);
 };
 
-$assertValidCatalog('正式 catalog.json 符合 schema 与语义规则', $root . '/catalog.json');
+$assertValidCatalog('正式 catalog.json 符合 schema 与语义规则', $root . '/catalog.json', $officialValidator);
+
+$officialFixture = $officialValidator->validateFile(__DIR__ . '/fixtures/valid/market-multi-plugin.json');
+$devKeyRejected = false;
+foreach ($officialFixture['errors'] as $error) {
+    if (str_contains($error, '不在内核信任根公钥标识集合内：official-test-')) {
+        $devKeyRejected = true;
+        break;
+    }
+}
+if ($devKeyRejected) {
+    $recordPass('开发测试钥不得冒充正式目录信任根');
+} else {
+    $recordFail('开发测试钥不得冒充正式目录信任根', '正式目录校验未拒绝 development-only 公钥');
+}
 
 $official = json_decode((string) file_get_contents($root . '/catalog.json'), true, 512, JSON_THROW_ON_ERROR);
 $placeholderHits = [];
@@ -166,7 +199,7 @@ foreach ($invalidExpectations as $file => $expected) {
     $assertInvalidCatalog('非法夹具 ' . $file, __DIR__ . '/fixtures/invalid/' . $file, $expected);
 }
 
-$validCatalogResult = $validator->validateFile(__DIR__ . '/fixtures/valid/market-multi-plugin.json');
+$validCatalogResult = $fixtureValidator->validateFile(__DIR__ . '/fixtures/valid/market-multi-plugin.json');
 $validCatalog = $validCatalogResult['data'];
 if (!is_array($validCatalog)) {
     $recordFail('规范化 URL 与信任根变异测试', '合法夹具无法作为变异基准');
