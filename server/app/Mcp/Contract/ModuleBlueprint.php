@@ -14,7 +14,7 @@ final readonly class ModuleBlueprint
 {
     /**
      * @param list<FieldBlueprint> $fields
-     * @param array<string, string> $tombstones field_id => deleted_in
+     * @param array<string, FieldTombstone> $tombstones field_id => 删除墓碑
      * @param list<FixedMetricBlueprint> $fixedMetrics
      */
     public function __construct(
@@ -62,12 +62,11 @@ final readonly class ModuleBlueprint
             if (!is_array($tombstone)) {
                 throw new InvalidArgumentException('tombstones 的每一项必须是对象');
             }
-            $fieldId = self::nestedString($tombstone, 'field_id', 'tombstones.field_id');
-            $deletedIn = self::nestedString($tombstone, 'deleted_in', 'tombstones.deleted_in');
-            if (isset($tombstones[$fieldId])) {
-                throw new InvalidArgumentException('重复墓碑 field_id：' . $fieldId);
+            $tombstoneModel = FieldTombstone::fromArray(self::stringKeyedArray($tombstone));
+            if (isset($tombstones[$tombstoneModel->fieldId])) {
+                throw new InvalidArgumentException('重复墓碑 field_id：' . $tombstoneModel->fieldId);
             }
-            $tombstones[$fieldId] = $deletedIn;
+            $tombstones[$tombstoneModel->fieldId] = $tombstoneModel;
         }
 
         $metrics = [];
@@ -105,6 +104,44 @@ final readonly class ModuleBlueprint
             $writeTier,
             $productionEnabled,
         );
+    }
+
+    /** @return array<string, mixed> */
+    public function toArray(): array
+    {
+        $fields = [];
+        foreach ($this->fields as $field) {
+            $fields[] = $field->toArray();
+        }
+        $tombstones = [];
+        foreach ($this->tombstones as $tombstone) {
+            $tombstones[] = $tombstone->toArray();
+        }
+        $metrics = [];
+        foreach ($this->fixedMetrics as $metric) {
+            $metrics[] = $metric->toArray();
+        }
+
+        return [
+            'module_id' => $this->moduleId,
+            'schema_version' => $this->schemaVersion,
+            'name' => $this->name,
+            'permissions_prefix' => $this->permissionsPrefix,
+            'menu_path' => $this->menuPath,
+            'tables' => [
+                'postgresql' => $this->postgresqlTable,
+                'mysql' => $this->mysqlTable,
+            ],
+            'primary_key' => [
+                'column' => $this->primaryKeyColumn,
+                'strategy' => $this->primaryKeyStrategy,
+            ],
+            'fields' => $fields,
+            'tombstones' => $tombstones,
+            'fixed_metrics' => $metrics,
+            'write_tier' => $this->writeTier->value,
+            'production_enabled' => $this->productionEnabled,
+        ];
     }
 
     /** @param array<string, mixed> $data */

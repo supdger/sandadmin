@@ -45,11 +45,15 @@
       "properties": {
         "postgresql": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]{2,127}$"
+          "pattern": "^[a-z][a-z0-9_]{2,62}$",
+          "maxLength": 63,
+          "description": "PostgreSQL/MySQL 共享标识符上限 63 字节；ASCII 蛇形下字符数即字节数。"
         },
         "mysql": {
           "type": "string",
-          "pattern": "^[a-z][a-z0-9_]{2,127}$"
+          "pattern": "^[a-z][a-z0-9_]{2,62}$",
+          "maxLength": 63,
+          "description": "PostgreSQL/MySQL 共享标识符上限 63 字节；ASCII 蛇形下字符数即字节数。"
         }
       }
     },
@@ -60,11 +64,13 @@
       "properties": {
         "column": {
           "type": "string",
-          "minLength": 1
+          "pattern": "^[a-z][a-z0-9_]{0,62}$",
+          "maxLength": 63
         },
         "strategy": {
           "type": "string",
-          "enum": ["auto_increment", "snowflake_bigint", "uuid"]
+          "enum": ["auto_increment", "snowflake_bigint", "uuid"],
+          "description": "合法组合由 PHP 预检强制执行：auto_increment=integer/bigint，snowflake_bigint=bigint，uuid=uuid。"
         }
       }
     },
@@ -82,7 +88,8 @@
           },
           "name": {
             "type": "string",
-            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+            "pattern": "^[a-z][a-z0-9_]{0,62}$",
+            "maxLength": 63
           },
           "type": {
             "type": "string",
@@ -92,7 +99,7 @@
             "type": "string",
             "enum": ["secret_never", "internal_only", "masked", "aggregate_only", "readable"],
             "default": "internal_only",
-            "description": "五级保护偏序；缺省时按 internal_only 默认拒绝外放。"
+            "description": "五级保护偏序；缺省时按 internal_only 默认拒绝外放。凭据、密钥、密码、令牌、私钥、盐值类字段必须是 secret_never。"
           },
           "required": {
             "type": "boolean",
@@ -121,7 +128,8 @@
           },
           "name": {
             "type": "string",
-            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+            "pattern": "^[a-z][a-z0-9_]{0,62}$",
+            "maxLength": 63
           },
           "deleted_in": {
             "type": "string",
@@ -176,14 +184,30 @@
             "uniqueItems": true
           },
           "sensitive": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "作者声明只能上调不能降级；凡引用 internal_only、masked 或 aggregate_only 字段即由预检自动视为敏感。"
           },
           "free_slice_enabled": {
             "type": "boolean",
             "default": false,
-            "description": "首期敏感指标必须为 false，禁止自由切片。"
+            "description": "敏感指标必须为 false，禁止自由切片。"
           }
-        }
+        },
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "sensitive": {"const": true}
+              },
+              "required": ["sensitive"]
+            },
+            "then": {
+              "properties": {
+                "free_slice_enabled": {"const": false}
+              }
+            }
+          }
+        ]
       }
     },
     "write_tier": {

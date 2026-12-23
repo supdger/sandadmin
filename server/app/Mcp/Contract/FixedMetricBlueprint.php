@@ -52,6 +52,32 @@ final readonly class FixedMetricBlueprint
         );
     }
 
+    /**
+     * @return array{
+     *     metric_id:string,
+     *     name:string,
+     *     subject:string,
+     *     protection_subject:string,
+     *     contribution_limit:int,
+     *     complementary_suppression_fields:list<string>,
+     *     sensitive:bool,
+     *     free_slice_enabled:bool
+     * }
+     */
+    public function toArray(): array
+    {
+        return [
+            'metric_id' => $this->metricId,
+            'name' => $this->name,
+            'subject' => $this->subject,
+            'protection_subject' => $this->protectionSubject,
+            'contribution_limit' => $this->contributionLimit,
+            'complementary_suppression_fields' => $this->complementarySuppressionFields,
+            'sensitive' => $this->sensitive,
+            'free_slice_enabled' => $this->freeSliceEnabled,
+        ];
+    }
+
     /** @param array<string, mixed> $data */
     private static function requiredString(array $data, string $key): string
     {

@@ -9,34 +9,87 @@ namespace app\Mcp\Contract;
 
 use InvalidArgumentException;
 
-/** 静态契约注册表：调用方显式传入契约数组，不做目录扫描或反射发现。 */
+/** 静态契约注册表：注册入口强制确定性预检，不做目录扫描或反射发现。 */
 final class ContractRegistry implements ContractRegistryInterface
 {
     /** @var array<string, ModuleBlueprint> */
     private array $contracts = [];
 
-    /** @param list<ModuleBlueprint> $contracts */
-    public function __construct(array $contracts)
+    /** @var array<string, array<string, mixed>> */
+    private array $documents = [];
+
+    private readonly BlueprintValidator $validator;
+
+    /** @param list<ModuleBlueprint|array<string, mixed>> $contracts */
+    public function __construct(array $contracts = [], ?BlueprintValidator $validator = null)
     {
+        $this->validator = $validator ?? new BlueprintValidator();
         foreach ($contracts as $contract) {
-            if (isset($this->contracts[$contract->moduleId])) {
-                throw new InvalidArgumentException('重复注册模块契约：' . $contract->moduleId);
-            }
-            $this->contracts[$contract->moduleId] = $contract;
+            $this->register($contract);
         }
     }
 
     /**
-     * @param list<array<string, mixed>> $documents 已按 BlueprintValidator 全量通过的契约文档
+     * 兼容旧名称：即使调用方声称已校验，这里仍会重新强制预检。
+     *
+     * @param list<array<string, mixed>> $documents
      */
     public static function fromValidatedDocuments(array $documents): self
     {
-        $contracts = [];
+        return self::fromDocuments($documents);
+    }
+
+    /** @param list<array<string, mixed>> $documents */
+    public static function fromDocuments(array $documents): self
+    {
+        $registry = new self();
         foreach ($documents as $document) {
-            $contracts[] = ModuleBlueprint::fromArray($document);
+            $registry->register($document);
         }
 
-        return new self($contracts);
+        return $registry;
+    }
+
+    /**
+     * 注册契约；同模块新版必须以已注册或显式传入的已发布基线为参照通过跨版本演进校验。
+     *
+     * @param ModuleBlueprint|array<string, mixed> $contract
+     * @param ModuleBlueprint|array<string, mixed>|null $publishedBaseline
+     */
+    public function register(ModuleBlueprint|array $contract, ModuleBlueprint|array|null $publishedBaseline = null): void
+    {
+        $document = self::documentOf($contract);
+        $errors = $this->validator->validate($document);
+        if ($errors !== []) {
+            throw self::validationException('契约预检失败', $errors);
+        }
+
+        $blueprint = $contract instanceof ModuleBlueprint ? $contract : ModuleBlueprint::fromArray($document);
+        $moduleId = $blueprint->moduleId;
+        $baselineDocument = null;
+        if ($publishedBaseline !== null) {
+            $baselineDocument = self::documentOf($publishedBaseline);
+        } elseif (isset($this->documents[$moduleId])) {
+            $baselineDocument = $this->documents[$moduleId];
+        }
+
+        if ($baselineDocument !== null) {
+            $baselineErrors = $this->validator->validate($baselineDocument);
+            if ($baselineErrors !== []) {
+                throw self::validationException('已发布基线契约预检失败', $baselineErrors);
+            }
+            $evolutionErrors = $this->validator->validateEvolution($baselineDocument, $document);
+            if ($evolutionErrors !== []) {
+                throw self::validationException('契约跨版本演进校验失败', $evolutionErrors);
+            }
+            $baselineVersion = self::stringValue($baselineDocument, 'schema_version');
+            if ($baselineVersion !== null && version_compare($blueprint->schemaVersion, $baselineVersion, '<=')) {
+                throw new InvalidArgumentException('新版契约 schema_version 必须大于已发布基线版本：' . $moduleId);
+            }
+        }
+
+        $this->contracts[$moduleId] = $blueprint;
+        $this->documents[$moduleId] = $document;
     }
 
     /** @return array<string, ModuleBlueprint> */
@@ -66,5 +119,44 @@ final class ContractRegistry implements ContractRegistryInterface
         }
 
         return $contract;
+    }
+
+    /**
+     * @param ModuleBlueprint|array<string, mixed> $contract
+     * @return array<string, mixed>
+     */
+    private static function documentOf(ModuleBlueprint|array $contract): array
+    {
+        if ($contract instanceof ModuleBlueprint) {
+            return $contract->toArray();
+        }
+
+        $document = [];
+        foreach ($contract as $key => $value) {
+            $document[(string) $key] = $value;
+        }
+
+        return $document;
+    }
+
+    /**
+     * @param list<ValidationError> $errors
+     */
+    private static function validationException(string $prefix, array $errors): InvalidArgumentException
+    {
+        $details = [];
+        foreach (array_slice($errors, 0, 5) as $error) {
+            $details[] = $error->code . '@' . $error->jsonPath . '：' . $error->reason;
+        }
+
+        return new InvalidArgumentException($prefix . '：' . implode('；', $details));
+    }
+
+    /** @param array<string, mixed> $data */
+    private static function stringValue(array $data, string $key): ?string
+    {
+        $value = $data[$key] ?? null;
+
+        return is_string($value) && $value !== '' ? $value : null;
     }
 }

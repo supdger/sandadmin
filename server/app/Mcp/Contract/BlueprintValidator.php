@@ -18,6 +18,8 @@ use function is_int;
 use function is_string;
 use function preg_match;
 use function preg_quote;
+use function preg_replace;
+use function str_contains;
 use function strtolower;
 
 /** 纯 PHP 确定性模块蓝图校验器，零大模型依赖。 */
@@ -65,15 +67,47 @@ final class BlueprintValidator
         'free_slice_enabled',
     ];
 
+    /** PostgreSQL 15/17 与 MySQL 8.4 共享标识符上限：ASCII 蛇形下单字符即单字节。 */
+    private const DATABASE_IDENTIFIER_PATTERN = '/^[a-z][a-z0-9_]{0,62}$/';
+    private const TABLE_IDENTIFIER_PATTERN = '/^[a-z][a-z0-9_]{2,62}$/';
+
+    /** @var array<string, list<string>> */
+    private const PRIMARY_KEY_TYPE_RULES = [
+        'auto_increment' => ['integer', 'bigint'],
+        'snowflake_bigint' => ['bigint'],
+        'uuid' => ['uuid'],
+    ];
+
     /** @var list<string> */
-    private const SENSITIVE_WORDS = [
+    private const CREDENTIAL_WORDS = [
         'password',
+        'passwd',
+        'pwd',
         'secret',
         'token',
         'private_key',
+        'api_key',
+        'access_key',
+        'auth_key',
+        'encryption_key',
+        'client_secret',
         'salt',
         'credential',
+        'credentials',
+        'passwords',
+        'secrets',
+        'tokens',
+        'private_keys',
+        'api_keys',
+        'access_keys',
+        'auth_keys',
+        'encryption_keys',
+        'client_secrets',
+        'salts',
     ];
+
+    /** @var list<string> */
+    private const CREDENTIAL_WORDS_ZH = ['密码', '密钥', '令牌', '私钥', '盐值', '凭据'];
 
     /** @return list<ValidationError> */
     public function validateJson(string $json): array
@@ -206,14 +240,137 @@ final class BlueprintValidator
             $errors,
         );
 
-        $fieldNames = $this->validateFields($document, $errors);
+        $fieldDefinitions = $this->validateFields($document, $errors);
+        $fieldNames = array_keys($fieldDefinitions);
         $this->validateTables($document, $errors);
-        $this->validatePrimaryKey($document, $fieldNames, $errors);
+        $this->validatePrimaryKey($document, $fieldDefinitions, $errors);
         $this->validateTombstones($document, $fieldNames, $errors);
-        $this->validateFixedMetrics($document, $fieldNames, $errors);
+        $this->validateFixedMetrics($document, $fieldDefinitions, $errors);
         $this->validateWriteTierProduction($document, $errors);
 
         return $errors;
+    }
+
+    /**
+     * 以已发布基线契约为参照校验跨版本演进；本方法只输出演进错误，单份契约错误仍由 validate() 负责。
+     *
+     * @param array<string, mixed> $baselineDocument 已发布基线契约
+     * @param array<string, mixed> $candidateDocument 待注册新版契约
+     * @return list<ValidationError>
+     */
+    public function validateEvolution(array $baselineDocument, array $candidateDocument): array
+    {
+        $errors = [];
+        $baselineModule = self::stringValue($baselineDocument, 'module_id');
+        $candidateModule = self::stringValue($candidateDocument, 'module_id');
+        if ($baselineModule !== null && $candidateModule !== null && $baselineModule !== $candidateModule) {
+            $errors[] = new ValidationError(
+                'module_id_mismatch',
+                '$.module_id',
+                '跨版本演进校验的基线和新版必须是同一个 module_id。',
+                '不要借新版契约替换另一个模块；先确认传入的已发布基线是否正确。',
+            );
+        }
+
+        $baselineFields = self::activeFieldsById($baselineDocument);
+        $candidateFields = self::activeFieldsById($candidateDocument);
+        $baselineTombstones = self::tombstonesById($baselineDocument);
+        $candidateTombstones = self::tombstonesById($candidateDocument);
+        $candidateFieldsByName = self::activeFieldsByName($candidateDocument);
+
+        foreach ($baselineTombstones as $fieldId => $baselineTombstone) {
+            $candidateTombstone = $candidateTombstones[$fieldId] ?? null;
+            if ($candidateTombstone === null) {
+                $errors[] = new ValidationError(
+                    'tombstone_history_cleared',
+                    '$.tombstones',
+                    '历史删除墓碑不允许在新版契约中清除。',
+                    '恢复基线契约中的完整墓碑记录；墓碑是永久授权边界。',
+                );
+                continue;
+            }
+            if (
+                $candidateTombstone['name'] !== $baselineTombstone['name']
+                || $candidateTombstone['deleted_in'] !== $baselineTombstone['deleted_in']
+            ) {
+                $errors[] = new ValidationError(
+                    'tombstone_history_tampered',
+                    '$.tombstones',
+                    '历史删除墓碑的原字段名或删除版本被篡改。',
+                    '逐字保留基线墓碑的 field_id、name 和 deleted_in；不要改写历史记录。',
+                );
+            }
+        }
+
+        foreach ($baselineFields as $fieldId => $baselineField) {
+            $sameIdField = $candidateFields[$fieldId] ?? null;
+            $sameNameField = $candidateFieldsByName[$baselineField['name']] ?? null;
+            if ($sameNameField !== null && $sameNameField['field_id'] !== $fieldId) {
+                $errors[] = new ValidationError(
+                    'published_field_id_changed',
+                    '$.fields',
+                    '已发布字段不允许改换 field_id。',
+                    '字段改名必须保留原 field_id；确需更换标识时只能删除旧字段并写墓碑，再分配全新 field_id。',
+                );
+                $replacementId = $sameNameField['field_id'];
+                if (isset($baselineFields[$replacementId])) {
+                    $errors[] = new ValidationError(
+                        'published_field_id_reused',
+                        '$.fields',
+                        '新版字段占用了另一个已发布字段的 field_id。',
+                        '为真正新增的字段分配从未发布、也从未墓碑化的全新 field_id。',
+                    );
+                }
+            }
+
+            if ($sameIdField !== null) {
+                continue;
+            }
+            if ($sameNameField !== null) {
+                continue;
+            }
+            $deletionTombstone = $candidateTombstones[$fieldId] ?? null;
+            if ($deletionTombstone === null) {
+                $errors[] = new ValidationError(
+                    'published_field_deleted_without_tombstone',
+                    '$.tombstones',
+                    '删除已发布字段时必须写入完整墓碑。',
+                    '在 tombstones 中补记原 field_id、原字段名 name 和删除版本 deleted_in。',
+                );
+                continue;
+            }
+            if ($deletionTombstone['name'] !== $baselineField['name']) {
+                $errors[] = new ValidationError(
+                    'published_field_tombstone_mismatch',
+                    '$.tombstones',
+                    '删除墓碑中的原字段名与已发布基线不一致。',
+                    '把墓碑 name 改成基线中该 field_id 的真实原字段名。',
+                );
+            }
+        }
+
+        foreach ($candidateFields as $fieldId => $candidateField) {
+            if (isset($baselineTombstones[$fieldId])) {
+                $errors[] = new ValidationError(
+                    'tombstoned_field_id_reused',
+                    '$.fields',
+                    '已墓碑化的 field_id 永久禁止重新启用。',
+                    '给新字段分配全新的 field_id；不能回收已删除字段的历史标识。',
+                );
+            }
+        }
+
+        return $errors;
+    }
+
+    /**
+     * @param array<string, mixed> $baselineDocument
+     * @param array<string, mixed> $candidateDocument
+     * @return list<ValidationError>
+     */
+    public function validateAgainstPublishedBaseline(array $baselineDocument, array $candidateDocument): array
+    {
+        return $this->validateEvolution($baselineDocument, $candidateDocument);
     }
 
     /**
@@ -337,7 +494,7 @@ final class BlueprintValidator
     /**
      * @param array<string, mixed> $document
      * @param list<ValidationError> $errors
-     * @return list<string> 已声明字段名；仅用于交叉校验。
+     * @return array<string, array{type:?string,protection:string}> 已声明字段；键为字段名，仅用于交叉校验。
      */
     private function validateFields(array $document, array &$errors): array
     {
@@ -366,7 +523,7 @@ final class BlueprintValidator
             return [];
         }
 
-        $fieldNames = [];
+        $fieldDefinitions = [];
         $fieldIds = [];
         foreach ($rawFields as $index => $field) {
             $path = '$.fields[' . $index . ']';
@@ -412,15 +569,15 @@ final class BlueprintValidator
 
             $name = self::stringValue($field, 'name');
             if ($name !== null) {
-                if (preg_match('/^[a-z][a-z0-9_]{0,63}$/', $name) !== 1) {
+                if (preg_match(self::DATABASE_IDENTIFIER_PATTERN, $name) !== 1) {
                     $errors[] = new ValidationError(
                         'invalid_format',
                         $path . '.name',
-                        '字段名必须是小写蛇形列名。',
-                        '改成小写字母、数字和下划线组成的列名。',
+                        '字段名必须是 63 字节以内的小写蛇形列名。',
+                        '改成小写字母、数字和下划线组成的列名；双库共享上限是 63 字节。',
                     );
                 }
-                if (isset($fieldNames[$name])) {
+                if (isset($fieldDefinitions[$name])) {
                     $errors[] = new ValidationError(
                         'duplicate_field_name',
                         $path . '.name',
@@ -428,7 +585,6 @@ final class BlueprintValidator
                         '删除重复字段，或给新列使用唯一列名。',
                     );
                 }
-                $fieldNames[$name] = true;
             }
 
             $type = self::stringValue($field, 'type');
@@ -442,19 +598,20 @@ final class BlueprintValidator
             }
 
             $protection = self::stringValue($field, 'protection') ?? FieldProtection::default()->value;
-            if (!self::isProtection($protection)) {
+            $validProtection = self::isProtection($protection);
+            if (!$validProtection) {
                 $errors[] = new ValidationError(
                     'invalid_enum',
                     $path . '.protection',
                     'protection 必须是五级保护偏序中的合法值。',
                     '使用 secret_never、internal_only、masked、aggregate_only 或 readable；不填时默认 internal_only。',
                 );
-            } elseif ($name !== null && self::hasSensitiveSemantic($field) && in_array($protection, ['aggregate_only', 'readable'], true)) {
+            } elseif (self::hasCredentialSemantic($field) && $protection !== FieldProtection::SecretNever->value) {
                 $errors[] = new ValidationError(
-                    'sensitive_field_overexposed',
+                    'credential_field_must_be_secret_never',
                     $path . '.protection',
-                    '含密码、密钥、令牌、私钥、盐或凭据语义的字段不允许聚合外放或原文可读。',
-                    '把 protection 改成 masked、internal_only 或 secret_never；密钥材料应使用 secret_never。',
+                    '凭据、密钥、密码、令牌、私钥或盐值类字段必须永久禁止外放。',
+                    '把 protection 改成 secret_never；masked、aggregate_only、readable 和 internal_only 都不允许。',
                 );
             }
 
@@ -466,9 +623,16 @@ final class BlueprintValidator
                     '改成 true 或 false，或删除该属性。',
                 );
             }
+
+            if ($name !== null && !isset($fieldDefinitions[$name])) {
+                $fieldDefinitions[$name] = [
+                    'type' => $type,
+                    'protection' => $validProtection ? $protection : FieldProtection::default()->value,
+                ];
+            }
         }
 
-        return array_keys($fieldNames);
+        return $fieldDefinitions;
     }
 
     /**
@@ -496,12 +660,12 @@ final class BlueprintValidator
         foreach (['postgresql', 'mysql'] as $platform) {
             $this->validateNonEmptyString($tables, $platform, '$.tables', $errors);
             $table = self::stringValue($tables, $platform);
-            if ($table !== null && preg_match('/^[a-z][a-z0-9_]{2,127}$/', $table) !== 1) {
+            if ($table !== null && preg_match(self::TABLE_IDENTIFIER_PATTERN, $table) !== 1) {
                 $errors[] = new ValidationError(
                     'invalid_format',
                     '$.tables.' . $platform,
-                    $platform . ' 表名必须是小写蛇形。',
-                    '使用小写字母、数字和下划线组成的表名。',
+                    $platform . ' 表名必须是 63 字节以内的小写蛇形。',
+                    '使用小写字母、数字和下划线组成的表名；PostgreSQL 与 MySQL 共享上限是 63 字节。',
                 );
             }
         }
@@ -509,10 +673,10 @@ final class BlueprintValidator
 
     /**
      * @param array<string, mixed> $document
-     * @param list<string> $fieldNames
+     * @param array<string, array{type:?string,protection:string}> $fieldDefinitions
      * @param list<ValidationError> $errors
      */
-    private function validatePrimaryKey(array $document, array $fieldNames, array &$errors): void
+    private function validatePrimaryKey(array $document, array $fieldDefinitions, array &$errors): void
     {
         $primaryKey = $document['primary_key'] ?? null;
         if (!is_array($primaryKey)) {
@@ -534,7 +698,15 @@ final class BlueprintValidator
             $this->validateNonEmptyString($primaryKey, $stringKey, '$.primary_key', $errors);
         }
         $column = self::stringValue($primaryKey, 'column');
-        if ($column !== null && !in_array($column, $fieldNames, true)) {
+        if ($column !== null && preg_match(self::DATABASE_IDENTIFIER_PATTERN, $column) !== 1) {
+            $errors[] = new ValidationError(
+                'invalid_format',
+                '$.primary_key.column',
+                '主键列名必须是 63 字节以内的小写蛇形列名。',
+                '改成小写字母、数字和下划线组成的列名；双库共享上限是 63 字节。',
+            );
+        }
+        if ($column !== null && !array_key_exists($column, $fieldDefinitions)) {
             $errors[] = new ValidationError(
                 'unknown_primary_key_column',
                 '$.primary_key.column',
@@ -543,13 +715,25 @@ final class BlueprintValidator
             );
         }
         $strategy = self::stringValue($primaryKey, 'strategy');
-        if ($strategy !== null && !in_array($strategy, ['auto_increment', 'snowflake_bigint', 'uuid'], true)) {
+        $allowedTypes = $strategy !== null ? (self::PRIMARY_KEY_TYPE_RULES[$strategy] ?? null) : null;
+        if ($strategy !== null && $allowedTypes === null) {
             $errors[] = new ValidationError(
                 'invalid_enum',
                 '$.primary_key.strategy',
                 '主键策略不在冻结清单内。',
                 '使用 auto_increment、snowflake_bigint 或 uuid。',
             );
+        }
+        if ($column !== null && $allowedTypes !== null && isset($fieldDefinitions[$column])) {
+            $columnType = $fieldDefinitions[$column]['type'];
+            if ($columnType !== null && DatabaseTypeMap::supports($columnType) && !in_array($columnType, $allowedTypes, true)) {
+                $errors[] = new ValidationError(
+                    'invalid_primary_key_type_combination',
+                    '$.primary_key.strategy',
+                    '主键策略与主键列类型组合不合法。',
+                    'snowflake_bigint 必须使用 bigint，uuid 必须使用 uuid，auto_increment 必须使用 integer 或 bigint。',
+                );
+            }
         }
     }
 
@@ -644,12 +828,12 @@ final class BlueprintValidator
                 );
             }
             $name = self::stringValue($tombstone, 'name');
-            if ($name !== null && preg_match('/^[a-z][a-z0-9_]{0,63}$/', $name) !== 1) {
+            if ($name !== null && preg_match(self::DATABASE_IDENTIFIER_PATTERN, $name) !== 1) {
                 $errors[] = new ValidationError(
                     'invalid_format',
                     $path . '.name',
-                    '墓碑字段名必须是小写蛇形列名。',
-                    '记录被删除列原来的小写蛇形列名。',
+                    '墓碑字段名必须是 63 字节以内的小写蛇形列名。',
+                    '记录被删除列原来的小写蛇形列名；双库共享上限是 63 字节。',
                 );
             }
             if ($name !== null && in_array($name, $fieldNames, true)) {
@@ -674,11 +858,12 @@ final class BlueprintValidator
 
     /**
      * @param array<string, mixed> $document
-     * @param list<string> $fieldNames
+     * @param array<string, array{type:?string,protection:string}> $fieldDefinitions
      * @param list<ValidationError> $errors
      */
-    private function validateFixedMetrics(array $document, array $fieldNames, array &$errors): void
+    private function validateFixedMetrics(array $document, array $fieldDefinitions, array &$errors): void
     {
+        $fieldNames = array_keys($fieldDefinitions);
         $metrics = array_key_exists('fixed_metrics', $document) ? $document['fixed_metrics'] : [];
         if (!is_array($metrics)) {
             $errors[] = new ValidationError(
@@ -760,6 +945,8 @@ final class BlueprintValidator
                 );
             }
 
+            /** @var array<string, list<string>> $metricReferences */
+            $metricReferences = [];
             $protectionSubject = self::stringValue($metric, 'protection_subject');
             if ($protectionSubject !== null && !in_array($protectionSubject, $fieldNames, true)) {
                 $errors[] = new ValidationError(
@@ -768,6 +955,8 @@ final class BlueprintValidator
                     'protection_subject 必须引用 fields 中已声明的保护主体字段。',
                     '改成已声明字段名，例如 reporter_id；不要写自由文本。',
                 );
+            } elseif ($protectionSubject !== null) {
+                $metricReferences[$protectionSubject][] = $path . '.protection_subject';
             }
 
             $suppression = $metric['complementary_suppression_fields'] ?? null;
@@ -807,7 +996,32 @@ final class BlueprintValidator
                             '互补抑制字段必须引用 fields 中已声明字段。',
                             '改成已声明字段名，或先在 fields 中补充字段契约。',
                         );
+                    } else {
+                        $metricReferences[$fieldName][] = $itemPath;
                     }
+                }
+            }
+
+            $derivedSensitive = false;
+            foreach ($metricReferences as $referencedField => $referencePaths) {
+                $referencedProtection = $fieldDefinitions[$referencedField]['protection'];
+                if ($referencedProtection === FieldProtection::SecretNever->value) {
+                    foreach ($referencePaths as $referencePath) {
+                        $errors[] = new ValidationError(
+                            'secret_never_metric_reference',
+                            $referencePath,
+                            '指标和聚合不允许引用 secret_never 字段。',
+                            '移除该引用；密钥材料不能进入统计、切片、抑制或聚合链路。',
+                        );
+                    }
+                    continue;
+                }
+                if (in_array($referencedProtection, [
+                    FieldProtection::InternalOnly->value,
+                    FieldProtection::Masked->value,
+                    FieldProtection::AggregateOnly->value,
+                ], true)) {
+                    $derivedSensitive = true;
                 }
             }
 
@@ -819,7 +1033,15 @@ final class BlueprintValidator
                     'sensitive 必须是布尔值。',
                     '明确写 true 或 false；敏感统计必须显式标记。',
                 );
+            } elseif ($derivedSensitive && !$sensitive) {
+                $errors[] = new ValidationError(
+                    'sensitive_metric_underreported',
+                    $path . '.sensitive',
+                    '指标引用了 internal_only、masked 或 aggregate_only 字段，敏感性不能按作者自报降级。',
+                    '把 sensitive 改成 true；敏感性以字段保护等级自动推导为准。',
+                );
             }
+            $effectiveSensitive = ($sensitive === true) || $derivedSensitive;
             $freeSlice = array_key_exists('free_slice_enabled', $metric) ? $metric['free_slice_enabled'] : false;
             if (!is_bool($freeSlice)) {
                 $errors[] = new ValidationError(
@@ -828,11 +1050,11 @@ final class BlueprintValidator
                     'free_slice_enabled 必须是布尔值。',
                     '明确写 true 或 false；首期敏感统计只能为 false。',
                 );
-            } elseif ($sensitive === true && $freeSlice === true) {
+            } elseif ($effectiveSensitive && $freeSlice === true) {
                 $errors[] = new ValidationError(
                     'sensitive_metric_free_slice',
                     $path . '.free_slice_enabled',
-                    '首期不允许敏感指标开启自由切片。',
+                    '敏感指标不允许开启自由切片。',
                     '把 free_slice_enabled 改成 false，只允许固定统计形状输出。',
                 );
             }
@@ -863,6 +1085,85 @@ final class BlueprintValidator
                 '开发期契约写 false；只有显式允许进生产运行时子集的契约才写 true。',
             );
         }
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @return array<string, array{field_id:string,name:string}>
+     */
+    private static function activeFieldsById(array $document): array
+    {
+        $rawFields = $document['fields'] ?? [];
+        if (!is_array($rawFields)) {
+            return [];
+        }
+        $fields = [];
+        foreach ($rawFields as $field) {
+            if (!is_array($field)) {
+                continue;
+            }
+            $field = self::stringKeyedArray($field);
+            $fieldId = self::stringValue($field, 'field_id');
+            $name = self::stringValue($field, 'name');
+            if ($fieldId !== null && $name !== null && !isset($fields[$fieldId])) {
+                $fields[$fieldId] = ['field_id' => $fieldId, 'name' => $name];
+            }
+        }
+
+        return $fields;
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @return array<string, array{field_id:string,name:string}>
+     */
+    private static function activeFieldsByName(array $document): array
+    {
+        $rawFields = $document['fields'] ?? [];
+        if (!is_array($rawFields)) {
+            return [];
+        }
+        $fields = [];
+        foreach ($rawFields as $field) {
+            if (!is_array($field)) {
+                continue;
+            }
+            $field = self::stringKeyedArray($field);
+            $fieldId = self::stringValue($field, 'field_id');
+            $name = self::stringValue($field, 'name');
+            if ($fieldId !== null && $name !== null && !isset($fields[$name])) {
+                $fields[$name] = ['field_id' => $fieldId, 'name' => $name];
+            }
+        }
+
+        return $fields;
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @return array<string, array{field_id:string,name:string,deleted_in:string}>
+     */
+    private static function tombstonesById(array $document): array
+    {
+        $rawTombstones = $document['tombstones'] ?? [];
+        if (!is_array($rawTombstones)) {
+            return [];
+        }
+        $tombstones = [];
+        foreach ($rawTombstones as $tombstone) {
+            if (!is_array($tombstone)) {
+                continue;
+            }
+            $tombstone = self::stringKeyedArray($tombstone);
+            $fieldId = self::stringValue($tombstone, 'field_id');
+            $name = self::stringValue($tombstone, 'name');
+            $deletedIn = self::stringValue($tombstone, 'deleted_in');
+            if ($fieldId !== null && $name !== null && $deletedIn !== null && !isset($tombstones[$fieldId])) {
+                $tombstones[$fieldId] = ['field_id' => $fieldId, 'name' => $name, 'deleted_in' => $deletedIn];
+            }
+        }
+
+        return $tombstones;
     }
 
     /** @param array<string, mixed> $data */
@@ -905,19 +1206,37 @@ final class BlueprintValidator
     }
 
     /** @param array<string, mixed> $field */
-    private static function hasSensitiveSemantic(array $field): bool
+    private static function hasCredentialSemantic(array $field): bool
     {
-        $parts = [];
+        $nameAndSemantic = [];
+        $allParts = [];
         foreach (['name', 'semantic', 'comment'] as $key) {
             $value = $field[$key] ?? null;
             if (is_string($value)) {
-                $parts[] = strtolower($value);
+                $normalizedValue = preg_replace('/(?<=[a-z0-9])(?=[A-Z])/', ' ', $value) ?? $value;
+                $normalizedValue = preg_replace('/[-\s]+/', '_', $normalizedValue) ?? $normalizedValue;
+                $lowerValue = strtolower($normalizedValue);
+                $allParts[] = $lowerValue;
+                if ($key !== 'comment') {
+                    $nameAndSemantic[] = $lowerValue;
+                }
             }
         }
-        $haystack = implode(' ', $parts);
-        foreach (self::SENSITIVE_WORDS as $word) {
+        $allText = implode(' ', $allParts);
+        foreach (self::CREDENTIAL_WORDS as $word) {
             $pattern = '/(^|[_\W])' . preg_quote($word, '/') . '([_\W]|$)/';
-            if (preg_match($pattern, $haystack) === 1) {
+            if (preg_match($pattern, $allText) === 1) {
+                return true;
+            }
+        }
+
+        foreach ($nameAndSemantic as $value) {
+            if ($value === 'key') {
+                return true;
+            }
+        }
+        foreach (self::CREDENTIAL_WORDS_ZH as $word) {
+            if (str_contains($allText, $word)) {
                 return true;
             }
         }

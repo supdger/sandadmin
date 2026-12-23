@@ -19,6 +19,7 @@ final readonly class FieldBlueprint
         public FieldProtection $protection,
         public bool $required = false,
         public ?string $semantic = null,
+        public ?string $comment = null,
     ) {
     }
 
@@ -33,14 +34,8 @@ final readonly class FieldBlueprint
         if (!$protection instanceof FieldProtection) {
             throw new InvalidArgumentException('protection 不是合法保护级别');
         }
-        $semantic = null;
-        if (array_key_exists('semantic', $data)) {
-            $semanticValue = $data['semantic'];
-            if (!is_string($semanticValue)) {
-                throw new InvalidArgumentException('semantic 必须是字符串');
-            }
-            $semantic = $semanticValue;
-        }
+        $semantic = self::optionalString($data, 'semantic');
+        $comment = self::optionalString($data, 'comment');
 
         return new self(
             self::requiredString($data, 'field_id'),
@@ -49,7 +44,42 @@ final readonly class FieldBlueprint
             $protection,
             self::optionalBool($data, 'required'),
             $semantic,
+            $comment,
         );
+    }
+
+    /** @return array{field_id:string,name:string,type:string,protection:string,required:bool,semantic?:string,comment?:string} */
+    public function toArray(): array
+    {
+        $data = [
+            'field_id' => $this->fieldId,
+            'name' => $this->name,
+            'type' => $this->type,
+            'protection' => $this->protection->value,
+            'required' => $this->required,
+        ];
+        if ($this->semantic !== null) {
+            $data['semantic'] = $this->semantic;
+        }
+        if ($this->comment !== null) {
+            $data['comment'] = $this->comment;
+        }
+
+        return $data;
+    }
+
+    /** @param array<string, mixed> $data */
+    private static function optionalString(array $data, string $key): ?string
+    {
+        if (!array_key_exists($key, $data)) {
+            return null;
+        }
+        $value = $data[$key];
+        if (!is_string($value)) {
+            throw new InvalidArgumentException($key . ' 必须是字符串');
+        }
+
+        return $value;
     }
 
     /** @param array<string, mixed> $data */

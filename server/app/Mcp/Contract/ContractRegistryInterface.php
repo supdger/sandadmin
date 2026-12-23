@@ -10,6 +10,14 @@ namespace app\Mcp\Contract;
 /** 显式静态注册表接口：实现方只能注入固定清单，禁止运行时反射扫描。 */
 interface ContractRegistryInterface
 {
+    /**
+     * 注册契约；实现方必须在内部完成单份预检和跨版本演进校验。
+     *
+     * @param ModuleBlueprint|array<string, mixed> $contract
+     * @param ModuleBlueprint|array<string, mixed>|null $publishedBaseline
+     */
+    public function register(ModuleBlueprint|array $contract, ModuleBlueprint|array|null $publishedBaseline = null): void;
+
     /** @return array<string, ModuleBlueprint> 全部开发期契约元数据，键为 module_id */
     public function developmentContracts(): array;
 

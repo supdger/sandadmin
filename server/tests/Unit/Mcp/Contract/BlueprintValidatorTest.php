@@ -38,6 +38,14 @@ final class BlueprintValidatorTest extends TestCase
         self::assertCount(12, $contract->fields);
         self::assertCount(2, $contract->fixedMetrics);
         self::assertSame('fld_device_repair_legacy_contact', array_key_first($contract->tombstones));
+        $tombstone = $contract->tombstones['fld_device_repair_legacy_contact'];
+        self::assertSame('legacy_contact', $tombstone->originalName);
+        self::assertSame('0.9.0', $tombstone->deletedInVersion);
+        self::assertSame([
+            'field_id' => 'fld_device_repair_legacy_contact',
+            'name' => 'legacy_contact',
+            'deleted_in' => '0.9.0',
+        ], $tombstone->toArray());
     }
 
     public function testPermissionPrefixAllowsUnderscoredPluginDomain(): void
@@ -110,7 +118,7 @@ final class BlueprintValidatorTest extends TestCase
 
             $codes = $this->errorCodes($blueprint);
 
-            self::assertContains('sensitive_field_overexposed', $codes, $protection);
+            self::assertContains('credential_field_must_be_secret_never', $codes, $protection);
         }
     }
 
@@ -324,6 +332,20 @@ final class BlueprintValidatorTest extends TestCase
         $schema = json_decode($schemaJson, true);
         self::assertIsArray($schema);
         self::assertSame(false, $schema['additionalProperties'] ?? null);
+        self::assertSame(
+            '^[a-z][a-z0-9_]{2,62}$',
+            self::nestedValue($schema, ['properties', 'tables', 'properties', 'postgresql', 'pattern']),
+        );
+        self::assertSame(63, self::nestedValue($schema, ['properties', 'tables', 'properties', 'postgresql', 'maxLength']));
+        self::assertSame(
+            '^[a-z][a-z0-9_]{0,62}$',
+            self::nestedValue($schema, ['properties', 'fields', 'items', 'properties', 'name', 'pattern']),
+        );
+        self::assertSame(63, self::nestedValue($schema, ['properties', 'fields', 'items', 'properties', 'name', 'maxLength']));
+        self::assertSame(
+            false,
+            self::nestedValue($schema, ['properties', 'fixed_metrics', 'items', 'allOf', 0, 'then', 'properties', 'free_slice_enabled', 'const']),
+        );
 
         $errors = $this->validator->validateJson('{}');
         self::assertNotSame([], $errors);
@@ -335,6 +357,345 @@ final class BlueprintValidatorTest extends TestCase
             static fn ($error): string => $error->code,
             $errors,
         ));
+    }
+
+    public function testEveryNonSecretProtectionIsRejectedForCredentialFields(): void
+    {
+        foreach (['masked', 'aggregate_only', 'readable', 'internal_only', null] as $protection) {
+            $blueprint = self::exampleBlueprint();
+            $fields = self::arrayAt($blueprint, 'fields');
+            $field = self::objectAt($fields, 5);
+            $field['field_id'] = 'fld_device_repair_access_token';
+            $field['name'] = 'access_token';
+            $field['semantic'] = 'token';
+            if ($protection === null) {
+                unset($field['protection']);
+            } else {
+                $field['protection'] = $protection;
+            }
+            $fields[5] = $field;
+            $blueprint['fields'] = $fields;
+
+            self::assertContains(
+                'credential_field_must_be_secret_never',
+                $this->errorCodes($blueprint),
+                (string) $protection,
+            );
+        }
+
+        $blueprint = self::exampleBlueprint();
+        $fields = self::arrayAt($blueprint, 'fields');
+        $field = self::objectAt($fields, 5);
+        $field['field_id'] = 'fld_device_repair_access_token';
+        $field['name'] = 'access_token';
+        $field['semantic'] = 'token';
+        $field['protection'] = 'secret_never';
+        $fields[5] = $field;
+        $blueprint['fields'] = $fields;
+        self::assertSame([], $this->errorCodes($blueprint));
+    }
+
+    public function testTrustedCredentialClassificationCoversKeyMaterialFamilies(): void
+    {
+        foreach (['password_hash', 'client_secret', 'api_key', 'private_key', 'salt_value', 'credential_blob'] as $name) {
+            $blueprint = self::exampleBlueprint();
+            $fields = self::arrayAt($blueprint, 'fields');
+            $field = self::objectAt($fields, 5);
+            $field['field_id'] = 'fld_device_repair_' . $name;
+            $field['name'] = $name;
+            $field['protection'] = 'masked';
+            unset($field['semantic'], $field['comment']);
+            $fields[5] = $field;
+            $blueprint['fields'] = $fields;
+
+            self::assertContains('credential_field_must_be_secret_never', $this->errorCodes($blueprint), $name);
+        }
+    }
+
+    public function testCredentialClassificationUsesSemanticAndCommentWithoutSubstringNoise(): void
+    {
+        foreach (['semantic' => 'password', 'comment' => 'stores the access token'] as $key => $value) {
+            $blueprint = self::exampleBlueprint();
+            $fields = self::arrayAt($blueprint, 'fields');
+            $field = self::objectAt($fields, 5);
+            $field['field_id'] = 'fld_device_repair_callback_value';
+            $field['name'] = 'callback_value';
+            $field['protection'] = 'masked';
+            unset($field['semantic'], $field['comment']);
+            $field[$key] = $value;
+            $fields[5] = $field;
+            $blueprint['fields'] = $fields;
+
+            self::assertContains('credential_field_must_be_secret_never', $this->errorCodes($blueprint), $key);
+        }
+
+        $blueprint = self::exampleBlueprint();
+        $fields = self::arrayAt($blueprint, 'fields');
+        $field = self::objectAt($fields, 5);
+        $field['field_id'] = 'fld_device_repair_monkey';
+        $field['name'] = 'monkey';
+        $field['protection'] = 'masked';
+        unset($field['semantic'], $field['comment']);
+        $fields[5] = $field;
+        $blueprint['fields'] = $fields;
+        self::assertSame([], $this->errorCodes($blueprint));
+    }
+
+    public function testMetricsCannotReferenceSecretNeverFields(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+        $metric = self::objectAt($metrics, 0);
+        $metric['protection_subject'] = 'callback_token';
+        $metrics[0] = $metric;
+        $blueprint['fixed_metrics'] = $metrics;
+        self::assertContains('secret_never_metric_reference', $this->errorCodes($blueprint));
+
+        $blueprint = self::exampleBlueprint();
+        $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+        $metric = self::objectAt($metrics, 0);
+        $metric['complementary_suppression_fields'] = ['callback_token'];
+        $metrics[0] = $metric;
+        $blueprint['fixed_metrics'] = $metrics;
+        self::assertContains('secret_never_metric_reference', $this->errorCodes($blueprint));
+    }
+
+    public function testMetricSensitivityIsDerivedFromReferencedFieldProtection(): void
+    {
+        foreach (['internal_only', 'masked', 'aggregate_only'] as $protection) {
+            $blueprint = self::exampleBlueprint();
+            $fields = self::arrayAt($blueprint, 'fields');
+            $fieldIndex = self::fieldIndex($fields, 'reporter_id');
+            $field = self::objectAt($fields, $fieldIndex);
+            $field['protection'] = $protection;
+            $fields[$fieldIndex] = $field;
+            $blueprint['fields'] = $fields;
+            $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+            $metric = self::objectAt($metrics, 0);
+            $metric['sensitive'] = false;
+            $metrics[0] = $metric;
+            $blueprint['fixed_metrics'] = $metrics;
+
+            self::assertContains('sensitive_metric_underreported', $this->errorCodes($blueprint), $protection);
+        }
+
+        $blueprint = self::exampleBlueprint();
+        $fields = self::arrayAt($blueprint, 'fields');
+        $fieldIndex = self::fieldIndex($fields, 'reporter_id');
+        $field = self::objectAt($fields, $fieldIndex);
+        $field['protection'] = 'readable';
+        $fields[$fieldIndex] = $field;
+        $blueprint['fields'] = $fields;
+        $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+        foreach ([0, 1] as $metricIndex) {
+            $metric = self::objectAt($metrics, $metricIndex);
+            $metric['sensitive'] = false;
+            $metric['complementary_suppression_fields'] = ['device_id'];
+            $metrics[$metricIndex] = $metric;
+        }
+        $blueprint['fixed_metrics'] = $metrics;
+        self::assertSame([], $this->errorCodes($blueprint));
+    }
+
+    public function testDerivedSensitiveMetricCannotFreeSliceEvenWhenAuthorSaysFalse(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+        $metric = self::objectAt($metrics, 0);
+        $metric['sensitive'] = false;
+        $metric['free_slice_enabled'] = true;
+        $metrics[0] = $metric;
+        $blueprint['fixed_metrics'] = $metrics;
+
+        $codes = $this->errorCodes($blueprint);
+        self::assertContains('sensitive_metric_underreported', $codes);
+        self::assertContains('sensitive_metric_free_slice', $codes);
+    }
+
+    public function testMetricMayUpgradeSensitivityBeyondDerivedLevel(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+        foreach ([0, 1] as $metricIndex) {
+            $metric = self::objectAt($metrics, $metricIndex);
+            $metric['protection_subject'] = 'device_id';
+            $metric['complementary_suppression_fields'] = ['device_id'];
+            $metric['sensitive'] = true;
+            $metrics[$metricIndex] = $metric;
+        }
+        $blueprint['fixed_metrics'] = $metrics;
+
+        self::assertSame([], $this->errorCodes($blueprint));
+    }
+
+    public function testRenamePreservingFieldIdPassesCrossVersionEvolution(): void
+    {
+        $baseline = self::exampleBlueprint();
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $fields = self::arrayAt($candidate, 'fields');
+        $fieldIndex = self::fieldIndex($fields, 'detail');
+        $field = self::objectAt($fields, $fieldIndex);
+        $field['name'] = 'repair_detail';
+        $fields[$fieldIndex] = $field;
+        $candidate['fields'] = $fields;
+
+        self::assertSame([], $this->errorCodes($candidate));
+        self::assertSame([], $this->evolutionErrorCodes($baseline, $candidate));
+    }
+
+    public function testDeletionWithCompleteTombstonePassesCrossVersionEvolution(): void
+    {
+        $baseline = self::exampleBlueprint();
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $fields = self::arrayAt($candidate, 'fields');
+        $fieldIndex = self::fieldIndex($fields, 'detail');
+        unset($fields[$fieldIndex]);
+        $candidate['fields'] = array_values($fields);
+        $tombstones = self::arrayAt($candidate, 'tombstones');
+        $tombstones[] = [
+            'field_id' => 'fld_device_repair_detail',
+            'name' => 'detail',
+            'deleted_in' => '1.1.0',
+        ];
+        $candidate['tombstones'] = $tombstones;
+
+        self::assertSame([], $this->errorCodes($candidate));
+        self::assertSame([], $this->evolutionErrorCodes($baseline, $candidate));
+    }
+
+    public function testDeletingPublishedFieldWithoutTombstoneIsRejected(): void
+    {
+        $baseline = self::exampleBlueprint();
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $fields = self::arrayAt($candidate, 'fields');
+        unset($fields[self::fieldIndex($fields, 'detail')]);
+        $candidate['fields'] = array_values($fields);
+
+        self::assertContains('published_field_deleted_without_tombstone', $this->evolutionErrorCodes($baseline, $candidate));
+    }
+
+    public function testClearedOrTamperedHistoricalTombstonesAreRejected(): void
+    {
+        $baseline = self::exampleBlueprint();
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $candidate['tombstones'] = [];
+        self::assertContains('tombstone_history_cleared', $this->evolutionErrorCodes($baseline, $candidate));
+
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $tombstones = self::arrayAt($candidate, 'tombstones');
+        $tombstone = self::objectAt($tombstones, 0);
+        $tombstone['name'] = 'rewritten_contact';
+        $tombstones[0] = $tombstone;
+        $candidate['tombstones'] = $tombstones;
+        self::assertContains('tombstone_history_tampered', $this->evolutionErrorCodes($baseline, $candidate));
+
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $tombstones = self::arrayAt($candidate, 'tombstones');
+        $tombstone = self::objectAt($tombstones, 0);
+        $tombstone['deleted_in'] = '9.9.9';
+        $tombstones[0] = $tombstone;
+        $candidate['tombstones'] = $tombstones;
+        self::assertContains('tombstone_history_tampered', $this->evolutionErrorCodes($baseline, $candidate));
+    }
+
+    public function testChangingPublishedFieldIdIsRejected(): void
+    {
+        $baseline = self::exampleBlueprint();
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $fields = self::arrayAt($candidate, 'fields');
+        $fieldIndex = self::fieldIndex($fields, 'title');
+        $field = self::objectAt($fields, $fieldIndex);
+        $field['field_id'] = 'fld_device_repair_title_new';
+        $fields[$fieldIndex] = $field;
+        $candidate['fields'] = $fields;
+
+        self::assertContains('published_field_id_changed', $this->evolutionErrorCodes($baseline, $candidate));
+    }
+
+    public function testPublishedAndTombstonedFieldIdsCannotBeReused(): void
+    {
+        $baseline = self::exampleBlueprint();
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $fields = self::arrayAt($candidate, 'fields');
+        $fieldIndex = self::fieldIndex($fields, 'title');
+        $field = self::objectAt($fields, $fieldIndex);
+        $field['field_id'] = 'fld_device_repair_reporter_id';
+        $fields[$fieldIndex] = $field;
+        $candidate['fields'] = $fields;
+        self::assertContains('published_field_id_reused', $this->evolutionErrorCodes($baseline, $candidate));
+
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $fields = self::arrayAt($candidate, 'fields');
+        $fieldIndex = self::fieldIndex($fields, 'detail');
+        $field = self::objectAt($fields, $fieldIndex);
+        $field['field_id'] = 'fld_device_repair_legacy_contact';
+        $fields[$fieldIndex] = $field;
+        $candidate['fields'] = $fields;
+        self::assertContains('tombstoned_field_id_reused', $this->evolutionErrorCodes($baseline, $candidate));
+    }
+
+    public function testTableAndColumnIdentifiersAreLimitedToShared63Bytes(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $blueprint['tables'] = [
+            'postgresql' => 't' . str_repeat('a', 62),
+            'mysql' => 't' . str_repeat('a', 62),
+        ];
+        self::assertSame([], $this->errorCodes($blueprint));
+
+        $blueprint['tables'] = [
+            'postgresql' => 't' . str_repeat('a', 63),
+            'mysql' => 't' . str_repeat('a', 63),
+        ];
+        self::assertContains('invalid_format', $this->errorCodes($blueprint));
+
+        $blueprint = self::exampleBlueprint();
+        $fields = self::arrayAt($blueprint, 'fields');
+        $fieldIndex = self::fieldIndex($fields, 'title');
+        $field = self::objectAt($fields, $fieldIndex);
+        $field['name'] = 'f' . str_repeat('a', 62);
+        $fields[$fieldIndex] = $field;
+        $blueprint['fields'] = $fields;
+        self::assertSame([], $this->errorCodes($blueprint));
+
+        $field['name'] = 'f' . str_repeat('a', 63);
+        $fields[$fieldIndex] = $field;
+        $blueprint['fields'] = $fields;
+        self::assertContains('invalid_format', $this->errorCodes($blueprint));
+    }
+
+    public function testPrimaryKeyStrategyAndColumnTypeCombinationsAreStrict(): void
+    {
+        foreach ([
+            'snowflake_bigint' => ['bigint'],
+            'uuid' => ['uuid'],
+            'auto_increment' => ['integer', 'bigint'],
+        ] as $strategy => $validTypes) {
+            foreach ($validTypes as $type) {
+                $blueprint = self::blueprintWithPrimaryKey($strategy, $type);
+                self::assertNotContains('invalid_primary_key_type_combination', $this->errorCodes($blueprint), $strategy . '/' . $type);
+            }
+        }
+
+        foreach ([
+            'snowflake_bigint' => ['integer', 'uuid', 'string'],
+            'uuid' => ['bigint', 'string'],
+            'auto_increment' => ['uuid', 'string'],
+        ] as $strategy => $invalidTypes) {
+            foreach ($invalidTypes as $type) {
+                $blueprint = self::blueprintWithPrimaryKey($strategy, $type);
+                self::assertContains('invalid_primary_key_type_combination', $this->errorCodes($blueprint), $strategy . '/' . $type);
+            }
+        }
     }
 
     /** @return array<string, mixed> */
@@ -379,6 +740,68 @@ final class BlueprintValidatorTest extends TestCase
         }
 
         return $codes;
+    }
+
+    /**
+     * @param array<string, mixed> $baseline
+     * @param array<string, mixed> $candidate
+     * @return list<string>
+     */
+    private function evolutionErrorCodes(array $baseline, array $candidate): array
+    {
+        $codes = [];
+        foreach ($this->validator->validateEvolution($baseline, $candidate) as $error) {
+            $codes[] = $error->code;
+        }
+
+        return $codes;
+    }
+
+    /**
+     * @param array<mixed> $fields
+     */
+    private static function fieldIndex(array $fields, string $name): int
+    {
+        foreach ($fields as $index => $field) {
+            if (is_array($field) && ($field['name'] ?? null) === $name) {
+                return (int) $index;
+            }
+        }
+
+        throw new LogicException('测试夹具缺少字段：' . $name);
+    }
+
+    /** @return array<string, mixed> */
+    private static function blueprintWithPrimaryKey(string $strategy, string $type): array
+    {
+        $blueprint = self::exampleBlueprint();
+        $primaryKey = self::objectAt($blueprint, 'primary_key');
+        $primaryKey['strategy'] = $strategy;
+        $blueprint['primary_key'] = $primaryKey;
+        $fields = self::arrayAt($blueprint, 'fields');
+        $field = self::objectAt($fields, 0);
+        $field['type'] = $type;
+        $fields[0] = $field;
+        $blueprint['fields'] = $fields;
+
+        return $blueprint;
+    }
+
+    /**
+     * @param array<mixed> $data
+     * @param list<int|string> $keys
+     */
+    private static function nestedValue(array $data, array $keys): mixed
+    {
+        $value = $data;
+        foreach ($keys as $key) {
+            if (!is_array($value) || !array_key_exists($key, $value)) {
+                throw new LogicException('测试夹具缺少嵌套键');
+            }
+            $value = $value[$key];
+        }
+
+        return $value;
     }
 
     /**
