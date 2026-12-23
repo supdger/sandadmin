@@ -756,6 +756,7 @@ final class BlueprintValidator
                     '列出参与互补抑制判断的字段名数组；没有时写 []。',
                 );
             } else {
+                $seenSuppressions = [];
                 foreach ($suppression as $suppressionIndex => $fieldName) {
                     $itemPath = $path . '.complementary_suppression_fields[' . $suppressionIndex . ']';
                     if (!is_string($fieldName) || $fieldName === '') {
@@ -765,7 +766,18 @@ final class BlueprintValidator
                             '互补抑制字段必须是字段名字符串。',
                             '改成 fields 中已声明的字段名。',
                         );
-                    } elseif (!in_array($fieldName, $fieldNames, true)) {
+                        continue;
+                    }
+                    if (isset($seenSuppressions[$fieldName])) {
+                        $errors[] = new ValidationError(
+                            'duplicate_suppression_field',
+                            $itemPath,
+                            '互补抑制字段不允许重复。',
+                            '每个字段只保留一次；重复项不会增加抑制效果。',
+                        );
+                    }
+                    $seenSuppressions[$fieldName] = true;
+                    if (!in_array($fieldName, $fieldNames, true)) {
                         $errors[] = new ValidationError(
                             'unknown_suppression_field',
                             $itemPath,

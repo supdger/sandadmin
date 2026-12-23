@@ -149,6 +149,18 @@ final class BlueprintValidatorTest extends TestCase
         self::assertContains('sensitive_metric_free_slice', $this->errorCodes($blueprint));
     }
 
+    public function testDuplicateSuppressionFieldsAreRejected(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+        $metric = self::objectAt($metrics, 0);
+        $metric['complementary_suppression_fields'] = ['reporter_id', 'reporter_id'];
+        $metrics[0] = $metric;
+        $blueprint['fixed_metrics'] = $metrics;
+
+        self::assertContains('duplicate_suppression_field', $this->errorCodes($blueprint));
+    }
+
     public function testMetricReferencesMustPointToDeclaredFields(): void
     {
         $blueprint = self::exampleBlueprint();
