@@ -46,12 +46,16 @@ final class EnvironmentGuardTest extends TestCase
     public function testProductionAppEnvInDotEnvIsRejected(): void
     {
         $root = $this->serverFixture();
-        file_put_contents($root . '/.env', "APP_ENV=production\nDB_PASSWORD=not-read\n");
+        file_put_contents($root . '/.env', "APP_ENV = production # 模板默认\nDB_PASSWORD=not-read\n");
+        $backup = $this->backupAppEnv();
+        $this->clearAppEnv();
         try {
             EnvironmentGuard::assertFromEnvironment($root);
             self::fail('.env 中的生产环境应被拒绝');
         } catch (ProductionEnvironmentException $error) {
             self::assertSame(EnvironmentGuard::CODE_PRODUCTION_ENV, $error->errorCode);
+        } finally {
+            $this->restoreAppEnv($backup);
         }
     }
 
@@ -103,6 +107,38 @@ final class EnvironmentGuardTest extends TestCase
         $this->temporaryDirectories[] = $directory;
 
         return $directory;
+    }
+
+    /** @return array{process: string|false, env_exists: bool, env_value: mixed, server_exists: bool, server_value: mixed} */
+    private function backupAppEnv(): array
+    {
+        return [
+            'process' => getenv('APP_ENV'),
+            'env_exists' => array_key_exists('APP_ENV', $_ENV),
+            'env_value' => $_ENV['APP_ENV'] ?? null,
+            'server_exists' => array_key_exists('APP_ENV', $_SERVER),
+            'server_value' => $_SERVER['APP_ENV'] ?? null,
+        ];
+    }
+
+    private function clearAppEnv(): void
+    {
+        putenv('APP_ENV');
+        unset($_ENV['APP_ENV'], $_SERVER['APP_ENV']);
+    }
+
+    /** @param array{process: string|false, env_exists: bool, env_value: mixed, server_exists: bool, server_value: mixed} $backup */
+    private function restoreAppEnv(array $backup): void
+    {
+        if (is_string($backup['process'])) {
+            putenv('APP_ENV=' . $backup['process']);
+        }
+        if ($backup['env_exists']) {
+            $_ENV['APP_ENV'] = $backup['env_value'];
+        }
+        if ($backup['server_exists']) {
+            $_SERVER['APP_ENV'] = $backup['server_value'];
+        }
     }
 
     private function removeDirectory(string $directory): void

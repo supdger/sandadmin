@@ -59,35 +59,7 @@ final class EnvironmentGuard
     /** @throws ProductionEnvironmentException */
     public static function assertFromEnvironment(string $serverRoot): void
     {
-        $value = getenv('APP_ENV');
-        $appEnv = is_string($value) && trim($value) !== '' ? $value : null;
-        if ($appEnv === null) {
-            $envValue = $_ENV['APP_ENV'] ?? $_SERVER['APP_ENV'] ?? null;
-            $appEnv = is_string($envValue) && trim($envValue) !== '' ? $envValue : null;
-        }
-        if ($appEnv === null) {
-            $appEnv = self::readAppEnv(rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env');
-        }
+        $appEnv = DotEnvReader::value('APP_ENV', rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env');
         self::assertDevEnvironment($appEnv, $serverRoot);
-    }
-
-    private static function readAppEnv(string $file): ?string
-    {
-        $content = is_file($file) && is_readable($file) ? file($file, FILE_IGNORE_NEW_LINES) : false;
-        if (!is_array($content)) {
-            return null;
-        }
-        foreach ($content as $line) {
-            $trimmed = trim($line);
-            if ($trimmed === '' || str_starts_with($trimmed, '#') || !str_starts_with($trimmed, 'APP_ENV=')) {
-                continue;
-            }
-            $value = trim(substr($trimmed, strlen('APP_ENV=')));
-            $value = trim($value, "\"'");
-
-            return $value === '' ? null : $value;
-        }
-
-        return null;
     }
 }

@@ -50,21 +50,43 @@ final class ProjectInspector
     /** @return array<string, mixed> 只返回形状，不返回主机、账号、密码或完整 URL */
     private function databaseSummary(): array
     {
-        $type = getenv('DB_TYPE');
-        $type = is_string($type) && trim($type) !== '' ? strtolower(trim($type)) : 'pgsql(default)';
-        $readHost = getenv('DB_READ_HOST');
-        $migrationUrl = getenv('DB_MIGRATION_URL');
-        $migrationUser = getenv('DB_MIGRATION_USER');
+        $envFile = $this->repoRoot . '/server/.env';
+        $type = DotEnvReader::value('DB_TYPE', $envFile);
+        $databaseUrl = DotEnvReader::value('DB_URL', $envFile);
+        $typeSource = $type !== null ? 'DB_TYPE' : 'default';
+        if ($type === null && $databaseUrl !== null && preg_match('/^([A-Za-z][A-Za-z0-9+.-]*):\/\//', $databaseUrl, $matches) === 1) {
+            $type = $matches[1];
+            $typeSource = 'DB_URL';
+        }
+        $readHost = DotEnvReader::value('DB_READ_HOST', $envFile);
+        $migrationUrl = DotEnvReader::value('DB_MIGRATION_URL', $envFile);
+        $migrationUser = DotEnvReader::value('DB_MIGRATION_USER', $envFile);
 
         return [
-            'configured_type' => $type,
-            'primary_connection' => 'env DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD（值不输出）',
-            'read_replica_registered' => is_string($readHost) && trim($readHost) !== '',
-            'migration_connection_registered' => (is_string($migrationUrl) && trim($migrationUrl) !== '')
-                || (is_string($migrationUser) && trim($migrationUser) !== ''),
+            'configured_type' => $this->normalizeType($type),
+            'type_source' => $typeSource,
+            'primary_connection' => 'env DB_HOST/DB_PORT/DB_NAME/DB_USER/DB_PASSWORD 或 DB_URL（值不输出）',
+            'read_replica_registered' => $readHost !== null,
+            'migration_connection_registered' => $migrationUrl !== null || $migrationUser !== null,
             'supported_databases' => ['PostgreSQL 15+', 'MySQL 8.4 LTS+'],
             'config_file' => 'server/config/database.php',
         ];
+    }
+
+    private function normalizeType(?string $type): string
+    {
+        if ($type === null || trim($type) === '') {
+            return 'pgsql';
+        }
+        $normalized = str_replace('-', '_', strtolower(trim($type)));
+        if (in_array($normalized, ['mysql', 'mysqli', 'pdo_mysql'], true)) {
+            return 'mysql';
+        }
+        if (in_array($normalized, ['pgsql', 'postgres', 'postgresql', 'pdo_pgsql'], true)) {
+            return 'pgsql';
+        }
+
+        return $normalized;
     }
 
     /** @return array<string, list<string>> */

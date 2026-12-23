@@ -14,6 +14,21 @@ use PHPUnit\Framework\TestCase;
 /** 只读探针输出。 */
 final class ProbeOutputTest extends TestCase
 {
+    /** @var list<string> */
+    private array $temporaryDirectories = [];
+
+    /** @var array<string, array{process: string|false, env_exists: bool, env_value: mixed, server_exists: bool, server_value: mixed}> */
+    private array $environmentBackup = [];
+
+    protected function tearDown(): void
+    {
+        $this->restoreEnvironment();
+        foreach ($this->temporaryDirectories as $directory) {
+            $this->removeDirectory($directory);
+        }
+        $this->temporaryDirectories = [];
+    }
+
     public function testProjectProbeReturnsDirectoriesModulesAndRoutes(): void
     {
         $root = dirname(__DIR__, 5);
@@ -44,9 +59,49 @@ final class ProbeOutputTest extends TestCase
         self::assertGreaterThan(0, $postgres['migration_count'] ?? 0);
         self::assertGreaterThan(0, $postgres['table_count'] ?? 0);
         self::assertArrayHasKey('sand_system_user', $tables);
+        self::assertArrayHasKey('sand_system_metric_sample', $tables);
+
+        $dictType = $this->arrayAt($tables, 'sand_system_dict_type');
+        $dictColumns = $dictType['columns'] ?? null;
+        self::assertIsArray($dictColumns);
+        self::assertContains('extension_key', $dictColumns);
+
+        $metric = $this->arrayAt($tables, 'sand_system_metric_sample');
+        $metricColumns = $metric['columns'] ?? null;
+        self::assertIsArray($metricColumns);
+        self::assertContains('collected_time', $metricColumns);
+        self::assertContains('cpu_cores', $metricColumns);
+        self::assertNotContains('sample_time', $metricColumns);
+        self::assertNotContains('cpu_percent', $metricColumns);
+
+        $mysql = $this->arrayAt($dialects, 'mysql');
+        $mysqlTables = $this->arrayAt($mysql, 'tables');
+        self::assertArrayHasKey('sand_system_user', $mysqlTables);
+        self::assertArrayHasKey('sand_ai_confirmation', $mysqlTables);
+
         $note = $result['note'] ?? null;
         self::assertIsString($note);
         self::assertStringContainsString('不执行 SQL', $note);
+    }
+
+    public function testProjectProbeReadsDatabaseShapeFromDotEnvWithoutValues(): void
+    {
+        $this->isolateEnvironment(['DB_TYPE', 'DB_URL', 'DB_READ_HOST', 'DB_MIGRATION_URL', 'DB_MIGRATION_USER']);
+        $root = $this->temporaryDirectory();
+        mkdir($root . '/server', 0775, true);
+        file_put_contents($root . '/server/.env', "DB_TYPE = mysql\nDB_READ_HOST = replica.invalid\nDB_MIGRATION_USER = migration_user\n");
+
+        $database = $this->arrayAt((new ProjectInspector($root))->inspect(), 'database');
+        self::assertSame('mysql', $database['configured_type'] ?? null);
+        self::assertSame('DB_TYPE', $database['type_source'] ?? null);
+        self::assertSame(true, $database['read_replica_registered'] ?? null);
+        self::assertSame(true, $database['migration_connection_registered'] ?? null);
+
+        file_put_contents($root . '/server/.env', "DB_URL = postgresql://user:secret@db.invalid/example\n");
+        $urlDatabase = $this->arrayAt((new ProjectInspector($root))->inspect(), 'database');
+        self::assertSame('pgsql', $urlDatabase['configured_type'] ?? null);
+        self::assertSame('DB_URL', $urlDatabase['type_source'] ?? null);
+        self::assertSame(false, $urlDatabase['read_replica_registered'] ?? null);
     }
 
     public function testConventionProbeReturnsBoundaryRules(): void
@@ -60,6 +115,66 @@ final class ProbeOutputTest extends TestCase
         $hardRule = $boundary['hard_rule'] ?? null;
         self::assertIsString($hardRule);
         self::assertStringContainsString('严禁手改生成区', $hardRule);
+    }
+
+    /** @param list<string> $keys */
+    private function isolateEnvironment(array $keys): void
+    {
+        foreach ($keys as $key) {
+            if (!isset($this->environmentBackup[$key])) {
+                $this->environmentBackup[$key] = [
+                    'process' => getenv($key),
+                    'env_exists' => array_key_exists($key, $_ENV),
+                    'env_value' => $_ENV[$key] ?? null,
+                    'server_exists' => array_key_exists($key, $_SERVER),
+                    'server_value' => $_SERVER[$key] ?? null,
+                ];
+            }
+            putenv($key);
+            unset($_ENV[$key], $_SERVER[$key]);
+        }
+    }
+
+    private function restoreEnvironment(): void
+    {
+        foreach ($this->environmentBackup as $key => $backup) {
+            if (is_string($backup['process'])) {
+                putenv($key . '=' . $backup['process']);
+            }
+            if ($backup['env_exists']) {
+                $_ENV[$key] = $backup['env_value'];
+            }
+            if ($backup['server_exists']) {
+                $_SERVER[$key] = $backup['server_value'];
+            }
+        }
+        $this->environmentBackup = [];
+    }
+
+    private function temporaryDirectory(): string
+    {
+        $directory = sys_get_temp_dir() . '/sand-dev-probe-test-' . bin2hex(random_bytes(6));
+        mkdir($directory, 0775, true);
+        $this->temporaryDirectories[] = $directory;
+
+        return $directory;
+    }
+
+    private function removeDirectory(string $directory): void
+    {
+        if (!is_dir($directory)) {
+            return;
+        }
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($directory, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::CHILD_FIRST,
+        );
+        foreach ($iterator as $item) {
+            if ($item instanceof \SplFileInfo) {
+                $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
+            }
+        }
+        rmdir($directory);
     }
 
     /**
