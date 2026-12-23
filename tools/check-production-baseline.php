@@ -58,7 +58,7 @@ foreach (['docs/deploy/nginx-sandadmin.conf', 'docs/deploy/baota-sandadmin.conf'
 
 $compose = $read('docker-compose.prod.yml');
 $check(
-    preg_match('/\$\{SAND_IDGEN_WITNESS_TLS_DIR:\?[^}]+\}:\/run\/idgen-witness:ro/', $compose) === 1,
+    preg_match('/\$\{SAND_IDGEN_WITNESS_TLS_DIR:-\/srv\/sandadmin\/idgen-witness\}:\/run\/idgen-witness:ro/', $compose) === 1,
     'docker-compose.prod.yml 缺少发号见证 mTLS 凭据只读挂载 /run/idgen-witness:ro',
 );
 foreach (['require_secure_transport=ON', '--ssl_ca=/run/db-tls/ca.crt', '--ssl_cert=/run/db-tls/server.crt', '--ssl_key=/run/db-tls/server.key'] as $needle) {

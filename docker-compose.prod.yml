@@ -89,7 +89,7 @@ services:
       - ${SANDADMIN_RUNTIME_DIR:?set SANDADMIN_RUNTIME_DIR to a persistent runtime directory}:/opt/sandadmin/server/runtime:rw
       - ${SANDADMIN_ENV_FILE:?set SANDADMIN_ENV_FILE to a persistent env file}:/opt/sandadmin/server/.env:ro
       - ${SAND_DB_TLS_DIR}/app:/run/db-tls:ro
-      - ${SAND_IDGEN_WITNESS_TLS_DIR:?set SAND_IDGEN_WITNESS_TLS_DIR to a persistent witness mTLS directory}:/run/idgen-witness:ro
+      - ${SAND_IDGEN_WITNESS_TLS_DIR:-/srv/sandadmin/idgen-witness}:/run/idgen-witness:ro
     healthcheck:
       test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8791/health/live') === false ? 1 : 0);"]
       interval: 30s

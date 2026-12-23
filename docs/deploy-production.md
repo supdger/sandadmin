@@ -344,7 +344,7 @@ sudo install -m 0640 -o root -g 33 \
   /srv/sandadmin/idgen-witness/client.key
 ```
 
-容器内应用只读这三个文件；宿主机私钥不向组外或其他用户开放。`SAND_IDGEN_WITNESS_TLS_DIR` 必须指向这个目录，不能指到制品内或临时目录。
+容器内应用只读这三个文件；宿主机私钥不向组外或其他用户开放。未设置 `SAND_IDGEN_WITNESS_TLS_DIR` 时 compose 默认使用 `/srv/sandadmin/idgen-witness`，这样数据库 profile 与一次性安装容器不会被应用容器变量挡住；改路径时必须指到制品外的持久目录，不能指到制品内或临时目录。
 
 ### 6.2 选择一种数据库并启动
 
