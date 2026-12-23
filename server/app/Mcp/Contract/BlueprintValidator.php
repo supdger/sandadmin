@@ -279,6 +279,7 @@ final class BlueprintValidator
         $candidateFields = self::activeFieldsById($candidateDocument);
         $baselineTombstones = self::tombstonesById($baselineDocument);
         $candidateTombstones = self::tombstonesById($candidateDocument);
+        $baselineByName = self::activeFieldsByName($baselineDocument);
         $fieldsByName = self::activeFieldsByName($candidateDocument);
 
         foreach ($baselineTombstones as $fieldId => $baselineTombstone) {
@@ -308,6 +309,23 @@ final class BlueprintValidator
         foreach ($baselineFields as $fieldId => $baselineField) {
             $sameIdField = $candidateFields[$fieldId] ?? null;
             if ($sameIdField !== null) {
+                $otherBaselineField = $baselineByName[$sameIdField['name']] ?? null;
+                if ($otherBaselineField !== null && $otherBaselineField['field_id'] !== $fieldId) {
+                    $otherFieldId = $otherBaselineField['field_id'];
+                    $otherCandidateField = $candidateFields[$otherFieldId] ?? null;
+                    if (
+                        $otherCandidateField !== null
+                        && $otherCandidateField['name'] === $baselineField['name']
+                        && strcmp($fieldId, $otherFieldId) < 0
+                    ) {
+                        $errors[] = new ValidationError(
+                            'published_field_ids_swapped',
+                            '$.fields',
+                            '两个已发布字段不允许互换 field_id 或互换字段名造成归属倒转。',
+                            '让每个 field_id 继续指向原字段；如果只是改名，避免两个字段互用对方原名称。',
+                        );
+                    }
+                }
                 continue;
             }
             $sameNameField = $fieldsByName[$baselineField['name']] ?? null;

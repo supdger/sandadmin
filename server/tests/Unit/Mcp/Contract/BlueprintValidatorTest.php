@@ -672,6 +672,26 @@ final class BlueprintValidatorTest extends TestCase
         self::assertContains('published_field_id_changed', $this->evolutionErrorCodes($baseline, $candidate));
     }
 
+    public function testPublishedFieldsCannotSwapFieldIds(): void
+    {
+        $baseline = self::exampleBlueprint();
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $fields = self::arrayAt($candidate, 'fields');
+        $titleIndex = self::fieldIndex($fields, 'title');
+        $detailIndex = self::fieldIndex($fields, 'detail');
+        $titleField = self::objectAt($fields, $titleIndex);
+        $detailField = self::objectAt($fields, $detailIndex);
+        $titleField['field_id'] = 'fld_device_repair_detail';
+        $detailField['field_id'] = 'fld_device_repair_title';
+        $fields[$titleIndex] = $titleField;
+        $fields[$detailIndex] = $detailField;
+        $candidate['fields'] = $fields;
+
+        self::assertSame([], $this->errorCodes($candidate));
+        self::assertContains('published_field_ids_swapped', $this->evolutionErrorCodes($baseline, $candidate));
+    }
+
     public function testPublishedAndTombstonedFieldIdsCannotBeReused(): void
     {
         $baseline = self::exampleBlueprint();
