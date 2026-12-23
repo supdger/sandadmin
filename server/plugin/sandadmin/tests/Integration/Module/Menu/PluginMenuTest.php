@@ -57,7 +57,8 @@ final class PluginMenuTest extends TestCase
             'DELETE FROM sand_system_plugin WHERE code IN (' . implode(',', array_fill(0, count(self::PLUGIN_CODES), '?')) . ')',
             self::PLUGIN_CODES,
         );
-        self::$conn->executeStatement("DELETE FROM sand_system_menu_override WHERE menu_key = 'system:user' OR parent_key LIKE 'plugin:sand-hello%'");
+        self::$conn->executeStatement('DELETE FROM sand_system_menu_override');
+        self::$conn->executeStatement("DELETE FROM sand_system_menu_custom WHERE title LIKE '测%'");
         self::$conn->executeStatement("DELETE FROM sand_system_audit_log WHERE module = 'menu' AND actor_name = '超管'");
     }
 
@@ -232,6 +233,36 @@ final class PluginMenuTest extends TestCase
 
         self::assertSame(0, \Sandadmin\Module\Org\OrgSql::int(self::$conn->fetchOne(
             "SELECT COUNT(*) FROM sand_system_menu_override WHERE menu_key = 'system:user'",
+        )));
+    }
+
+    public function testUninstalledPluginOverrideDoesNotBlockCustomGroupDelete(): void
+    {
+        $this->install('sand-hello', '你好插件');
+        $service = $this->service();
+        $group = $service->createGroup(
+            ['title' => '测插件遗留'],
+            $this->super,
+            'req-plugin-stale-group',
+            '127.0.0.1',
+            null,
+            null,
+        );
+        $service->moveNode(
+            'plugin:sand-hello:home',
+            ['parent_key' => $group['key'], 'index' => 0],
+            $this->super,
+            'req-plugin-stale-move',
+            '127.0.0.1',
+            null,
+        );
+        self::$conn->update('sand_system_plugin', ['state' => 'uninstalled'], ['code' => 'sand-hello']);
+
+        $service->removeNode($group['key'], $this->super, 'req-plugin-stale-delete', '127.0.0.1', null);
+
+        self::assertSame(0, \Sandadmin\Module\Org\OrgSql::int(self::$conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_menu_custom WHERE menu_key = ?',
+            [$group['key']],
         )));
     }
 

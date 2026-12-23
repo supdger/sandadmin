@@ -222,15 +222,11 @@ final class MenuService
             }
             throw MenuException::notFound();
         }
-        $childCount = OrgSql::int($this->connection->fetchOne(
-            'SELECT COUNT(*) FROM sand_system_menu_custom WHERE parent_key = ?',
-            [$key],
-        ));
-        $overrideChildCount = OrgSql::int($this->connection->fetchOne(
-            'SELECT COUNT(*) FROM sand_system_menu_override WHERE parent_key = ?',
-            [$key],
-        ));
-        if ($childCount > 0 || $overrideChildCount > 0) {
+        // 只拦当前树里真实存在的子级；插件卸载后留下的 parent_key 覆盖是失效痕迹，
+        // 不能把一个空分组变成永远删不掉。
+        $found = $this->findTreeRow($this->assemble(), $key);
+        $children = $found !== null && is_array($found['node']['children'] ?? null) ? $found['node']['children'] : [];
+        if (count($children) > 0) {
             throw MenuException::invalid([], '先删掉或移走里面的菜单，再删这个分组');
         }
         $title = OrgSql::str($custom['title'] ?? null);
