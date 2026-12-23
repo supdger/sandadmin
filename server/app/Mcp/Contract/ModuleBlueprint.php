@@ -64,6 +64,9 @@ final readonly class ModuleBlueprint
             }
             $fieldId = self::nestedString($tombstone, 'field_id', 'tombstones.field_id');
             $deletedIn = self::nestedString($tombstone, 'deleted_in', 'tombstones.deleted_in');
+            if (isset($tombstones[$fieldId])) {
+                throw new InvalidArgumentException('重复墓碑 field_id：' . $fieldId);
+            }
             $tombstones[$fieldId] = $deletedIn;
         }
 

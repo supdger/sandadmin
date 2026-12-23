@@ -13,6 +13,7 @@ use app\Mcp\Contract\DatabaseTypeMap;
 use app\Mcp\Contract\FieldProtection;
 use app\Mcp\Contract\ModuleBlueprint;
 use app\Mcp\Contract\ValidationError;
+use InvalidArgumentException;
 use LogicException;
 use PHPUnit\Framework\TestCase;
 
@@ -89,6 +90,34 @@ final class BlueprintValidatorTest extends TestCase
             $codes = $this->errorCodes($blueprint);
 
             self::assertContains('sensitive_field_overexposed', $codes, $protection);
+        }
+    }
+
+    public function testMalformedAndDuplicateTombstonesAreRejected(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $tombstones = self::arrayAt($blueprint, 'tombstones');
+        $tombstone = self::objectAt($tombstones, 0);
+        $tombstone['field_id'] = 'legacy_contact';
+        $tombstone['name'] = 'LegacyContact';
+        $tombstones[0] = $tombstone;
+        $blueprint['tombstones'] = $tombstones;
+
+        $errors = $this->validator->validate($blueprint);
+        self::assertTrue(self::hasErrorAt($errors, '$.tombstones[0].field_id'));
+        self::assertTrue(self::hasErrorAt($errors, '$.tombstones[0].name'));
+
+        $blueprint = self::exampleBlueprint();
+        $tombstones = self::arrayAt($blueprint, 'tombstones');
+        $tombstones[] = self::objectAt($tombstones, 0);
+        $blueprint['tombstones'] = $tombstones;
+
+        self::assertContains('duplicate_tombstone_field_id', $this->errorCodes($blueprint));
+        try {
+            ModuleBlueprint::fromArray($blueprint);
+            self::fail('重复墓碑不应进入 DTO');
+        } catch (InvalidArgumentException $exception) {
+            self::assertStringContainsString('重复墓碑', $exception->getMessage());
         }
     }
 
@@ -278,7 +307,7 @@ final class BlueprintValidatorTest extends TestCase
     private static function hasErrorAt(array $errors, string $path): bool
     {
         foreach ($errors as $error) {
-            if ($error->jsonPath === $path && $error->code === 'invalid_type') {
+            if ($error->jsonPath === $path) {
                 return true;
             }
         }

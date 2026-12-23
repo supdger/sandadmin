@@ -573,6 +573,7 @@ final class BlueprintValidator
             }
         }
 
+        $tombstoneIds = [];
         foreach ($tombstones as $index => $tombstone) {
             $path = '$.tombstones[' . $index . ']';
             if (!is_array($tombstone)) {
@@ -592,6 +593,25 @@ final class BlueprintValidator
             }
 
             $fieldId = self::stringValue($tombstone, 'field_id');
+            if ($fieldId !== null) {
+                if (preg_match('/^fld_[a-z][a-z0-9_]{2,63}$/', $fieldId) !== 1) {
+                    $errors[] = new ValidationError(
+                        'invalid_format',
+                        $path . '.field_id',
+                        '墓碑 field_id 必须是 fld_ 开头的稳定小写蛇形标识。',
+                        '改成被删除字段原来的 fld_<含义> 标识；不要新造或缩写。',
+                    );
+                }
+                if (isset($tombstoneIds[$fieldId])) {
+                    $errors[] = new ValidationError(
+                        'duplicate_tombstone_field_id',
+                        $path . '.field_id',
+                        '同一个删除墓碑 field_id 被重复记录。',
+                        '合并重复墓碑，只保留该字段第一次删除时的记录。',
+                    );
+                }
+                $tombstoneIds[$fieldId] = true;
+            }
             if ($fieldId !== null && isset($activeIds[$fieldId])) {
                 $errors[] = new ValidationError(
                     'tombstone_field_id_reused',
@@ -601,6 +621,14 @@ final class BlueprintValidator
                 );
             }
             $name = self::stringValue($tombstone, 'name');
+            if ($name !== null && preg_match('/^[a-z][a-z0-9_]{0,63}$/', $name) !== 1) {
+                $errors[] = new ValidationError(
+                    'invalid_format',
+                    $path . '.name',
+                    '墓碑字段名必须是小写蛇形列名。',
+                    '记录被删除列原来的小写蛇形列名。',
+                );
+            }
             if ($name !== null && in_array($name, $fieldNames, true)) {
                 $errors[] = new ValidationError(
                     'tombstone_field_name_reused',
