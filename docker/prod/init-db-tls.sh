@@ -4,10 +4,27 @@
 set -eu
 
 out=/tls-out
-marker="$out/app/ca.crt"
-if [ -f "$marker" ] && [ -f "$out/postgres/server.key" ] && [ -f "$out/mysql/server.key" ]; then
+complete=yes
+any=no
+for file in \
+    app/ca.crt \
+    postgres/ca.crt postgres/server.crt postgres/server.key \
+    mysql/ca.crt mysql/server.crt mysql/server.key
+do
+    if [ -f "$out/$file" ]; then
+        any=yes
+    else
+        complete=no
+    fi
+done
+
+if [ "$complete" = yes ]; then
     echo "db tls assets already exist; nothing to do"
     exit 0
+fi
+if [ "$any" = yes ]; then
+    echo "refusing to overwrite mixed or external db tls assets under /tls-out; restore the full generated set or use an empty directory" >&2
+    exit 1
 fi
 
 tmp=$(mktemp -d /tmp/sand-db-tls.XXXXXX)

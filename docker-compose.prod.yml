@@ -15,6 +15,7 @@ services:
   # 为内置数据库 profile 生成部署专属的本地 CA 与服务端证书。
   # 证书只覆盖 Docker 服务名 postgres17/postgres15/mysql84；外部数据库必须由运维方自己签发 CA。
   sandadmin-db-tls-init:
+    profiles: ["pgsql17", "pgsql15", "mysql84"]
     build:
       context: ./docker/prod
     image: sandadmin-php-runtime:local
