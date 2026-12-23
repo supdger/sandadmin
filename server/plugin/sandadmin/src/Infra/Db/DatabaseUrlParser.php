@@ -33,7 +33,7 @@ final class DatabaseUrlParser
     {
         $canonicalUrl = self::canonicalizeScheme($databaseUrl);
         try {
-            $params = (new DsnParser(self::SCHEME_MAP))->parse($canonicalUrl);
+            $params = (new DsnParser(self::SCHEME_MAP))->parse(self::preserveQueryEncoding($canonicalUrl));
         } catch (MalformedDsnException $exception) {
             throw new \InvalidArgumentException('数据库连接 URL 格式非法', 0, $exception);
         }
@@ -56,6 +56,25 @@ final class DatabaseUrlParser
         }
 
         throw new \InvalidArgumentException('不支持的数据库类型');
+    }
+
+    /**
+     * Doctrine DsnParser 会先 rawurldecode 整个 query，再用 parse_str 二次解码；
+     * 先把 query 里的 % 编成 %25，保证 %2B/%20 等标准 URL 编码只解码一次。
+     */
+    private static function preserveQueryEncoding(string $databaseUrl): string
+    {
+        $queryStart = strpos($databaseUrl, '?');
+        if ($queryStart === false) {
+            return $databaseUrl;
+        }
+        $prefix = substr($databaseUrl, 0, $queryStart + 1);
+        $suffix = substr($databaseUrl, $queryStart + 1);
+        $fragmentStart = strpos($suffix, '#');
+        $query = $fragmentStart === false ? $suffix : substr($suffix, 0, $fragmentStart);
+        $fragment = $fragmentStart === false ? '' : substr($suffix, $fragmentStart);
+
+        return $prefix . str_replace('%', '%25', $query) . $fragment;
     }
 
     private static function canonicalizeScheme(string $databaseUrl): string
