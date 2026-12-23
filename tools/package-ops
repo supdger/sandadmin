@@ -21,9 +21,9 @@ declare(strict_types=1);
 //       编译版闸在前，此口子进不了生产）。
 // 可选项：--db pgsql|mysql（默认按 SAND_DB_URL 协议推断，缺省 pgsql）
 //         --repo-root/--plugin-dir/--work-dir/--trust-dir 覆盖默认路径
-// 账本：install/upgrade/uninstall 默认要连库，从 SAND_DB_URL 建 DBAL 连接；
+// 账本：install/upgrade/uninstall/recover 默认要连库，从 SAND_DB_URL 建 DBAL 连接；
 //       未配置如实报错退出，不假造内存账本——除非显式 --registry memory
-//       （仅供本地无库演练，进程退出账本即丢）。trust-add 必须写审计，
+//       （仅供本地无库演练，账本落 work-dir 下 registry.state）。trust-add 必须写审计，
 //       不接受 memory 账本，也没有无库绕过口。
 
 require __DIR__ . '/../server/vendor/autoload.php';
@@ -271,14 +271,11 @@ if ($command === 'check') {
     exit(0);
 }
 
-// recover 不碰账本，装/升/卸才需要登记口
-$registry = null;
-if ($command === 'recover') {
-    $registry = new MemoryPluginRegistry();
-} elseif ($options['registry'] === 'memory') {
+// recover 也要按 journal 快照校准账本；显式 memory 只供本地无库演练
+if ($options['registry'] === 'memory') {
     // 仅供本地无库演练：账本落 work-dir 下 registry.state（刻意不叫
     // .json，免得被 recoverPending 当成 journal 扫描），跨命令进程的
-    // 装/升/卸才读到同一状态；不产生真实登记
+    // 装/升/卸/恢复读到同一状态；不产生真实登记
     try {
         $registry = new MemoryPluginRegistry($workDir . '/registry.state');
     } catch (\RuntimeException $error) {

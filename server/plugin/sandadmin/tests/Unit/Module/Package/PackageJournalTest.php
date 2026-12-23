@@ -12,7 +12,7 @@ use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Tests\Support\FileKit;
 
-/** journal 生命周期与中断恢复：按已完成步骤反推文件回滚，账本状态不归它管。 */
+/** journal 生命周期与中断恢复：按已完成步骤反推文件回滚，卸载快照随 journal 幂等校准账本。 */
 final class PackageJournalTest extends TestCase
 {
     private string $dir = '';
@@ -207,7 +207,7 @@ final class PackageJournalTest extends TestCase
         $this->writeJournal($work, 'uninstall-1', [
             'kind' => 'uninstall',
             'app' => 'sand-hello',
-            'steps' => ['removed', 'unregistered'],
+            'steps' => ['removed', 'committed'],
             'staged' => null,
             'backup' => $backup,
             'plugin' => $plugin,
@@ -218,6 +218,36 @@ final class PackageJournalTest extends TestCase
 
         self::assertDirectoryDoesNotExist($backup);
         self::assertDirectoryDoesNotExist($plugin);
+    }
+
+    public function testRecoverUninstallRollbackOverridesCommitted(): void
+    {
+        // 提交标记结果不明后已落盘 rollback：以回滚为准，不许向前删备份
+        $work = $this->dir . '/work';
+        $plugin = $this->dir . '/plugin/sand-hello';
+        $backup = $work . '/backup-x';
+        mkdir($backup, 0755, true);
+        file_put_contents($backup . '/v.txt', 'old');
+        $this->writeJournal($work, 'uninstall-1', [
+            'kind' => 'uninstall',
+            'app' => 'sand-hello',
+            'steps' => ['removed', 'committed', 'rollback'],
+            'staged' => null,
+            'backup' => $backup,
+            'plugin' => $plugin,
+        ]);
+
+        (new PackageJournal($work))->recoverPending();
+
+        self::assertFileExists($plugin . '/v.txt');
+        self::assertDirectoryDoesNotExist($backup);
+    }
+
+    public function testMarkOnMissingJournalThrows(): void
+    {
+        $this->expectException(\RuntimeException::class);
+
+        (new PackageJournal($this->dir . '/work'))->mark('uninstall-missing', 'committed');
     }
 
     public function testMalformedJournalIsKeptAndReported(): void

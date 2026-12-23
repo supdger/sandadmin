@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
@@ -22,7 +23,6 @@ use Sandadmin\Infra\Lock\LifecycleCoordinator;
 use Sandadmin\Infra\Lock\LifecycleRuntime;
 use Sandadmin\Infra\Lock\LockUnavailable;
 use Sandadmin\Infra\Lock\SingleFlightTicket;
-use Sandadmin\Infra\Plugin\PluginResidue;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\UserExportFile;
@@ -818,12 +818,8 @@ final class PackageOps
                 $transaction->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$code]);
             } else {
                 $fromVersion = is_string($row['from_version'] ?? null) ? $row['from_version'] : null;
-                $transaction->executeStatement(
-                    'UPDATE sand_system_plugin SET state = \'uninstalled\', uninstall_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP WHERE code = ?',
-                    [$code],
-                );
+                (new DbalPluginRegistry($transaction))->recordUninstall($code, false);
                 $this->retirePluginRelease($transaction, $code, $this->expectedPluginRelease($transaction, $code, $fromVersion), $fenceToken);
-                (new PluginResidue($transaction))->suspend($code, new \DateTimeImmutable());
             }
 
             return;
@@ -832,10 +828,7 @@ final class PackageOps
             foreach (self::CATALOG as $entry) {
                 $current = $this->installedVersion($entry['code']);
                 if ($current !== null && $current !== $entry['latest_version']) {
-                    $transaction->executeStatement(
-                        'UPDATE sand_system_plugin SET version = :version, update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                        ['version' => $entry['latest_version'], 'code' => $entry['code']],
-                    );
+                    $this->recordVersion($transaction, $entry['code'], $entry['name'], $entry['latest_version']);
                     $this->switchPluginRelease(
                         $transaction,
                         $entry['code'],
@@ -853,28 +846,7 @@ final class PackageOps
             return;
         }
         $version = is_string($row['to_version'] ?? null) ? $row['to_version'] : $entry['version'];
-        $sha = hash('sha256', $code . '-' . $version);
-        // 不删数据的卸载只把 state 改成 uninstalled，行还在。再装必须更新这行，
-        // 否则唯一约束会挡住插入，扩展位覆盖也会被级联删掉。
-        $kept = $transaction->fetchOne('SELECT id FROM sand_system_plugin WHERE code = ?', [$code]);
-        if ($kept === false && $kind === 'plugin_install') {
-            $transaction->executeStatement(
-                'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
-                . ' VALUES (:code, :name, :version, :host, :sha, \'installed\')',
-                [
-                    'code' => $code,
-                    'name' => $entry['name'],
-                    'version' => $version,
-                    'host' => '^1.1',
-                    'sha' => $sha,
-                ],
-            );
-        } else {
-            $transaction->executeStatement(
-                'UPDATE sand_system_plugin SET version = :version, state = \'installed\', uninstall_time = NULL, update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                ['version' => $version, 'code' => $code],
-            );
-        }
+        $this->recordVersion($transaction, $code, $entry['name'], $version);
         $fromVersion = is_string($row['from_version'] ?? null) ? $row['from_version'] : null;
         $this->switchPluginRelease(
             $transaction,
@@ -883,9 +855,13 @@ final class PackageOps
             self::releaseId($code, $version),
             $fenceToken,
         );
-        if ($kind === 'plugin_install') {
-            (new PluginResidue($transaction))->resume($code, new \DateTimeImmutable());
-        }
+    }
+
+    /** 启停口径只在账本里定一份：首装与重装停在 disabled，升级不改启停。 */
+    private function recordVersion(Connection $transaction, string $code, string $name, string $version): void
+    {
+        (new DbalPluginRegistry($transaction))
+            ->recordInstall($code, $name, $version, hash('sha256', $code . '-' . $version));
     }
 
     private static function releaseId(string $code, string $version): string
@@ -936,6 +912,11 @@ final class PackageOps
                 'target_code' => $code,
                 'expected_release_id' => $expectedReleaseId,
                 'fence_token' => $fenceToken,
+            ],
+            [
+                'target_code' => ParameterType::STRING,
+                'expected_release_id' => ParameterType::STRING,
+                'fence_token' => ParameterType::INTEGER,
             ],
         );
         if ($affectedRows !== 1) {
@@ -1113,7 +1094,7 @@ final class PackageOps
     private function installedVersion(string $code): ?string
     {
         $version = $this->connection->fetchOne(
-            'SELECT version FROM sand_system_plugin WHERE code = ? AND state = \'installed\'',
+            'SELECT version FROM sand_system_plugin WHERE code = ? AND state <> \'uninstalled\'',
             [$code],
         );
 

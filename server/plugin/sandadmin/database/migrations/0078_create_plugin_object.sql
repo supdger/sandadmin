@@ -24,6 +24,11 @@ CREATE TABLE sand_system_plugin_object (
         CHECK (ownership_state IN ('active', 'retained', 'purged')),
     CONSTRAINT ck_sand_system_plugin_object_type
         CHECK (object_type IN ('table', 'index', 'sequence', 'view', 'constraint', 'type')),
+    CONSTRAINT ck_sand_system_plugin_object_identity_trim
+        CHECK (database_identity = TRIM(TRAILING ' ' FROM database_identity)
+               AND schema_name = TRIM(TRAILING ' ' FROM schema_name)
+               AND object_type = TRIM(TRAILING ' ' FROM object_type)
+               AND object_name = TRIM(TRAILING ' ' FROM object_name)),
     CONSTRAINT ck_sand_system_plugin_object_version
         CHECK (migration_version ~ '^[0-9]{4}$'),
     CONSTRAINT ck_sand_system_plugin_object_hash

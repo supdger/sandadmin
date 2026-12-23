@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Lock;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 
 /**
  * sand_system_plugin 权威 L4 发布切换存储。
@@ -15,8 +16,6 @@ use Doctrine\DBAL\Connection;
  */
 final class DatabaseReleaseStore implements ReleaseSwitchStoreInterface
 {
-    private readonly LockDialect $dialect;
-
     public function __construct(
         private readonly Connection $conn,
         private readonly string $targetCode,
@@ -24,7 +23,6 @@ final class DatabaseReleaseStore implements ReleaseSwitchStoreInterface
         if ($targetCode === '' || strlen($targetCode) > 64) {
             throw new \InvalidArgumentException('发布切换 targetCode 不能为空且不能超过 64 字符');
         }
-        $this->dialect = LockDialect::fromConnection($conn);
     }
 
     public function currentReleaseId(): ?string
@@ -54,19 +52,6 @@ final class DatabaseReleaseStore implements ReleaseSwitchStoreInterface
             throw new \InvalidArgumentException('发布切换 publisher、candidate、target 与 fence 均必须有效');
         }
 
-        $row = $transaction->executeQuery(
-            'SELECT active_release_id FROM sand_system_plugin WHERE code = :target_code FOR UPDATE',
-            ['target_code' => $this->targetCode],
-        )->fetchAssociative();
-        if (!is_array($row)) {
-            throw new LockUnavailable('release_conflict', '发布切换目标不存在：' . $this->targetCode);
-        }
-
-        $current = is_string($row['active_release_id'] ?? null) ? $row['active_release_id'] : null;
-        if ($current !== $expectedReleaseId) {
-            throw new LockUnavailable('release_conflict', '预期旧版本不匹配，拒绝覆盖当前发布');
-        }
-
         $maxFence = $this->maxLifecycleFence($transaction);
         if ($fenceToken !== $maxFence) {
             throw new LockUnavailable(
@@ -77,7 +62,7 @@ final class DatabaseReleaseStore implements ReleaseSwitchStoreInterface
 
         $affectedRows = $transaction->executeStatement(
             'UPDATE sand_system_plugin SET active_release_id = :target_release_id, pending_release_id = NULL,'
-            . ' state_version = state_version + 1, update_time = ' . $this->dialect->nowExpression()
+            . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP'
             . ' WHERE code = :target_code'
             . ' AND COALESCE(active_release_id, \'\') = COALESCE(:expected_release_id, \'\')'
             . ' AND :fence_token = COALESCE(('
@@ -88,6 +73,12 @@ final class DatabaseReleaseStore implements ReleaseSwitchStoreInterface
                 'target_code' => $this->targetCode,
                 'expected_release_id' => $expectedReleaseId,
                 'fence_token' => $fenceToken,
+            ],
+            [
+                'target_release_id' => ParameterType::STRING,
+                'target_code' => ParameterType::STRING,
+                'expected_release_id' => ParameterType::STRING,
+                'fence_token' => ParameterType::INTEGER,
             ],
         );
         if ($affectedRows !== 1) {

@@ -82,7 +82,7 @@ final class PluginExecutionScope
         if (!class_exists($class) || !method_exists($class, $action)) {
             throw new ConnectionAccessException('插件 HTTP 登记处理器不可解析');
         }
-        $this->assertInstalled($pluginCode);
+        $this->assertExecutable($pluginCode);
 
         // 签发-调用-吊销必须内联在同一方法体：任何可拆分出去的签发辅助方法都会成为
         // 进程内攻击者经 Closure::bind 复用的独立能力，只有原子序列不构成可复用口径。
@@ -121,7 +121,7 @@ final class PluginExecutionScope
         if ($pluginCode === null || $handler === null) {
             throw new ConnectionAccessException('插件文件用途未在宿主注册主体绑定，禁止进入执行上下文');
         }
-        $this->assertInstalled($pluginCode);
+        $this->assertExecutable($pluginCode);
 
         $state = new PluginIdentityState();
         $grant = new PluginExecutionGrant();
@@ -165,7 +165,7 @@ final class PluginExecutionScope
         if (!is_string($pluginCode) || $pluginCode === '') {
             throw new ConnectionAccessException('插件任务类型未在宿主任务定义中绑定插件主体');
         }
-        $this->assertInstalled($pluginCode);
+        $this->assertExecutable($pluginCode);
 
         $state = new PluginIdentityState();
         $grant = new PluginExecutionGrant();
@@ -212,13 +212,13 @@ final class PluginExecutionScope
         return $this->plugins === $registry;
     }
 
-    private function assertInstalled(string $pluginCode): void
+    private function assertExecutable(string $pluginCode): void
     {
         if (preg_match('/^[a-z][a-z0-9\-]{0,63}$/', $pluginCode) !== 1) {
             throw new ConnectionAccessException("插件标识 {$pluginCode} 非法");
         }
-        if ($this->plugins->installedVersion($pluginCode) === null) {
-            throw new ConnectionAccessException("插件 {$pluginCode} 未处于内核已安装状态，不能签发连接身份");
+        if ($this->plugins->enabledVersion($pluginCode) === null) {
+            throw new ConnectionAccessException("插件 {$pluginCode} 未处于 enabled 状态，不能签发连接身份");
         }
     }
 
