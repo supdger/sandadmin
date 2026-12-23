@@ -254,7 +254,8 @@ final class CatalogValidator
 
         if (isset($version['requires'])) {
             foreach ($version['requires'] as $dependency => $range) {
-                if (preg_match('/^[a-z0-9]+(-[a-z0-9]+)*$/', (string) $dependency) !== 1) {
+                $dependency = (string) $dependency;
+                if (preg_match('/^[a-z0-9]+(-[a-z0-9]+)*$/', $dependency) !== 1) {
                     $errors[] = $path . '.requires 依赖名不是合法插件 slug：' . $dependency;
                     continue;
                 }
