@@ -544,6 +544,28 @@ final class BlueprintValidatorTest extends TestCase
         self::assertSame([], $this->evolutionErrorCodes($baseline, $candidate));
     }
 
+    public function testRenamePreservingFieldIdAllowsNewFieldToReuseOldName(): void
+    {
+        $baseline = self::exampleBlueprint();
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $fields = self::arrayAt($candidate, 'fields');
+        $fieldIndex = self::fieldIndex($fields, 'detail');
+        $field = self::objectAt($fields, $fieldIndex);
+        $field['name'] = 'repair_detail';
+        $fields[$fieldIndex] = $field;
+        $fields[] = [
+            'field_id' => 'fld_device_repair_old_detail',
+            'name' => 'detail',
+            'type' => 'string',
+            'protection' => 'readable',
+        ];
+        $candidate['fields'] = $fields;
+
+        self::assertSame([], $this->errorCodes($candidate));
+        self::assertSame([], $this->evolutionErrorCodes($baseline, $candidate));
+    }
+
     public function testDeletionWithCompleteTombstonePassesCrossVersionEvolution(): void
     {
         $baseline = self::exampleBlueprint();

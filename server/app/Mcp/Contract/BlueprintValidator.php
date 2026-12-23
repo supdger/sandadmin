@@ -307,6 +307,9 @@ final class BlueprintValidator
 
         foreach ($baselineFields as $fieldId => $baselineField) {
             $sameIdField = $candidateFields[$fieldId] ?? null;
+            if ($sameIdField !== null) {
+                continue;
+            }
             $sameNameField = $candidateFieldsByName[$baselineField['name']] ?? null;
             if ($sameNameField !== null && $sameNameField['field_id'] !== $fieldId) {
                 $errors[] = new ValidationError(
@@ -326,9 +329,6 @@ final class BlueprintValidator
                 }
             }
 
-            if ($sameIdField !== null) {
-                continue;
-            }
             if ($sameNameField !== null) {
                 continue;
             }
