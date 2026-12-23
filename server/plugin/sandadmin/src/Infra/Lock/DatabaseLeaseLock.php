@@ -369,7 +369,6 @@ final class DatabaseLeaseLock
             $row = $this->conn->executeQuery(
                 'SELECT @@server_uuid AS server_uuid, CONNECTION_ID() AS connection_id,'
                 . ' UNIX_TIMESTAMP() AS now_epoch,'
-                . ' (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = \'UPTIME\') AS uptime,'
                 . ' @@global.read_only AS read_only, @@global.super_read_only AS super_read_only',
             )->fetchAssociative();
             if (!is_array($row)) {
@@ -382,10 +381,11 @@ final class DatabaseLeaseLock
             if (!$readOnlyOff || !$superWritable) {
                 throw new LockUnavailable('cross_backend', 'MySQL 当前会话不是可写主库');
             }
+            $statusRow = $this->conn->executeQuery("SHOW GLOBAL STATUS LIKE 'UPTIME'")->fetchNumeric();
             $uuid = $row['server_uuid'] ?? null;
             $connectionId = $row['connection_id'] ?? null;
             $nowEpoch = $row['now_epoch'] ?? null;
-            $uptime = $row['uptime'] ?? null;
+            $uptime = is_array($statusRow) ? ($statusRow[1] ?? null) : null;
             if (!is_string($uuid) || $uuid === ''
                 || (!is_int($connectionId) && !(is_string($connectionId) && ctype_digit($connectionId)))
                 || (!is_int($nowEpoch) && !(is_string($nowEpoch) && ctype_digit($nowEpoch)))
