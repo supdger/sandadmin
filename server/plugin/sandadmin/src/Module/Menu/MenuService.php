@@ -10,6 +10,7 @@ namespace Sandadmin\Module\Menu;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Plugin\PluginMenuEntry;
 use Sandadmin\Application\Plugin\PluginManifestLoader;
 use Sandadmin\Module\Org\OrgActor;
@@ -265,7 +266,7 @@ final class MenuService
                 throw MenuException::notFound();
             }
             if ($key === 'home') {
-                throw MenuException::locked('工作台固定在第一位');
+                throw MenuException::locked(ErrorText::detail('menu_home_locked'));
             }
 
             $customByKey = [];
@@ -287,25 +288,25 @@ final class MenuService
             $parentKey = array_key_exists('parent_key', $body) ? $this->textOrNull($body['parent_key']) : $oldParentKey;
 
             if ($parentKey === null && $index === 0) {
-                throw MenuException::invalid(['index' => ['工作台固定在第一位']]);
+                throw MenuException::invalid(['index' => [ErrorText::detail('menu_home_locked')]]);
             }
             if ($type === 'group') {
                 if ($oldParentKey !== null) {
-                    throw MenuException::locked('里面的分组不能挪位置');
+                    throw MenuException::locked(ErrorText::detail('menu_nested_group_locked'));
                 }
                 if ($parentKey !== null) {
                     throw MenuException::tooDeep();
                 }
             } elseif ($parentKey === null) {
-                throw MenuException::invalid(['parent_key' => ['页面和链接必须放在分组里']]);
+                throw MenuException::invalid(['parent_key' => [ErrorText::detail('menu_page_needs_group')]]);
             }
             if ($parentKey !== null) {
                 if ($parentKey === $key) {
-                    throw MenuException::invalid(['parent_key' => ['不能移到自己里面']]);
+                    throw MenuException::invalid(['parent_key' => [ErrorText::detail('menu_move_into_self')]]);
                 }
                 $target = $this->findTreeRow($tree, $parentKey);
                 if ($target === null || OrgSql::str($target['node']['type'] ?? null) !== 'group') {
-                    throw MenuException::invalid(['parent_key' => ['上级必须是分组']]);
+                    throw MenuException::invalid(['parent_key' => [ErrorText::detail('menu_parent_group_required')]]);
                 }
             }
 
@@ -540,27 +541,7 @@ final class MenuService
      */
     private function assemble(): array
     {
-        $home = $this->catalogNode('home', 'page', '工作台', 'home', '/');
-        // 目录树同一份侧栏契约派生，与 sidebarItems 保持同序同集
-        $systemChildren = [];
-        $aiChildren = [];
-        foreach (PermissionRegistry::SIDEBAR as $menu) {
-            $node = $this->catalogNode($menu['key'], 'page', $menu['title'], $menu['icon'], $menu['path']);
-            if (str_starts_with($menu['key'], 'ai:')) {
-                $aiChildren[] = $node;
-            } else {
-                $systemChildren[] = $node;
-            }
-        }
-        foreach ($this->pluginItems(null, true) as $node) {
-            $systemChildren[] = $node;
-        }
-        $system = $this->catalogNode('system', 'group', '系统', 'setting', null);
-        $system['children'] = $systemChildren;
-        $ai = $this->catalogNode('ai', 'group', 'SandAI', 'star', null);
-        $ai['children'] = $aiChildren;
-        $items = [$home, $system, $ai];
-        $merged = $this->attachCustom($this->applyOverrides($items), false);
+        $merged = $this->attachCustom($this->applyOverrides($this->catalogItems()), false);
         $merged = $this->relocateCatalogPages($merged);
 
         return $this->arrangeTree($merged);
@@ -572,6 +553,16 @@ final class MenuService
      * @return list<array<string, mixed>>
      */
     private function assembleCatalog(): array
+    {
+        return $this->catalogItems();
+    }
+
+    /**
+     * 目录树同一份侧栏契约派生，与 sidebarItems 保持同序同集。
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function catalogItems(): array
     {
         $home = $this->catalogNode('home', 'page', '工作台', 'home', '/');
         $systemChildren = [];
