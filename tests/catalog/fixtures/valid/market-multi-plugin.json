@@ -359,8 +359,8 @@
             }
           },
           "kernel_api": {
-            "min": "1.0.0",
-            "max": "1.9.9"
+            "min": "0.1.0",
+            "max": "0.9.9"
           },
           "database_requirements": {
             "pgsql": {

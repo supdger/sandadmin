@@ -240,11 +240,13 @@ final class CatalogValidator
             $errors[] = $path . '.kernel_api.min 与 kernel_api.max 不在同一主版本';
         }
         $catalogKernel = $catalog['contract']['kernel_api_version'];
-        if ($this->compareVersions($kernelMin, $catalogKernel) > 0 || $this->compareVersions($catalogKernel, $kernelMax) > 0) {
-            $errors[] = $path . '.kernel_api 闭区间必须覆盖目录对齐的内核 API 版本';
-        }
-        if ((int) explode('.', $kernelMin)[0] !== (int) explode('.', $catalogKernel)[0]) {
-            $errors[] = $path . '.kernel_api.min 与目录内核 API 不在同一主版本';
+        if (($plugin['lifecycle'] ?? null) !== 'retired') {
+            if ($this->compareVersions($kernelMin, $catalogKernel) > 0 || $this->compareVersions($catalogKernel, $kernelMax) > 0) {
+                $errors[] = $path . '.kernel_api 闭区间必须覆盖目录对齐的内核 API 版本';
+            }
+            if ((int) explode('.', $kernelMin)[0] !== (int) explode('.', $catalogKernel)[0]) {
+                $errors[] = $path . '.kernel_api.min 与目录内核 API 不在同一主版本';
+            }
         }
 
         $requirements = $version['database_requirements'];
