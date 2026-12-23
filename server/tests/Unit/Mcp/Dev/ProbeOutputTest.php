@@ -100,9 +100,9 @@ final class ProbeOutputTest extends TestCase
             self::assertArrayHasKey($coreTable, $mysqlTables);
         }
         self::assertSame(array_keys($tables), array_keys($mysqlTables));
-        foreach ($tables as $table => $tableInfo) {
-            self::assertIsArray($tableInfo);
-            $postgresColumns = $tableInfo['columns'] ?? null;
+        foreach ($tables as $table => $postgresTable) {
+            self::assertIsArray($postgresTable);
+            $postgresColumns = $postgresTable['columns'] ?? null;
             self::assertIsArray($postgresColumns);
             $mysqlTable = $mysqlTables[$table] ?? null;
             self::assertIsArray($mysqlTable);
