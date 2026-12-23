@@ -171,16 +171,16 @@ x-connections:
 本节至第 15 节对应施工包 N00 冻结的 1.x 插件全生命周期与核心剥离全局契约
 （依据 D01–D05 拍板）。
 
-- **现有运行态**：`contract/openapi.yaml` 的 `paths` 段当前仍保留既有 129 条运行
-  路由（含内置 SandAI 路由），以确保在独立插件候选与历史接管工具就绪前不中断主干
-  运行与门禁；最终摘除内置 AI 契约并切换至纯核心由集成阶段 `N10/N11` 统一完成。
+- **现有运行态**：`contract/openapi.yaml` 的 `paths` 段是 114 条纯核心运行路由；
+  `N10` 已摘除宿主内置 AI 路由、权限与菜单，宿主只保留插件通用扩展点、权限机制
+  与契约接口。
 - **目标冻结态**：新增端点（`/api/admin/v1/plugins/runtime`、`/{plugin_code}/enable`、
   `/{plugin_code}/disable`、`/api/admin/v1/security/sudo/challenges`、`verify`）
   已在 `contract/openapi.yaml` 的 `x-target-paths`、`x-plugin-lifecycle`、
   `x-plugin-manifest-contract`、`x-plugin-naming-rules`、`x-assembly-contract`、
   `x-migration-bridge-contract` 与 `components.schemas` 冻结；对应错误码已进入
   `x-error-catalog`。`N08/N09` 落地控制器方法后，由 `N11` 正式将 `x-target-paths`
-  迁入 `paths` 并删除内置 AI 路由。
+  迁入 `paths`。
 
 ## 9. 插件全生命周期状态机、锁顺序与错误码
 
@@ -321,8 +321,8 @@ x-connections:
 
 ## 15. 历史迁移接管（D01）、公开内核 API 面与开发 CRUD MCP
 
-- **历史迁移接管（D01）**：冻结宿主旧 AI 迁移 `0015–0040` 不再复用，宿主新迁移从 `0041`
-  续编；普通插件不得声明退役编号区间。PG 老实例经独立工具 `sand-ai-migration-bridge`
+- **历史迁移接管（D01）**：冻结宿主旧 AI 迁移 `0015–0040` 不再执行、不再复用，宿主新迁移
+  从 `0041` 续编；普通插件不得声明退役编号区间。PG 老实例经独立工具 `sand-ai-migration-bridge`
   校验原始账本（严禁伪造或重写原始 checksum）、12 张表与 16 条权限映射（`ai:*` →
   `sand_ai:*`）后由独立 `sand-ai` 插件接管；MySQL 老实例登记为历史保留数据，核心继续
   运行，不启用 PG 专属插件，并提供独立导出至 PG 流程。

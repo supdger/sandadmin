@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router';
 
 import { getOnboarding } from '@/api/v1/dashboard';
-import { PATH_SYSTEM_AI_PROVIDERS, PATH_SYSTEM_ROLE, PATH_SYSTEM_USER } from '@/routes/paths';
+import { PATH_SYSTEM_ROLE, PATH_SYSTEM_USER } from '@/routes/paths';
 import { listOrEmpty } from './listOrEmpty';
 import { LoadError } from './LoadError';
 
@@ -13,7 +13,6 @@ const ONBOARDING_QUERY_KEY = ['dashboard', 'onboarding'] as const;
 const STEP_LINKS: Record<string, string> = {
   add_user: PATH_SYSTEM_USER,
   set_roles: PATH_SYSTEM_ROLE,
-  connect_ai: PATH_SYSTEM_AI_PROVIDERS,
 };
 
 /**

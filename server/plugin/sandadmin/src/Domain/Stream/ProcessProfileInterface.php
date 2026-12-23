@@ -14,7 +14,7 @@ namespace Sandadmin\Domain\Stream;
  */
 interface ProcessProfileInterface
 {
-    /** 进程组角色标识：web / ai_stream / task / outbox 等。 */
+    /** 进程组角色标识：web / long_stream / task / outbox 等。 */
     public function role(): string;
 
     /** 每进程同时挂的流式路数上限（初值 50–100，按压测定）。 */

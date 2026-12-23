@@ -12,7 +12,6 @@ const CHARTS_QUERY_KEY = ['dashboard', 'charts'] as const;
 
 const CHART_TITLES: Record<string, string> = {
   login_trend: 'charts.titles.login_trend',
-  ai_usage: 'charts.titles.ai_usage',
 };
 
 function rangeFromParams(value: string | null): ChartRange {

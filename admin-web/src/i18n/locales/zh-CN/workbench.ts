@@ -23,10 +23,8 @@ export default {
     dismissTooltip: '先不提醒',
     dismissFailed: '没能处理这条提示，请稍后再试',
     pluginUpgrade: '有 {{count}} 个插件可以升级到新版本',
-    aiProviderMissing: '还没有连接 AI 服务商，AI 功能暂时用不了',
     actions: {
       goUpgrade: '去升级',
-      goConnect: '去连接',
     },
   },
 
@@ -35,14 +33,12 @@ export default {
     steps: {
       add_user: { title: '添加用户', action: '去添加' },
       set_roles: { title: '设置角色与权限', action: '去设置' },
-      connect_ai: { title: '连接 AI 服务商', action: '去连接' },
     },
   },
 
   cards: {
     users: { title: '用户', hint: '全部账号' },
     logins: { title: '今天登录', hint: '今天登录过的人数' },
-    ai_usage: { title: '本月 AI 使用', hint: '本月 AI 调用次数' },
     workflow_pending: { title: '待处理流程', hint: '还没处理完的流程' },
     error: '这张卡没能加载出来',
   },
@@ -90,11 +86,9 @@ export default {
     empty: '数据会在明天出现',
     titles: {
       login_trend: '最近登录人数',
-      ai_usage: 'AI 使用量',
     },
     units: {
       login_trend: '人',
-      ai_usage: '次',
     },
   },
 

@@ -243,7 +243,8 @@ final class MigrationRunner
             $pending = array_values(array_filter(
                 $this->catalog->all(),
                 static fn (MigrationFile $file): bool
-                    => !isset($applied[$file->namespace . "\0" . $file->version]),
+                    => !isset($applied[$file->namespace . "\0" . $file->version])
+                    && !MigrationRetirement::isRetired($file),
             ));
             $target = null;
             try {
@@ -493,6 +494,9 @@ final class MigrationRunner
         foreach ($this->catalog->all() as $file) {
             $key = $file->namespace . "\0" . $file->version;
             if (isset($applied[$key])) {
+                continue;
+            }
+            if (MigrationRetirement::isRetired($file)) {
                 continue;
             }
             if ($to !== null && $file->version > $to) {

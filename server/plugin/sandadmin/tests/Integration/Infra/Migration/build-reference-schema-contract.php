@@ -11,6 +11,7 @@ use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationFile;
+use Sandadmin\Infra\Migration\MigrationRetirement;
 use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\SqlStatementSplitter;
 
@@ -67,12 +68,15 @@ try {
 
     $snapshots = [];
     foreach ($files as $file) {
-        executeReferenceSql($conn, $dialect, $file->sql());
+        $retired = MigrationRetirement::isRetired($file);
+        if (!$retired) {
+            executeReferenceSql($conn, $dialect, $file->sql());
+        }
         $snapshot = stripControlObjects(MigrationSchema::probeObjects($conn, $dialect));
         $snapshots[$file->version] = $snapshot;
         $versions[$file->version] = [
             'complete' => true,
-            'evidence' => 'ci-clean-reference-up-and-probe',
+            'evidence' => $retired ? 'd01-frozen-retired-not-executed' : 'ci-clean-reference-up-and-probe',
             'objects' => $snapshot,
         ];
     }
@@ -80,7 +84,10 @@ try {
     // down 净结构必须由实际演练证实：从最高版本倒序执行到第一份带 down 的文件，
     // 每个终态与对应 up 边界逐字节规范化比对；不等价时采集直接失败。
     $downTerminal = [];
-    $downFiles = array_values(array_filter($files, static fn (MigrationFile $file): bool => $file->hasDown()));
+    $downFiles = array_values(array_filter(
+        $files,
+        static fn (MigrationFile $file): bool => $file->hasDown() && !MigrationRetirement::isRetired($file),
+    ));
     usort($downFiles, static fn (MigrationFile $left, MigrationFile $right): int => strcmp($right->version, $left->version));
     foreach ($downFiles as $file) {
         executeReferenceSql($conn, $dialect, $file->downSql());

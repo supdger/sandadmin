@@ -43,7 +43,7 @@ describe('filterMenuTree', () => {
     url: null,
   });
 
-  it('按查看权限隐藏 SandAI 菜单', () => {
+  it('按查看权限隐藏系统菜单', () => {
     const group: MyMenuNode = {
       key: 'system',
       type: 'group',
@@ -53,28 +53,19 @@ describe('filterMenuTree', () => {
       url: null,
       children: [
         page('system:user', '/system/user'),
-        page('ai:provider', '/system/ai/providers'),
-        page('ai:conversation', '/ai/workbench'),
-        page('ai:knowledge', '/ai/knowledge'),
+        page('system:role', '/system/role'),
+        page('system:menu', '/system/menu'),
       ],
     };
 
-    const withoutAi = filterMenuTree([group], ['system:user:index']);
-    expect(withoutAi[0]?.children?.map((item) => item.key)).toEqual(['system:user']);
+    const userOnly = filterMenuTree([group], ['system:user:index']);
+    expect(userOnly[0]?.children?.map((item) => item.key)).toEqual(['system:user']);
 
-    const withAllAi = filterMenuTree(
-      [group],
-      ['system:user:index', 'ai:provider:index', 'ai:conversation:index', 'ai:knowledge:index'],
-    );
-    expect(withAllAi[0]?.children?.map((item) => item.key)).toEqual([
-      'system:user',
-      'ai:provider',
-      'ai:conversation',
-      'ai:knowledge',
-    ]);
+    const all = filterMenuTree([group], ['system:user:index', 'system:role:index', 'system:menu:index']);
+    expect(all[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'system:role', 'system:menu']);
 
-    const withProvider = filterMenuTree([group], ['system:user:index', 'ai:provider:index']);
-    expect(withProvider[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'ai:provider']);
+    const role = filterMenuTree([group], ['system:user:index', 'system:role:index']);
+    expect(role[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'system:role']);
   });
 });
 
@@ -105,22 +96,5 @@ describe('toNavItems', () => {
     };
     const items = toNavItems([plain]) as Array<{ text?: unknown }>;
     expect(items[0]?.text).toBe('工作台');
-  });
-});
-
-describe('filterMenuTree', () => {
-  const knowledgePage: MyMenuNode = {
-    key: 'ai:knowledge',
-    type: 'page',
-    title: '知识库管理',
-    icon: 'book',
-    path: '/ai/knowledge',
-    url: null,
-  };
-
-  it('keeps the knowledge menu only with ai:knowledge:index', () => {
-    expect(filterMenuTree([knowledgePage], ['ai:knowledge:index'])).toHaveLength(1);
-    expect(filterMenuTree([knowledgePage], ['system:user:index'])).toHaveLength(0);
-    expect(filterMenuTree([knowledgePage], ['*'])).toHaveLength(1);
   });
 });
