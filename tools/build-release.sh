@@ -50,7 +50,8 @@ PKG="sandadmin-$VERSION"
 WORK="$DIST/build-$PKG"
 OUT="$DIST/$PKG.tar.gz"
 TMP_RELEASE_DIR=""
-trap 'if [ -n "${TMP_RELEASE_DIR:-}" ]; then rm -rf "$TMP_RELEASE_DIR"; fi' EXIT
+RELEASE_PUBLISH_STARTED=0
+trap 'if [ "${RELEASE_PUBLISH_STARTED:-0}" = "1" ] && [ -n "${TMP_RELEASE_DIR:-}" ]; then rollback_release_publish; fi; if [ -n "${TMP_RELEASE_DIR:-}" ]; then rm -rf "$TMP_RELEASE_DIR"; fi' EXIT
 
 echo "== 1/8 导出 HEAD 到 $WORK"
 rm -rf "$WORK"
@@ -293,11 +294,12 @@ rollback_release_publish() {
     local name
     for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json" "$PKG.release-manifest.json"; do
         if [ -f "$TMP_RELEASE_DIR/old/$name" ]; then
-            mv -f "$TMP_RELEASE_DIR/old/$name" "$DIST/$name"
+            mv -f "$TMP_RELEASE_DIR/old/$name" "$DIST/$name" 2>/dev/null || true
         else
-            rm -f "$DIST/$name"
+            rm -f "$DIST/$name" 2>/dev/null || true
         fi
     done
+    RELEASE_PUBLISH_STARTED=0
 }
 
 mkdir -p "$TMP_RELEASE_DIR/old"
@@ -306,6 +308,7 @@ for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json" "$PKG.release-
         ln "$DIST/$name" "$TMP_RELEASE_DIR/old/$name"
     fi
 done
+RELEASE_PUBLISH_STARTED=1
 mv -f "$TMP_OUT" "$OUT"
 if ! mv -f "$TMP_RELEASE_DIR/$PKG.sbom.json" "$DIST/$PKG.sbom.json"; then
     rollback_release_publish
@@ -319,6 +322,7 @@ if ! mv -f "$TMP_RELEASE_DIR/$PKG.release-manifest.json" "$DIST/$PKG.release-man
     rollback_release_publish
     exit 1
 fi
+RELEASE_PUBLISH_STARTED=0
 rm -rf "$TMP_RELEASE_DIR"
 TMP_RELEASE_DIR=""
 rm -rf "$WORK"
