@@ -100,6 +100,73 @@ final class SizeRotatingFileHandlerTest extends TestCase
         self::assertStringContainsString('second-worker-line', $currentText);
     }
 
+    public function testWriterReopensRecreatedFileAfterExternalRotation(): void
+    {
+        $handler = new SizeRotatingFileHandler($this->dir . '/app.log', 5, Logger::DEBUG, 65536);
+        $logger = new Logger('test');
+        $logger->pushHandler($handler);
+
+        $logger->info('first-worker-line');
+        $current = $handler->getUrl();
+        if (!is_string($current)) {
+            self::fail('滚动日志当前路径不可用');
+        }
+        $before = stat($current);
+        if (!is_array($before)) {
+            self::fail('滚动日志当前路径 stat 不可用');
+        }
+        $archive = preg_replace('/\.log$/', '.000001.log', $current);
+        if (!is_string($archive)) {
+            self::fail('滚动日志归档路径不可用');
+        }
+
+        $worker = <<<'PHP'
+rename($argv[1], $argv[2]);
+file_put_contents($argv[1], "replacement-worker-line\n");
+PHP;
+        $process = proc_open(
+            [PHP_BINARY, '-r', $worker, $current, $archive],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        if (!is_resource($process)) {
+            self::fail('外部轮转进程未能启动');
+        }
+        $deadline = microtime(true) + 3;
+        $running = true;
+        do {
+            $status = proc_get_status($process);
+            $running = $status['running'];
+            if (!$running) {
+                break;
+            }
+            usleep(1000);
+        } while (microtime(true) < $deadline);
+        foreach ($pipes as $pipe) {
+            fclose($pipe);
+        }
+        $exitCode = proc_close($process);
+
+        $cached = stat($current);
+        if (!is_array($cached) || $cached['ino'] !== $before['ino']) {
+            self::markTestSkipped('PHP stat 缓存行为不可用，无法复现跨进程 inode 复判');
+        }
+
+        $logger->info('second-worker-line');
+        $handler->close();
+
+        self::assertFalse($running);
+        self::assertSame(0, $exitCode);
+        $archiveText = file_get_contents($archive);
+        $currentText = file_get_contents($current);
+        self::assertIsString($archiveText);
+        self::assertIsString($currentText);
+        self::assertStringContainsString('first-worker-line', $archiveText);
+        self::assertStringNotContainsString('second-worker-line', $archiveText);
+        self::assertStringContainsString('replacement-worker-line', $currentText);
+        self::assertStringContainsString('second-worker-line', $currentText);
+    }
+
     public function testSameTimePruneKeepsHigherSequence(): void
     {
         $handler = new SizeRotatingFileHandler($this->dir . '/app.log', 3, Logger::DEBUG, 65536);

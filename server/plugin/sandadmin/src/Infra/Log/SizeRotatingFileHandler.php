@@ -154,6 +154,7 @@ final class SizeRotatingFileHandler extends StreamHandler
         if (!is_resource($this->stream) || $this->url === null) {
             return;
         }
+        clearstatcache(true, $this->url);
         $pathStat = @stat($this->url);
         $streamStat = fstat($this->stream);
         if ($pathStat === false || $streamStat === false

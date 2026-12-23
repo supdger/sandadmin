@@ -40,4 +40,17 @@ final class ProductionDeploymentBaselineTest extends TestCase
             self::assertStringContainsString('删除原有的 `/uploads/`', $content, $relative);
         }
     }
+
+    public function testSecurityPolicyRequiresAuthenticatedPrivateFileDownload(): void
+    {
+        $root = dirname(__DIR__, 7);
+        $content = file_get_contents($root . '/SECURITY.md');
+        self::assertIsString($content);
+        self::assertStringContainsString('私有附件只能经带鉴权的', $content);
+        self::assertStringContainsString('/api/admin/v1/files/{file_id}/download', $content);
+        self::assertStringContainsString('禁止通过 `/uploads/`', $content);
+        self::assertStringContainsString('公开静态 alias 直出', $content);
+        self::assertStringNotContainsString('如启用静态直出', $content);
+        self::assertStringNotContainsString('必须使用仓库模板中的只读 alias', $content);
+    }
 }

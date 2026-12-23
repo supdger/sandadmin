@@ -52,7 +52,7 @@ SAND_DB_HOST=mysql84
 SAND_DB_PORT=3306
 SAND_DB_NAME=sandadmin
 SAND_DB_USER=sandadmin
-SAND_DB_PASSWORD=db-template-test-password
+SAND_DB_PASSWORD=db template test password
 SAND_DB_ROOT_PASSWORD=db-root-template-test-password
 SAND_ADMIN_USERNAME=admin
 SAND_ADMIN_PHONE=13900001111
@@ -66,7 +66,7 @@ rendered=$(docker compose --env-file "$env_file" -f docker-compose.prod.yml \
   --profile mysql84 --profile setup config)
 
 grep -q 'setup-db-wait.php' <<<"$rendered"
-grep -q 'MYSQL_PWD=' <<<"$rendered"
+grep -Fq 'MYSQL_PWD="$${MYSQL_PASSWORD}"' <<<"$rendered"
 grep -q 'binlog_expire_logs_seconds=604800' <<<"$rendered"
 grep -q 'SAND_INSTALL_ADMIN_PASSWORD' <<<"$rendered"
 

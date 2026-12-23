@@ -72,8 +72,9 @@ CVE/CNVD：评估需要编号时，由维护方经 GitHub Security Advisory 申�
   验签、安装并验收，再随受控发布进入生产。
 - 开发免登录链和开发构建 MCP 端点只存在于开发构建；发布流程会物理剔除
   相关代码与构建标记。任何环境变量都不能在生产制品重新打开它们。
-- 上传文件默认放在 Web 根之外的 `server/runtime/files`；如启用静态直出，
-  必须使用仓库模板中的只读 alias 并禁止脚本执行。
+- 上传文件默认放在 Web 根之外的 `server/runtime/files`；私有附件只能经带鉴权的
+  后端下载接口 `/api/admin/v1/files/{file_id}/download` 访问，禁止通过 `/uploads/`
+  或任何指向 `server/runtime/files` 的公开静态 alias 直出。
 - 生产首次安装使用命令行安装，不开放 `/install`；网页安装向导只用于本机或受信内网试用。
 - `.env`、数据库口令、密钥、token、Cookie 与私钥都属于秘密；不得提交、
   写进日志、截图或公开报告。安全报告附件也应先做脱敏。
