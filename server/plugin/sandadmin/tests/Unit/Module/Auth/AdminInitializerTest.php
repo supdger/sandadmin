@@ -117,6 +117,7 @@ final class AdminInitializerTest extends TestCase
         $connection->executeStatement(
             'UPDATE sand_system_installation SET setup_complete_time = \'2026-01-01 00:00:00\' WHERE id = 1',
         );
+        $connection->executeStatement('UPDATE sand_system_dept SET name = \'总部\'');
 
         $second = $initializer->initialize('otheradmin', AdminInitializer::generatePassword(), '13900002222', '另一个');
         self::assertFalse($second['created']);
@@ -131,6 +132,31 @@ final class AdminInitializerTest extends TestCase
         self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_type'));
         self::assertSame(12, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_item'));
         self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_setting'));
+        self::assertSame(1, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dept'));
+        self::assertSame('总部', $connection->fetchOne('SELECT name FROM sand_system_dept'));
+    }
+
+    public function testExistingChineseNamesAreReusedInsteadOfBlockingInitialization(): void
+    {
+        $connection = $this->sqliteConnection();
+        $connection->executeStatement(
+            'INSERT INTO sand_system_role (name, code, remark, data_scope, is_system, is_super, status)'
+            . ' VALUES (\'普通管理员\', \'role_custom\', \'旧角色\', \'all\', 0, 0, 1)',
+        );
+        $connection->executeStatement(
+            'INSERT INTO sand_system_dict_type (code, name, remark, is_system)'
+            . ' VALUES (\'dict_custom\', \'状态\', \'旧选项组\', 0)',
+        );
+
+        $initializer = new AdminInitializer($connection);
+        $result = $initializer->initialize('admin', AdminInitializer::generatePassword(), '13900001111', '总管');
+
+        self::assertTrue($result['created']);
+        self::assertSame(3, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role'));
+        self::assertSame(1, $this->countRows($connection, "SELECT COUNT(*) FROM sand_system_role WHERE name = '普通管理员'"));
+        self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_type'));
+        self::assertSame(1, $this->countRows($connection, "SELECT COUNT(*) FROM sand_system_dict_type WHERE name = '状态'"));
+        self::assertSame(12, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_item'));
     }
 
     public function testInitializeRejectsConflictWithNonSuperUser(): void
@@ -165,7 +191,7 @@ final class AdminInitializerTest extends TestCase
             'CREATE TABLE sand_system_dept (id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER NULL, name TEXT NOT NULL, sort INTEGER NOT NULL, status INTEGER NOT NULL)',
         );
         $connection->executeStatement(
-            'CREATE TABLE sand_system_role (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, code TEXT NOT NULL, remark TEXT NULL, data_scope TEXT NOT NULL, is_system INTEGER NOT NULL, is_super INTEGER NOT NULL, status INTEGER NOT NULL)',
+            'CREATE TABLE sand_system_role (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, code TEXT NOT NULL, remark TEXT NULL, data_scope TEXT NOT NULL, is_system INTEGER NOT NULL, is_super INTEGER NOT NULL, status INTEGER NOT NULL, UNIQUE (name), UNIQUE (code))',
         );
         $connection->executeStatement(
             'CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NULL, phone TEXT NOT NULL, nickname TEXT NOT NULL, dept_id INTEGER NOT NULL, password_hash TEXT NOT NULL, password_policy_tier TEXT NOT NULL, must_change_password INTEGER NOT NULL, must_change_reason TEXT NULL, is_super INTEGER NOT NULL, is_admin INTEGER NOT NULL, status INTEGER NOT NULL, delete_time TEXT NULL)',
@@ -180,7 +206,7 @@ final class AdminInitializerTest extends TestCase
             'CREATE TABLE sand_system_setting ("key" TEXT PRIMARY KEY, "value" TEXT NOT NULL, group_code TEXT NOT NULL)',
         );
         $connection->executeStatement(
-            'CREATE TABLE sand_system_dict_type (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, name TEXT NOT NULL, remark TEXT NULL, is_system INTEGER NOT NULL)',
+            'CREATE TABLE sand_system_dict_type (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, name TEXT NOT NULL, remark TEXT NULL, is_system INTEGER NOT NULL, UNIQUE (code), UNIQUE (name))',
         );
         $connection->executeStatement(
             'CREATE TABLE sand_system_dict_item (id INTEGER PRIMARY KEY AUTOINCREMENT, type_id INTEGER NOT NULL, label TEXT NOT NULL, value TEXT NOT NULL, color TEXT NULL, is_default INTEGER NOT NULL, is_system INTEGER NOT NULL, status INTEGER NOT NULL, sort INTEGER NOT NULL)',

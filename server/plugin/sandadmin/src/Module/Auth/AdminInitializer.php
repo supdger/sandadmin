@@ -36,7 +36,6 @@ final class AdminInitializer
 
         return $this->connection->transactional(function () use ($username, $password, $phone, $resolvedNickname): array {
             $this->acquireInitLock();
-            $deptId = $this->ensureDept();
             $roleId = $this->seedSystemDefaults();
 
             $existing = $this->connection->fetchAssociative(
@@ -59,7 +58,7 @@ final class AdminInitializer
                 throw new \RuntimeException(AdminInitText::text('account_or_phone_conflict'));
             }
 
-            $userId = $this->insertUser($username, $password, $phone, $resolvedNickname, $deptId);
+            $userId = $this->insertUser($username, $password, $phone, $resolvedNickname, $this->ensureDept());
             $this->connection->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
             $this->markInstallationComplete();
 
@@ -246,8 +245,8 @@ final class AdminInitializer
     private function ensureRole(string $name, string $code, string $remark, string $dataScope, array $permissions): void
     {
         $existing = $this->connection->fetchOne(
-            'SELECT id FROM sand_system_role WHERE code = :code ORDER BY id ASC LIMIT 1',
-            ['code' => $code],
+            'SELECT id FROM sand_system_role WHERE code = :code OR name = :name ORDER BY id ASC LIMIT 1',
+            ['code' => $code, 'name' => $name],
         );
         if (is_numeric($existing)) {
             return;
@@ -376,8 +375,8 @@ final class AdminInitializer
     {
         foreach ($this->dictSeeds() as $type) {
             $typeId = $this->connection->fetchOne(
-                'SELECT id FROM sand_system_dict_type WHERE code = :code ORDER BY id ASC LIMIT 1',
-                ['code' => $type['code']],
+                'SELECT id FROM sand_system_dict_type WHERE code = :code OR name = :name ORDER BY id ASC LIMIT 1',
+                ['code' => $type['code'], 'name' => $type['name']],
             );
             if (!is_numeric($typeId)) {
                 $typeId = $this->insertAndReturnId(
