@@ -74,6 +74,19 @@ final class BlueprintValidatorTest extends TestCase
         self::assertFalse($contract->fields[5]->protection->exposesOutsideInternalMcp());
     }
 
+    public function testEmptyOptionalAnnotationsFollowSchema(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $fields = self::arrayAt($blueprint, 'fields');
+        $field = self::objectAt($fields, 5);
+        $field['semantic'] = '';
+        $field['comment'] = '';
+        $fields[5] = $field;
+        $blueprint['fields'] = $fields;
+
+        self::assertSame([], $this->errorCodes($blueprint));
+    }
+
     public function testSensitiveFieldCannotBeReadableOrAggregateOnly(): void
     {
         foreach (['readable', 'aggregate_only'] as $protection) {

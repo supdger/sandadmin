@@ -315,6 +315,25 @@ final class BlueprintValidator
     }
 
     /**
+     * @param array<string, mixed> $data
+     * @param list<ValidationError> $errors
+     */
+    private function validateString(array $data, string $key, string $path, array &$errors): void
+    {
+        if (!array_key_exists($key, $data)) {
+            return;
+        }
+        if (!is_string($data[$key])) {
+            $errors[] = new ValidationError(
+                'invalid_type',
+                $path . '.' . $key,
+                $key . ' 必须是字符串。',
+                '把该属性改成 JSON 字符串，或删除该属性。',
+            );
+        }
+    }
+
+    /**
      * @param array<string, mixed> $document
      * @param list<ValidationError> $errors
      * @return list<string> 已声明字段名；仅用于交叉校验。
@@ -362,8 +381,11 @@ final class BlueprintValidator
             $field = self::stringKeyedArray($field);
             $this->rejectUnknown($field, self::FIELD_KEYS, $path, $errors);
             $this->requireKeys($field, ['field_id', 'name', 'type'], $path, $errors);
-            foreach (['field_id', 'name', 'type', 'protection', 'semantic', 'comment'] as $stringKey) {
+            foreach (['field_id', 'name', 'type', 'protection'] as $stringKey) {
                 $this->validateNonEmptyString($field, $stringKey, $path, $errors);
+            }
+            foreach (['semantic', 'comment'] as $stringKey) {
+                $this->validateString($field, $stringKey, $path, $errors);
             }
 
             $fieldId = self::stringValue($field, 'field_id');
