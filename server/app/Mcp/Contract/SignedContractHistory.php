@@ -134,7 +134,7 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
         if ($entries === false) {
             throw self::corrupted('可信发布历史 modules 目录不可读');
         }
-        $actual = [];
+        $presentDirectories = [];
         foreach ($entries as $entry) {
             if ($entry === '.' || $entry === '..') {
                 continue;
@@ -145,9 +145,9 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
             if (!is_dir($modulesRoot . '/' . $entry) || is_link($modulesRoot . '/' . $entry)) {
                 throw self::corrupted('可信发布历史模块目录形态无效');
             }
-            $actual[$entry] = true;
+            $presentDirectories[$entry] = true;
         }
-        if (count($actual) !== count($expectedModuleDirectories)) {
+        if (count($presentDirectories) !== count($expectedModuleDirectories)) {
             throw self::corrupted('可信发布历史模块目录缺失');
         }
     }
@@ -223,7 +223,7 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
         if ($entries === false) {
             throw self::corrupted('模块发布历史目录不可读');
         }
-        $actual = [];
+        $presentFiles = [];
         foreach ($entries as $entry) {
             if ($entry === '.' || $entry === '..') {
                 continue;
@@ -234,9 +234,9 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
             if (!is_file($directory . '/' . $entry) || is_link($directory . '/' . $entry)) {
                 throw self::corrupted('模块发布历史文件形态无效');
             }
-            $actual[$entry] = true;
+            $presentFiles[$entry] = true;
         }
-        if (count($actual) !== count($expectedFiles)) {
+        if (count($presentFiles) !== count($expectedFiles)) {
             throw self::corrupted('模块发布历史文件缺失');
         }
     }
