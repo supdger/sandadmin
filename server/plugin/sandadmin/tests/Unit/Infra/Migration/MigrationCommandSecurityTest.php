@@ -100,8 +100,8 @@ final class MigrationCommandSecurityTest extends TestCase
             putenv('DB_NAME=app');
             putenv('DB_USER=sandadmin');
             putenv('DB_PASSWORD=secret');
-            putenv('DB_TLS_MODE=verify-full');
-            putenv('DB_TLS_CA=/etc/db-ca.pem');
+            putenv('DB_TLS_MODE= VERIFY-FULL ');
+            putenv('DB_TLS_CA=/etc/db-ca+prod.pem');
             putenv('DB_TLS_CERT=/etc/db-client.pem');
             putenv('DB_TLS_KEY=/etc/db-client.key');
 
@@ -109,9 +109,31 @@ final class MigrationCommandSecurityTest extends TestCase
             self::assertIsString($dsn);
             $params = DatabaseUrlParser::parse($dsn);
             self::assertSame('verify-full', $params['sslmode'] ?? null);
-            self::assertSame('/etc/db-ca.pem', $params['sslrootcert'] ?? null);
+            self::assertSame('/etc/db-ca+prod.pem', $params['sslrootcert'] ?? null);
             self::assertSame('/etc/db-client.pem', $params['sslcert'] ?? null);
             self::assertSame('/etc/db-client.key', $params['sslkey'] ?? null);
+        } finally {
+            self::restoreEnv($backup);
+        }
+    }
+
+    public function testMysqlDisableTlsModeIsNormalized(): void
+    {
+        $backup = self::captureEnv();
+        self::clearEnv();
+        try {
+            putenv('DB_TYPE=mysql');
+            putenv('DB_HOST=127.0.0.1');
+            putenv('DB_PORT=3306');
+            putenv('DB_NAME=app');
+            putenv('DB_USER=sandadmin');
+            putenv('DB_PASSWORD=secret');
+            putenv('DB_TLS_MODE= DISABLE ');
+
+            $dsn = self::invokeDsn([]);
+            self::assertIsString($dsn);
+            $params = DatabaseUrlParser::parse($dsn);
+            self::assertSame('false', $params['ssl_verify_server_cert'] ?? null);
         } finally {
             self::restoreEnv($backup);
         }

@@ -340,10 +340,10 @@ final class MigrationCommand
      */
     private static function tlsQueryParams(string $driver, ?array $environment): array
     {
-        $mode = self::envValue($environment, 'DB_TLS_MODE') ?? '';
-        $ca = self::envValue($environment, 'DB_TLS_CA') ?? '';
-        $cert = self::envValue($environment, 'DB_TLS_CERT') ?? '';
-        $key = self::envValue($environment, 'DB_TLS_KEY') ?? '';
+        $mode = strtolower(trim(self::envValue($environment, 'DB_TLS_MODE') ?? ''));
+        $ca = trim(self::envValue($environment, 'DB_TLS_CA') ?? '');
+        $cert = trim(self::envValue($environment, 'DB_TLS_CERT') ?? '');
+        $key = trim(self::envValue($environment, 'DB_TLS_KEY') ?? '');
         $query = [];
         if ($driver === 'pdo_pgsql') {
             if ($mode !== '') {
