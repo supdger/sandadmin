@@ -1295,8 +1295,11 @@ final class MenuService
         } else {
             $raw = $this->connection->fetchOne('SELECT COALESCE(MAX(sort), 0) FROM sand_system_menu_custom WHERE parent_key = ?', [$parentKey]);
         }
+        // 清单项重排后序号在覆盖表；新自建项必须排到两边已有序号之后，
+        // 否则会插进已经保存好的内置菜单顺序。覆盖表序号只是上限，跨分组偏大不影响显示。
+        $overrideRaw = $this->connection->fetchOne('SELECT COALESCE(MAX(sort), 0) FROM sand_system_menu_override');
 
-        return OrgSql::int($raw) + 1;
+        return max(OrgSql::int($raw), OrgSql::int($overrideRaw)) + 1;
     }
 
     /** @param array<string, mixed> $stored */

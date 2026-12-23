@@ -232,6 +232,40 @@ final class MenuFlowTest extends TestCase
         self::assertSame('system:user', self::firstChildKey(self::$kernel->menus->loadTree(null, null)['items'], 'system'));
     }
 
+    public function testNewLinkAfterCatalogReorderStaysLast(): void
+    {
+        self::$kernel->menus->moveNode(
+            'system:user',
+            ['parent_key' => 'system', 'index' => 1],
+            $this->actor,
+            'req-new-after-reorder-move',
+            '127.0.0.1',
+            null,
+        );
+        $link = self::$kernel->menus->createLink(
+            ['title' => '测新链接', 'url' => 'https://example.com/new', 'parent_key' => 'system'],
+            $this->actor,
+            'req-new-after-reorder-link',
+            '127.0.0.1',
+            null,
+            null,
+        );
+
+        $tree = self::$kernel->menus->loadTree(null, null)['items'];
+        foreach ($tree as $item) {
+            if (OrgSql::str($item['key'] ?? null) !== 'system') {
+                continue;
+            }
+            $children = $item['children'] ?? [];
+            self::assertIsArray($children);
+            $last = $children[count($children) - 1] ?? null;
+            self::assertIsArray($last);
+            self::assertSame($link['key'], OrgSql::str($last['key'] ?? null));
+            return;
+        }
+        self::fail('未找到系统分组');
+    }
+
     public function testRenameChecksBaseVersion(): void
     {
         $group = self::$kernel->menus->createGroup(
