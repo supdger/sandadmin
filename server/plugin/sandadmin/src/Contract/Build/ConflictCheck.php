@@ -50,7 +50,8 @@ final class ConflictCheck
         $toolOwners = [];
         $errorOwners = [];
         $connOwners = [];
-        $stemOwners = [];
+        /** @var list<array{0: string, 1: string}> $seenStems */
+        $seenStems = [];
         /** @var array<string, ErrorEntry> $catalog */
         $catalog = [];
         /** @var list<array{0: string, 1: string}> $refs */
@@ -61,11 +62,20 @@ final class ConflictCheck
                 $conflicts[] = "插件 {$app} 词干 {$stem} 命中系统保留词";
                 continue;
             }
-            if (isset($stemOwners[$stem])) {
-                $conflicts[] = "插件词干 {$stem} 冲突：{$stemOwners[$stem]} 与 {$app} 归一后重名";
-            } else {
-                $stemOwners[$stem] = $app;
+            $tablePrefix = 'sand_' . $stem . '_';
+            foreach ($seenStems as [$seenApp, $seenStem]) {
+                $seenPrefix = 'sand_' . $seenStem . '_';
+                if ($seenStem === $stem) {
+                    $conflicts[] = "插件词干 {$stem} 冲突：{$seenApp} 与 {$app} 归一后重名";
+                    continue;
+                }
+                if (str_starts_with($tablePrefix, $seenPrefix) || str_starts_with($seenPrefix, $tablePrefix)) {
+                    $firstPrefix = $seenPrefix < $tablePrefix ? $seenPrefix : $tablePrefix;
+                    $secondPrefix = $seenPrefix < $tablePrefix ? $tablePrefix : $seenPrefix;
+                    $conflicts[] = "插件表前缀 {$firstPrefix} 与 {$secondPrefix} 存在包含关系：{$seenApp} 与 {$app} 禁止共存";
+                }
             }
+            $seenStems[] = [$app, $stem];
         }
 
         foreach ($docs as $source => $doc) {

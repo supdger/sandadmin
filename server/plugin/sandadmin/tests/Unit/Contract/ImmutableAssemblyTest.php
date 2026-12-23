@@ -16,6 +16,7 @@ use Sandadmin\Contract\Build\AssemblyManifest;
 use Sandadmin\Contract\Build\AssemblyPublisher;
 use Sandadmin\Contract\Build\AssemblyStageObserver;
 use Sandadmin\Contract\Build\AssemblyVerification;
+use Sandadmin\Contract\Build\ConflictCheck;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\GeneratedIntegrity;
 use Sandadmin\Http\ReadinessProbe;
@@ -396,6 +397,21 @@ YAML);
             $this->assertStringContainsString('装配代次标识格式非法', $error->getMessage());
         }
         $this->assertDirectoryDoesNotExist($assemblyRoot . '/candidates/_staging');
+    }
+
+    public function testOverlappingPluginTablePrefixesBlocked(): void
+    {
+        foreach (
+            [
+                ['sand-foo' => 'foo', 'sand-foo-ext' => 'foo_ext'],
+                ['sand-foo-ext' => 'foo_ext', 'sand-foo' => 'foo'],
+            ] as $stems
+        ) {
+            $conflicts = ConflictCheck::check([], $stems);
+            $this->assertStringContainsString('表前缀 sand_foo_ 与 sand_foo_ext_ 存在包含关系', implode("\n", $conflicts));
+        }
+
+        $this->assertSame([], ConflictCheck::check([], ['sand-foo' => 'foo', 'sand-foobar' => 'foobar']));
     }
 
     public function testManagedSourceHashIgnoresUnmanaged(): void
