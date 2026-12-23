@@ -40,6 +40,14 @@ final class BlueprintValidatorTest extends TestCase
         self::assertSame('fld_device_repair_legacy_contact', array_key_first($contract->tombstones));
     }
 
+    public function testPermissionPrefixAllowsUnderscoredPluginDomain(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $blueprint['permissions_prefix'] = 'sand_asset:device_repair';
+
+        self::assertSame([], $this->errorCodes($blueprint));
+    }
+
     public function testUnknownPropertiesAreRejectedAtEveryFrozenObjectLayer(): void
     {
         $blueprint = self::exampleBlueprint();

@@ -190,7 +190,7 @@ final class BlueprintValidator
         $this->validatePattern(
             $document,
             'permissions_prefix',
-            '/^[a-z][a-z0-9]*(?::[a-z][a-z0-9_]*)+$/',
+            '/^[a-z][a-z0-9_]*(?::[a-z][a-z0-9_]*)+$/',
             '$',
             'permissions_prefix 必须符合 <域>:<资源> 权限码前缀规范。',
             '使用小写权限码前缀，例如 asset:device_repair。',
