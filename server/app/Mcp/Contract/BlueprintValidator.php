@@ -272,6 +272,9 @@ final class BlueprintValidator
             );
         }
 
+        $baselineVersion = self::stringValue($baselineDocument, 'schema_version');
+        $candidateVersion = self::stringValue($candidateDocument, 'schema_version');
+        $canCompareDeletionVersions = self::isContractVersion($baselineVersion) && self::isContractVersion($candidateVersion);
         $baselineFields = self::activeFieldsById($baselineDocument);
         $candidateFields = self::activeFieldsById($candidateDocument);
         $baselineTombstones = self::tombstonesById($baselineDocument);
@@ -345,6 +348,22 @@ final class BlueprintValidator
                     '$.tombstones',
                     '删除墓碑中的原字段名与已发布基线不一致。',
                     '把墓碑 name 改成基线中该 field_id 的真实原字段名。',
+                );
+            }
+            if (
+                $canCompareDeletionVersions
+                && $baselineVersion !== null
+                && $candidateVersion !== null
+                && (
+                    version_compare($deletionTombstone['deleted_in'], $baselineVersion, '<=')
+                    || version_compare($deletionTombstone['deleted_in'], $candidateVersion, '>')
+                )
+            ) {
+                $errors[] = new ValidationError(
+                    'published_field_tombstone_version_out_of_range',
+                    '$.tombstones',
+                    '删除版本必须晚于已发布基线，且不能晚于当前新版契约。',
+                    '把 deleted_in 改成字段实际删除时发布的契约版本；通常就是当前 schema_version。',
                 );
             }
         }
@@ -1164,6 +1183,11 @@ final class BlueprintValidator
         }
 
         return $tombstones;
+    }
+
+    private static function isContractVersion(?string $version): bool
+    {
+        return $version !== null && preg_match('/^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$/', $version) === 1;
     }
 
     /** @param array<string, mixed> $data */

@@ -565,6 +565,37 @@ final class BlueprintValidatorTest extends TestCase
         self::assertSame([], $this->evolutionErrorCodes($baseline, $candidate));
     }
 
+    public function testDeletionVersionMustBeInsideBaselineToCandidateRange(): void
+    {
+        $makeCandidate = static function (string $deletedIn): array {
+            $candidate = self::exampleBlueprint();
+            $candidate['schema_version'] = '1.2.0';
+            $fields = self::arrayAt($candidate, 'fields');
+            unset($fields[self::fieldIndex($fields, 'detail')]);
+            $candidate['fields'] = array_values($fields);
+            $tombstones = self::arrayAt($candidate, 'tombstones');
+            $tombstones[] = [
+                'field_id' => 'fld_device_repair_detail',
+                'name' => 'detail',
+                'deleted_in' => $deletedIn,
+            ];
+            $candidate['tombstones'] = $tombstones;
+
+            return $candidate;
+        };
+        $baseline = self::exampleBlueprint();
+
+        self::assertSame([], $this->evolutionErrorCodes($baseline, $makeCandidate('1.1.0')));
+        self::assertContains(
+            'published_field_tombstone_version_out_of_range',
+            $this->evolutionErrorCodes($baseline, $makeCandidate('1.0.0')),
+        );
+        self::assertContains(
+            'published_field_tombstone_version_out_of_range',
+            $this->evolutionErrorCodes($baseline, $makeCandidate('1.2.1')),
+        );
+    }
+
     public function testDeletingPublishedFieldWithoutTombstoneIsRejected(): void
     {
         $baseline = self::exampleBlueprint();
