@@ -154,12 +154,19 @@ jobs:
 
       - name: Core purity strict gate with real empty-install evidence
         run: |
+          set +e
           php tools/check-core-purity.php \
             --mode=strict \
             --json \
             --schema-dump=/tmp/core-purity-empty-install.schema-dump.json \
             | tee /tmp/core-purity-strict.json
-          php -r '$d=json_decode((string) file_get_contents("/tmp/core-purity-strict.json"), true); if (!is_array($d) || !isset($d["summary"]["violations"]) || ($d["mode"] ?? null) !== "strict") { fwrite(STDERR, "core purity strict report invalid" . PHP_EOL); exit(1); }'
+          purity_code=${PIPESTATUS[0]}
+          set -e
+          if [ "$purity_code" -ne 0 ]; then
+            echo "FAIL 核心纯净度 strict 门禁存在违例，按阻断处理"
+            exit "$purity_code"
+          fi
+          php -r '$d=json_decode((string) file_get_contents("/tmp/core-purity-strict.json"), true); if (!is_array($d) || ($d["passed"] ?? null) !== true || ($d["mode"] ?? null) !== "strict") { fwrite(STDERR, "core purity strict report invalid" . PHP_EOL); exit(1); }'
 
   # 测试完整性独立 job 与 pre-merge 内的同一脚本重复是刻意拆分：
   # 分支保护能直接看到“偷懒写法/豁免净增”这一硬门禁，而不是只看到一个快档总失败。
