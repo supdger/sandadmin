@@ -137,6 +137,91 @@ final class ContractRegistryTest extends TestCase
         $registry->register($candidate);
     }
 
+    public function testRegisterRejectsColdStartNonInitialVersionWithoutAuthoritativeBaseline(): void
+    {
+        $candidate = self::minimalBlueprint('cold_start_module', true);
+        $candidate['schema_version'] = '1.1.0';
+        $registry = new ContractRegistry();
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('冷启动缺少权威已发布基线');
+        $registry->register($candidate);
+    }
+
+    public function testCallerSuppliedBaselineCannotOverrideRegisteredHistory(): void
+    {
+        $baseline = self::minimalBlueprint('authoritative_module', true);
+        $registry = ContractRegistry::fromDocuments([$baseline]);
+        $forgedBaseline = $baseline;
+        $forgedFields = self::arrayAt($forgedBaseline, 'fields');
+        unset($forgedFields[1]);
+        $forgedBaseline['fields'] = array_values($forgedFields);
+        $candidate = $forgedBaseline;
+        $candidate['schema_version'] = '1.1.0';
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('权威最新发布基线');
+        $registry->register($candidate, $forgedBaseline);
+    }
+
+    public function testExpiredCallerSuppliedBaselineIsRejected(): void
+    {
+        $baseline = self::minimalBlueprint('expired_baseline_module', true);
+        $registry = ContractRegistry::fromDocuments([$baseline]);
+        $current = $baseline;
+        $current['schema_version'] = '1.1.0';
+        $registry->register($current);
+        $candidate = $current;
+        $candidate['schema_version'] = '1.2.0';
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('权威最新发布基线');
+        $registry->register($candidate, $baseline);
+    }
+
+    public function testRegisterRejectsMetricReferenceAfterSecretNeverRenameAndDowngrade(): void
+    {
+        $baseline = self::minimalBlueprint('locked_secret_module', true);
+        $fields = self::arrayAt($baseline, 'fields');
+        $fields[] = [
+            'field_id' => 'fld_locked_secret_module_callback_token',
+            'name' => 'callback_token',
+            'type' => 'string',
+            'protection' => 'secret_never',
+            'semantic' => 'token',
+            'comment' => '回调访问令牌',
+        ];
+        $baseline['fields'] = $fields;
+        $registry = ContractRegistry::fromDocuments([$baseline]);
+
+        $candidate = $baseline;
+        $candidate['schema_version'] = '1.1.0';
+        $candidateFields = self::arrayAt($candidate, 'fields');
+        $secretIndex = count($candidateFields) - 1;
+        $secretField = self::objectAt($candidateFields, $secretIndex);
+        $secretField['name'] = 'callback_value';
+        $secretField['protection'] = 'readable';
+        unset($secretField['semantic'], $secretField['comment']);
+        $candidateFields[$secretIndex] = $secretField;
+        $candidate['fields'] = $candidateFields;
+        $candidate['fixed_metrics'] = [
+            [
+                'metric_id' => 'met_locked_secret_module_total',
+                'name' => '总数',
+                'subject' => 'locked_secret_module',
+                'protection_subject' => 'callback_value',
+                'contribution_limit' => 1,
+                'complementary_suppression_fields' => [],
+                'sensitive' => true,
+                'free_slice_enabled' => false,
+            ],
+        ];
+
+        $this->expectException(InvalidArgumentException::class);
+        $this->expectExceptionMessage('secret_never');
+        $registry->register($candidate);
+    }
+
     /** @return array<string, mixed> */
     private static function minimalBlueprint(string $moduleId, bool $productionEnabled): array
     {

@@ -11,10 +11,10 @@ namespace app\Mcp\Contract;
 interface ContractRegistryInterface
 {
     /**
-     * 注册契约；实现方必须在内部完成单份预检和跨版本演进校验。
+     * 注册契约；实现方必须在内部完成单份预检，并强制以权威最新发布基线完成跨版本演进校验。
      *
      * @param ModuleBlueprint|array<string, mixed> $contract
-     * @param ModuleBlueprint|array<string, mixed>|null $publishedBaseline
+     * @param ModuleBlueprint|array<string, mixed>|null $publishedBaseline 仅作冷启动权威基线，不得覆盖已登记历史
      */
     public function register(ModuleBlueprint|array $contract, ModuleBlueprint|array|null $publishedBaseline = null): void;
 

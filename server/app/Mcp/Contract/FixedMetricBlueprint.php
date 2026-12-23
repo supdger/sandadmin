@@ -12,6 +12,8 @@ use InvalidArgumentException;
 /** 对外生产 MCP 固定统计形状契约。 */
 final readonly class FixedMetricBlueprint
 {
+    /** float 无法精确表示 PHP_INT_MAX；2^63 是唯一安全的右开边界。 */
+    private const INT64_EXCLUSIVE_FLOAT_BOUND = 9223372036854775808.0;
     /** @param list<string> $complementarySuppressionFields */
     public function __construct(
         public string $metricId,
@@ -96,8 +98,17 @@ final readonly class FixedMetricBlueprint
         if (is_int($value) && $value >= 1) {
             return $value;
         }
-        if (is_float($value) && $value >= 1.0 && $value <= PHP_INT_MAX && floor($value) === $value) {
-            return (int) $value;
+        if (
+            is_float($value)
+            && is_finite($value)
+            && $value >= 1.0
+            && $value < self::INT64_EXCLUSIVE_FLOAT_BOUND
+            && floor($value) === $value
+        ) {
+            $integer = (int) $value;
+            if ($integer >= 1) {
+                return $integer;
+            }
         }
 
         throw new InvalidArgumentException($key . ' 必须是正整数');

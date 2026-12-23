@@ -51,10 +51,12 @@ final class ContractRegistry implements ContractRegistryInterface
     }
 
     /**
-     * 注册契约；同模块新版必须以已注册或显式传入的已发布基线为参照通过跨版本演进校验。
+     * 注册契约；同模块新版必须以注册表内的权威最新发布基线为参照通过跨版本演进校验。
+     * 冷启动首次登记非 1.0.0 版本时必须显式提供权威已发布基线；模块已登记后传入基线只能
+     * 与内部权威基线完全一致，任何过期或篡改版本都会拒绝。
      *
      * @param ModuleBlueprint|array<string, mixed> $contract
-     * @param ModuleBlueprint|array<string, mixed>|null $publishedBaseline
+     * @param ModuleBlueprint|array<string, mixed>|null $publishedBaseline 冷启动权威基线；已登记模块不得用它覆盖内部历史
      */
     public function register(ModuleBlueprint|array $contract, ModuleBlueprint|array|null $publishedBaseline = null): void
     {
@@ -66,11 +68,28 @@ final class ContractRegistry implements ContractRegistryInterface
 
         $blueprint = $contract instanceof ModuleBlueprint ? $contract : ModuleBlueprint::fromArray($document);
         $moduleId = $blueprint->moduleId;
+        $authoritativeBaselineDocument = $this->documents[$moduleId] ?? null;
+        $suppliedBaselineDocument = $publishedBaseline !== null ? self::documentOf($publishedBaseline) : null;
+        if ($suppliedBaselineDocument !== null) {
+            $suppliedBaselineErrors = $this->validator->validate($suppliedBaselineDocument);
+            if ($suppliedBaselineErrors !== []) {
+                throw self::validationException('已发布基线契约预检失败', $suppliedBaselineErrors);
+            }
+        }
+
         $baselineDocument = null;
-        if ($publishedBaseline !== null) {
-            $baselineDocument = self::documentOf($publishedBaseline);
-        } elseif (isset($this->documents[$moduleId])) {
-            $baselineDocument = $this->documents[$moduleId];
+        if ($authoritativeBaselineDocument !== null) {
+            if (
+                $suppliedBaselineDocument !== null
+                && !self::sameDocument($suppliedBaselineDocument, $authoritativeBaselineDocument)
+            ) {
+                throw new InvalidArgumentException('传入基线不是权威最新发布基线，禁止覆盖已登记历史：' . $moduleId);
+            }
+            $baselineDocument = $authoritativeBaselineDocument;
+        } elseif ($suppliedBaselineDocument !== null) {
+            $baselineDocument = $suppliedBaselineDocument;
+        } elseif ($blueprint->schemaVersion !== '1.0.0') {
+            throw new InvalidArgumentException('冷启动缺少权威已发布基线，拒绝登记非首个契约版本：' . $moduleId);
         }
 
         if ($baselineDocument !== null) {
@@ -137,6 +156,36 @@ final class ContractRegistry implements ContractRegistryInterface
         }
 
         return $document;
+    }
+
+    /**
+     * @param array<string, mixed> $left
+     * @param array<string, mixed> $right
+     */
+    private static function sameDocument(array $left, array $right): bool
+    {
+        $leftCanonical = ModuleBlueprint::fromArray($left)->toArray();
+        $rightCanonical = ModuleBlueprint::fromArray($right)->toArray();
+
+        return json_encode(self::normalizeForComparison($leftCanonical)) === json_encode(self::normalizeForComparison($rightCanonical));
+    }
+
+    private static function normalizeForComparison(mixed $value): mixed
+    {
+        if (!is_array($value)) {
+            return $value;
+        }
+        if (array_is_list($value)) {
+            return array_map(self::normalizeForComparison(...), $value);
+        }
+
+        $normalized = [];
+        foreach ($value as $key => $item) {
+            $normalized[(string) $key] = self::normalizeForComparison($item);
+        }
+        ksort($normalized);
+
+        return $normalized;
     }
 
     /**

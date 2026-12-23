@@ -68,8 +68,11 @@ final class BlueprintValidator
     ];
 
     /** PostgreSQL 15/17 与 MySQL 8.4 共享标识符上限：ASCII 蛇形下单字符即单字节。 */
-    private const DATABASE_IDENTIFIER_PATTERN = '/^[a-z][a-z0-9_]{0,62}$/';
-    private const TABLE_IDENTIFIER_PATTERN = '/^[a-z][a-z0-9_]{2,62}$/';
+    private const DATABASE_IDENTIFIER_PATTERN = '/\A[a-z][a-z0-9_]{0,62}\z/';
+    private const TABLE_IDENTIFIER_PATTERN = '/\A[a-z][a-z0-9_]{2,62}\z/';
+
+    /** float 无法精确表示 PHP_INT_MAX；2^63 是唯一安全的右开边界。 */
+    private const INT64_EXCLUSIVE_FLOAT_BOUND = 9223372036854775808.0;
 
     /** @var array<string, list<string>> */
     private const PRIMARY_KEY_TYPE_RULES = [
@@ -206,7 +209,7 @@ final class BlueprintValidator
         $this->validatePattern(
             $document,
             'module_id',
-            '/^[a-z][a-z0-9_]{1,63}$/',
+            '/\A[a-z][a-z0-9_]{1,63}\z/',
             '$',
             'module_id 必须是小写蛇形稳定标识。',
             '使用小写字母、数字和下划线，例如 device_repair；发布后不要修改。',
@@ -215,7 +218,7 @@ final class BlueprintValidator
         $this->validatePattern(
             $document,
             'schema_version',
-            '/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/',
+            '/\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z/',
             '$',
             'schema_version 必须是语义版本。',
             '改成 MAJOR.MINOR.PATCH 形式，例如 1.0.0。',
@@ -224,7 +227,7 @@ final class BlueprintValidator
         $this->validatePattern(
             $document,
             'permissions_prefix',
-            '/^[a-z][a-z0-9_]*(?::[a-z][a-z0-9_]*)+$/',
+            '/\A[a-z][a-z0-9_]*(?::[a-z][a-z0-9_]*)+\z/',
             '$',
             'permissions_prefix 必须符合 <域>:<资源> 权限码前缀规范。',
             '使用小写权限码前缀，例如 asset:device_repair。',
@@ -233,7 +236,7 @@ final class BlueprintValidator
         $this->validatePattern(
             $document,
             'menu_path',
-            '#^/[a-z0-9][a-z0-9/_-]*[a-z0-9]$#',
+            '#\A/[a-z0-9][a-z0-9/_-]*[a-z0-9]\z#',
             '$',
             'menu_path 必须是以 / 开头的小写菜单路径。',
             '使用小写路径段，例如 /asset/device-repair。',
@@ -275,6 +278,19 @@ final class BlueprintValidator
         $baselineVersion = self::stringValue($baselineDocument, 'schema_version');
         $candidateVersion = self::stringValue($candidateDocument, 'schema_version');
         $versionsComparable = self::isContractVersion($baselineVersion) && self::isContractVersion($candidateVersion);
+        if (
+            $versionsComparable
+            && $baselineVersion !== null
+            && $candidateVersion !== null
+            && version_compare($candidateVersion, $baselineVersion, '<=')
+        ) {
+            $errors[] = new ValidationError(
+                'schema_version_not_advanced',
+                '$.schema_version',
+                '新版契约版本必须严格大于权威已发布基线版本。',
+                '递增 schema_version；不能用旧版本或同版本覆盖已登记历史。',
+            );
+        }
         $baselineFields = self::activeFieldsById($baselineDocument);
         $candidateFields = self::activeFieldsById($candidateDocument);
         $baselineTombstones = self::tombstonesById($baselineDocument);
@@ -306,25 +322,36 @@ final class BlueprintValidator
             }
         }
 
+        /** @var array<string, true> $lockedSecretNeverFieldIds */
+        $lockedSecretNeverFieldIds = [];
+        $fieldIdentityRotationReported = false;
         foreach ($baselineFields as $fieldId => $baselineField) {
             $sameIdField = $candidateFields[$fieldId] ?? null;
             if ($sameIdField !== null) {
-                $otherBaselineField = $baselineByName[$sameIdField['name']] ?? null;
-                if ($otherBaselineField !== null && $otherBaselineField['field_id'] !== $fieldId) {
-                    $otherFieldId = $otherBaselineField['field_id'];
-                    $otherCandidateField = $candidateFields[$otherFieldId] ?? null;
-                    if (
-                        $otherCandidateField !== null
-                        && $otherCandidateField['name'] === $baselineField['name']
-                        && strcmp($fieldId, $otherFieldId) < 0
-                    ) {
+                if ($baselineField['protection'] === FieldProtection::SecretNever->value) {
+                    $lockedSecretNeverFieldIds[$fieldId] = true;
+                    if ($sameIdField['protection'] !== FieldProtection::SecretNever->value) {
                         $errors[] = new ValidationError(
-                            'published_field_ids_swapped',
+                            'secret_never_protection_downgraded',
                             '$.fields',
-                            '两个已发布字段不允许互换 field_id 或互换字段名造成归属倒转。',
-                            '让每个 field_id 继续指向原字段；如果只是改名，避免两个字段互用对方原名称。',
+                            '已发布 secret_never 字段的保护级别永久不可降级。',
+                            '保留该 field_id 的 protection 为 secret_never；改名、删注释或改元数据都不能解除锁定。',
                         );
                     }
+                }
+                $otherBaselineField = $baselineByName[$sameIdField['name']] ?? null;
+                if (
+                    !$fieldIdentityRotationReported
+                    && $otherBaselineField !== null
+                    && $otherBaselineField['field_id'] !== $fieldId
+                ) {
+                    $fieldIdentityRotationReported = true;
+                    $errors[] = new ValidationError(
+                        'published_field_ids_swapped',
+                        '$.fields',
+                        '已发布字段不允许互换、轮换或沿链条接管其他字段的原字段名。',
+                        '让每个 field_id 继续指向原字段；多个字段同时改名时也不能互用其他已发布字段的原名称。',
+                    );
                 }
                 continue;
             }
@@ -396,6 +423,8 @@ final class BlueprintValidator
                 );
             }
         }
+
+        self::validateLockedSecretMetricReferences($candidateDocument, $candidateFields, $lockedSecretNeverFieldIds, $errors);
 
         return $errors;
     }
@@ -585,7 +614,7 @@ final class BlueprintValidator
 
             $fieldId = self::stringValue($field, 'field_id');
             if ($fieldId !== null) {
-                if (preg_match('/^fld_[a-z][a-z0-9_]{2,63}$/', $fieldId) !== 1) {
+                if (preg_match('/\Afld_[a-z][a-z0-9_]{2,63}\z/', $fieldId) !== 1) {
                     $errors[] = new ValidationError(
                         'invalid_format',
                         $path . '.field_id',
@@ -606,7 +635,7 @@ final class BlueprintValidator
 
             $name = self::stringValue($field, 'name');
             if ($name !== null) {
-                if (preg_match(self::DATABASE_IDENTIFIER_PATTERN, $name) !== 1) {
+                if (!self::isDatabaseIdentifier($name, self::DATABASE_IDENTIFIER_PATTERN)) {
                     $errors[] = new ValidationError(
                         'invalid_format',
                         $path . '.name',
@@ -697,7 +726,7 @@ final class BlueprintValidator
         foreach (['postgresql', 'mysql'] as $platform) {
             $this->validateNonEmptyString($tables, $platform, '$.tables', $errors);
             $table = self::stringValue($tables, $platform);
-            if ($table !== null && preg_match(self::TABLE_IDENTIFIER_PATTERN, $table) !== 1) {
+            if ($table !== null && !self::isDatabaseIdentifier($table, self::TABLE_IDENTIFIER_PATTERN)) {
                 $errors[] = new ValidationError(
                     'invalid_format',
                     '$.tables.' . $platform,
@@ -735,7 +764,7 @@ final class BlueprintValidator
             $this->validateNonEmptyString($primaryKey, $stringKey, '$.primary_key', $errors);
         }
         $column = self::stringValue($primaryKey, 'column');
-        if ($column !== null && preg_match(self::DATABASE_IDENTIFIER_PATTERN, $column) !== 1) {
+        if ($column !== null && !self::isDatabaseIdentifier($column, self::DATABASE_IDENTIFIER_PATTERN)) {
             $errors[] = new ValidationError(
                 'invalid_format',
                 '$.primary_key.column',
@@ -838,7 +867,7 @@ final class BlueprintValidator
 
             $fieldId = self::stringValue($tombstone, 'field_id');
             if ($fieldId !== null) {
-                if (preg_match('/^fld_[a-z][a-z0-9_]{2,63}$/', $fieldId) !== 1) {
+                if (preg_match('/\Afld_[a-z][a-z0-9_]{2,63}\z/', $fieldId) !== 1) {
                     $errors[] = new ValidationError(
                         'invalid_format',
                         $path . '.field_id',
@@ -865,7 +894,7 @@ final class BlueprintValidator
                 );
             }
             $name = self::stringValue($tombstone, 'name');
-            if ($name !== null && preg_match(self::DATABASE_IDENTIFIER_PATTERN, $name) !== 1) {
+            if ($name !== null && !self::isDatabaseIdentifier($name, self::DATABASE_IDENTIFIER_PATTERN)) {
                 $errors[] = new ValidationError(
                     'invalid_format',
                     $path . '.name',
@@ -882,7 +911,7 @@ final class BlueprintValidator
                 );
             }
             $deletedIn = self::stringValue($tombstone, 'deleted_in');
-            if ($deletedIn !== null && preg_match('/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/', $deletedIn) !== 1) {
+            if ($deletedIn !== null && preg_match('/\A(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)\z/', $deletedIn) !== 1) {
                 $errors[] = new ValidationError(
                     'invalid_format',
                     $path . '.deleted_in',
@@ -953,7 +982,7 @@ final class BlueprintValidator
 
             $metricId = self::stringValue($metric, 'metric_id');
             if ($metricId !== null) {
-                if (preg_match('/^met_[a-z][a-z0-9_]{2,63}$/', $metricId) !== 1) {
+                if (preg_match('/\Amet_[a-z][a-z0-9_]{2,63}\z/', $metricId) !== 1) {
                     $errors[] = new ValidationError(
                         'invalid_format',
                         $path . '.metric_id',
@@ -1099,6 +1128,70 @@ final class BlueprintValidator
     }
 
     /**
+     * 已锁定 secret_never 的 field_id 改名后，指标引用新名字也必须按同一身份拒收。
+     *
+     * @param array<string, mixed> $candidateDocument
+     * @param array<string, array{field_id:string,name:string,protection:string}> $candidateFields
+     * @param array<string, true> $lockedSecretNeverFieldIds
+     * @param list<ValidationError> $errors
+     */
+    private static function validateLockedSecretMetricReferences(
+        array $candidateDocument,
+        array $candidateFields,
+        array $lockedSecretNeverFieldIds,
+        array &$errors,
+    ): void {
+        if ($lockedSecretNeverFieldIds === []) {
+            return;
+        }
+        $lockedNames = [];
+        foreach (array_keys($lockedSecretNeverFieldIds) as $fieldId) {
+            $candidateField = $candidateFields[$fieldId] ?? null;
+            if ($candidateField !== null) {
+                $lockedNames[$candidateField['name']] = true;
+            }
+        }
+        if ($lockedNames === []) {
+            return;
+        }
+
+        $metrics = $candidateDocument['fixed_metrics'] ?? [];
+        if (!is_array($metrics)) {
+            return;
+        }
+        foreach ($metrics as $metricIndex => $metric) {
+            if (!is_array($metric)) {
+                continue;
+            }
+            $metric = self::stringKeyedArray($metric);
+            $path = '$.fixed_metrics[' . $metricIndex . ']';
+            $protectionSubject = self::stringValue($metric, 'protection_subject');
+            if ($protectionSubject !== null && isset($lockedNames[$protectionSubject])) {
+                $errors[] = new ValidationError(
+                    'secret_never_metric_reference',
+                    $path . '.protection_subject',
+                    '指标和聚合不允许引用已发布 secret_never 字段，即使该字段在新版改名或元数据被移除。',
+                    '移除该引用；secret_never 按 field_id 永久锁定，不能靠改名或降级绕过。',
+                );
+            }
+            $suppression = $metric['complementary_suppression_fields'] ?? [];
+            if (!is_array($suppression)) {
+                continue;
+            }
+            foreach ($suppression as $suppressionIndex => $fieldName) {
+                if (is_string($fieldName) && isset($lockedNames[$fieldName])) {
+                    $errors[] = new ValidationError(
+                        'secret_never_metric_reference',
+                        $path . '.complementary_suppression_fields[' . $suppressionIndex . ']',
+                        '指标和聚合不允许引用已发布 secret_never 字段，即使该字段在新版改名或元数据被移除。',
+                        '移除该引用；secret_never 按 field_id 永久锁定，不能靠改名或降级绕过。',
+                    );
+                }
+            }
+        }
+    }
+
+    /**
      * @param array<string, mixed> $document
      * @param list<ValidationError> $errors
      */
@@ -1126,7 +1219,7 @@ final class BlueprintValidator
 
     /**
      * @param array<string, mixed> $document
-     * @return array<string, array{field_id:string,name:string}>
+     * @return array<string, array{field_id:string,name:string,protection:string}>
      */
     private static function activeFieldsById(array $document): array
     {
@@ -1142,8 +1235,10 @@ final class BlueprintValidator
             $field = self::stringKeyedArray($field);
             $fieldId = self::stringValue($field, 'field_id');
             $name = self::stringValue($field, 'name');
+            $protectionValue = self::stringValue($field, 'protection') ?? FieldProtection::default()->value;
+            $protection = self::isProtection($protectionValue) ? $protectionValue : FieldProtection::default()->value;
             if ($fieldId !== null && $name !== null && !isset($fields[$fieldId])) {
-                $fields[$fieldId] = ['field_id' => $fieldId, 'name' => $name];
+                $fields[$fieldId] = ['field_id' => $fieldId, 'name' => $name, 'protection' => $protection];
             }
         }
 
@@ -1203,9 +1298,14 @@ final class BlueprintValidator
         return $tombstones;
     }
 
+    private static function isDatabaseIdentifier(string $value, string $pattern): bool
+    {
+        return strlen($value) <= 63 && preg_match($pattern, $value) === 1;
+    }
+
     private static function isContractVersion(?string $version): bool
     {
-        return $version !== null && preg_match('/^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$/', $version) === 1;
+        return $version !== null && preg_match('/\A(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\z/', $version) === 1;
     }
 
     /** @param array<string, mixed> $data */
@@ -1240,8 +1340,17 @@ final class BlueprintValidator
         if (is_int($value) && $value >= 1) {
             return $value;
         }
-        if (is_float($value) && $value >= 1.0 && $value <= PHP_INT_MAX && floor($value) === $value) {
-            return (int) $value;
+        if (
+            is_float($value)
+            && is_finite($value)
+            && $value >= 1.0
+            && $value < self::INT64_EXCLUSIVE_FLOAT_BOUND
+            && floor($value) === $value
+        ) {
+            $integer = (int) $value;
+            if ($integer >= 1) {
+                return $integer;
+            }
         }
 
         return null;

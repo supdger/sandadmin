@@ -771,6 +771,118 @@ final class BlueprintValidatorTest extends TestCase
         }
     }
 
+    public function testThreePublishedFieldsCannotRotateNamesAmongSameIds(): void
+    {
+        $baseline = self::exampleBlueprint();
+        $candidate = self::exampleBlueprint();
+        $candidate['schema_version'] = '1.1.0';
+        $fields = self::arrayAt($candidate, 'fields');
+        $rotations = [
+            self::fieldIndex($fields, 'title') => 'detail',
+            self::fieldIndex($fields, 'detail') => 'status',
+            self::fieldIndex($fields, 'status') => 'title',
+        ];
+        foreach ($rotations as $fieldIndex => $rotatedName) {
+            $field = self::objectAt($fields, $fieldIndex);
+            $field['name'] = $rotatedName;
+            $fields[$fieldIndex] = $field;
+        }
+        $candidate['fields'] = $fields;
+
+        self::assertSame([], $this->errorCodes($candidate));
+        self::assertContains('published_field_ids_swapped', $this->evolutionErrorCodes($baseline, $candidate));
+    }
+
+    public function testSecretNeverProtectionIsLockedByFieldIdAcrossRenameAndMetadataRemoval(): void
+    {
+        foreach (['readable', null] as $downgradedProtection) {
+            $baseline = self::exampleBlueprint();
+            $candidate = self::exampleBlueprint();
+            $candidate['schema_version'] = '1.1.0';
+            $fields = self::arrayAt($candidate, 'fields');
+            $fieldIndex = self::fieldIndex($fields, 'callback_token');
+            $field = self::objectAt($fields, $fieldIndex);
+            $field['name'] = 'callback_value';
+            unset($field['semantic'], $field['comment']);
+            if ($downgradedProtection === null) {
+                unset($field['protection']);
+            } else {
+                $field['protection'] = $downgradedProtection;
+            }
+            $fields[$fieldIndex] = $field;
+            $candidate['fields'] = $fields;
+            $metrics = self::arrayAt($candidate, 'fixed_metrics');
+            $metric = self::objectAt($metrics, 0);
+            $metric['protection_subject'] = 'callback_value';
+            $metrics[0] = $metric;
+            $candidate['fixed_metrics'] = $metrics;
+
+            self::assertSame([], $this->errorCodes($candidate), (string) $downgradedProtection);
+            $codes = $this->evolutionErrorCodes($baseline, $candidate);
+            self::assertContains('secret_never_protection_downgraded', $codes, (string) $downgradedProtection);
+            self::assertContains('secret_never_metric_reference', $codes, (string) $downgradedProtection);
+        }
+    }
+
+    public function testDatabaseIdentifiersRejectTrailingNewline(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $tables = self::objectAt($blueprint, 'tables');
+        $tables['mysql'] = 'sand_device_repair_order' . "\n";
+        $blueprint['tables'] = $tables;
+        self::assertContains('invalid_format', $this->errorCodes($blueprint));
+
+        $blueprint = self::exampleBlueprint();
+        $fields = self::arrayAt($blueprint, 'fields');
+        $fieldIndex = self::fieldIndex($fields, 'title');
+        $field = self::objectAt($fields, $fieldIndex);
+        $field['name'] = 'title' . "\n";
+        $fields[$fieldIndex] = $field;
+        $blueprint['fields'] = $fields;
+        self::assertContains('invalid_format', $this->errorCodes($blueprint));
+
+        $blueprint = self::exampleBlueprint();
+        $primaryKey = self::objectAt($blueprint, 'primary_key');
+        $primaryKey['column'] = 'id' . "\n";
+        $blueprint['primary_key'] = $primaryKey;
+        self::assertContains('invalid_format', $this->errorCodes($blueprint));
+    }
+
+    public function testContributionLimitRejectsNonFiniteAndIntegerOverflow(): void
+    {
+        foreach ([0, -1, 1.5, NAN, INF, 1.0e20, (float) PHP_INT_MAX] as $contributionLimit) {
+            $blueprint = self::exampleBlueprint();
+            $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+            $metric = self::objectAt($metrics, 0);
+            $metric['contribution_limit'] = $contributionLimit;
+            $metrics[0] = $metric;
+            $blueprint['fixed_metrics'] = $metrics;
+
+            self::assertContains('invalid_type', $this->errorCodes($blueprint), (string) $contributionLimit);
+        }
+
+        $blueprint = self::exampleBlueprint();
+        $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+        $metric = self::objectAt($metrics, 0);
+        $metric['contribution_limit'] = PHP_INT_MAX;
+        $metrics[0] = $metric;
+        $blueprint['fixed_metrics'] = $metrics;
+        self::assertSame([], $this->errorCodes($blueprint));
+    }
+
+    public function testFixedMetricDtoRejectsIntegerOverflowInsteadOfCasting(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+        $metric = self::objectAt($metrics, 0);
+        $metric['contribution_limit'] = (float) PHP_INT_MAX;
+        $metrics[0] = $metric;
+        $blueprint['fixed_metrics'] = $metrics;
+
+        $this->expectException(InvalidArgumentException::class);
+        ModuleBlueprint::fromArray($blueprint);
+    }
+
     /** @return array<string, mixed> */
     private static function exampleBlueprint(): array
     {
