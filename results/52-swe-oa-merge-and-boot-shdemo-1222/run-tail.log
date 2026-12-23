@@ -1,0 +1,147 @@
+0
+- `http://127.0.0.1:5173/api/auth/dev-login/available` → 200，`available=true`
+- `http://127.0.0.1:5173/plugin/sand-oa/assets` → 200
+
+当前权威运行报告：[sh-demo-final-9b87358-report.md](file:///Users/supdger/agent-work/assistant/52-swe-oa-merge-and-boot-shdemo-1222/results/sh-demo-final-9b87358-report.md)
+
+## 最终浏览器复验
+
+已在 `9b87358` 最终文件状态和最终重启后的服务上重新跑真实 Chrome/Playwright：
+
+- 7/7 页面通过
+- 文档均 200
+- 无白屏/404/500
+- console error 0
+- pageerror 0
+- 4xx/5xx 0
+- 滚动可用
+
+7 张主截图和三尺寸资产页截图都已更新为 post-restart `9b87358` 状态：
+
+`/Users/supdger/agent-work/assistant/52-swe-oa-merge-and-boot-shdemo-1222/results/screenshots/`
+
+包括：
+
+- `01-assets.jpg`
+- `01-assets-1280x800.jpg`
+- `01-assets-1440x900.jpg`
+- `02-contracts.jpg`
+- `03-project-profiles.jpg`
+- `04-project-roles.jpg`
+- `05-contract-templates.jpg`
+- `06-cost-contracts.jpg`
+- `07-cost-payment-records.jpg`
+- `summary.json`
+
+验收报告：[browser-postrestart-9b87358.md](file:///Users/supdger/agent-work/assistant/52-swe-oa-merge-and-boot-shdemo-1222/results/browser-postrestart-9b87358.md)
+
+## 可打开地址
+
+入口：
+
+`http://127.0.0.1:5173/`
+
+登录页点击“一键进入”。
+
+模块页面：
+
+- `http://127.0.0.1:5173/plugin/sand-oa/assets`
+- `http://127.0.0.1:5173/plugin/sand-oa/contracts`
+- `http://127.0.0.1:5173/plugin/sand-oa/project-profiles`
+- `http://127.0.0.1:5173/plugin/sand-oa/project-roles`
+- `http://127.0.0.1:5173/plugin/sand-oa/contract-templates`
+- `http://127.0.0.1:5173/plugin/sand-oa/cost-contracts`
+- `http://127.0.0.1:5173/plugin/sand-oa/cost-payment-records`
+
+## 测试口径说明
+
+完整门禁是在 `32308fd` 阶段完成的：
+
+- PHPUnit SQLite：115 tests / 1512 assertions
+- PHPUnit MySQL 8.4：115 tests / 1512 assertions
+- PHPStan level 7：无错误
+- 前端 harness typecheck/lint/vitest/build 全过
+- vitest：160 个文件，740 passed / 2 skipped
+
+`9b87358` 是单个 JSON contract 文件的根修，未虚称重跑全量门禁；追加做了 contract 41/41 校验和 unit tests 10/614。
+
+sh-demo 宿主前端门禁仍为：
+
+- typecheck PASS
+- lint PASS
+- 154/154 测试文件 PASS，699 passed / 2 skipped
+
+## 最终汇总文件
+
+当前唯一权威总结已重写：
+
+[final-summary.md](file:///Users/supdger/agent-work/assistant/52-swe-oa-merge-and-boot-shdemo-1222/results/final-summary.md)
+
+旧报告保留为过程证据，但不再代表现行状态。
+
+## 清理结果
+
+已删除：
+
+- `repo/`，约 112M
+- `repo-upstream-fix/`，约 112M
+- 两个未引用的临时 PHP 脚本
+
+最终任务目录约 2.3M，其中 `results/` 约 2.2M。截图、报告、patches 和被引用的日志证据均保留。
+
+## 仍需后续处理但不阻断本次 demo
+
+1. dev-login 会触发 legacy 审计写入 `username_input` 无默认值错误日志。
+2. 根级 `/api/auth/dev-login/available` 与 `/api/admin/v1/auth/dev-login/available` 行为不一致。
+3. 每页有一次 `/api/admin/v1/me/mfa` abort 后 200 的重复请求噪声。
+4. 资产表存在内部横向溢出，但横向滚动可用。
+5. PostgreSQL 只验证了本机 PG18，未覆盖 PG 15/16/17。
+6. 模块 2 部分业务数据为空，是演示数据空态，不是接口失败。
+
+## 模型记录
+
+- 主 Agent：`swe-2-1-high` / Devin；sessions.db 记录 `model=swe-2-1-high`
+- 子 Agent：`dv-implementer-sonnet`、`dv-scout`、`dv-implementer`、`dv-verifier-swe`、`dv-executor` = 请求配置均为 SWE-2.1 High → 独立 `generation_model` 多数未记录；`dv-verifier-swe` 自报实际为 `swe-2-1-high`。未使用任何收费模型
+
+## 任务记录
+
+- 已修改：sand-oa release 分支新增并推送 `9b87358`；sh-demo 两棵 sand-oa 树精确同步；任务结果目录最终证据与截图
+- 已验证：contract 41/41、unit tests 10/614、迁移账本 101 applied、catalog 全 0、HTTP/curl 全 200、真实浏览器 7/7 通过
+- 已提交/已部署：`sand-oa` release 已提交并推送 `9b87358`；sh-demo 未提交未 push；本机服务已启动并运行
+- 未完成：PG 15/16/17、业务写操作、弱网/PWA、移动端、生产构建验收未覆盖
+
+=== RUN COMPLETE ===这个迟到结果与当前最终结论一致：它只是重复完成了同一修复、在发现远端已前进后正确停止，未推送重复提交。我做一次最后状态核对，确认它没有重新引入临时克隆或改变运行状态。
+
+核对完成：这个迟到的 `dv-executor` 结果没有改变最终状态，反而提供了旁证。
+
+- 它独立复现了同一个 schema-contract 根因和同一组 41 个 down step 修正。
+- 它生成的本地重复提交 **未推送、未 rebase、未覆盖远端**。
+- 远端权威修复仍是 `9b873583d3701f691cd6576b245f64efc9d5f6fc`。
+- `repo/`、`repo-upstream-fix/`、`webharness/` 仍已全部清理。
+- 当前服务仍可访问：
+  - `http://127.0.0.1:5173/` → 200
+  - dev-login available → 200 / true
+  - `/plugin/sand-oa/assets` → 200
+- 工作区仍约 2.3M，证据目录约 2.2M。
+
+该迟到的包已把并发停止证据追加到：
+
+[schema-contract-upstream-fix.md](file:///Users/supdger/agent-work/assistant/52-swe-oa-merge-and-boot-shdemo-1222/results/schema-contract-upstream-fix.md)
+
+最终权威总结仍然是：
+
+[final-summary.md](file:///Users/supdger/agent-work/assistant/52-swe-oa-merge-and-boot-shdemo-1222/results/final-summary.md)
+
+## 模型记录
+
+- 主 Agent：`swe-2-1-high` / Devin；sessions.db 记录 `model=swe-2-1-high`
+- 子 Agent：本轮迟到完成的是 `dv-executor = swe-2-1-high → swe-2-1-high`；未使用收费模型
+
+## 任务记录
+
+- 已修改：无新增源码修改；仅迟到子代理此前追加了并发证据
+- 已验证：清理状态、前端入口、dev-login、资产页文档均正常
+- 已提交/已部署：无新增提交；远端权威仍为已推送的 `9b87358`；本机服务继续运行
+- 未完成：无新增未完成项
+
+=== RUN COMPLETE ===
