@@ -830,8 +830,9 @@ final class PackageOps
             if ($purge) {
                 $transaction->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$code]);
             } else {
+                $fromVersion = is_string($row['from_version'] ?? null) ? $row['from_version'] : null;
                 (new DbalPluginRegistry($transaction))->recordUninstall($code, false);
-                $this->retirePluginRelease($transaction, $code, $this->expectedPluginRelease($transaction, $code), $fenceToken);
+                $this->retirePluginRelease($transaction, $code, $this->expectedPluginRelease($transaction, $code, $fromVersion), $fenceToken);
             }
 
             return;
@@ -844,7 +845,7 @@ final class PackageOps
                     $this->switchPluginRelease(
                         $transaction,
                         $entry['code'],
-                        $this->expectedPluginRelease($transaction, $entry['code']),
+                        $this->expectedPluginRelease($transaction, $entry['code'], $current),
                         self::releaseId($entry['code'], $entry['latest_version']),
                         $fenceToken,
                     );
@@ -859,10 +860,11 @@ final class PackageOps
         }
         $version = is_string($row['to_version'] ?? null) ? $row['to_version'] : $entry['version'];
         $this->recordVersion($transaction, $code, $entry['name'], $version);
+        $fromVersion = is_string($row['from_version'] ?? null) ? $row['from_version'] : null;
         $this->switchPluginRelease(
             $transaction,
             $code,
-            $this->expectedPluginRelease($transaction, $code),
+            $this->expectedPluginRelease($transaction, $code, $fromVersion),
             self::releaseId($code, $version),
             $fenceToken,
         );
@@ -880,12 +882,18 @@ final class PackageOps
         return 'rel_' . substr(hash('sha256', $code . '@' . $version), 0, 32);
     }
 
-    /** active_release_id 是当前发布指针的唯一事实来源；空指针按首次安装兼容。 */
-    private function expectedPluginRelease(Connection $transaction, string $code): ?string
+    /** 有来源版本时按申请快照防并发回退；无来源版本的安装/重装接受当前指针，兼容 CLI 保留卸载。 */
+    private function expectedPluginRelease(Connection $transaction, string $code, ?string $fromVersion): ?string
     {
         $active = $transaction->fetchOne('SELECT active_release_id FROM sand_system_plugin WHERE code = ?', [$code]);
+        if (!is_string($active) || $active === '') {
+            return null;
+        }
+        if ($fromVersion === null) {
+            return $active;
+        }
 
-        return is_string($active) && $active !== '' ? $active : null;
+        return self::releaseId($code, $fromVersion);
     }
 
     private function switchPluginRelease(
