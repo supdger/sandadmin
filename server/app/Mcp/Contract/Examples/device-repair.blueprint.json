@@ -91,15 +91,15 @@
       "comment": "设备厂商回调令牌，任何 MCP 通道永久禁放。"
     },
     {
-      "field_id": "fld_device_repair_created_at",
-      "name": "created_at",
+      "field_id": "fld_device_repair_create_time",
+      "name": "create_time",
       "type": "datetime",
       "protection": "readable",
       "required": true
     },
     {
-      "field_id": "fld_device_repair_updated_at",
-      "name": "updated_at",
+      "field_id": "fld_device_repair_update_time",
+      "name": "update_time",
       "type": "datetime",
       "protection": "readable",
       "required": true

@@ -154,7 +154,7 @@ final class BlueprintValidator
         $this->validatePrimaryKey($document, $fieldNames, $errors);
         $this->validateTombstones($document, $fieldNames, $errors);
         $this->validateFixedMetrics($document, $fieldNames, $errors);
-        $this->validateWriteTierAndProduction($document, $errors);
+        $this->validateWriteTierProduction($document, $errors);
 
         return $errors;
     }
@@ -724,7 +724,7 @@ final class BlueprintValidator
      * @param array<string, mixed> $document
      * @param list<ValidationError> $errors
      */
-    private function validateWriteTierAndProduction(array $document, array &$errors): void
+    private function validateWriteTierProduction(array $document, array &$errors): void
     {
         $this->validateNonEmptyString($document, 'write_tier', '$', $errors);
         $writeTier = self::stringValue($document, 'write_tier');
