@@ -1,0 +1,123 @@
+# SandAdmin 1.x 生产 Docker 参考编排。
+# 使用前必读 docs/deploy-production.md：先准备编译制品、空数据库和运行目录；
+# 三个数据库 profile 只能选择一个，不要同时启动。
+#
+# 硬基线：每个容器都必须保留 json-file 的 max-size/max-file 上限。
+# 删掉这两行会让容器日志无限增长，可能写满磁盘。
+
+x-logging: &sand-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
+services:
+  # 首次安装专用：只在安装窗口启动。它可写制品目录，因为网页/CLI 安装器
+  # 需要原子写入 server/.env；安装完成后立即停掉，正式运行用下面的 sandadmin。
+  sandadmin-setup:
+    profiles: ["setup"]
+    build:
+      context: ./docker/prod
+    image: sandadmin-php-runtime:local
+    user: "33:33"
+    init: true
+    working_dir: /opt/sandadmin/server
+    command: ["php", "start.php", "start"]
+    ports:
+      - "127.0.0.1:8791:8791"
+    tmpfs:
+      - /tmp
+    volumes:
+      - ${SANDADMIN_RELEASE_DIR:?set SANDADMIN_RELEASE_DIR to the unpacked release directory}:/opt/sandadmin:rw
+      - ${SANDADMIN_RUNTIME_DIR:?set SANDADMIN_RUNTIME_DIR to a persistent runtime directory}:/opt/sandadmin/server/runtime:rw
+    restart: "no"
+    logging: *sand-logging
+
+  # 正式运行：制品整树只读；只有 server/runtime 是可写状态目录。
+  # 编译制品不在生产安装/升级/卸载插件，因此运行期不需要写 server/plugin。
+  sandadmin:
+    build:
+      context: ./docker/prod
+    image: sandadmin-php-runtime:local
+    user: "33:33"
+    init: true
+    read_only: true
+    working_dir: /opt/sandadmin/server
+    command: ["php", "start.php", "start"]
+    ports:
+      - "127.0.0.1:8791:8791"
+    tmpfs:
+      - /tmp
+    volumes:
+      - ${SANDADMIN_RELEASE_DIR:?set SANDADMIN_RELEASE_DIR to the unpacked release directory}:/opt/sandadmin:ro
+      - ${SANDADMIN_RUNTIME_DIR:?set SANDADMIN_RUNTIME_DIR to a persistent runtime directory}:/opt/sandadmin/server/runtime:rw
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8791/health/live') === false ? 1 : 0);"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    stop_grace_period: 40s
+    restart: unless-stopped
+    logging: *sand-logging
+
+  postgres17:
+    profiles: ["pgsql17"]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: sandadmin
+      POSTGRES_USER: sandadmin
+      POSTGRES_PASSWORD: ${SAND_DB_PASSWORD:?set SAND_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres17-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sandadmin -d sandadmin"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    logging: *sand-logging
+
+  postgres15:
+    profiles: ["pgsql15"]
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: sandadmin
+      POSTGRES_USER: sandadmin
+      POSTGRES_PASSWORD: ${SAND_DB_PASSWORD:?set SAND_DB_PASSWORD}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres15-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sandadmin -d sandadmin"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    logging: *sand-logging
+
+  mysql84:
+    profiles: ["mysql84"]
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: sandadmin
+      MYSQL_USER: sandadmin
+      MYSQL_PASSWORD: ${SAND_DB_PASSWORD:?set SAND_DB_PASSWORD}
+      MYSQL_RANDOM_ROOT_PASSWORD: "yes"
+    command:
+      - --binlog_expire_logs_seconds=604800
+      - --max_binlog_size=100M
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - mysql84-data:/var/lib/mysql
+    restart: unless-stopped
+    logging: *sand-logging
+
+volumes:
+  postgres17-data:
+  postgres15-data:
+  mysql84-data:

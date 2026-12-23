@@ -3,7 +3,7 @@
 先按顺序看三项：后端进程、端口、错误日志。
 
 ```bash
-cd /var/www/sandadmin/server   # 宝塔通常是 /www/wwwroot/sandadmin/server
+cd /opt/sandadmin/current/server   # 宝塔通常是 /www/wwwroot/sandadmin/server
 php start.php status
 ss -ltnp | grep 8791
 tail -n 80 runtime/logs/workerman.log
@@ -26,7 +26,9 @@ tail -n 80 runtime/logs/workerman.log
 | 日志报认证失败 | `DB_USER`、`DB_PASSWORD` | 用同一个用户密码在服务器上试连；改准后重启 Webman |
 | 安装时报已有表或非空库 | 目标库已有 SandAdmin/旧测试表 | 换空库，或明确备份后人工清理；不要在生产库上强行重装 |
 | 迁移缺权限 | 数据库账号没有建表/改表权限 | 给迁移账号最小但足够的 DDL/DML 权限，再重跑声明的迁移命令 |
-| `.env` 改了没生效 | Webman 是常驻进程 | 改 `.env` 后执行 `php start.php reload`；仍异常就 stop 后 start |
+| `.env` 改了没生效 | Webman 是常驻进程 | 改 `.env` 后执行 `php start.php stop` 再 `php start.php start -d`，确保新环境被完整加载 |
+| MySQL 数据目录增长很快 | `binlog_expire_logs_seconds`、复制/备份状态 | 按 [../deploy-production.md](../deploy-production.md) 配 7 天过期和单文件上限；不要直接手工删正在使用的 binlog |
+| PostgreSQL WAL 增长很快 | 复制槽、归档失败、备份状态 | 处理失效复制槽和归档目标；不要手工删 `pg_wal` 文件 |
 
 ## 反向代理与请求头
 
@@ -42,9 +44,10 @@ tail -n 80 runtime/logs/workerman.log
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| 首页白屏 | `root` 没指到 `admin-web/dist`，或前端没构建 | 检查 `admin-web/dist/index.html` 是否存在；源码部署重新 `pnpm build` |
+| 首页白屏 | `root` 没指到发行包 `server/public` | 检查 `server/public/index.html` 是否存在；不要把 `root` 指到 `admin-web/` 源码目录 |
 | 刷新子页面 404 | 没配 SPA 回退 | `location / { try_files $uri $uri/ /index.html; }` |
-| `/assets/` 404 | `admin-web/dist` 不完整或路径指错 | 重新构建/替换完整 dist，不要只拷贝 `index.html` |
+| `/assets/` 404 | `server/public` 不完整或路径指错 | 重新放置完整发行包，不要只拷贝 `index.html` |
+| 在生产包里找 `admin-web/dist` | 发行包已把前端产物并入 `server/public` 并移除 `admin-web/dist` | 改用 `server/public`；只有源码构建时才有临时的 `admin-web/dist` |
 | `/uploads/` 404 | 没启用可选 alias，或实际文件不在 `server/runtime/files` | 不需要直出就走 `/api/` 下载；需要直出再核对 alias 路径 |
 | 上传文件能访问 PHP 等脚本 | 上传目录暴露方式错误 | 立即删除直出或保留模板里的脚本扩展 `deny all`；上传目录必须在 Web 根之外 |
 
@@ -55,6 +58,14 @@ tail -n 80 runtime/logs/workerman.log
 | 内容最后一次性出现 | Nginx 缓冲或 gzip 未关 | `/api/` location 保留 `proxy_buffering off; proxy_cache off; gzip off;` |
 | 一段时间后断流 | 代理读超时太短 | 模板给 `proxy_read_timeout 3600s;`；宝塔/CDN 外层超时也要同步放宽 |
 | 直接访问 8791 正常、域名不正常 | 问题在 Nginx/CDN，不在后端 | 对照模板逐项检查，不要改后端业务代码绕 |
+
+## 日志与磁盘
+
+| 现象 | 先查 | 处理 |
+| --- | --- | --- |
+| `stdout.log` 或 `workerman.log` 很大 | logrotate 是否生效 | 用 `sudo logrotate -d /etc/logrotate.d/sandadmin` 验语法；模板见 [logrotate-sandadmin.conf](logrotate-sandadmin.conf) |
+| Docker `json-file` 日志占满 `/var/lib/docker` | compose 是否保留 `max-size: "50m"`、`max-file: "5"` | 对照 [../../docker-compose.prod.yml](../../docker-compose.prod.yml) 补齐每个服务的 logging 上限 |
+| 磁盘突然写满 | `df -h`、`du -sh server/runtime /var/lib/docker` | 先清临时文件并恢复轮转；不要直接删数据库数据目录、WAL 或正在写的日志 |
 
 ## 最后一遍人工验收
 
