@@ -91,6 +91,28 @@ final class AdminInitializerTest extends TestCase
             [$first['user_id']],
         );
         self::assertSame(1, is_numeric($roleCount) ? (int) $roleCount : 0);
+        self::assertSame(
+            ['超级管理员', '普通管理员', '只读审计员'],
+            $connection->fetchFirstColumn('SELECT name FROM sand_system_role ORDER BY id'),
+        );
+        self::assertSame(57, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
+        self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_type'));
+        self::assertSame(12, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_item'));
+        self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_setting'));
+        self::assertSame(
+            ['site.description', 'site.locale', 'site.name', 'site.timezone'],
+            $connection->fetchFirstColumn('SELECT "key" FROM sand_system_setting ORDER BY "key"'),
+        );
+        $siteNameJson = $connection->fetchOne("SELECT \"value\" FROM sand_system_setting WHERE \"key\" = 'site.name'");
+        self::assertIsString($siteNameJson);
+        self::assertSame(
+            'SandAdmin 管理后台',
+            json_decode($siteNameJson, true, flags: JSON_THROW_ON_ERROR),
+        );
+        self::assertSame(
+            ['正常', '停用', '未知', '男', '女', '是', '否', '登录日志', '操作日志', '审计日志', '安全日志', '系统日志'],
+            $connection->fetchFirstColumn('SELECT label FROM sand_system_dict_item ORDER BY id'),
+        );
 
         $connection->executeStatement(
             'UPDATE sand_system_installation SET setup_complete_time = \'2026-01-01 00:00:00\' WHERE id = 1',
@@ -104,6 +126,11 @@ final class AdminInitializerTest extends TestCase
             '2026-01-01 00:00:00',
             $connection->fetchOne('SELECT setup_complete_time FROM sand_system_installation WHERE id = 1'),
         );
+        self::assertSame(3, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role'));
+        self::assertSame(57, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
+        self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_type'));
+        self::assertSame(12, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_item'));
+        self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_setting'));
     }
 
     public function testInitializeRejectsConflictWithNonSuperUser(): void
@@ -123,6 +150,14 @@ final class AdminInitializerTest extends TestCase
         $initializer->initialize('admin', AdminInitializer::generatePassword(), '13900002222');
     }
 
+    private function countRows(Connection $connection, string $sql): int
+    {
+        $count = $connection->fetchOne($sql);
+        self::assertIsNumeric($count);
+
+        return (int) $count;
+    }
+
     private function sqliteConnection(): Connection
     {
         $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
@@ -137,6 +172,18 @@ final class AdminInitializerTest extends TestCase
         );
         $connection->executeStatement(
             'CREATE TABLE sand_system_user_role (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL)',
+        );
+        $connection->executeStatement(
+            'CREATE TABLE sand_system_role_permission (role_id INTEGER NOT NULL, permission_code TEXT NOT NULL)',
+        );
+        $connection->executeStatement(
+            'CREATE TABLE sand_system_setting ("key" TEXT PRIMARY KEY, "value" TEXT NOT NULL, group_code TEXT NOT NULL)',
+        );
+        $connection->executeStatement(
+            'CREATE TABLE sand_system_dict_type (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL, name TEXT NOT NULL, remark TEXT NULL, is_system INTEGER NOT NULL)',
+        );
+        $connection->executeStatement(
+            'CREATE TABLE sand_system_dict_item (id INTEGER PRIMARY KEY AUTOINCREMENT, type_id INTEGER NOT NULL, label TEXT NOT NULL, value TEXT NOT NULL, color TEXT NULL, is_default INTEGER NOT NULL, is_system INTEGER NOT NULL, status INTEGER NOT NULL, sort INTEGER NOT NULL)',
         );
         $connection->executeStatement(
             'CREATE TABLE sand_system_installation (id INTEGER PRIMARY KEY, host_version TEXT NOT NULL, setup_state TEXT NOT NULL, setup_complete_time TEXT NULL, update_time TEXT NULL)',
