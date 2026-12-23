@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:9d1a1abd950ba9c458ff0b080067cea7cd286ad32e9c449632f018d731480d10
+// 源哈希: sha256:ee7712f7571883eb2c51b2c5382516546bfcca81aa89cbda0cba9363354a8bad
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -155,6 +155,7 @@ export type PermissionCode =
   | 'system:announcement:publish'
   | 'system:announcement:revoke'
   | 'system:announcement:update'
+  | 'system:audit:global-read'
   | 'system:dept:create'
   | 'system:dept:delete'
   | 'system:dept:index'
@@ -311,6 +312,15 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: ['ai:conversation:create'],
     errorCodes: ['NOT_FOUND'],
     tags: ['ai'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugins/{plugin_code}/streams/{stream_key}',
+    operationId: 'pluginsStream',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['NOT_FOUND', 'PLUGIN_DISABLED', 'STREAM_LIMIT_REACHED', 'DEPENDENCY_UNAVAILABLE'],
+    tags: ['plugins'],
   },
   {
     method: 'POST',

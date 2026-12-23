@@ -51,6 +51,8 @@ final class TaskExecutor
 
     /**
      * 执行一个任务并返回其最新状态；没有可认领任务时返回 null。
+     *
+     * @phpstan-impure
      */
     public function tick(): ?TaskRun
     {

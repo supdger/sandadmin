@@ -32,6 +32,10 @@ use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
+use Sandadmin\Module\Org\OrgActor;
+use Sandadmin\Module\Org\OrgAudit;
+use Sandadmin\Module\Org\OrgIdempotency;
+use Sandadmin\Module\Org\RoleService;
 use Sandadmin\Module\Package\PluginRegistry;
 use Webman\Http\Request;
 use Webman\Http\Response;
@@ -171,25 +175,21 @@ final class PluginSdkTest extends TestCase
                 } catch (ConnectionAccessException) {
                     $this->seed['missing_audit_capability_rejected'] = true;
                 }
-                $this->connection->executeStatement(
-                    'DELETE FROM sand_system_role_permission WHERE permission_code = :capability',
-                    ['capability' => HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ],
-                );
+                $capability = HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ;
                 try {
-                    $this->sdk->auditSummary()->summary(
-                        $identity,
-                        HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ,
-                        24,
-                        10,
-                    );
+                    $this->sdk->auditSummary()->summary($identity, $capability, 24, 10);
                 } catch (ConnectionAccessException) {
                     $this->seed['unauthorized_audit_capability_rejected'] = true;
-                } finally {
-                    $this->connection->executeStatement(
-                        'INSERT INTO sand_system_role_permission (role_id, permission_code) VALUES (20, :capability)',
-                        ['capability' => HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ],
-                    );
                 }
+                // 按正式角色授权流程授予普通角色：权限码必须在权限树内，RoleService 才会接受。
+                (new RoleService($this->connection, new OrgAudit($this->connection), new OrgIdempotency(null)))->savePermissions(
+                    20,
+                    ['data_scope' => 'self', 'permission_codes' => [$capability], 'base_version' => 1],
+                    new OrgActor(1, 'root', null, true, ['*']),
+                    'req_grant_audit',
+                    null,
+                    null,
+                );
                 $this->seed['audit'] = $this->sdk->auditSummary()->summary(
                     $identity,
                     HostAuditSummaryQueryInterface::CAPABILITY_GLOBAL_READ,
@@ -316,10 +316,12 @@ final class PluginSdkTest extends TestCase
         $connection->executeStatement("INSERT INTO sand_system_plugin (code, state, version, state_version) VALUES ('sand-ai', 'enabled', '1.0.0', 1)");
         $connection->executeStatement("INSERT INTO sand_system_plugin (code, state, version, state_version) VALUES ('sand-disabled', 'disabled', '1.0.0', 1)");
 
-        $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY, is_super INTEGER, status INTEGER, must_change_password INTEGER, authz_version INTEGER, delete_time TEXT)');
+        $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY, is_super INTEGER, status INTEGER, must_change_password INTEGER, authz_version INTEGER, delete_time TEXT, update_time TEXT)');
         $connection->executeStatement('INSERT INTO sand_system_user (id, is_super, status, must_change_password, authz_version, delete_time) VALUES (10, 0, 1, 0, 4, NULL)');
 
-        $connection->executeStatement('CREATE TABLE sand_system_role (id INTEGER PRIMARY KEY, name TEXT, code TEXT, status INTEGER)');
+        $connection->executeStatement('CREATE TABLE sand_system_role (id INTEGER PRIMARY KEY, name TEXT, code TEXT, status INTEGER, remark TEXT, is_system INTEGER DEFAULT 0, is_super INTEGER DEFAULT 0, data_scope TEXT DEFAULT \'self\', authz_version INTEGER DEFAULT 1, update_time TEXT)');
+        $connection->executeStatement('CREATE TABLE sand_system_role_dept (role_id INTEGER, dept_id INTEGER)');
+        $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY, user_id INTEGER, revoked_time TEXT, revoked_reason TEXT)');
         $connection->executeStatement("INSERT INTO sand_system_role (id, name, code, status) VALUES (20, '运营', 'ops', 1)");
 
         $connection->executeStatement('CREATE TABLE sand_system_user_role (user_id INTEGER, role_id INTEGER)');
@@ -327,13 +329,12 @@ final class PluginSdkTest extends TestCase
 
         $connection->executeStatement('CREATE TABLE sand_system_role_permission (role_id INTEGER, permission_code TEXT)');
         $connection->executeStatement("INSERT INTO sand_system_role_permission (role_id, permission_code) VALUES (20, 'sand_ai:chat:read')");
-        $connection->executeStatement("INSERT INTO sand_system_role_permission (role_id, permission_code) VALUES (20, 'host.audit_summary.global_read')");
 
         $connection->executeStatement('CREATE TABLE sand_system_task_run (id INTEGER PRIMARY KEY AUTOINCREMENT, public_id TEXT, type TEXT, state TEXT, progress INTEGER, error_message TEXT, payload TEXT, lease_expire_time TEXT, create_time TEXT)');
         $connection->executeStatement("INSERT INTO sand_system_task_run (public_id, type, state, progress, error_message, payload, lease_expire_time, create_time) VALUES ('t1', 'export', 'running', 50, '', '{}', '2099-01-01 00:00:00', '2026-12-21 00:00:00')");
         $connection->executeStatement("INSERT INTO sand_system_task_run (public_id, type, state, progress, error_message, payload, lease_expire_time, create_time) VALUES ('t2', 'sync', 'failed', 10, 'err', '{\"dead_letter_time\":\"2026-12-21\"}', NULL, '2026-12-21 00:00:00')");
 
-        $connection->executeStatement('CREATE TABLE sand_system_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_name TEXT, module TEXT, action TEXT, action_text TEXT, succeeded INTEGER, create_time TEXT)');
+        $connection->executeStatement('CREATE TABLE sand_system_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_name TEXT, module TEXT, action TEXT, action_text TEXT, succeeded INTEGER, create_time TEXT, actor_type TEXT, actor_id INTEGER, target_type TEXT, target_id TEXT, target_label TEXT, changes TEXT, ip TEXT, location TEXT, device_label TEXT, request_id TEXT)');
         $connection->executeStatement("INSERT INTO sand_system_audit_log (actor_name, module, action, action_text, succeeded, create_time) VALUES ('admin', 'plugin', 'plugin.enable', '启用插件', 1, '" . date('Y-m-d H:i:s') . "')");
 
         $connection->executeStatement('CREATE TABLE sand_system_schema_migration (id INTEGER PRIMARY KEY AUTOINCREMENT, status TEXT, release_version TEXT)');

@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\Plugin;
 
+use Sandadmin\Task\PluginTaskHandler;
+
 /**
  * 宿主登记的插件执行主体与受信任处理器绑定表。
  * HTTP 绑定来自契约构建产物；任务与文件绑定由宿主装配时显式注入。
@@ -25,6 +27,9 @@ final readonly class PluginExecutionCatalog
 
     /** @var array<string, array{plugin: string, handler: callable}> */
     private array $streamOperations;
+
+    /** @var array<string, string> 开放为 SSE 入口的流式操作键 => 宿主登记的开流权限 */
+    private array $streamPermissions;
 
     /**
      * @param list<array{method: string, path: string, handler: string, plugin: string, invoker?: mixed}> $httpBindings
@@ -72,6 +77,19 @@ final readonly class PluginExecutionCatalog
         $this->taskTypes = $taskTypes;
         $this->fileUsages = self::normalizeFileUsageBindings($fileUsageBindings);
         $this->streamOperations = self::normalizeFileUsageBindings($streamOperationBindings);
+        $streamPermissions = [];
+        foreach ($streamOperationBindings as $key => $binding) {
+            $permission = is_array($binding) ? ($binding['permission'] ?? null) : null;
+            if ($permission === null) {
+                continue;
+            }
+            if (!is_string($permission) || preg_match('/^[a-z0-9][a-z0-9_.:-]{1,95}$/', $permission) !== 1) {
+                throw new \InvalidArgumentException('invalid plugin stream permission');
+            }
+            $streamPermissions[(string) $key] = $permission;
+        }
+        ksort($streamPermissions);
+        $this->streamPermissions = $streamPermissions;
     }
 
     public static function empty(): self
@@ -130,13 +148,41 @@ final readonly class PluginExecutionCatalog
     {
         $fileConfig = function_exists('config') ? config('plugin.sandadmin.file') : [];
         $streamConfig = function_exists('config') ? config('plugin.sandadmin.stream') : [];
+        $taskConfig = function_exists('config') ? config('plugin.sandadmin.task') : [];
 
         return self::fromGeneratedFile(
             $generatedFile ?? dirname(__DIR__, 3) . '/config/plugin-routes.generated.json',
-            [],
+            array_map(
+                static fn (array $binding): string => $binding['plugin'],
+                self::resolveTaskHandlers(is_array($taskConfig) ? $taskConfig : []),
+            ),
             self::resolveFileUsages(is_array($fileConfig) ? $fileConfig : []),
             self::resolveStreamOperations(is_array($streamConfig) ? $streamConfig : []),
         );
+    }
+
+    /**
+     * 宿主任务配置里的插件任务绑定：类型 => 插件主体 + 处理器实例；形状非法直接拒绝装配。
+     *
+     * @param array<array-key, mixed> $taskConfig
+     * @return array<string, array{plugin: string, handler: PluginTaskHandler}>
+     */
+    public static function resolveTaskHandlers(array $taskConfig): array
+    {
+        $bindings = $taskConfig['plugin_task_handlers'] ?? [];
+        if (!is_array($bindings)) {
+            throw new \InvalidArgumentException('invalid host plugin task binding table shape');
+        }
+        $resolved = [];
+        foreach ($bindings as $type => $binding) {
+            $handler = is_array($binding) ? ($binding['handler'] ?? null) : null;
+            if (!is_string($type) || !is_array($binding) || !$handler instanceof PluginTaskHandler) {
+                throw new \InvalidArgumentException('invalid host plugin task binding shape');
+            }
+            $resolved[$type] = ['plugin' => self::pluginCode($binding['plugin'] ?? null, 'task.' . $type), 'handler' => $handler];
+        }
+
+        return $resolved;
     }
 
     /**
@@ -194,6 +240,9 @@ final readonly class PluginExecutionCatalog
             }
         }
         if (array_keys($this->streamOperations) !== array_keys($other->streamOperations)) {
+            return false;
+        }
+        if ($this->streamPermissions !== $other->streamPermissions) {
             return false;
         }
         foreach ($this->streamOperations as $operationKey => $binding) {
@@ -263,6 +312,7 @@ final readonly class PluginExecutionCatalog
             'tasks' => $tasks,
             'files' => $callbacks,
             'streams' => $streamCallbacks,
+            'stream_permissions' => $this->streamPermissions,
         ], JSON_UNESCAPED_SLASHES);
         if (!is_string($encoded)) {
             throw new \RuntimeException('plugin execution catalog release fingerprint encode failed');
@@ -362,6 +412,12 @@ final readonly class PluginExecutionCatalog
     public function streamOperationHandler(string $operationKey): ?callable
     {
         return $this->streamOperations[$operationKey]['handler'] ?? null;
+    }
+
+    /** 未声明开流权限的操作键只供服务端短期访问，不开放 SSE 入口。 */
+    public function streamPermission(string $operationKey): ?string
+    {
+        return $this->streamPermissions[$operationKey] ?? null;
     }
 
     public function matchesFileUsageHandler(string $usage, callable $handler): bool

@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace Sandadmin\Task;
 
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
@@ -98,12 +99,21 @@ final readonly class TaskRuntime
             $resolvedPlugins = new DbalPluginRegistry($database->dbal());
         }
         $registry->resolvePluginScope($resolvedPlugins);
+        // 默认装配（含 CLI）要带上宿主执行登记表，插件任务才能对齐活动装配代次。
+        if ($handlers === null && $registry->executionCatalog() === null) {
+            $registry->resolveExecutionCatalog(PluginExecutionCatalog::fromHostConfig());
+        }
         $config = TaskConfig::fromArray($taskConfig);
         $clock = new SystemClock();
         $resolvedHandlers = $handlers ?? self::hostHandlerFactory();
-        // 认领过滤器只能使用宿主装配表里的插件主体绑定，不接受任务载荷或处理器自报。
-        $pluginBindings = $resolvedHandlers instanceof MappedTaskHandlerFactory ? $resolvedHandlers->pluginBindings() : [];
-        $store = new PdoTaskStore($database->pdo(), $pluginBindings);
+        // 认领过滤器只能使用宿主装配表里的归属，不接受任务载荷或处理器自报；
+        // 装配表拿不出归属的工厂什么都不认领。
+        $mapped = $resolvedHandlers instanceof MappedTaskHandlerFactory;
+        $store = new PdoTaskStore(
+            $database->pdo(),
+            $mapped ? $resolvedHandlers->pluginBindings() : [],
+            $mapped ? $resolvedHandlers->hostTypes() : [],
+        );
         // 任务 worker 与 HTTP 进程每轮都重新装配运行时：默认工厂在进程内 memoize 复用，
         // 重复装配拿到同一实例才能通过注册表的首次绑定冻结；注入另一份工厂实例当场拒绝。
         $registry->resolveTaskHandlerFactory($resolvedHandlers);
@@ -168,7 +178,17 @@ final readonly class TaskRuntime
     {
         static $factory = null;
         if (!$factory instanceof TaskHandlerFactory) {
-            $factory = new MappedTaskHandlerFactory(TaskHandlerCatalog::host());
+            $config = function_exists('config') ? config('plugin.sandadmin.task') : [];
+            $handlers = TaskHandlerCatalog::host();
+            $owners = [];
+            foreach (PluginExecutionCatalog::resolveTaskHandlers(is_array($config) ? $config : []) as $type => $binding) {
+                if (isset($handlers[$type])) {
+                    throw new InvalidTaskException('plugin task type must not replace a host task type');
+                }
+                $handlers[$type] = $binding['handler'];
+                $owners[$type] = $binding['plugin'];
+            }
+            $factory = new MappedTaskHandlerFactory($handlers, $owners);
         }
 
         return $factory;

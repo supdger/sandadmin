@@ -54,6 +54,19 @@ final class MappedTaskHandlerFactory implements TaskHandlerFactory, PluginTaskBi
         return $this->pluginBindings;
     }
 
+    /** @return list<string> 归属宿主的任务类型；缺归属绑定的插件处理器不算在内 */
+    public function hostTypes(): array
+    {
+        $types = [];
+        foreach ($this->handlers as $type => $handler) {
+            if (!$handler instanceof PluginTaskHandler) {
+                $types[] = (string) $type;
+            }
+        }
+
+        return $types;
+    }
+
     public function forType(string $type): TaskHandler
     {
         if (!array_key_exists($type, $this->handlers)) {

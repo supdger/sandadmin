@@ -10,7 +10,7 @@ namespace Sandadmin\Domain\Plugin;
 /** 宿主受控审计摘要查询接口（controlled_service），替代插件直查 sand_system_audit_log。 */
 interface HostAuditSummaryQueryInterface
 {
-    public const CAPABILITY_GLOBAL_READ = 'host.audit_summary.global_read';
+    public const CAPABILITY_GLOBAL_READ = 'system:audit:global-read';
 
     /**
      * @return array{

@@ -29,10 +29,16 @@ final class PdoTaskStore implements TaskStore
     /** @var array<string, string> */
     private readonly array $pluginBindings;
 
+    /** @var list<string> */
+    private readonly array $hostTypes;
+
     /**
+     * 认领只放行有归属的类型：宿主类型直接放行，插件类型要求插件可执行，其余一律不认领。
+     *
      * @param array<array-key, mixed> $pluginBindings 插件任务类型 => 宿主登记插件主体
+     * @param list<string>|null $hostTypes 宿主任务类型；不传取宿主内置清单
      */
-    public function __construct(private readonly \PDO $pdo, array $pluginBindings = [])
+    public function __construct(private readonly \PDO $pdo, array $pluginBindings = [], ?array $hostTypes = null)
     {
         $normalizedBindings = [];
         foreach ($pluginBindings as $type => $pluginCode) {
@@ -42,6 +48,10 @@ final class PdoTaskStore implements TaskStore
             $normalizedBindings[$type] = $pluginCode;
         }
         $this->pluginBindings = $normalizedBindings;
+        $this->hostTypes = array_values(array_diff(
+            $hostTypes ?? array_keys(TaskHandlerCatalog::host()),
+            array_keys($normalizedBindings),
+        ));
         $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
         $this->dialect = SqlDialect::fromPdo($pdo);
     }
@@ -139,7 +149,7 @@ final class PdoTaskStore implements TaskStore
             'SELECT public_id, type, state, attempt FROM ' . self::TABLE . ' t
              WHERE (state = \'queued\'
                 OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now))'
-                . $this->pluginEnabledSelectGuard($selectParams) . '
+                . $this->ownershipSelectGuard($selectParams) . '
              ORDER BY create_time, id
              LIMIT 10
              ' . $this->dialect->forUpdateSkipLocked()
@@ -220,15 +230,21 @@ final class PdoTaskStore implements TaskStore
     }
 
     /**
-     * 候选行在同一个 SELECT 判定内过滤停用插件；类型绑定只来自宿主装配表。
+     * 候选行在同一个 SELECT 判定内过滤无归属类型与停用插件；归属只来自宿主装配表。
      * 认领 UPDATE 仍保留同一条 EXISTS 兜底，封堵候选锁定后、写 running 前的停用竞态。
      *
      * @param array<string, mixed> $params
      */
-    private function pluginEnabledSelectGuard(array &$params): string
+    private function ownershipSelectGuard(array &$params): string
     {
-        if ($this->pluginBindings === []) {
-            return '';
+        $allowed = [];
+        if ($this->hostTypes !== []) {
+            $names = [];
+            foreach ($this->hostTypes as $index => $type) {
+                $names[] = ':host_type_' . $index;
+                $params['host_type_' . $index] = $type;
+            }
+            $allowed[] = 't.type IN (' . implode(', ', $names) . ')';
         }
         $typeNames = [];
         $cases = [];
@@ -246,16 +262,16 @@ final class PdoTaskStore implements TaskStore
             $params[$pluginName] = $pluginCode;
             $index++;
         }
-
-        return '
-               AND (
-                   t.type NOT IN (' . implode(', ', $typeNames) . ')
-                   OR EXISTS (
+        if ($typeNames !== []) {
+            $allowed[] = '(t.type IN (' . implode(', ', $typeNames) . ') AND EXISTS (
                        SELECT 1 FROM sand_system_plugin
                        WHERE code = CASE t.type ' . implode(' ', $cases) . ' END
                          AND state IN (\'enabled\', \'installed\')
-                   )
-               )';
+                   ))';
+        }
+
+        return $allowed === [] ? ' AND 1 = 0' : '
+               AND (' . implode(' OR ', $allowed) . ')';
     }
 
     private function pluginEnabledSqlGuard(string $type): string

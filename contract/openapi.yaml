@@ -538,6 +538,12 @@ x-permission-tree:
       - {action: update, label: 编辑}
       - {action: delete, label: 删除}
       - {action: reset, label: 恢复默认}
+  - group_key: system
+    group_title: 系统
+    menu_key: system:audit
+    title: 全局审计摘要
+    actions:
+      - {action: global-read, label: 查看全部审计摘要}
   # 说明：system:file/task/plugin/update 的码仍在注册表（路由与顶层 x-permissions
   # 声明），但按现状不进权限树——这些能力目前不可经角色配置授予。
   - group_key: data
@@ -784,6 +790,21 @@ paths:
       x-permission: ai:conversation:create
       x-error-codes: [NOT_FOUND]
       responses: {'200': {description: 契约信封}}
+  /api/admin/v1/plugins/{plugin_code}/streams/{stream_key}:
+    get:
+      operationId: pluginsStream
+      summary: 插件受控 SSE 订阅
+      description: >-
+        只开放宿主 plugin_stream_operations 中声明了 permission 的操作键；身份取自当前会话，
+        插件停用、授权或装配代次变化即断流。成功建立后以 text/event-stream 输出插件事件，不是契约信封。
+      tags: [plugins]
+      x-handler: 'Sandadmin\Http\PluginStreamController::open'
+      x-permission: authenticated
+      x-error-codes: [NOT_FOUND, PLUGIN_DISABLED, STREAM_LIMIT_REACHED, DEPENDENCY_UNAVAILABLE]
+      parameters:
+        - {name: plugin_code, in: path, required: true, schema: {type: string}}
+        - {name: stream_key, in: path, required: true, schema: {type: string}}
+      responses: {'200': {description: SSE 流式应答（非契约信封）}}
   /api/admin/v1/ai/conversations/stream:
     post:
       operationId: aiConversationsStream

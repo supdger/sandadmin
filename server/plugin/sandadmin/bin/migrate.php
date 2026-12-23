@@ -14,4 +14,12 @@ declare(strict_types=1);
 
 require dirname(__DIR__, 3) . '/vendor/autoload.php';
 
-exit(\Sandadmin\Infra\Migration\MigrationCommand::main($argv, dirname(__DIR__, 3)));
+exit(\Sandadmin\Infra\Migration\MigrationCommand::main(
+    $argv,
+    dirname(__DIR__, 3),
+    static function (\Doctrine\DBAL\Connection $connection): void {
+        if (\Sandadmin\Application\Plugin\PluginAssemblyInitializer::initialize($connection)) {
+            echo "插件活动装配代次已首次发布\n";
+        }
+    },
+));

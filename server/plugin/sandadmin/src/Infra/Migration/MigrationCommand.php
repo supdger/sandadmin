@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Migration;
 
+use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
@@ -23,10 +24,13 @@ use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
  */
 final class MigrationCommand
 {
-    /** @param list<string> $argv */
-    public static function main(array $argv, string $serverRoot): int
+    /**
+     * @param list<string> $argv
+     * @param (\Closure(Connection): void)|null $afterUpgrade 升级成功后在同一迁移连接上执行的部署期收尾
+     */
+    public static function main(array $argv, string $serverRoot, ?\Closure $afterUpgrade = null): int
     {
-        return self::execute($argv, $serverRoot);
+        return self::execute($argv, $serverRoot, afterUpgrade: $afterUpgrade);
     }
 
     /**
@@ -41,6 +45,7 @@ final class MigrationCommand
         ?MigrationConnectionProvider $connectionProvider = null,
         ?array $environment = null,
         ?MigrationDownPolicy $downPolicy = null,
+        ?\Closure $afterUpgrade = null,
     ): int {
         $command = $argv[1] ?? '';
         if (!in_array($command, ['up', 'down', 'status', 'diagnose', 'reconcile'], true)) {
@@ -137,6 +142,9 @@ final class MigrationCommand
                 if ($command === 'up') {
                     $report = $runner->upgrade($options['to'] ?? null);
                     self::printReport('升级', $report);
+                    if ($afterUpgrade !== null) {
+                        $afterUpgrade->__invoke($conn);
+                    }
 
                     return 0;
                 }

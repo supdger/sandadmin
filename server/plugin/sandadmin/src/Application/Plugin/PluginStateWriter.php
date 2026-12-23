@@ -86,7 +86,7 @@ final class PluginStateWriter
      * 用 expected_previous_release_id 原子切换活动装配指针；同代次重复发布幂等。
      * 并发同代次发布只有一个事务获胜，另一方重读到同代次后按幂等成功处理。
      */
-    public function publishAssemblyRelease(string $releaseId): void
+    public function publishAssemblyRelease(string $releaseId, ?string $requiredPrevious = null): void
     {
         if ($releaseId === '' || !$this->supportsRuntimeStateTable()) {
             return;
@@ -95,9 +95,9 @@ final class PluginStateWriter
             return;
         }
         try {
-            $this->connection->transactional(function () use ($releaseId): void {
+            $this->connection->transactional(function () use ($releaseId, $requiredPrevious): void {
                 $this->ensureRuntimeStateRow();
-                $expected = $this->currentAssemblyRelease();
+                $expected = $requiredPrevious ?? $this->currentAssemblyRelease();
                 if ($expected === $releaseId) {
                     return;
                 }
@@ -128,6 +128,30 @@ final class PluginStateWriter
         }
     }
 
+    /**
+     * 存量升级后的首次发布：只在活动代次仍是迁移初值（空串）时写入，绝不覆盖已发布代次。
+     * 返回本次是否完成了首次发布。
+     */
+    public function initializeAssemblyRelease(string $releaseId): bool
+    {
+        if ($releaseId === '' || !$this->supportsRuntimeStateTable() || $this->currentAssemblyRelease() !== '') {
+            return false;
+        }
+        // 期望旧值固定为空串：与生命周期发布并发时条件更新落空，不会回盖新代次。
+        try {
+            $this->publishAssemblyRelease($releaseId, '');
+        } catch (\RuntimeException $error) {
+            if ($this->currentAssemblyRelease() === '') {
+                throw $error;
+            }
+
+            return false;
+        }
+
+        return true;
+    }
+
+    /** @phpstan-impure */
     public function currentAssemblyRelease(): string
     {
         if ($this->supportsRuntimeStateTable()) {

@@ -179,7 +179,7 @@ final class TaskStorePgTest extends PgTaskCase
 
     public function testConcurrencyLimitPerType(): void
     {
-        $store = self::store();
+        $store = new PdoTaskStore(self::pdo(), [], ['limited', 'free']);
         $store->insert(TaskRunFixture::make(type: 'limited', createdBy: self::$userId));
         $store->insert(TaskRunFixture::make(type: 'limited', createdBy: self::$userId));
         $store->insert(TaskRunFixture::make(type: 'free', createdBy: self::$userId));
@@ -234,7 +234,7 @@ final class TaskStorePgTest extends PgTaskCase
 
     public function testSearchFiltersAndPaginates(): void
     {
-        $store = self::store();
+        $store = new PdoTaskStore(self::pdo(), [], ['alpha', 'beta']);
         for ($i = 0; $i < 5; $i++) {
             $store->insert(TaskRunFixture::make(
                 type: $i % 2 === 0 ? 'alpha' : 'beta',
