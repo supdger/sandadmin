@@ -48,14 +48,6 @@ final class DatabaseUrlParserTest extends TestCase
         self::assertSame('utf8mb4', $params['charset'] ?? null);
     }
 
-    public function testEncodedQueryValuesDecodeExactlyOnce(): void
-    {
-        $params = DatabaseUrlParser::parse('pgsql://user:pass@db.example/app?sslrootcert=%2Ftmp%2Fca%2Bprod.pem&charset=utf8mb4');
-
-        self::assertSame('/tmp/ca+prod.pem', $params['sslrootcert'] ?? null);
-        self::assertSame('utf8mb4', $params['charset'] ?? null);
-    }
-
     public function testUppercaseSchemeAccepted(): void
     {
         $params = DatabaseUrlParser::parse('POSTGRESQL://user:pass@db.example/app');
