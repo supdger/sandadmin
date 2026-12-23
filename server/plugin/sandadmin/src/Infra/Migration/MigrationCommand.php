@@ -317,7 +317,7 @@ final class MigrationCommand
         }
         $scheme = $driver === 'pdo_mysql' ? 'mysql' : 'pgsql';
 
-        return sprintf(
+        $url = sprintf(
             '%s://%s:%s@%s:%d/%s',
             $scheme,
             $user,
@@ -326,6 +326,55 @@ final class MigrationCommand
             (int) $port,
             $database,
         );
+        $query = self::tlsQueryParams($driver, $environment);
+
+        return $query === [] ? $url : $url . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /**
+     * 结构化 DB_TLS_* 配置必须与常驻进程走同一连接语义；迁移 CLI 只接受 URL，
+     * 因此在拼 URL 时显式转成 DatabaseConfig 允许的查询选项。
+     *
+     * @param array<string, string|false>|null $environment
+     * @return array<string, string>
+     */
+    private static function tlsQueryParams(string $driver, ?array $environment): array
+    {
+        $mode = self::envValue($environment, 'DB_TLS_MODE') ?? '';
+        $ca = self::envValue($environment, 'DB_TLS_CA') ?? '';
+        $cert = self::envValue($environment, 'DB_TLS_CERT') ?? '';
+        $key = self::envValue($environment, 'DB_TLS_KEY') ?? '';
+        $query = [];
+        if ($driver === 'pdo_pgsql') {
+            if ($mode !== '') {
+                $query['sslmode'] = $mode;
+            }
+            if ($ca !== '') {
+                $query['sslrootcert'] = $ca;
+            }
+            if ($cert !== '') {
+                $query['sslcert'] = $cert;
+            }
+            if ($key !== '') {
+                $query['sslkey'] = $key;
+            }
+
+            return $query;
+        }
+        if ($mode !== '') {
+            $query['ssl_verify_server_cert'] = $mode === 'disable' ? 'false' : 'true';
+        }
+        if ($ca !== '') {
+            $query['ssl_ca'] = $ca;
+        }
+        if ($cert !== '') {
+            $query['ssl_cert'] = $cert;
+        }
+        if ($key !== '') {
+            $query['ssl_key'] = $key;
+        }
+
+        return $query;
     }
 
     /** @param array<string, string|false>|null $environment */
