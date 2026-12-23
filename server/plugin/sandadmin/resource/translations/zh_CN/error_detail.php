@@ -16,6 +16,7 @@ return [
     'menu_page_needs_group' => '页面和链接必须放在分组里',
     'menu_move_into_self' => '不能移到自己里面',
     'menu_parent_group_required' => '上级必须是分组',
+    'menu_parent_top_group_required' => '页面只能放进第一层的分组',
     'log_module_invalid' => '模块筛选不正确',
     'log_result_invalid' => '结果只能选成功或失败',
     'page_invalid' => '页码不正确',

@@ -57,6 +57,8 @@ final class PluginMenuTest extends TestCase
             'DELETE FROM sand_system_plugin WHERE code IN (' . implode(',', array_fill(0, count(self::PLUGIN_CODES), '?')) . ')',
             self::PLUGIN_CODES,
         );
+        self::$conn->executeStatement("DELETE FROM sand_system_menu_override WHERE menu_key = 'system:user' OR parent_key LIKE 'plugin:sand-hello%'");
+        self::$conn->executeStatement("DELETE FROM sand_system_audit_log WHERE module = 'menu' AND actor_name = '超管'");
     }
 
     protected function setUp(): void
@@ -208,6 +210,29 @@ final class PluginMenuTest extends TestCase
         $about = $this->node($items, 'plugin:sand-hello:more:about');
         self::assertSame('page', $about['type']);
         self::assertSame('/plugin/sand-hello/more/about', $about['path']);
+    }
+
+    public function testPageCannotMoveIntoNestedPluginGroup(): void
+    {
+        $this->install('sand-hello', '你好插件');
+
+        try {
+            $this->service()->moveNode(
+                'system:user',
+                ['parent_key' => 'plugin:sand-hello:more', 'index' => 0],
+                $this->super,
+                'req-nested-plugin-move',
+                '127.0.0.1',
+                null,
+            );
+            self::fail('嵌套插件分组不能作为移动落点');
+        } catch (\Sandadmin\Module\Menu\MenuException $error) {
+            self::assertSame(422, $error->status);
+        }
+
+        self::assertSame(0, \Sandadmin\Module\Org\OrgSql::int(self::$conn->fetchOne(
+            "SELECT COUNT(*) FROM sand_system_menu_override WHERE menu_key = 'system:user'",
+        )));
     }
 
     public function testUndeclaredPluginKeepsSinglePage(): void

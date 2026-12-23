@@ -308,6 +308,10 @@ final class MenuService
                 if ($target === null || OrgSql::str($target['node']['type'] ?? null) !== 'group') {
                     throw MenuException::invalid(['parent_key' => [ErrorText::detail('menu_parent_group_required')]]);
                 }
+                // 编辑器只维护前两层；更里面的插件分组不能作为落点，否则页面会从编辑器里消失。
+                if ($target['parent_key'] !== null) {
+                    throw MenuException::invalid(['parent_key' => [ErrorText::detail('menu_parent_top_group_required')]]);
+                }
             }
 
             $defaults = $this->treeParentMap($this->assembleCatalog());
