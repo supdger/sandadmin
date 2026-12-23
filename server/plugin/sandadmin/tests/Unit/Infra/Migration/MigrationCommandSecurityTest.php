@@ -23,6 +23,10 @@ final class MigrationCommandSecurityTest extends TestCase
         'DB_NAME',
         'DB_USER',
         'DB_PASSWORD',
+        'DB_TLS_MODE',
+        'DB_TLS_CA',
+        'DB_TLS_CERT',
+        'DB_TLS_KEY',
     ];
 
     public function testMissingExplicitEnvironmentDoesNotReadDotEnv(): void
@@ -80,6 +84,55 @@ final class MigrationCommandSecurityTest extends TestCase
             self::assertSame('user@example', $params['user'] ?? null);
             self::assertSame('pa:ss/word', $params['password'] ?? null);
             self::assertSame('app/db', $params['dbname'] ?? null);
+        } finally {
+            self::restoreEnv($backup);
+        }
+    }
+
+    public function testDiscreteEnvironmentPreservesTlsSettingsInDsn(): void
+    {
+        $backup = self::captureEnv();
+        self::clearEnv();
+        try {
+            putenv('DB_TYPE=pgsql');
+            putenv('DB_HOST=db.internal.example');
+            putenv('DB_PORT=5432');
+            putenv('DB_NAME=app');
+            putenv('DB_USER=sandadmin');
+            putenv('DB_PASSWORD=secret');
+            putenv('DB_TLS_MODE= VERIFY-FULL ');
+            putenv('DB_TLS_CA=/etc/db-ca+prod.pem');
+            putenv('DB_TLS_CERT=/etc/db-client.pem');
+            putenv('DB_TLS_KEY=/etc/db-client.key');
+
+            $dsn = self::invokeDsn([]);
+            self::assertIsString($dsn);
+            $params = DatabaseUrlParser::parse($dsn);
+            self::assertSame('verify-full', $params['sslmode'] ?? null);
+            self::assertSame('/etc/db-ca+prod.pem', $params['sslrootcert'] ?? null);
+            self::assertSame('/etc/db-client.pem', $params['sslcert'] ?? null);
+            self::assertSame('/etc/db-client.key', $params['sslkey'] ?? null);
+        } finally {
+            self::restoreEnv($backup);
+        }
+    }
+
+    public function testMysqlDisableTlsModeIsNormalized(): void
+    {
+        $backup = self::captureEnv();
+        self::clearEnv();
+        try {
+            putenv('DB_TYPE=mysql');
+            putenv('DB_HOST=127.0.0.1');
+            putenv('DB_PORT=3306');
+            putenv('DB_NAME=app');
+            putenv('DB_USER=sandadmin');
+            putenv('DB_PASSWORD=secret');
+            putenv('DB_TLS_MODE= DISABLE ');
+
+            $dsn = self::invokeDsn([]);
+            self::assertIsString($dsn);
+            self::assertStringContainsString('ssl_verify_server_cert=false', $dsn);
         } finally {
             self::restoreEnv($backup);
         }

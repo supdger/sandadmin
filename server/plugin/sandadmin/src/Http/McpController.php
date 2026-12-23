@@ -13,6 +13,8 @@ use Sandadmin\Application\Mcp\McpServerFactory;
 use Sandadmin\Application\Mcp\ToolCatalog;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Domain\Mcp\ToolSpec;
+use Sandadmin\Domain\Mcp\ToolTier;
 use Sandadmin\Domain\Stream\StreamWriterInterface;
 use Sandadmin\Infra\Mcp\Biz\BusinessCatalog;
 use Sandadmin\Infra\Mcp\Biz\KernelBizGateway;
@@ -59,7 +61,7 @@ final class McpController
 
     public function handle(Request $request): Response
     {
-        if (!DevTokenVerifier::configured() || !McpGate::remoteAllowed($request)) {
+        if (!McpGate::runtimeAllowed(self::envListConfig('mcp.dev.deny_envs', ['prod', 'production'])) || !DevTokenVerifier::configured() || !McpGate::remoteAllowed($request)) {
             return $this->plain(404, 'Not Found');
         }
         $origin = $request->header('origin');
@@ -109,8 +111,12 @@ final class McpController
     private function specs(): array
     {
         $gateway = new KernelBizGateway(BizKernel::fromWebman(...), new OrgActorSource());
+        $specs = [...$this->devSpecs(), ...BusinessCatalog::specs($gateway)];
+        if (self::boolConfig('mcp.dev.write_enabled', false)) {
+            return $specs;
+        }
 
-        return [...$this->devSpecs(), ...BusinessCatalog::specs($gateway)];
+        return array_values(array_filter($specs, static fn (ToolSpec $spec): bool => $spec->tier === ToolTier::Read));
     }
 
     /** @return list<\Sandadmin\Domain\Mcp\ToolSpec> */
@@ -171,15 +177,53 @@ final class McpController
         return is_string($callback) ? $callback : get_debug_type($callback);
     }
 
+    /**
+     * config() 返回 mixed；只要配置不是非空字符串列表就回落安全默认值，
+     * 空列表不能用来重新放开生产环境。
+     *
+     * @param list<string> $default
+     *
+     * @return list<string>
+     */
+    private static function envListConfig(string $key, array $default): array
+    {
+        $value = config('plugin.sandadmin.' . $key);
+        if (!is_array($value)) {
+            return $default;
+        }
+        $out = [];
+        foreach ($value as $item) {
+            if (is_string($item) && trim($item) !== '') {
+                $out[] = trim($item);
+            }
+        }
+
+        return $out === [] ? $default : array_values(array_unique([...$default, ...$out]));
+    }
+
     /** config() 返回 mixed；非整数或数值串一律回落默认值，配置写坏也不改语义。 */
     private static function intConfig(string $key, int $default): int
     {
-        $value = config($key);
+        $value = config('plugin.sandadmin.' . $key);
         if (is_int($value)) {
             return $value;
         }
         if (is_string($value) && is_numeric($value)) {
             return (int) $value;
+        }
+
+        return $default;
+    }
+
+    /** config() 返回 mixed；只有明确布尔 true/'true'/'1' 才放开执行档。 */
+    private static function boolConfig(string $key, bool $default): bool
+    {
+        $value = config('plugin.sandadmin.' . $key);
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_string($value)) {
+            return filter_var($value, FILTER_VALIDATE_BOOLEAN);
         }
 
         return $default;
