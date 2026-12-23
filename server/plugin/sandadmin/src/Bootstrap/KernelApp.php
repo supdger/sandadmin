@@ -135,7 +135,8 @@ final class KernelApp extends App
         Worker::$stdoutFile = self::requiredString($config, 'stdout_file', 'server');
         Worker::$logFile = self::requiredString($config, 'log_file', 'server');
         Worker::$eventLoopClass = self::eventLoopClass($config['event_loop'] ?? null);
-        TcpConnection::$defaultMaxPackageSize = self::intValue($config['max_package_size'] ?? 10 * 1024 * 1024, 'server.max_package_size');
+        $maxPackageSize = self::intValue($config['max_package_size'] ?? 10 * 1024 * 1024, 'server.max_package_size');
+        (new \ReflectionProperty(TcpConnection::class, 'defaultMaxPackageSize'))->setValue(null, $maxPackageSize);
         if (property_exists(Worker::class, 'statusFile')) {
             Worker::$statusFile = self::stringValue($config['status_file'] ?? '', 'server.status_file');
         }
@@ -167,12 +168,12 @@ final class KernelApp extends App
             };
         }
 
-        $windowsWithoutServerListen = is_phar() && DIRECTORY_SEPARATOR === '\\' && empty($config['listen']);
+        $windowsNoListen = is_phar() && DIRECTORY_SEPARATOR === '\\' && empty($config['listen']);
         $process = config('process', []);
         if (!is_array($process)) {
             throw new RuntimeException('process config must be array');
         }
-        if ($windowsWithoutServerListen && $process !== []) {
+        if ($windowsNoListen && $process !== []) {
             $processName = isset($process['webman']) ? 'webman' : key($process);
             if (!is_string($processName)) {
                 throw new RuntimeException('process name must be string');
