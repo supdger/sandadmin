@@ -13,6 +13,13 @@ cat > "$TMP/fixture/php" <<'EOS'
 printf 'php %s\n' "$*" >> "$UPGRADE_TEST_LOG"
 chmod 666 "$UPGRADE_TEST_LOG" 2>/dev/null || true
 case "$*" in
+  *plugin/sandadmin/bin/migrate.php*status*)
+    if [ "${UPGRADE_TEST_PENDING:-1}" = "1" ]; then
+      printf '待执行：host/20990101000000
+'
+    fi
+    exit 0
+    ;;
   *plugin/sandadmin/bin/migrate.php*up*)
     if [ "${UPGRADE_TEST_FAIL_ONCE:-0}" = "1" ] && [ ! -f "$UPGRADE_TEST_STATE" ]; then
       touch "$UPGRADE_TEST_STATE"
@@ -32,6 +39,7 @@ run_entrypoint() {
     -e PATH=/fixture:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     -e SAND_UPGRADE_RECOVERY_POINT="${SAND_UPGRADE_RECOVERY_POINT-compose-backup-1}" \
     -e UPGRADE_TEST_FAIL_ONCE="${UPGRADE_TEST_FAIL_ONCE:-0}" \
+    -e UPGRADE_TEST_PENDING="${UPGRADE_TEST_PENDING:-1}" \
     -e UPGRADE_TEST_LOG=/fixture/actions.log \
     -e UPGRADE_TEST_STATE=/fixture/failed.once \
     -v "$TMP/html:/var/www/html" \
@@ -59,6 +67,24 @@ printf '%s
   exit 1
 }
 
+# 同版本重启没有待执行迁移时，不要求重复提供恢复点，也不应假装执行升级。
+: > "$TMP/fixture/actions.log"
+output=$(UPGRADE_TEST_PENDING=0 SAND_UPGRADE_RECOVERY_POINT= run_entrypoint 2>&1)
+printf '%s
+' "$output" | grep -q 'PASS 无待执行迁移' || {
+  echo 'FAIL 同版本重启未放行' >&2
+  printf '%s
+' "$output" >&2
+  exit 1
+}
+if grep -q -- 'migrate.php up --recovery-point' "$TMP/fixture/actions.log"; then
+  echo 'FAIL 无待执行迁移时仍执行了 up' >&2
+  cat "$TMP/fixture/actions.log" >&2
+  exit 1
+fi
+
+: > "$TMP/fixture/actions.log"
+export UPGRADE_TEST_PENDING=1
 export UPGRADE_TEST_FAIL_ONCE=1
 set +e
 output=$(run_entrypoint 2>&1)

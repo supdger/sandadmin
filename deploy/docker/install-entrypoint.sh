@@ -7,7 +7,22 @@ cd /var/www/html
 umask 077
 
 if [ -f runtime/install.lock ]; then
-  echo "发现已有安装锁：执行升级增量迁移；迁移未完成前 server 不会启动。"
+  echo "发现已有安装锁：先检查是否有待执行迁移；迁移未完成前 server 不会启动。"
+  set +e
+  migration_status=$(php plugin/sandadmin/bin/migrate.php status 2>&1)
+  status_code=$?
+  set -e
+  if [ "$status_code" -ne 0 ]; then
+    printf '%s
+' "$migration_status" >&2
+    echo "FAIL 迁移状态检查未完成（退出码 $status_code）；已阻断新版后端启动。修好数据库或按迁移诊断结案后重跑 Compose 升级。" >&2
+    exit "$status_code"
+  fi
+  if ! printf '%s
+' "$migration_status" | grep -q '^待执行：'; then
+    echo "PASS 无待执行迁移，允许 server 启动并等待 /health/ready。"
+    exit 0
+  fi
   if [ -z "${SAND_UPGRADE_RECOVERY_POINT:-}" ]; then
     echo "FAIL 存量升级必须先做数据库备份，并用 SAND_UPGRADE_RECOVERY_POINT=<备份或快照编号> 重跑 Compose 升级；不会虚构恢复点。" >&2
     exit 2
