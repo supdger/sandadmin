@@ -376,7 +376,7 @@ final class RoleService
         $this->guardSelfLockout($id, $codes, $actor);
         $legacyCodes = [];
         foreach ($existingCodes as $code) {
-            if (!isset($knownCodes[$code])) {
+            if (!isset($knownCodes[$code]) && !in_array($code, PermissionRegistry::CODES, true)) {
                 $legacyCodes[] = $code;
             }
         }
@@ -556,8 +556,8 @@ final class RoleService
     }
 
     /**
-     * 权限树外的存量码只许保留，不许新增：插件卸载、契约下线或兼容期内的
-     * 旧授权不能因为保存宿主权限树而被误清空。
+     * 权限树外的存量码只许提交，不许新增。插件卸载、契约下线或兼容期内的
+     * 旧授权由保存流程自动保留；当前宿主权限码以提交清单为准。
      *
      * @param array<string, mixed> $body
      * @param list<string> $existingCodes

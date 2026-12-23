@@ -11,11 +11,16 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Domain\Auth\AuthenticatedUser;
+use Sandadmin\Domain\Auth\Authenticator;
+use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Http\SessionPrincipalProvider;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\RoleService;
+use support\Request;
 
 /** 角色授权目录与兼容期存量权限：sqlite 内存库只验证服务逻辑，不替代双库集成测试。 */
 final class RoleServicePermissionTest extends TestCase
@@ -40,7 +45,7 @@ final class RoleServicePermissionTest extends TestCase
         $this->connection->executeStatement('CREATE TABLE sand_system_role_permission (role_id INTEGER NOT NULL, permission_code VARCHAR(128) NOT NULL)');
         $this->connection->executeStatement('CREATE TABLE sand_system_role_dept (role_id INTEGER NOT NULL, dept_id INTEGER NOT NULL)');
         $this->connection->executeStatement('CREATE TABLE sand_system_user_role (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL)');
-        $this->connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, delete_time DATETIME NULL, authz_version INTEGER NOT NULL DEFAULT 1, update_time DATETIME NULL)');
+        $this->connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, delete_time DATETIME NULL, authz_version INTEGER NOT NULL DEFAULT 1, update_time DATETIME NULL, nickname VARCHAR(20) NOT NULL DEFAULT \'\', dept_id INTEGER NULL, is_super BOOLEAN NOT NULL DEFAULT 0, must_change_password BOOLEAN NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 1)');
         $this->connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, revoked_time DATETIME NULL, revoked_reason VARCHAR(32) NULL)');
         $this->connection->executeStatement(
             'CREATE TABLE sand_system_audit_log ('
@@ -149,6 +154,42 @@ final class RoleServicePermissionTest extends TestCase
             self::assertSame(422, $error->status);
             self::assertSame('VALIDATION_FAILED', $error->errorCode);
         }
+    }
+
+    public function testSavePermissionsRevokesHiddenHostGrantAndKeepsPluginGrant(): void
+    {
+        $roleId = $this->addRole('清理文件角色');
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => PermissionRegistry::FILE_CLEANUP]);
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'sand_old:page:read']);
+        $this->connection->insert('sand_system_user', ['id' => 7]);
+        $this->connection->insert('sand_system_user_role', ['user_id' => 7, 'role_id' => $roleId]);
+        $this->connection->insert('sand_system_session', ['user_id' => 7]);
+        self::assertTrue($this->login(7)->can(PermissionRegistry::FILE_CLEANUP));
+
+        $this->service()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [],
+            'base_version' => 1,
+        ], $this->actor(), 'req-revoke-hidden-host', '127.0.0.1', 'phpunit');
+
+        self::assertNotNull($this->connection->fetchOne('SELECT revoked_time FROM sand_system_session WHERE user_id = 7'));
+        self::assertEquals(2, $this->connection->fetchOne('SELECT authz_version FROM sand_system_user WHERE id = 7'));
+        $actor = $this->login(7);
+        self::assertFalse($actor->can(PermissionRegistry::FILE_CLEANUP));
+        self::assertTrue($actor->can('sand_old:page:read'));
+    }
+
+    private function login(int $userId): OrgActor
+    {
+        $authenticator = $this->createStub(Authenticator::class);
+        $authenticator->method('authenticate')->willReturn(new AuthenticatedUser((string) $userId, 1));
+        $actor = (new SessionPrincipalProvider($this->connection, $authenticator))->resolve(
+            new Request("GET /api/admin/v1/users HTTP/1.1\r\nHost: example.test\r\nCookie: sandadmin_session=test-token\r\n\r\n"),
+        );
+        (new RequestContextStore())->clear();
+        self::assertNotNull($actor);
+
+        return $actor;
     }
 
     private function service(): RoleService
