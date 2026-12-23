@@ -21,6 +21,7 @@ services:
     image: sandadmin-php-runtime:local
     user: "33:33"
     init: true
+    read_only: true
     working_dir: /opt/sandadmin/server
     command: ["php", "start.php", "start"]
     ports:

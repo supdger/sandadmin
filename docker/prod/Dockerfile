@@ -4,9 +4,14 @@
 FROM php:8.4-cli-bookworm
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates libpq5 libonig5 libpq-dev libonig-dev \
-    && docker-php-ext-install -j"$(nproc)" fileinfo mbstring opcache pcntl posix sockets pdo_mysql pdo_pgsql \
-    && apt-get purge -y libpq-dev libonig-dev \
+    && apt-get install -y --no-install-recommends \
+        ca-certificates libpq5 libonig5 libjpeg62-turbo libpng16-16 libfreetype6 \
+        libpq-dev libonig-dev libjpeg-dev libpng-dev libfreetype6-dev \
+    && docker-php-ext-configure gd --with-freetype --with-jpeg \
+    && docker-php-ext-install -j"$(nproc)" fileinfo gd mbstring opcache pcntl posix sockets pdo_mysql pdo_pgsql \
+    && pecl install redis-6.3.0 \
+    && docker-php-ext-enable redis \
+    && apt-get purge -y libpq-dev libonig-dev libjpeg-dev libpng-dev libfreetype6-dev \
     && apt-get autoremove -y \
     && rm -rf /var/lib/apt/lists/*
 

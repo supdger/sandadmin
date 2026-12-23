@@ -241,9 +241,11 @@ SAND_DB_PASSWORD=换成强密码
 准备目录。`33:33` 是 Debian PHP 镜像里的 `www-data`；安装器需要在首次安装窗口原子写入 `server/.env` 和 `server/runtime`。
 
 ```bash
-sudo mkdir -p /srv/sandadmin/runtime
+sudo mkdir -p /opt/sandadmin/current/server/runtime /srv/sandadmin/runtime
 sudo chown -R 33:33 /opt/sandadmin/current /srv/sandadmin/runtime
 ```
+
+`/opt/sandadmin/current/server/runtime` 必须先作为空挂载点存在；Docker 不能在只读制品树里自动补这个目录，少了它正式容器会启动失败。
 
 ### 6.2 选择一种数据库并启动
 
@@ -278,6 +280,15 @@ docker compose --env-file .env.compose -f docker-compose.prod.yml --profile setu
 
 ```bash
 docker compose --env-file .env.compose -f docker-compose.prod.yml --profile setup stop sandadmin-setup
+```
+
+安装窗口结束后，先把制品树从安装期的 `33:33` 收回 root；运行状态仍只留在独立的 `/srv/sandadmin/runtime`：
+
+```bash
+sudo chown -R root:root /opt/sandadmin/current/
+sudo chown -R 33:33 /srv/sandadmin/runtime
+sudo chown root:33 /opt/sandadmin/current/server/.env
+sudo chmod 0640 /opt/sandadmin/current/server/.env
 ```
 
 按第 4.3 节改好 `/opt/sandadmin/current/server/.env` 的生产值，再启动正式容器。**Docker 例外**：容器内不能把 `SANDADMIN_SERVER_LISTEN` 写成 `127.0.0.1`，否则宿主机端口转发进不来；删掉这一行使用默认 `0.0.0.0`，或明确写成 `http://0.0.0.0:8791`。
