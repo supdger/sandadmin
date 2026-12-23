@@ -263,9 +263,10 @@ echo "PASS 生产启动守卫自检通过\n";
 
 if [ "$SELF_CHECK" = "1" ]; then
     # --self-check 也产出权威发行清单、SBOM 与 provenance（subjects 只含 sbom），
-    # 供 dependency-audit job 上传 artifact 验证元数据链可用
-    cp "$RELEASE_MANIFEST" "$DIST/$PKG.release-manifest.json"
-    php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION"
+    # 供 dependency-audit job 上传 artifact 验证元数据链可用；统一加 self-check
+    # 后缀，绝不覆盖同版本已发布归档配对的正式元数据。
+    cp "$RELEASE_MANIFEST" "$DIST/$PKG.self-check.release-manifest.json"
+    php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION-self-check"
     rm -rf "$WORK"
     # $ 变量名后紧跟全角字符时必须加大括号，否则 bash 把多字节首字节并进变量名
     echo "OK 自检通过（${PKG}，未产出制品）"
