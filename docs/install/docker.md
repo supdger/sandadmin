@@ -7,13 +7,13 @@
 | PostgreSQL 17 | `deploy/docker/docker-compose.pg.yml` | 推荐首装 |
 | MySQL 8.4 | `deploy/docker/docker-compose.mysql.yml` | 已有 MySQL 运维体系 |
 
-两套编排都包含：PHP 8.4 + Webman `8791`、Redis 缓存实例、Redis 会话/锁实例、Nginx 静态托管与 `/api/` 反代。数据库和 Redis 不暴露宿主机端口；宿主机只暴露 `8080` 给 Nginx。
+两套编排都包含：PHP 8.4 + Webman `8791`、Redis 缓存实例、Redis 会话/锁实例、Nginx 静态托管与 `/api/` 反代。数据库、Redis 和后端 `8791` 都不暴露宿主机端口；宿主机默认只把 Nginx 入口绑定到回环地址 `127.0.0.1:8080`，远程访问必须经 HTTPS 反向代理或受控内网。
 
 后端镜像复用仓库发布剔除链：去掉测试、PHPStan、开发免登录和 mock 相关内容，并标记为编译制品；前端构建同样先剔除 mock、测试与开发入口文案。
 
 数据库在 Compose 私有网络内按本架构显式关闭 TLS（例外引用 `docker-compose-private-network`）；数据库或 Redis 端口都不暴露到宿主机。不要把数据库端口映射到公网。跨机房或跨主机数据库必须改为 `verify-full` 并配置 CA。
 
-后端 `8791` 不暴露到宿主机，只有编排内 Nginx 能访问。`init-env.sh` 会自动避开本机已有网段，为两套编排分别生成内网网段、网关和 Nginx 固定内网地址；后端只信任编排内 Nginx 与宿主机网关，登录限流能还原真实客户端，私网访客也不能伪造转发头。
+后端 `8791` 只在容器回环地址监听；编排内 Nginx 与后端共用网络命名空间并走 `127.0.0.1` 转发，其他容器和宿主机都不能直连后端。`init-env.sh` 会自动避开本机已有网段，为两套编排分别生成内网网段和网关；后端只信任编排内 Nginx、宿主机网关和显式登记的受控外层代理，登录限流能还原真实客户端，私网访客也不能伪造转发头。
 
 ## 已知阻塞：严格 production 还缺外部 witness
 
@@ -78,8 +78,10 @@ docker compose -f deploy/docker/docker-compose.pg.yml --env-file deploy/docker/.
 
 编排里的 Nginx 只提供容器内 HTTP 入口。生产推荐两种之一：
 
-1. 外层已有负载均衡/CDN 终止 HTTPS，把流量转到宿主机 `8080`；
-2. 宿主机再装一层 Nginx 终止 HTTPS，反代 `http://127.0.0.1:8080`。
+1. 外层已有负载均衡/CDN 终止 HTTPS 时，仍让它只连受控内网里的宿主机反向代理，再由该代理转发 `http://127.0.0.1:8080`；
+2. 没有外层负载均衡/CDN 时，宿主机直接装一层 Nginx 终止 HTTPS，并反代 `http://127.0.0.1:8080`。
+
+不要把明文 `8080` 改绑到 `0.0.0.0` 后直接暴露公网；它只应被本机反向代理或受控内网访问。
 
 无论哪种，`SAND_SITE_ORIGIN` 都填用户浏览器里的最终 HTTPS 地址。
 
@@ -105,7 +107,7 @@ SAND_DOCKER_EXTRA_TRUSTED_PROXIES=203.0.113.10/32
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| 打开 8080 是 502 | 后端还没健康或启动失败 | 看 `logs -f server` |
+| 打开 8080 是 502 | 后端还没通过 `/health/ready` 或启动失败 | 看 `logs -f server` |
 | 流式内容最后一次性出现 | 自己新增的反代开了缓冲 | 保留模板里的 `proxy_buffering off` 和 `gzip off` |
 | 登录后掉线 | 多实例共用文件会话 | 使用编排内 Redis 会话；不要改回 file |
 | 初始化后密钥丢失 | 容器被删且密钥只写在容器层 | 使用本指南生成的 `deploy/docker/.env` |

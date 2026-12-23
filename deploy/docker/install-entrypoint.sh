@@ -7,7 +7,17 @@ cd /var/www/html
 umask 077
 
 if [ -f runtime/install.lock ]; then
-  echo "SandAdmin 已安装，跳过重复初始化。"
+  echo "发现已有安装锁：执行升级增量迁移；迁移未完成前 server 不会启动。"
+  recovery_point=${SAND_UPGRADE_RECOVERY_POINT:-docker-upgrade-$(date -u +%Y%m%d%H%M%S)}
+  set +e
+  php plugin/sandadmin/bin/migrate.php up --recovery-point="$recovery_point"
+  migration_code=$?
+  set -e
+  if [ "$migration_code" -ne 0 ]; then
+    echo "FAIL 升级迁移未完成（退出码 $migration_code）；已阻断新版后端启动。修好数据库或按迁移诊断结案后重跑 Compose 升级，不要跳过迁移。" >&2
+    exit "$migration_code"
+  fi
+  echo "PASS 升级增量迁移完成，允许 server 启动并等待 /health/ready。"
   exit 0
 fi
 

@@ -5,11 +5,6 @@ set -euo pipefail
 cd "$(dirname "$0")"
 TARGET=.env
 
-if [ -f "$TARGET" ]; then
-  echo "deploy/docker/.env 已存在；为避免覆盖密码，本次未修改。" >&2
-  exit 1
-fi
-
 rand_hex() {
   if command -v openssl >/dev/null 2>&1; then
     openssl rand -hex 32
@@ -117,7 +112,26 @@ subnet_base() {
   printf '%s\n' "${subnet%.*}"
 }
 
+
+# 已有环境文件不覆盖任何既有值；只补齐新增的最小权限业务口令，支持旧部署平滑升级。
+if [ -f "$TARGET" ]; then
+  umask 077
+  chmod 600 "$TARGET" 2>/dev/null || true
+  appended=0
+  if ! grep -q '^POSTGRES_APP_PASSWORD=' "$TARGET"; then
+    printf 'POSTGRES_APP_PASSWORD=%s\n' "$(rand_hex)" >> "$TARGET"
+    appended=1
+  fi
+  if [ "$appended" -eq 1 ]; then
+    echo "已在 deploy/docker/.env 末尾补齐新增键；既有密码和密钥均未改动。"
+  else
+    echo "deploy/docker/.env 已包含本次需要的键；未修改。"
+  fi
+  exit 0
+fi
+
 POSTGRES_PASSWORD=$(rand_hex)
+POSTGRES_APP_PASSWORD=$(rand_hex)
 MYSQL_ROOT_PASSWORD=$(rand_hex)
 MYSQL_PASSWORD=$(rand_hex)
 REDIS_PASSWORD=$(rand_hex)
@@ -139,6 +153,7 @@ SANDADMIN_INSTANCES=1
 SAND_IDGEN_ALLOCATION_MODE=standalone
 SAND_SITE_ORIGIN=${SITE_ORIGIN}
 POSTGRES_PASSWORD=${POSTGRES_PASSWORD}
+POSTGRES_APP_PASSWORD=${POSTGRES_APP_PASSWORD}
 MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD}
 MYSQL_PASSWORD=${MYSQL_PASSWORD}
 REDIS_PASSWORD=${REDIS_PASSWORD}
@@ -147,10 +162,8 @@ SAND_CRYPTO_KEY=${SAND_CRYPTO_KEY}
 SAND_INSTALL_ADMIN_PASSWORD=${ADMIN_PASSWORD}
 SAND_DOCKER_PG_SUBNET=${PG_SUBNET}
 SAND_DOCKER_PG_GATEWAY_IP=${PG_BASE}.1
-SAND_DOCKER_PG_WEB_IP=${PG_BASE}.10
 SAND_DOCKER_MYSQL_SUBNET=${MYSQL_SUBNET}
 SAND_DOCKER_MYSQL_GATEWAY_IP=${MYSQL_BASE}.1
-SAND_DOCKER_MYSQL_WEB_IP=${MYSQL_BASE}.10
 SAND_DOCKER_EXTRA_TRUSTED_PROXIES=
 EOF
 

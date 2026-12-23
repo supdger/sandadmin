@@ -39,6 +39,10 @@ for file in \
   deploy/docker/init-env.sh \
   deploy/docker/.gitignore \
   deploy/docker/install-entrypoint.sh \
+  deploy/docker/bootstrap-pg-role.sh \
+  deploy/release-artifact.sh \
+  deploy/health-ready.php \
+  tools/check-production-routes.php \
   deploy/nginx/sandadmin.conf \
   deploy/nginx/docker.conf \
   deploy/systemd/sandadmin.service \
@@ -118,9 +122,11 @@ require_grep 'pecl install redis' deploy/docker/Dockerfile.server '后端镜像�
 require_grep 'tools/strip-dev.php' deploy/docker/Dockerfile.web '前端镜像复用开发代码剔除清单'
 require_grep '127\.0\.0\.1:8791' deploy/nginx/sandadmin.conf '通用 Nginx 反代 8791'
 require_grep '127\.0\.0\.1:8791' deploy/bt-panel/nginx-bt.conf '宝塔 Nginx 反代 8791'
-require_grep 'server:8791' deploy/nginx/docker.conf 'Docker Nginx 反代后端 8791'
-require_grep 'resolver 127\.0\.0\.11' deploy/nginx/docker.conf 'Docker Nginx 使用内嵌 DNS'
-require_grep 'proxy_pass \$sandadmin_api;' deploy/nginx/docker.conf 'Docker Nginx 运行时再解析后端'
+require_grep 'listen 8080;' deploy/nginx/docker.conf 'Docker Nginx 容器内监听 8080'
+require_grep 'proxy_pass http://127\.0\.0\.1:8791;' deploy/nginx/docker.conf 'Docker Nginx 只回环反代后端 8791'
+reject_grep 'server:8791|resolver 127\.0\.0\.11|sandadmin_api' deploy/nginx/docker.conf 'Docker Nginx 不再依赖可直连后端容器'
+require_grep 'sandadmin-bootstrap-pg-role' deploy/docker/docker-compose.pg.yml 'PG 编排包含最小权限角色初始化'
+require_grep 'POSTGRES_APP_PASSWORD' deploy/docker/docker-compose.pg.yml 'PG 常驻业务账号口令独立'
 require_grep 'pg_isready -h 127\.0\.0\.1' deploy/docker/docker-compose.pg.yml 'PostgreSQL 健康检查使用 TCP'
 require_grep 'pick_subnet' deploy/docker/init-env.sh 'Docker 初始化自动选择空闲内网段'
 require_grep 'SAND_DOCKER_PG_SUBNET' deploy/docker/init-env.sh 'Docker 初始化写入 PG 内网段'
@@ -158,45 +164,67 @@ python3 - <<'PY' || fail=1
 from pathlib import Path
 import sys, yaml
 errors=[]
-for file,db_service,db_image,env_prefix,default_base in [
- ('deploy/docker/docker-compose.pg.yml','postgres','postgres:17-alpine','PG','172.31.250'),
- ('deploy/docker/docker-compose.mysql.yml','mysql','mysql:8.4','MYSQL','172.31.251'),
+for file,db_service,db_image,env_prefix,default_base,app_pw in [
+ ('deploy/docker/docker-compose.pg.yml','postgres','postgres:17-alpine','PG','172.31.250','POSTGRES_APP_PASSWORD'),
+ ('deploy/docker/docker-compose.mysql.yml','mysql','mysql:8.4','MYSQL','172.31.251','MYSQL_PASSWORD'),
 ]:
-    data=yaml.safe_load(Path(file).read_text())
+    raw=Path(file).read_text()
+    data=yaml.safe_load(raw)
     services=data.get('services') or {}
-    for name in ['server','installer','web',db_service,'redis-cache','redis-session']:
+    required=['server','installer','web',db_service,'redis-cache','redis-session']
+    if db_service == 'postgres':
+        required.append('pg-role-bootstrap')
+    for name in required:
         if name not in services:
             errors.append(f'{file} 缺少服务 {name}')
+    if '0.0.0.0' in raw:
+        errors.append(f'{file} 仍出现 0.0.0.0 监听或绑定')
     installer=services.get('installer',{})
     if 'sandadmin-docker-install' not in ''.join(map(str,installer.get('command') or [])):
         errors.append(f'{file} installer 未执行 sandadmin-docker-install')
+    if installer.get('network_mode') != f'service:{db_service}':
+        errors.append(f'{file} installer 必须与数据库共用回环网络命名空间')
     if services.get(db_service,{}).get('image') != db_image:
         errors.append(f'{file} {db_service} 镜像不是 {db_image}')
     env=services.get('server',{}).get('environment') or {}
     if str(env.get('SANDADMIN_SERVER_PORT')) != '8791':
         errors.append(f'{file} server 端口不是 8791')
-    web_networks=services.get('web',{}).get('networks') or {}
-    web_internal=web_networks.get('internal') if isinstance(web_networks,dict) else {}
-    if not isinstance(web_internal,dict) or not web_internal.get('ipv4_address'):
-        errors.append(f'{file} web 缺少固定内网地址，登录限流无法精确信任反代')
+    if env.get('SANDADMIN_SERVER_LISTEN') != 'http://127.0.0.1:8791':
+        errors.append(f'{file} server 默认必须只监听回环 8791')
+    if str(env.get('DB_PASSWORD') or '') != '${'+app_pw+':?'+app_pw+' must be set}':
+        errors.append(f'{file} server 未注入常驻业务账号口令 {app_pw}')
+    if db_service == 'postgres':
+        pg_env=services.get('postgres',{}).get('environment') or {}
+        boot_env=services.get('pg-role-bootstrap',{}).get('environment') or {}
+        if pg_env.get('POSTGRES_USER') != 'sandadmin_admin':
+            errors.append(f'{file} PostgreSQL 初始化账号必须分离为 sandadmin_admin')
+        if env.get('DB_USER') != 'sandadmin' or str(env.get('DB_PASSWORD') or '') == str(pg_env.get('POSTGRES_PASSWORD') or ''):
+            errors.append(f'{file} 常驻业务账号不能与初始化管理账号同凭据')
+        if 'POSTGRES_APP_PASSWORD' not in str(boot_env):
+            errors.append(f'{file} pg-role-bootstrap 缺少业务账号口令')
+    web=services.get('web',{})
+    if web.get('network_mode') != 'service:server' or web.get('ports') or web.get('networks'):
+        errors.append(f'{file} web 必须只共享 server 网络命名空间，不能独立发布端口')
+    server=services.get('server',{})
+    if server.get('ports') != ['127.0.0.1:8080:8080']:
+        errors.append(f'{file} 唯一 HTTP 入口必须绑定 127.0.0.1:8080:8080')
     trusted=str(env.get('SAND_TRUSTED_PROXIES') or '')
-    expected_proxy='${SAND_DOCKER_'+env_prefix+'_WEB_IP:-'+default_base+'.10}/32,${SAND_DOCKER_'+env_prefix+'_GATEWAY_IP:-'+default_base+'.1}/32,${SAND_DOCKER_EXTRA_TRUSTED_PROXIES:-}'
+    expected_proxy='127.0.0.1/32,${SAND_DOCKER_'+env_prefix+'_GATEWAY_IP:-'+default_base+'.1}/32,${SAND_DOCKER_EXTRA_TRUSTED_PROXIES:-}'
     if trusted != expected_proxy:
-        errors.append(f'{file} server 应精确信任编排内反代和宿主机网关')
+        errors.append(f'{file} server 应精确信任回环、宿主机网关和显式受控代理')
     if env.get('DB_TLS_MODE') != 'disable' or env.get('DB_INSECURE_TRANSPORT_REF') != 'docker-compose-private-network':
         errors.append(f'{file} server 缺少 Compose 私网数据库传输例外')
     for name in ['server',db_service,'redis-cache','redis-session']:
         if 'healthcheck' not in services.get(name,{}):
             errors.append(f'{file} {name} 缺少健康检查')
-    web=services.get('web',{})
-    if '80' not in ''.join(map(str,web.get('ports') or [])):
-        errors.append(f'{file} web 未暴露 HTTP 入口')
+    if 'sandadmin-health-ready' not in str(server.get('healthcheck') or {}):
+        errors.append(f'{file} server 健康检查必须使用 /health/ready 脚本')
 if errors:
     print('not ok - Docker Compose 结构', file=sys.stderr)
     for e in errors:
         print('  '+e, file=sys.stderr)
     sys.exit(1)
-print('ok - Docker Compose 结构、数据库版本与健康检查')
+print('ok - Docker Compose 结构、最小权限、回环绑定与就绪检查')
 PY
 
 # 文档必须指向真实交付文件，避免文档和模板漂移。
@@ -207,6 +235,11 @@ require_grep 'docker-compose\.pg\.yml' docs/install/quickstart.md 'quickstart �
 require_grep 'docker-compose\.mysql\.yml' docs/install/docker.md 'Docker 文档引用 MySQL 编排'
 require_grep 'deploy/bt-panel/nginx-bt\.conf' docs/install/bt-panel.md '宝塔文档引用宝塔模板'
 require_grep 'deploy/systemd/sandadmin\.service' docs/install/bt-panel.md '宝塔文档引用 systemd 模板'
+require_grep 'release-artifact\.sh install' docs/install/bt-panel.md '宝塔安装消费生产发行制品'
+require_grep 'release-artifact\.sh upgrade' docs/install/upgrade-rollback.md '裸机升级消费生产发行制品'
+reject_grep 'pnpm build' docs/install/bt-panel.md '宝塔安装不在生产机构建前端'
+require_grep 'migrate\.php up --recovery-point' docs/install/upgrade-rollback.md '升级文档迁移先于接流量'
+require_grep '/health/ready' docs/install/upgrade-rollback.md '升级文档要求就绪探针'
 require_grep '外部 witness' docs/install/docker.md 'Docker 文档写明 witness 阻塞说明'
 require_grep '^APP_ENV=local$' deploy/docker/compose.env.example 'Compose 默认单机开箱模式'
 require_grep '^\.env$' deploy/docker/.gitignore 'Docker 生成密钥文件被 Git 忽略'

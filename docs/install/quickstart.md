@@ -24,7 +24,7 @@ bash deploy/docker/init-env.sh
 docker compose -f deploy/docker/docker-compose.pg.yml --env-file deploy/docker/.env up -d --build
 ```
 
-Compose 会自动完成数据库迁移并创建初始管理员。打开 `http://localhost:8080`，用账号 `admin` 登录；初始密码在 `deploy/docker/.env` 的 `SAND_INSTALL_ADMIN_PASSWORD` 里，首次登录后立即修改。公开访问时把 `deploy/docker/.env` 里的 `SAND_SITE_ORIGIN` 改成最终地址（例如 `https://admin.example.com`），重新执行同一个 `up -d --build`，并在前面接 HTTPS。
+Compose 会先完成数据库迁移，并等后端 `/health/ready` 就绪后才启动 Nginx 入口。打开 `http://localhost:8080`，用账号 `admin` 登录；初始密码在 `deploy/docker/.env` 的 `SAND_INSTALL_ADMIN_PASSWORD` 里，首次登录后立即修改。公开访问时把 `deploy/docker/.env` 里的 `SAND_SITE_ORIGIN` 改成最终地址（例如 `https://admin.example.com`），重新执行同一个 `up -d --build`，并在前面接 HTTPS。
 
 MySQL 8.4 改用：
 
@@ -62,7 +62,7 @@ ssh -L 8791:127.0.0.1:8791 用户名@服务器地址
 
 ## 正式访问姿势
 
-不要把 `8791` 直接暴露给公网。推荐：
+`8791` 默认只监听 `127.0.0.1`，不要改成全接口监听，也不要把明文 `8080` 直接暴露给公网。推荐：
 
 1. Nginx/宝塔托管 `server/public`；
 2. `/api/` 反代到 `127.0.0.1:8791`；

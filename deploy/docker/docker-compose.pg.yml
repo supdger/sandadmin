@@ -17,7 +17,7 @@ services:
       DB_PORT: "5432"
       DB_NAME: sandadmin
       DB_USER: sandadmin
-      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      DB_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set}
       DB_TLS_MODE: disable
       DB_ALLOW_INSECURE_TRANSPORT: "true"
       DB_INSECURE_TRANSPORT_REF: docker-compose-private-network
@@ -33,15 +33,17 @@ services:
       REDIS_LOCK_PORT: "6379"
       REDIS_LOCK_PASSWORD: ${REDIS_PASSWORD:?REDIS_PASSWORD must be set}
       SANDADMIN_SERVER_PORT: "8791"
-      SANDADMIN_SERVER_LISTEN: http://0.0.0.0:8791
+      SANDADMIN_SERVER_LISTEN: http://127.0.0.1:8791
       SANDADMIN_INSTANCES: "1"
       SAND_IDGEN_ALLOCATION_MODE: ${SAND_IDGEN_ALLOCATION_MODE:-standalone}
       SAND_SITE_ORIGIN: ${SAND_SITE_ORIGIN:-http://localhost:8080}
-      SAND_TRUSTED_PROXIES: "${SAND_DOCKER_PG_WEB_IP:-172.31.250.10}/32,${SAND_DOCKER_PG_GATEWAY_IP:-172.31.250.1}/32,${SAND_DOCKER_EXTRA_TRUSTED_PROXIES:-}"
+      SAND_TRUSTED_PROXIES: "127.0.0.1/32,${SAND_DOCKER_PG_GATEWAY_IP:-172.31.250.1}/32,${SAND_DOCKER_EXTRA_TRUSTED_PROXIES:-}"
       DB_CURSOR_HMAC_KEY: ${DB_CURSOR_HMAC_KEY:?DB_CURSOR_HMAC_KEY must be set}
       SAND_CRYPTO_KEY: ${SAND_CRYPTO_KEY:?SAND_CRYPTO_KEY must be set}
     volumes:
       - server-runtime:/var/www/html/runtime
+    ports:
+      - "127.0.0.1:8080:8080"
     depends_on:
       installer:
         condition: service_completed_successfully
@@ -50,7 +52,7 @@ services:
       redis-session:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "php", "-r", "$$s=@fsockopen('127.0.0.1',8791,$$e,$$m,2); exit($$s?0:1);"]
+      test: ["CMD", "php", "/usr/local/bin/sandadmin-health-ready"]
       interval: 30s
       timeout: 5s
       start_period: 20s
@@ -71,7 +73,7 @@ services:
       DB_PORT: "5432"
       DB_NAME: sandadmin
       DB_USER: sandadmin
-      DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      DB_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set}
       DB_TLS_MODE: disable
       DB_ALLOW_INSECURE_TRANSPORT: "true"
       DB_INSECURE_TRANSPORT_REF: docker-compose-private-network
@@ -80,9 +82,27 @@ services:
       SAND_SITE_ORIGIN: ${SAND_SITE_ORIGIN:-http://localhost:8080}
       DB_CURSOR_HMAC_KEY: ${DB_CURSOR_HMAC_KEY:?DB_CURSOR_HMAC_KEY must be set}
       SAND_CRYPTO_KEY: ${SAND_CRYPTO_KEY:?SAND_CRYPTO_KEY must be set}
-      SAND_INSTALL_DB_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      SAND_INSTALL_DB_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set}
       SAND_INSTALL_ADMIN_PASSWORD: ${SAND_INSTALL_ADMIN_PASSWORD:?SAND_INSTALL_ADMIN_PASSWORD must be set}
     command: ["sh", "/usr/local/bin/sandadmin-docker-install"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      pg-role-bootstrap:
+        condition: service_completed_successfully
+    network_mode: service:postgres
+
+  pg-role-bootstrap:
+    image: postgres:17-alpine
+    volumes:
+      - ./bootstrap-pg-role.sh:/usr/local/bin/sandadmin-bootstrap-pg-role:ro
+    environment:
+      POSTGRES_DB: sandadmin
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set}
+      PGHOST: 127.0.0.1
+      PGPORT: "5432"
+    command: ["sh", "/usr/local/bin/sandadmin-bootstrap-pg-role"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -93,26 +113,22 @@ services:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.web
     restart: unless-stopped
-    ports:
-      - "8080:80"
     depends_on:
       server:
         condition: service_healthy
-    networks:
-      internal:
-        ipv4_address: ${SAND_DOCKER_PG_WEB_IP:-172.31.250.10}
+    network_mode: service:server
 
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
     environment:
       POSTGRES_DB: sandadmin
-      POSTGRES_USER: sandadmin
+      POSTGRES_USER: sandadmin_admin
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set}
     volumes:
       - postgres-data:/var/lib/postgresql/data
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sandadmin -d sandadmin"]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U sandadmin_admin -d sandadmin"]
       interval: 10s
       timeout: 5s
       retries: 10

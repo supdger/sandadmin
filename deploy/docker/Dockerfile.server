@@ -55,6 +55,7 @@ COPY --from=server-src /src/server/start.php /src/server/webman /src/server/buil
 COPY server/composer.json server/composer.lock ./
 COPY --from=deps /app/vendor ./vendor
 COPY deploy/docker/install-entrypoint.sh /usr/local/bin/sandadmin-docker-install
+COPY deploy/health-ready.php /usr/local/bin/sandadmin-health-ready
 
 # 生产镜像剔除开发期内容；内核源码与插件运行文件保留。
 RUN rm -rf \
@@ -64,13 +65,13 @@ RUN rm -rf \
       plugin/sandadmin/phpstan \
       plugin/sandadmin/bin/ci \
     && mkdir -p runtime \
-    && chmod 755 /usr/local/bin/sandadmin-docker-install \
+    && chmod 755 /usr/local/bin/sandadmin-docker-install /usr/local/bin/sandadmin-health-ready \
     && chown -R www-data:www-data runtime
 
 USER www-data
 EXPOSE 8791
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
-  CMD php -r '$s=@fsockopen("127.0.0.1",8791,$e,$m,2); exit($s?0:1);'
+  CMD php /usr/local/bin/sandadmin-health-ready
 
 CMD ["php", "start.php", "start"]

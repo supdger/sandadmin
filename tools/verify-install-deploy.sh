@@ -22,6 +22,12 @@ for script in \
   tests/Deploy/deploy-static-test.sh \
   deploy/docker/init-env.sh \
   deploy/docker/install-entrypoint.sh \
+  deploy/docker/bootstrap-pg-role.sh \
+  deploy/release-artifact.sh \
+  tests/Deploy/postgres-role-bootstrap-test.sh \
+  tests/Deploy/release-artifact-test.sh \
+  tests/Deploy/docker-install-entrypoint-test.sh \
+  tests/Deploy/health-ready-test.sh \
   deploy/bt-panel/check-environment.sh; do
   if bash -n "$script"; then
     echo "PASS: bash -n $script"
@@ -37,6 +43,7 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   cat > "$TMP_ENV" <<'EOF'
 SAND_SITE_ORIGIN=http://localhost:8080
 POSTGRES_PASSWORD=verify-only
+POSTGRES_APP_PASSWORD=verify-only
 MYSQL_ROOT_PASSWORD=verify-only
 MYSQL_PASSWORD=verify-only
 REDIS_PASSWORD=verify-only
