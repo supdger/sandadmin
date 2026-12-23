@@ -74,6 +74,20 @@ final class AuditLogQueryTest extends OrgCase
         self::assertStringEndsWith('+00:00', $loginTime);
     }
 
+    public function testBrowserLocalDayIsoFiltersUseAbsoluteInstants(): void
+    {
+        $this->insertLoginLog(null, 'before-midnight', true, null, '192.168.31.30', '2026-06-09 15:30:00');
+        $this->insertLoginLog(null, 'after-midnight', true, null, '192.168.31.31', '2026-06-09 16:30:00');
+
+        $rows = $this->service()->loginLogs([
+            'start_time' => '2026-06-09T00:00:00+08:00',
+            'end_time' => '2026-06-09T23:59:59.999+08:00',
+        ]);
+
+        self::assertSame(1, $rows['total']);
+        self::assertSame('before-midnight', $rows['items'][0]['username_input']);
+    }
+
     public function testAuditLogsFilterAndRedactLegacySensitiveChanges(): void
     {
         $this->insertAuditLog('user', '编辑了用户张三', 'user', 'u-1', '张三', true, [
