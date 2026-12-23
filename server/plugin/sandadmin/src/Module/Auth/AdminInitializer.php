@@ -158,7 +158,7 @@ final class AdminInitializer
             AdminInitText::text('manager_role_name'),
             'admin',
             AdminInitText::text('manager_role_remark'),
-            'dept_and_child',
+            'all',
             $this->managerPermissions(),
         );
         $this->ensureRole(
@@ -178,11 +178,6 @@ final class AdminInitializer
     private function managerPermissions(): array
     {
         return [
-            PermissionRegistry::USER_INDEX,
-            PermissionRegistry::USER_CREATE,
-            PermissionRegistry::USER_UPDATE,
-            PermissionRegistry::USER_DELETE,
-            PermissionRegistry::USER_EXPORT,
             PermissionRegistry::DEPT_INDEX,
             PermissionRegistry::DEPT_CREATE,
             PermissionRegistry::DEPT_UPDATE,

@@ -95,7 +95,7 @@ final class AdminInitializerTest extends TestCase
             ['超级管理员', '普通管理员', '只读审计员'],
             $connection->fetchFirstColumn('SELECT name FROM sand_system_role ORDER BY id'),
         );
-        self::assertSame(57, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
+        self::assertSame(52, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
         self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_type'));
         self::assertSame(12, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_item'));
         self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_setting'));
@@ -127,7 +127,7 @@ final class AdminInitializerTest extends TestCase
             $connection->fetchOne('SELECT setup_complete_time FROM sand_system_installation WHERE id = 1'),
         );
         self::assertSame(3, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role'));
-        self::assertSame(57, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
+        self::assertSame(52, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
         self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_type'));
         self::assertSame(12, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_item'));
         self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_setting'));
