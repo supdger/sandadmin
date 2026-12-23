@@ -1,0 +1,796 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace app\Mcp\Contract;
+
+use function array_key_exists;
+use function array_keys;
+use function in_array;
+use function is_array;
+use function is_bool;
+use function is_int;
+use function is_string;
+use function preg_match;
+use function preg_quote;
+use function strtolower;
+
+/** 纯 PHP 确定性模块蓝图校验器，零大模型依赖。 */
+final class BlueprintValidator
+{
+    /** @var list<string> */
+    private const MODULE_KEYS = [
+        'module_id',
+        'schema_version',
+        'name',
+        'permissions_prefix',
+        'menu_path',
+        'tables',
+        'primary_key',
+        'fields',
+        'tombstones',
+        'fixed_metrics',
+        'write_tier',
+        'production_enabled',
+    ];
+
+    /** @var list<string> */
+    private const FIELD_KEYS = [
+        'field_id',
+        'name',
+        'type',
+        'protection',
+        'required',
+        'semantic',
+        'comment',
+    ];
+
+    /** @var list<string> */
+    private const TOMBSTONE_KEYS = ['field_id', 'name', 'deleted_in'];
+
+    /** @var list<string> */
+    private const METRIC_KEYS = [
+        'metric_id',
+        'name',
+        'subject',
+        'protection_subject',
+        'contribution_limit',
+        'complementary_suppression_fields',
+        'sensitive',
+        'free_slice_enabled',
+    ];
+
+    /** @var list<string> */
+    private const SENSITIVE_WORDS = [
+        'password',
+        'secret',
+        'token',
+        'private_key',
+        'salt',
+        'credential',
+    ];
+
+    /** @return list<ValidationError> */
+    public function validateJson(string $json): array
+    {
+        $trimmed = trim($json);
+        $decoded = json_decode($trimmed, true);
+        if ($trimmed === '' || $trimmed[0] !== '{' || !is_array($decoded)) {
+            return [new ValidationError(
+                'invalid_json_document',
+                '$',
+                '蓝图必须是合法 JSON 对象。',
+                '修正 JSON 语法，并确保顶层是对象而不是数组或标量。',
+            )];
+        }
+
+        return $this->validate(self::stringKeyedArray($decoded));
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @return list<ValidationError>
+     */
+    public function validate(array $document): array
+    {
+        $errors = [];
+        $this->rejectUnknown($document, self::MODULE_KEYS, '$', $errors);
+        $this->requireKeys($document, [
+            'module_id',
+            'schema_version',
+            'name',
+            'permissions_prefix',
+            'menu_path',
+            'tables',
+            'primary_key',
+            'fields',
+            'write_tier',
+            'production_enabled',
+        ], '$', $errors);
+
+        $this->validateNonEmptyString($document, 'name', '$', $errors);
+        $this->validatePattern(
+            $document,
+            'module_id',
+            '/^[a-z][a-z0-9_]{1,63}$/',
+            '$',
+            'module_id 必须是小写蛇形稳定标识。',
+            '使用小写字母、数字和下划线，例如 device_repair；发布后不要修改。',
+            $errors,
+        );
+        $this->validatePattern(
+            $document,
+            'schema_version',
+            '/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/',
+            '$',
+            'schema_version 必须是语义版本。',
+            '改成 MAJOR.MINOR.PATCH 形式，例如 1.0.0。',
+            $errors,
+        );
+        $this->validatePattern(
+            $document,
+            'permissions_prefix',
+            '/^[a-z][a-z0-9]*(?::[a-z][a-z0-9_]*)+$/',
+            '$',
+            'permissions_prefix 必须符合 <域>:<资源> 权限码前缀规范。',
+            '使用小写权限码前缀，例如 asset:device_repair。',
+            $errors,
+        );
+        $this->validatePattern(
+            $document,
+            'menu_path',
+            '#^/[a-z0-9][a-z0-9/_-]*[a-z0-9]$#',
+            '$',
+            'menu_path 必须是以 / 开头的小写菜单路径。',
+            '使用小写路径段，例如 /asset/device-repair。',
+            $errors,
+        );
+
+        $fieldNames = $this->validateFields($document, $errors);
+        $this->validateTables($document, $errors);
+        $this->validatePrimaryKey($document, $fieldNames, $errors);
+        $this->validateTombstones($document, $fieldNames, $errors);
+        $this->validateFixedMetrics($document, $fieldNames, $errors);
+        $this->validateWriteTierAndProduction($document, $errors);
+
+        return $errors;
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @param list<string> $allowedKeys
+     * @param list<ValidationError> $errors
+     */
+    private function rejectUnknown(array $data, array $allowedKeys, string $path, array &$errors): void
+    {
+        foreach (array_keys($data) as $key) {
+            $key = (string) $key;
+            if (!in_array($key, $allowedKeys, true)) {
+                $errors[] = new ValidationError(
+                    'unknown_property',
+                    $path . '.' . $key,
+                    '契约严格拒绝未知属性，拼写错误不能被静默忽略。',
+                    '删除该属性，或改成 Schema 中已冻结的合法属性名。',
+                );
+            }
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @param list<string> $keys
+     * @param list<ValidationError> $errors
+     */
+    private function requireKeys(array $data, array $keys, string $path, array &$errors): void
+    {
+        foreach ($keys as $key) {
+            if (!array_key_exists($key, $data)) {
+                $errors[] = new ValidationError(
+                    'missing_required_property',
+                    $path . '.' . $key,
+                    '缺少必填契约属性 ' . $key . '。',
+                    '补上该属性；不要靠校验器猜测默认值。',
+                );
+            }
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @param list<ValidationError> $errors
+     */
+    private function validatePattern(
+        array $data,
+        string $key,
+        string $pattern,
+        string $path,
+        string $reason,
+        string $fix,
+        array &$errors,
+    ): void {
+        if (!array_key_exists($key, $data)) {
+            return;
+        }
+        $value = $data[$key];
+        if (!is_string($value)) {
+            $errors[] = new ValidationError(
+                'invalid_type',
+                $path . '.' . $key,
+                $key . ' 必须是字符串。',
+                '把该属性改成 JSON 字符串。',
+            );
+            return;
+        }
+        if ($value === '' || preg_match($pattern, $value) !== 1) {
+            $errors[] = new ValidationError('invalid_format', $path . '.' . $key, $reason, $fix);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $data
+     * @param list<ValidationError> $errors
+     */
+    private function validateNonEmptyString(array $data, string $key, string $path, array &$errors): void
+    {
+        if (!array_key_exists($key, $data)) {
+            return;
+        }
+        $value = $data[$key];
+        if (!is_string($value)) {
+            $errors[] = new ValidationError(
+                'invalid_type',
+                $path . '.' . $key,
+                $key . ' 必须是字符串。',
+                '把该属性改成 JSON 字符串。',
+            );
+            return;
+        }
+        if ($value === '') {
+            $errors[] = new ValidationError(
+                'invalid_format',
+                $path . '.' . $key,
+                $key . ' 不能为空。',
+                '填写有明确含义的非空字符串。',
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @param list<ValidationError> $errors
+     * @return list<string> 已声明字段名；仅用于交叉校验。
+     */
+    private function validateFields(array $document, array &$errors): array
+    {
+        $rawFields = $document['fields'] ?? null;
+        if (!is_array($rawFields)) {
+            if (array_key_exists('fields', $document)) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    '$.fields',
+                    'fields 必须是字段对象数组。',
+                    '把 fields 改成数组，每一项是一个字段对象。',
+                );
+            }
+
+            return [];
+        }
+
+        if (!array_is_list($rawFields)) {
+            $errors[] = new ValidationError(
+                'invalid_type',
+                '$.fields',
+                'fields 必须是按顺序排列的字段对象数组。',
+                '把 fields 改成 JSON 数组，不要写成对象。',
+            );
+
+            return [];
+        }
+
+        $fieldNames = [];
+        $fieldIds = [];
+        foreach ($rawFields as $index => $field) {
+            $path = '$.fields[' . $index . ']';
+            if (!is_array($field)) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    $path,
+                    '字段契约必须是对象。',
+                    '把这一项改成包含 field_id、name、type 的对象。',
+                );
+                continue;
+            }
+            $field = self::stringKeyedArray($field);
+            $this->rejectUnknown($field, self::FIELD_KEYS, $path, $errors);
+            $this->requireKeys($field, ['field_id', 'name', 'type'], $path, $errors);
+            foreach (['field_id', 'name', 'type', 'protection', 'semantic', 'comment'] as $stringKey) {
+                $this->validateNonEmptyString($field, $stringKey, $path, $errors);
+            }
+
+            $fieldId = self::stringValue($field, 'field_id');
+            if ($fieldId !== null) {
+                if (preg_match('/^fld_[a-z][a-z0-9_]{2,63}$/', $fieldId) !== 1) {
+                    $errors[] = new ValidationError(
+                        'invalid_format',
+                        $path . '.field_id',
+                        'field_id 必须是 fld_ 开头的稳定小写蛇形标识。',
+                        '改成 fld_<含义> 形式；发布后不要复用或修改。',
+                    );
+                }
+                if (isset($fieldIds[$fieldId])) {
+                    $errors[] = new ValidationError(
+                        'duplicate_field_id',
+                        $path . '.field_id',
+                        '同一个 field_id 被重复声明。',
+                        '为新字段分配全新的稳定 field_id。',
+                    );
+                }
+                $fieldIds[$fieldId] = true;
+            }
+
+            $name = self::stringValue($field, 'name');
+            if ($name !== null) {
+                if (preg_match('/^[a-z][a-z0-9_]{0,63}$/', $name) !== 1) {
+                    $errors[] = new ValidationError(
+                        'invalid_format',
+                        $path . '.name',
+                        '字段名必须是小写蛇形列名。',
+                        '改成小写字母、数字和下划线组成的列名。',
+                    );
+                }
+                if (isset($fieldNames[$name])) {
+                    $errors[] = new ValidationError(
+                        'duplicate_field_name',
+                        $path . '.name',
+                        '同一个字段名被重复声明。',
+                        '删除重复字段，或给新列使用唯一列名。',
+                    );
+                }
+                $fieldNames[$name] = true;
+            }
+
+            $type = self::stringValue($field, 'type');
+            if ($type !== null && !DatabaseTypeMap::supports($type)) {
+                $errors[] = new ValidationError(
+                    'unsupported_type',
+                    $path . '.type',
+                    '字段类型不在 PostgreSQL/MySQL 双库映射表内。',
+                    '改用受支持逻辑类型之一：' . implode(', ', DatabaseTypeMap::logicalTypes()) . '。',
+                );
+            }
+
+            $protection = self::stringValue($field, 'protection') ?? FieldProtection::default()->value;
+            if (!self::isProtection($protection)) {
+                $errors[] = new ValidationError(
+                    'invalid_enum',
+                    $path . '.protection',
+                    'protection 必须是五级保护偏序中的合法值。',
+                    '使用 secret_never、internal_only、masked、aggregate_only 或 readable；不填时默认 internal_only。',
+                );
+            } elseif ($name !== null && self::hasSensitiveSemantic($field) && in_array($protection, ['aggregate_only', 'readable'], true)) {
+                $errors[] = new ValidationError(
+                    'sensitive_field_overexposed',
+                    $path . '.protection',
+                    '含密码、密钥、令牌、私钥、盐或凭据语义的字段不允许聚合外放或原文可读。',
+                    '把 protection 改成 masked、internal_only 或 secret_never；密钥材料应使用 secret_never。',
+                );
+            }
+
+            if (($field['required'] ?? false) !== false && !is_bool($field['required'] ?? null)) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    $path . '.required',
+                    'required 必须是布尔值。',
+                    '改成 true 或 false，或删除该属性。',
+                );
+            }
+        }
+
+        return array_keys($fieldNames);
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @param list<ValidationError> $errors
+     */
+    private function validateTables(array $document, array &$errors): void
+    {
+        $tables = $document['tables'] ?? null;
+        if (!is_array($tables)) {
+            if (array_key_exists('tables', $document)) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    '$.tables',
+                    'tables 必须是双库表名对象。',
+                    '使用 {"postgresql":"...","mysql":"..."} 形状。',
+                );
+            }
+
+            return;
+        }
+        $tables = self::stringKeyedArray($tables);
+        $this->rejectUnknown($tables, ['postgresql', 'mysql'], '$.tables', $errors);
+        $this->requireKeys($tables, ['postgresql', 'mysql'], '$.tables', $errors);
+        foreach (['postgresql', 'mysql'] as $platform) {
+            $this->validateNonEmptyString($tables, $platform, '$.tables', $errors);
+            $table = self::stringValue($tables, $platform);
+            if ($table !== null && preg_match('/^[a-z][a-z0-9_]{2,127}$/', $table) !== 1) {
+                $errors[] = new ValidationError(
+                    'invalid_format',
+                    '$.tables.' . $platform,
+                    $platform . ' 表名必须是小写蛇形。',
+                    '使用小写字母、数字和下划线组成的表名。',
+                );
+            }
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @param list<string> $fieldNames
+     * @param list<ValidationError> $errors
+     */
+    private function validatePrimaryKey(array $document, array $fieldNames, array &$errors): void
+    {
+        $primaryKey = $document['primary_key'] ?? null;
+        if (!is_array($primaryKey)) {
+            if (array_key_exists('primary_key', $document)) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    '$.primary_key',
+                    'primary_key 必须是对象。',
+                    '使用 {"column":"id","strategy":"snowflake_bigint"} 形状。',
+                );
+            }
+
+            return;
+        }
+        $primaryKey = self::stringKeyedArray($primaryKey);
+        $this->rejectUnknown($primaryKey, ['column', 'strategy'], '$.primary_key', $errors);
+        $this->requireKeys($primaryKey, ['column', 'strategy'], '$.primary_key', $errors);
+        foreach (['column', 'strategy'] as $stringKey) {
+            $this->validateNonEmptyString($primaryKey, $stringKey, '$.primary_key', $errors);
+        }
+        $column = self::stringValue($primaryKey, 'column');
+        if ($column !== null && !in_array($column, $fieldNames, true)) {
+            $errors[] = new ValidationError(
+                'unknown_primary_key_column',
+                '$.primary_key.column',
+                '主键列必须同时出现在 fields 中。',
+                '在 fields 中补声明该主键列，或把 primary_key.column 改成已有字段名。',
+            );
+        }
+        $strategy = self::stringValue($primaryKey, 'strategy');
+        if ($strategy !== null && !in_array($strategy, ['auto_increment', 'snowflake_bigint', 'uuid'], true)) {
+            $errors[] = new ValidationError(
+                'invalid_enum',
+                '$.primary_key.strategy',
+                '主键策略不在冻结清单内。',
+                '使用 auto_increment、snowflake_bigint 或 uuid。',
+            );
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @param list<string> $fieldNames
+     * @param list<ValidationError> $errors
+     */
+    private function validateTombstones(array $document, array $fieldNames, array &$errors): void
+    {
+        $tombstones = $document['tombstones'] ?? [];
+        if (!is_array($tombstones)) {
+            $errors[] = new ValidationError(
+                'invalid_type',
+                '$.tombstones',
+                'tombstones 必须是数组。',
+                '删除字段时把旧 field_id、字段名和删除版本写进 tombstones 数组。',
+            );
+
+            return;
+        }
+
+        if (!array_is_list($tombstones)) {
+            $errors[] = new ValidationError(
+                'invalid_type',
+                '$.tombstones',
+                'tombstones 必须是按顺序排列的墓碑对象数组。',
+                '把 tombstones 改成 JSON 数组，不要写成对象。',
+            );
+
+            return;
+        }
+
+        $rawFields = $document['fields'] ?? [];
+        $activeIds = [];
+        if (is_array($rawFields)) {
+            foreach ($rawFields as $field) {
+                if (is_array($field)) {
+                    $id = self::stringValue(self::stringKeyedArray($field), 'field_id');
+                    if ($id !== null) {
+                        $activeIds[$id] = true;
+                    }
+                }
+            }
+        }
+
+        foreach ($tombstones as $index => $tombstone) {
+            $path = '$.tombstones[' . $index . ']';
+            if (!is_array($tombstone)) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    $path,
+                    '墓碑必须是对象。',
+                    '使用 {"field_id":"...","name":"...","deleted_in":"x.y.z"} 形状。',
+                );
+                continue;
+            }
+            $tombstone = self::stringKeyedArray($tombstone);
+            $this->rejectUnknown($tombstone, self::TOMBSTONE_KEYS, $path, $errors);
+            $this->requireKeys($tombstone, self::TOMBSTONE_KEYS, $path, $errors);
+            foreach (self::TOMBSTONE_KEYS as $stringKey) {
+                $this->validateNonEmptyString($tombstone, $stringKey, $path, $errors);
+            }
+
+            $fieldId = self::stringValue($tombstone, 'field_id');
+            if ($fieldId !== null && isset($activeIds[$fieldId])) {
+                $errors[] = new ValidationError(
+                    'tombstone_field_id_reused',
+                    $path . '.field_id',
+                    '已删除字段的 field_id 不允许被新字段复用，否则旧授权可能被误放行。',
+                    '给新字段分配全新的 field_id；墓碑 ID 永久保留。',
+                );
+            }
+            $name = self::stringValue($tombstone, 'name');
+            if ($name !== null && in_array($name, $fieldNames, true)) {
+                $errors[] = new ValidationError(
+                    'tombstone_field_name_reused',
+                    $path . '.name',
+                    '已删除字段名被新字段复用，会破坏审计和权限演进可追踪性。',
+                    '给新列换一个未被删除记录占用的列名。',
+                );
+            }
+            $deletedIn = self::stringValue($tombstone, 'deleted_in');
+            if ($deletedIn !== null && preg_match('/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/', $deletedIn) !== 1) {
+                $errors[] = new ValidationError(
+                    'invalid_format',
+                    $path . '.deleted_in',
+                    'deleted_in 必须是语义版本。',
+                    '记录删除该字段的蓝图版本，例如 1.1.0。',
+                );
+            }
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @param list<string> $fieldNames
+     * @param list<ValidationError> $errors
+     */
+    private function validateFixedMetrics(array $document, array $fieldNames, array &$errors): void
+    {
+        $metrics = $document['fixed_metrics'] ?? [];
+        if (!is_array($metrics)) {
+            $errors[] = new ValidationError(
+                'invalid_type',
+                '$.fixed_metrics',
+                'fixed_metrics 必须是固定统计形状数组。',
+                '使用数组；没有统计能力时写空数组 []。',
+            );
+
+            return;
+        }
+
+        if (!array_is_list($metrics)) {
+            $errors[] = new ValidationError(
+                'invalid_type',
+                '$.fixed_metrics',
+                'fixed_metrics 必须是按顺序排列的固定统计对象数组。',
+                '把 fixed_metrics 改成 JSON 数组，不要写成对象。',
+            );
+
+            return;
+        }
+
+        $metricIds = [];
+        foreach ($metrics as $index => $metric) {
+            $path = '$.fixed_metrics[' . $index . ']';
+            if (!is_array($metric)) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    $path,
+                    '固定统计项必须是对象。',
+                    '使用包含 metric_id、subject、protection_subject、contribution_limit 的对象。',
+                );
+                continue;
+            }
+            $metric = self::stringKeyedArray($metric);
+            $this->rejectUnknown($metric, self::METRIC_KEYS, $path, $errors);
+            $this->requireKeys($metric, [
+                'metric_id',
+                'name',
+                'subject',
+                'protection_subject',
+                'contribution_limit',
+                'complementary_suppression_fields',
+                'sensitive',
+            ], $path, $errors);
+            foreach (['metric_id', 'name', 'subject', 'protection_subject'] as $stringKey) {
+                $this->validateNonEmptyString($metric, $stringKey, $path, $errors);
+            }
+
+            $metricId = self::stringValue($metric, 'metric_id');
+            if ($metricId !== null) {
+                if (preg_match('/^met_[a-z][a-z0-9_]{2,63}$/', $metricId) !== 1) {
+                    $errors[] = new ValidationError(
+                        'invalid_format',
+                        $path . '.metric_id',
+                        'metric_id 必须是 met_ 开头的稳定小写蛇形标识。',
+                        '改成 met_<含义> 形式；发布后不要修改。',
+                    );
+                }
+                if (isset($metricIds[$metricId])) {
+                    $errors[] = new ValidationError(
+                        'duplicate_metric_id',
+                        $path . '.metric_id',
+                        '同一个 metric_id 被重复声明。',
+                        '给每个固定统计形状分配唯一 metric_id。',
+                    );
+                }
+                $metricIds[$metricId] = true;
+            }
+
+            $contributionLimit = $metric['contribution_limit'] ?? null;
+            if (!is_int($contributionLimit) || $contributionLimit < 1) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    $path . '.contribution_limit',
+                    'contribution_limit 必须是正整数，用于限制单一保护主体对统计结果的贡献。',
+                    '设置为 1 或更大的整数。',
+                );
+            }
+
+            $protectionSubject = self::stringValue($metric, 'protection_subject');
+            if ($protectionSubject !== null && !in_array($protectionSubject, $fieldNames, true)) {
+                $errors[] = new ValidationError(
+                    'unknown_protection_subject',
+                    $path . '.protection_subject',
+                    'protection_subject 必须引用 fields 中已声明的保护主体字段。',
+                    '改成已声明字段名，例如 reporter_id；不要写自由文本。',
+                );
+            }
+
+            $suppression = $metric['complementary_suppression_fields'] ?? null;
+            if (!is_array($suppression) || !array_is_list($suppression)) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    $path . '.complementary_suppression_fields',
+                    '互补抑制字段必须是字符串数组。',
+                    '列出参与互补抑制判断的字段名数组；没有时写 []。',
+                );
+            } else {
+                foreach ($suppression as $suppressionIndex => $fieldName) {
+                    $itemPath = $path . '.complementary_suppression_fields[' . $suppressionIndex . ']';
+                    if (!is_string($fieldName) || $fieldName === '') {
+                        $errors[] = new ValidationError(
+                            'invalid_type',
+                            $itemPath,
+                            '互补抑制字段必须是字段名字符串。',
+                            '改成 fields 中已声明的字段名。',
+                        );
+                    } elseif (!in_array($fieldName, $fieldNames, true)) {
+                        $errors[] = new ValidationError(
+                            'unknown_suppression_field',
+                            $itemPath,
+                            '互补抑制字段必须引用 fields 中已声明字段。',
+                            '改成已声明字段名，或先在 fields 中补充字段契约。',
+                        );
+                    }
+                }
+            }
+
+            $sensitive = $metric['sensitive'] ?? null;
+            if (!is_bool($sensitive)) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    $path . '.sensitive',
+                    'sensitive 必须是布尔值。',
+                    '明确写 true 或 false；敏感统计必须显式标记。',
+                );
+            }
+            $freeSlice = $metric['free_slice_enabled'] ?? false;
+            if (!is_bool($freeSlice)) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    $path . '.free_slice_enabled',
+                    'free_slice_enabled 必须是布尔值。',
+                    '明确写 true 或 false；首期敏感统计只能为 false。',
+                );
+            } elseif ($sensitive === true && $freeSlice === true) {
+                $errors[] = new ValidationError(
+                    'sensitive_metric_free_slice',
+                    $path . '.free_slice_enabled',
+                    '首期不允许敏感指标开启自由切片。',
+                    '把 free_slice_enabled 改成 false，只允许固定统计形状输出。',
+                );
+            }
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $document
+     * @param list<ValidationError> $errors
+     */
+    private function validateWriteTierAndProduction(array $document, array &$errors): void
+    {
+        $this->validateNonEmptyString($document, 'write_tier', '$', $errors);
+        $writeTier = self::stringValue($document, 'write_tier');
+        if ($writeTier !== null && WriteTier::tryFrom($writeTier) === null) {
+            $errors[] = new ValidationError(
+                'invalid_enum',
+                '$.write_tier',
+                'write_tier 必须是二期写档位中的合法值。',
+                '使用 read_only、draft_write 或 sudo_approval；首期生产契约建议 read_only。',
+            );
+        }
+        if (array_key_exists('production_enabled', $document) && !is_bool($document['production_enabled'])) {
+            $errors[] = new ValidationError(
+                'invalid_type',
+                '$.production_enabled',
+                'production_enabled 必须是布尔值。',
+                '开发期契约写 false；只有显式允许进生产运行时子集的契约才写 true。',
+            );
+        }
+    }
+
+    /** @param array<string, mixed> $data */
+    private static function stringValue(array $data, string $key): ?string
+    {
+        $value = $data[$key] ?? null;
+
+        return is_string($value) && $value !== '' ? $value : null;
+    }
+
+    /**
+     * @param array<mixed, mixed> $data
+     * @return array<string, mixed>
+     */
+    private static function stringKeyedArray(array $data): array
+    {
+        $result = [];
+        foreach ($data as $key => $value) {
+            $result[(string) $key] = $value;
+        }
+
+        return $result;
+    }
+
+    private static function isProtection(string $value): bool
+    {
+        return FieldProtection::tryFrom($value) instanceof FieldProtection;
+    }
+
+    /** @param array<string, mixed> $field */
+    private static function hasSensitiveSemantic(array $field): bool
+    {
+        $parts = [];
+        foreach (['name', 'semantic', 'comment'] as $key) {
+            $value = $field[$key] ?? null;
+            if (is_string($value)) {
+                $parts[] = strtolower($value);
+            }
+        }
+        $haystack = implode(' ', $parts);
+        foreach (self::SENSITIVE_WORDS as $word) {
+            $pattern = '/(^|[_\W])' . preg_quote($word, '/') . '([_\W]|$)/';
+            if (preg_match($pattern, $haystack) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+}

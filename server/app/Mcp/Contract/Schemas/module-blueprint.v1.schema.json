@@ -1,0 +1,198 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sandadmin.example/schemas/module-blueprint.v1.schema.json",
+  "title": "SandAdmin 1.x MCP Module Blueprint v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "module_id",
+    "schema_version",
+    "name",
+    "permissions_prefix",
+    "menu_path",
+    "tables",
+    "primary_key",
+    "fields",
+    "write_tier",
+    "production_enabled"
+  ],
+  "properties": {
+    "module_id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{1,63}$",
+      "description": "稳定模块标识，发布后不可修改。"
+    },
+    "schema_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1
+    },
+    "permissions_prefix": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9]*(?::[a-z][a-z0-9_]*)+$"
+    },
+    "menu_path": {
+      "type": "string",
+      "pattern": "^/[a-z0-9][a-z0-9/_-]*[a-z0-9]$"
+    },
+    "tables": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["postgresql", "mysql"],
+      "properties": {
+        "postgresql": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{2,127}$"
+        },
+        "mysql": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9_]{2,127}$"
+        }
+      }
+    },
+    "primary_key": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["column", "strategy"],
+      "properties": {
+        "column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "strategy": {
+          "type": "string",
+          "enum": ["auto_increment", "snowflake_bigint", "uuid"]
+        }
+      }
+    },
+    "fields": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["field_id", "name", "type"],
+        "properties": {
+          "field_id": {
+            "type": "string",
+            "pattern": "^fld_[a-z][a-z0-9_]{2,63}$",
+            "description": "稳定字段标识，删除后进入 tombstones，永不可复用。"
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          },
+          "type": {
+            "type": "string",
+            "enum": ["string", "text", "integer", "bigint", "boolean", "decimal", "date", "datetime", "json", "uuid", "binary"]
+          },
+          "protection": {
+            "type": "string",
+            "enum": ["secret_never", "internal_only", "masked", "aggregate_only", "readable"],
+            "default": "internal_only",
+            "description": "五级保护偏序；缺省时按 internal_only 默认拒绝外放。"
+          },
+          "required": {
+            "type": "boolean",
+            "default": false
+          },
+          "semantic": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "tombstones": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["field_id", "name", "deleted_in"],
+        "properties": {
+          "field_id": {
+            "type": "string",
+            "pattern": "^fld_[a-z][a-z0-9_]{2,63}$"
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$"
+          },
+          "deleted_in": {
+            "type": "string",
+            "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)$"
+          }
+        }
+      }
+    },
+    "fixed_metrics": {
+      "type": "array",
+      "default": [],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "metric_id",
+          "name",
+          "subject",
+          "protection_subject",
+          "contribution_limit",
+          "complementary_suppression_fields",
+          "sensitive"
+        ],
+        "properties": {
+          "metric_id": {
+            "type": "string",
+            "pattern": "^met_[a-z][a-z0-9_]{2,63}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "subject": {
+            "type": "string",
+            "minLength": 1
+          },
+          "protection_subject": {
+            "type": "string",
+            "minLength": 1,
+            "description": "贡献上限与互补抑制所保护的主体字段。"
+          },
+          "contribution_limit": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "complementary_suppression_fields": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            },
+            "uniqueItems": true
+          },
+          "sensitive": {
+            "type": "boolean"
+          },
+          "free_slice_enabled": {
+            "type": "boolean",
+            "default": false,
+            "description": "首期敏感指标必须为 false，禁止自由切片。"
+          }
+        }
+      }
+    },
+    "write_tier": {
+      "type": "string",
+      "enum": ["read_only", "draft_write", "sudo_approval"]
+    },
+    "production_enabled": {
+      "type": "boolean",
+      "description": "只有 true 的契约进入生产 MCP 允许加载的运行时子集。"
+    }
+  }
+}
