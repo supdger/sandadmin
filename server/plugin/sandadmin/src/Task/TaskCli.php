@@ -10,6 +10,7 @@ declare(strict_types=1);
 namespace Sandadmin\Task;
 
 use Sandadmin\Bootstrap\KernelApp;
+use Sandadmin\Infra\AssemblyConfig;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionUsage;
 use Sandadmin\Infra\Db\Observation\SqlLogObserver;
@@ -79,6 +80,13 @@ final class TaskCli
      */
     private static function taskConfig(string $basePath): ?array
     {
+        $loaded = function_exists('config') ? config('plugin.sandadmin.task') : null;
+        if (is_array($loaded)) {
+            return $loaded;
+        }
+        if (AssemblyConfig::snapshot() !== null) {
+            return null;
+        }
         $file = $basePath . DIRECTORY_SEPARATOR . 'plugin' . DIRECTORY_SEPARATOR . 'sandadmin' . DIRECTORY_SEPARATOR . 'config' . DIRECTORY_SEPARATOR . 'task.php';
         if (!is_file($file)) {
             return [];

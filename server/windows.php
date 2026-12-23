@@ -91,7 +91,9 @@ App::loadAllConfig(['route']);
 if (!\$appConfigFile = config_path('app.php')) {
     throw new RuntimeException('Config file not found: app.php');
 }
-\$appConfig = require \$appConfigFile;
+\$appConfig = \\Sandadmin\\Infra\\AssemblyConfig::snapshot() !== null
+    ? \\Sandadmin\\Infra\\AssemblyConfig::readFile(\$appConfigFile)
+    : require \$appConfigFile;
 if (\$timezone = \$appConfig['default_timezone'] ?? '') {
     date_default_timezone_set(\$timezone);
 }

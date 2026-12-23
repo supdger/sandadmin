@@ -35,7 +35,9 @@ if (\Sandadmin\Bootstrap\KernelApp::mount(base_path(), ['route'])
     exit;
 }
 
-$appConfig = require $appConfigFile;
+$appConfig = \Sandadmin\Infra\AssemblyConfig::snapshot() !== null
+    ? \Sandadmin\Infra\AssemblyConfig::readFile($appConfigFile)
+    : require $appConfigFile;
 if ($timezone = $appConfig['default_timezone'] ?? '') {
     date_default_timezone_set($timezone);
 }
