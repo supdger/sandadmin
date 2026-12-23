@@ -6,6 +6,7 @@ import {
   Input,
   Modal,
   Select,
+  Skeleton,
   Switch,
   Table,
   Tag,
@@ -683,59 +684,65 @@ export function MenusPage() {
           </Select>
         </div>
 
-        <Table<MenuNode>
-          columns={columns}
-          dataSource={items}
-          rowKey="key"
-          loading={tree.isPending || tree.isFetching}
-          pagination={false}
-          childrenRecordName="children"
-          indentSize={24}
-          expandedRowKeys={expandedKeys}
-          onExpand={(expanded, record) => {
-            const key = recordKeyOf(record);
-            if (!key) return;
-            setExpandedKeys((prev) =>
-              expanded ? Array.from(new Set([...prev, key])) : prev.filter((k) => k !== key),
-            );
-          }}
-          onRow={(node) =>
-            node
-              ? {
-                  onDragOver: onRowDragOver(node),
-                  onDrop: onRowDrop(node),
-                  onDragLeave: () => {
-                    if (dropTarget?.key === node.key) setDropTarget(null);
-                  },
-                  className:
-                    dropTarget?.key === node.key
-                      ? dropTarget.zone === 'into'
-                        ? 'outline outline-2 outline-[var(--semi-color-primary)] outline-offset-[-2px]'
-                        : dropTarget.zone === 'before'
-                          ? 'shadow-[inset_0_2px_0_0_var(--semi-color-primary)]'
-                          : 'shadow-[inset_0_-2px_0_0_var(--semi-color-primary)]'
-                      : dragKey === node.key
-                        ? 'opacity-50'
-                        : undefined,
-                }
-              : {}
-          }
-          empty={
-            hasFilters ? (
-              <Empty title={t('menus.emptyFiltered')}>
-                <Button
-                  onClick={() =>
-                    setValues({ keyword: undefined, source: undefined })
+        {tree.isPending || (tree.isFetching && items.length === 0) ? (
+          <div className="rounded-lg border border-[var(--semi-color-border)] p-4">
+            <Skeleton placeholder={<Skeleton.Paragraph rows={8} />} loading />
+          </div>
+        ) : (
+          <Table<MenuNode>
+            columns={columns}
+            dataSource={items}
+            rowKey="key"
+            loading={tree.isPending || tree.isFetching}
+            pagination={false}
+            childrenRecordName="children"
+            indentSize={24}
+            expandedRowKeys={expandedKeys}
+            onExpand={(expanded, record) => {
+              const key = recordKeyOf(record);
+              if (!key) return;
+              setExpandedKeys((prev) =>
+                expanded ? Array.from(new Set([...prev, key])) : prev.filter((k) => k !== key),
+              );
+            }}
+            onRow={(node) =>
+              node
+                ? {
+                    onDragOver: onRowDragOver(node),
+                    onDrop: onRowDrop(node),
+                    onDragLeave: () => {
+                      if (dropTarget?.key === node.key) setDropTarget(null);
+                    },
+                    className:
+                      dropTarget?.key === node.key
+                        ? dropTarget.zone === 'into'
+                          ? 'outline outline-2 outline-[var(--semi-color-primary)] outline-offset-[-2px]'
+                          : dropTarget.zone === 'before'
+                            ? 'shadow-[inset_0_2px_0_0_var(--semi-color-primary)]'
+                            : 'shadow-[inset_0_-2px_0_0_var(--semi-color-primary)]'
+                        : dragKey === node.key
+                          ? 'opacity-50'
+                          : undefined,
                   }
-                >
-                  {t('menus.clearFilters')}
-                </Button>
-              </Empty>
-            ) : (
-              <Empty />
-            )
-          }
-        />
+                : {}
+            }
+            empty={
+              hasFilters ? (
+                <Empty title={t('menus.emptyFiltered')}>
+                  <Button
+                    onClick={() =>
+                      setValues({ keyword: undefined, source: undefined })
+                    }
+                  >
+                    {t('menus.clearFilters')}
+                  </Button>
+                </Empty>
+              ) : (
+                <Empty />
+              )
+            }
+          />
+        )}
       </div>
 
       <MenuPreview items={items} />
