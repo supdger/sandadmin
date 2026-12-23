@@ -23,7 +23,8 @@ final class CatalogValidator
         'sand_system_', 'sand_host_', 'sand_core_', 'sand_kernel_',
     ];
 
-    public function __construct(private readonly string $schemaFile)
+    /** @param list<string> $kernelTrustedKeyIds 内核制品信任根登记的公钥标识。 */
+    public function __construct(private readonly string $schemaFile, private readonly array $kernelTrustedKeyIds = [])
     {
     }
 
@@ -45,6 +46,15 @@ final class CatalogValidator
             return ['data' => null, 'errors' => ['顶层必须是 JSON object']];
         }
 
+        return $this->validateData($data);
+    }
+
+    /**
+     * @param array<string,mixed> $data
+     * @return array{data: array<string,mixed>|null, errors: list<string>}
+     */
+    public function validateData(array $data): array
+    {
         try {
             $schema = json_decode((string) file_get_contents($this->schemaFile), true, 512, JSON_THROW_ON_ERROR);
         } catch (JsonException $exception) {
@@ -131,9 +141,17 @@ final class CatalogValidator
         if (!is_array($trustedKeyIds)) {
             $trustedKeyIds = [];
         }
-        $trustedKeyLookup = array_fill_keys($trustedKeyIds, true);
+        $trustedKeyLookup = array_fill_keys($this->kernelTrustedKeyIds, true);
+        foreach ($trustedKeyIds as $trustedKeyId) {
+            if (is_string($trustedKeyId) && !isset($trustedKeyLookup[$trustedKeyId])) {
+                $errors[] = 'distribution.signature.trusted_key_ids 含非内核信任根公钥标识：' . $trustedKeyId;
+            }
+        }
         if ($plugins !== [] && $trustedKeyIds === []) {
             $errors[] = 'distribution.signature.trusted_key_ids 有插件条目时必须登记至少一个可信公钥标识';
+        }
+        if ($plugins !== [] && $this->kernelTrustedKeyIds === []) {
+            $errors[] = 'distribution.signature.trusted_key_ids 有插件条目时内核信任根必须登记至少一个公钥标识';
         }
 
         foreach ($plugins as $pluginIndex => $plugin) {
@@ -206,21 +224,27 @@ final class CatalogValidator
             || !is_array($version['kernel_api'])
             || !is_array($version['database_requirements'])
             || !is_array($version['artifact'])
-            || !isset($version['kernel_api']['min'])
+            || !isset($version['kernel_api']['min'], $version['kernel_api']['max'])
+            || !is_string($version['kernel_api']['min'])
+            || !is_string($version['kernel_api']['max'])
         ) {
             return $errors;
         }
 
         $kernelMin = $version['kernel_api']['min'];
-        $kernelMax = $version['kernel_api']['max'] ?? null;
-        if ($this->compareVersions($kernelMin, $catalog['contract']['kernel_api_version']) > 0) {
-            $errors[] = $path . '.kernel_api.min 高于目录对齐的内核 API 版本';
-        }
-        if ((int) explode('.', $kernelMin)[0] !== (int) explode('.', $catalog['contract']['kernel_api_version'])[0]) {
-            $errors[] = $path . '.kernel_api.min 与目录内核 API 不在同一主版本';
-        }
-        if ($kernelMax !== null && $this->compareVersions($kernelMin, $kernelMax) > 0) {
+        $kernelMax = $version['kernel_api']['max'];
+        if ($this->compareVersions($kernelMin, $kernelMax) > 0) {
             $errors[] = $path . '.kernel_api.min 不能高于 kernel_api.max';
+        }
+        if ((int) explode('.', $kernelMin)[0] !== (int) explode('.', $kernelMax)[0]) {
+            $errors[] = $path . '.kernel_api.min 与 kernel_api.max 不在同一主版本';
+        }
+        $catalogKernel = $catalog['contract']['kernel_api_version'];
+        if ($this->compareVersions($kernelMin, $catalogKernel) > 0 || $this->compareVersions($catalogKernel, $kernelMax) > 0) {
+            $errors[] = $path . '.kernel_api 闭区间必须覆盖目录对齐的内核 API 版本';
+        }
+        if ((int) explode('.', $kernelMin)[0] !== (int) explode('.', $catalogKernel)[0]) {
+            $errors[] = $path . '.kernel_api.min 与目录内核 API 不在同一主版本';
         }
 
         $requirements = $version['database_requirements'];
@@ -266,7 +290,11 @@ final class CatalogValidator
                     $errors[] = $path . '.requires 依赖目录中不存在的插件：' . $dependency;
                     continue;
                 }
-                if (is_string($range) && !$this->hasMatchingDependencyVersion($pluginsBySlug[$dependency], $range)) {
+                if (!is_string($range) || $this->parseClosedRange($range) === null) {
+                    $errors[] = $path . '.requires 依赖版本区间必须是同主版本 min,max 闭区间：' . $dependency;
+                    continue;
+                }
+                if (!$this->hasMatchingDependencyVersion($pluginsBySlug[$dependency], $range)) {
                     $errors[] = $path . '.requires 依赖版本范围无匹配：' . $dependency . ' ' . $range;
                 }
             }
@@ -311,7 +339,7 @@ final class CatalogValidator
             return $errors;
         }
         if (!isset($trustedKeyLookup[$signature['key_id']])) {
-            $errors[] = $path . '.signature.key_id 不在可信公钥标识集合内：' . $signature['key_id'];
+            $errors[] = $path . '.signature.key_id 不在内核信任根公钥标识集合内：' . $signature['key_id'];
         }
         $signatureFile = basename((string) parse_url($signature['signature_url'], PHP_URL_PATH));
         if (!str_ends_with($signatureFile, '.sig') && !str_ends_with($signatureFile, '.asc')) {
@@ -364,9 +392,37 @@ final class CatalogValidator
         }
 
         $path = (string) ($parts['path'] ?? '');
+        $normalizationError = $this->releasePathNormalizationError($path);
+        if ($normalizationError !== null) {
+            return $normalizationError;
+        }
         $expected = '/' . $repository . '/releases/download/' . $tag . '/' . $fileName;
         if ($path !== $expected) {
             return '与仓库、tag 或资产名不一致，期望路径 ' . $expected;
+        }
+
+        return null;
+    }
+
+    /** URL path 必须是未编码、无空段、无点段的规范 GitHub Release 路径。 */
+    private function releasePathNormalizationError(string $path): ?string
+    {
+        if ($path === '' || !str_starts_with($path, '/')) {
+            return '路径未规范化：必须以单个斜杠开头';
+        }
+        if (str_contains($path, '%')) {
+            return '路径未规范化：不得包含百分号编码或编码穿越变体';
+        }
+        if (str_contains($path, '\\')) {
+            return '路径未规范化：不得包含反斜杠';
+        }
+        foreach (explode('/', substr($path, 1)) as $segment) {
+            if ($segment === '') {
+                return '路径未规范化：不得包含空路径段';
+            }
+            if ($segment === '.' || $segment === '..') {
+                return '路径未规范化：不得包含点路径段';
+            }
         }
 
         return null;
@@ -490,32 +546,36 @@ final class CatalogValidator
         return false;
     }
 
+    /** 宿主 manifest 口径：requires 只接受 "min,max" 闭区间，min ≤ max 且不跨主版本。 */
     private function versionSatisfiesRange(string $version, string $range): bool
     {
-        $pattern = '~^(?:(>=|>|<=|<|=)\s*)?((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:\s+<\s*((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)))?$~';
-        if (preg_match($pattern, trim($range), $matches) !== 1) {
+        $bounds = $this->parseClosedRange($range);
+        if ($bounds === null) {
             return false;
         }
 
-        $operator = ($matches[1] ?? '') !== '' ? $matches[1] : '=';
-        $comparison = $this->compareVersions($version, $matches[2]);
-        $lowerMatches = match ($operator) {
-            '>=' => $comparison >= 0,
-            '>' => $comparison > 0,
-            '<=' => $comparison <= 0,
-            '<' => $comparison < 0,
-            default => $comparison === 0,
-        };
-        if (!$lowerMatches) {
-            return false;
+        return $this->compareVersions($version, $bounds['min']) >= 0
+            && $this->compareVersions($version, $bounds['max']) <= 0;
+    }
+
+    /** @return array{min: string, max: string}|null */
+    private function parseClosedRange(string $range): ?array
+    {
+        $ends = explode(',', $range);
+        if (count($ends) !== 2) {
+            return null;
+        }
+        $min = trim($ends[0]);
+        $max = trim($ends[1]);
+        $semver = '/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/';
+        if (preg_match($semver, $min) !== 1 || preg_match($semver, $max) !== 1) {
+            return null;
+        }
+        if ($this->compareVersions($min, $max) > 0 || explode('.', $min)[0] !== explode('.', $max)[0]) {
+            return null;
         }
 
-        $upper = $matches[3] ?? '';
-        if ($upper !== '' && $this->compareVersions($version, $upper) >= 0) {
-            return false;
-        }
-
-        return true;
+        return ['min' => $min, 'max' => $max];
     }
 
     /**
@@ -529,15 +589,20 @@ final class CatalogValidator
         $errors = [];
         foreach ($versionsBySlug as $slug => $versions) {
             $slug = (string) $slug;
-            foreach (array_keys($versions) as $version) {
+            foreach ($versions as $version => $metadata) {
                 $version = (string) $version;
-                if ($this->resolveRelease($slug, $version, $versionsBySlug, true) !== null) {
+                if (!$metadata['installable']) {
                     continue;
                 }
-                if ($this->resolveRelease($slug, $version, $versionsBySlug, false) === null) {
-                    $errors[] = '依赖版本无可安装组合：' . $slug . ' ' . $version;
-                } else {
-                    $errors[] = '存在多插件依赖环：' . $slug . ' ' . $version . ' 没有可安装的无环版本组合';
+                foreach ($metadata['databases'] as $driver) {
+                    if ($this->resolveRelease($slug, $version, $versionsBySlug, $driver, true) !== null) {
+                        continue;
+                    }
+                    if ($this->resolveRelease($slug, $version, $versionsBySlug, $driver, false) === null) {
+                        $errors[] = '依赖版本无可安装组合：' . $slug . ' ' . $version . '（' . $driver . ' 无未退役可安装组合）';
+                    } else {
+                        $errors[] = '存在多插件依赖环：' . $slug . ' ' . $version . ' 在 ' . $driver . ' 没有可安装的无环版本组合';
+                    }
                 }
             }
         }
@@ -548,7 +613,7 @@ final class CatalogValidator
     /**
      * @param array<mixed> $plugins
      * @param array<string,bool> $knownSlugs
-     * @return array<string,array<string,array<string,string>>>
+     * @return array<string,array<string,array{requires: array<string,string>, databases: list<string>, installable: bool}>>
      */
     private function collectVersionMap(array $plugins, array $knownSlugs): array
     {
@@ -558,6 +623,7 @@ final class CatalogValidator
                 continue;
             }
             $slug = $plugin['slug'];
+            $installable = ($plugin['lifecycle'] ?? 'active') !== 'retired';
             foreach ($plugin['versions'] as $version) {
                 if (!is_array($version) || !isset($version['version']) || !is_string($version['version'])) {
                     continue;
@@ -572,7 +638,19 @@ final class CatalogValidator
                         $requires[$dependency] = $range;
                     }
                 }
-                $versionsBySlug[$slug][$version['version']] = $requires;
+                $databases = [];
+                if (isset($version['database_requirements']) && is_array($version['database_requirements'])) {
+                    foreach (array_keys($version['database_requirements']) as $driver) {
+                        if (in_array($driver, ['pgsql', 'mysql'], true)) {
+                            $databases[] = (string) $driver;
+                        }
+                    }
+                }
+                $versionsBySlug[$slug][$version['version']] = [
+                    'requires' => $requires,
+                    'databases' => $databases,
+                    'installable' => $installable,
+                ];
             }
         }
 
@@ -580,27 +658,27 @@ final class CatalogValidator
     }
 
     /**
-     * @param array<string,array<string,array<string,string>>> $versionsBySlug
+     * @param array<string,array<string,array{requires: array<string,string>, databases: list<string>, installable: bool}>> $versionsBySlug
      * @return array<string,string>|null
      */
-    private function resolveRelease(string $slug, string $version, array $versionsBySlug, bool $acyclic): ?array
+    private function resolveRelease(string $slug, string $version, array $versionsBySlug, string $driver, bool $acyclic): ?array
     {
-        return $this->searchInstallSet([$slug => $version], $versionsBySlug, $acyclic, new ArrayObject());
+        return $this->searchInstallSet([$slug => $version], $versionsBySlug, $driver, $acyclic, new ArrayObject());
     }
 
     /**
      * @param array<string,string> $assignment
-     * @param array<string,array<string,array<string,string>>> $versionsBySlug
+     * @param array<string,array<string,array{requires: array<string,string>, databases: list<string>, installable: bool}>> $versionsBySlug
      * @param ArrayObject<string,bool> $dead
      * @return array<string,string>|null
      */
-    private function searchInstallSet(array $assignment, array $versionsBySlug, bool $acyclic, ArrayObject $dead): ?array
+    private function searchInstallSet(array $assignment, array $versionsBySlug, string $driver, bool $acyclic, ArrayObject $dead): ?array
     {
-        $key = $this->installSetKey($assignment);
+        $key = $driver . '|' . $this->installSetKey($assignment);
         if (isset($dead[$key])) {
             return null;
         }
-        $result = $this->searchInstallStep($assignment, $versionsBySlug, $acyclic, $dead);
+        $result = $this->searchInstallStep($assignment, $versionsBySlug, $driver, $acyclic, $dead);
         if ($result === null) {
             $dead[$key] = true;
         }
@@ -610,15 +688,15 @@ final class CatalogValidator
 
     /**
      * @param array<string,string> $assignment
-     * @param array<string,array<string,array<string,string>>> $versionsBySlug
+     * @param array<string,array<string,array{requires: array<string,string>, databases: list<string>, installable: bool}>> $versionsBySlug
      * @param ArrayObject<string,bool> $dead
      * @return array<string,string>|null
      */
-    private function searchInstallStep(array $assignment, array $versionsBySlug, bool $acyclic, ArrayObject $dead): ?array
+    private function searchInstallStep(array $assignment, array $versionsBySlug, string $driver, bool $acyclic, ArrayObject $dead): ?array
     {
         foreach ($assignment as $slug => $version) {
             $slug = (string) $slug;
-            foreach ($versionsBySlug[$slug][$version] ?? [] as $dependency => $range) {
+            foreach (($versionsBySlug[$slug][$version] ?? ['requires' => []])['requires'] as $dependency => $range) {
                 $dependency = (string) $dependency;
                 if (isset($assignment[$dependency])) {
                     if (!$this->versionSatisfiesRange($assignment[$dependency], $range)) {
@@ -627,8 +705,11 @@ final class CatalogValidator
                     continue;
                 }
 
-                foreach (array_keys($versionsBySlug[$dependency] ?? []) as $candidate) {
+                foreach (($versionsBySlug[$dependency] ?? []) as $candidate => $metadata) {
                     $candidate = (string) $candidate;
+                    if (!$metadata['installable'] || !in_array($driver, $metadata['databases'], true)) {
+                        continue;
+                    }
                     if (!$this->versionSatisfiesRange($candidate, $range)) {
                         continue;
                     }
@@ -637,7 +718,7 @@ final class CatalogValidator
                     if ($acyclic && $this->assignmentHasCycle($next, $versionsBySlug)) {
                         continue;
                     }
-                    $result = $this->searchInstallSet($next, $versionsBySlug, $acyclic, $dead);
+                    $result = $this->searchInstallSet($next, $versionsBySlug, $driver, $acyclic, $dead);
                     if ($result !== null) {
                         return $result;
                     }
@@ -668,7 +749,7 @@ final class CatalogValidator
 
     /**
      * @param array<string,string> $assignment
-     * @param array<string,array<string,array<string,string>>> $versionsBySlug
+     * @param array<string,array<string,array{requires: array<string,string>, databases: list<string>, installable: bool}>> $versionsBySlug
      */
     private function assignmentHasCycle(array $assignment, array $versionsBySlug): bool
     {
@@ -681,7 +762,7 @@ final class CatalogValidator
                 return false;
             }
             $state[$slug] = 'visiting';
-            $requires = $versionsBySlug[$slug][$assignment[$slug]] ?? [];
+            $requires = ($versionsBySlug[$slug][$assignment[$slug]] ?? ['requires' => []])['requires'];
             foreach ($requires as $dependency => $range) {
                 $dependency = (string) $dependency;
                 if (!isset($assignment[$dependency]) || !$this->versionSatisfiesRange($assignment[$dependency], $range)) {

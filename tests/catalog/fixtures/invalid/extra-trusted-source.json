@@ -29,7 +29,7 @@
       "detached": true,
       "key_source": "kernel_compiled_keyring",
       "trusted_key_ids": [
-        "sandadmin-release-2026"
+        "official-test-hr1c-v1"
       ]
     }
   },
@@ -73,7 +73,7 @@
             "size_bytes": 1024000,
             "signature": {
               "algorithm": "ed25519",
-              "key_id": "sandadmin-release-2026",
+              "key_id": "official-test-hr1c-v1",
               "signature_url": "https://github.com/supdger/sand-iam/releases/download/v1.0.0/sand-iam-1.0.0.zip.sig",
               "signature_sha256": "1d0b24fe2e2ce5d00a2ef8af32f3fbd961cfe5d178c549bdeab96d47f6ce2783"
             },
@@ -84,7 +84,8 @@
             }
           },
           "kernel_api": {
-            "min": "1.0.0"
+            "min": "1.0.0",
+            "max": "1.9.9"
           },
           "database_requirements": {
             "pgsql": {
@@ -130,7 +131,7 @@
             "size_bytes": 2048000,
             "signature": {
               "algorithm": "ed25519",
-              "key_id": "sandadmin-release-2026",
+              "key_id": "official-test-hr1c-v1",
               "signature_url": "https://github.com/supdger/sand-ai/releases/download/v1.0.0/sand-ai-1.0.0.zip.asc",
               "signature_sha256": "8a5744bc4728ccf94970493b1d29a665691842b8d60d119bec4175c84de9ba3f"
             },
@@ -141,7 +142,8 @@
             }
           },
           "kernel_api": {
-            "min": "1.0.0"
+            "min": "1.0.0",
+            "max": "1.9.9"
           },
           "database_requirements": {
             "pgsql": {
@@ -158,7 +160,7 @@
             "mysql": "这个插件需要使用 PostgreSQL 15 或更高版本及 vector 扩展，当前 MySQL 环境不能安装。请先准备 PostgreSQL，或等待明确支持 MySQL 的版本。"
           },
           "requires": {
-            "sand-iam": ">=1.0.0 <2.0.0"
+            "sand-iam": "1.0.0,1.999.999"
           },
           "notes": "仅 PostgreSQL 且带插件依赖的测试夹具。"
         }
@@ -194,7 +196,7 @@
             "size_bytes": 1536000,
             "signature": {
               "algorithm": "ed25519",
-              "key_id": "sandadmin-release-2026",
+              "key_id": "official-test-hr1c-v1",
               "signature_url": "https://github.com/supdger/sand-workflow/releases/download/v1.1.0/sandworkflow-1.1.0.zip.sig",
               "signature_sha256": "87d885f19935e929bf64ba01890053771e9ab0ea536fa68a42d6fb1ecfb73f8b"
             },
@@ -205,7 +207,8 @@
             }
           },
           "kernel_api": {
-            "min": "1.0.0"
+            "min": "1.0.0",
+            "max": "1.9.9"
           },
           "database_requirements": {
             "pgsql": {
@@ -225,7 +228,7 @@
           },
           "unsupported_database_notices": {},
           "requires": {
-            "sand-ai": ">=1.0.0 <2.0.0"
+            "sand-ai": "1.0.0,1.999.999"
           },
           "notes": "双库工作流插件测试夹具。"
         }
@@ -261,7 +264,7 @@
             "size_bytes": 768000,
             "signature": {
               "algorithm": "ed25519",
-              "key_id": "sandadmin-release-2026",
+              "key_id": "official-test-hr1c-v1",
               "signature_url": "https://github.com/supdger/sand-legacy-report/releases/download/v0.9.0/sand-legacy-report-0.9.0.zip.sig",
               "signature_sha256": "7c8fdcfe8e37449a7d86f39e96a51389d111fba26934a6810b81d5c79b929ef2"
             },
@@ -272,7 +275,8 @@
             }
           },
           "kernel_api": {
-            "min": "1.0.0"
+            "min": "1.0.0",
+            "max": "1.9.9"
           },
           "database_requirements": {
             "pgsql": {
