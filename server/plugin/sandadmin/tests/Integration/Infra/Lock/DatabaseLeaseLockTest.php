@@ -324,6 +324,34 @@ final class DatabaseLeaseLockTest extends TestCase
         $lockA->release($renewed);
     }
 
+    public function testMysqlLeaseGuardStaysValidAcrossStatusClockTick(): void
+    {
+        if (!$this->isMysql()) {
+            self::assertFalse($this->isMysql(), 'MySQL 会话代次稳定回归只在 MySQL 集成库执行');
+
+            return;
+        }
+        self::assertNotNull($this->connA);
+        $lockA = $this->lock($this->connA, str_repeat('a', 32));
+        $resource = LockResource::create('host.cache.cleanup', LockResource::BACKEND_DATABASE);
+        $lease = $lockA->acquire($resource);
+        self::assertInstanceOf(DatabaseLease::class, $lease);
+
+        $deadline = microtime(true) + 1.2;
+        do {
+            $this->connA->beginTransaction();
+            try {
+                $lockA->guard($lease, $this->connA);
+            } finally {
+                if ($this->connA->isTransactionActive()) {
+                    $this->connA->rollBack();
+                }
+            }
+            usleep(50_000);
+        } while (microtime(true) < $deadline);
+        $lockA->release($lease);
+    }
+
     public function testMysqlRestrictedApplicationUserCanAcquireLease(): void
     {
         if (!$this->isMysql()) {
