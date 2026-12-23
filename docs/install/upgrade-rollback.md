@@ -17,10 +17,12 @@ Docker 镜像构建本身会执行开发代码剔除并标记 compiled 制品；
 ```bash
 git fetch --tags
 git checkout <新版本tag>
-docker compose -f deploy/docker/docker-compose.pg.yml --env-file deploy/docker/.env up -d --build
+bash deploy/docker/init-env.sh
+SAND_UPGRADE_RECOVERY_POINT=<数据库备份或快照编号> \
+  docker compose -f deploy/docker/docker-compose.pg.yml --env-file deploy/docker/.env up -d --build
 ```
 
-MySQL 部署把文件名换成 `docker-compose.mysql.yml`。
+MySQL 部署把文件名换成 `docker-compose.mysql.yml`。PostgreSQL 老部署的 `.env` 没有 `POSTGRES_APP_PASSWORD` 时，上面的 `init-env.sh` 只会在末尾补一个新的业务账号口令，不会覆盖既有密码和密钥；缺少它时新版 Compose 会拒绝启动。
 
 升级后确认：
 
@@ -29,7 +31,7 @@ docker compose -f deploy/docker/docker-compose.pg.yml --env-file deploy/docker/.
 docker compose -f deploy/docker/docker-compose.pg.yml --env-file deploy/docker/.env exec -T server php /usr/local/bin/sandadmin-health-ready
 ```
 
-如果 installer 退出非零，先按它的迁移诊断修复，再重跑同一条 `up -d --build`。不要绕过 installer 直接启动后端。
+如果 installer 退出非零，先按它的迁移诊断修复，再带同一个 `SAND_UPGRADE_RECOVERY_POINT` 重跑同一条 `up -d --build`。没有真实备份或快照编号时它会拒绝升级，不会自动编一个恢复点。不要绕过 installer 直接启动后端。
 
 ## 宝塔/裸机升级
 

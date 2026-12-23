@@ -84,6 +84,7 @@ services:
       SAND_CRYPTO_KEY: ${SAND_CRYPTO_KEY:?SAND_CRYPTO_KEY must be set}
       SAND_INSTALL_DB_PASSWORD: ${POSTGRES_APP_PASSWORD:?POSTGRES_APP_PASSWORD must be set}
       SAND_INSTALL_ADMIN_PASSWORD: ${SAND_INSTALL_ADMIN_PASSWORD:?SAND_INSTALL_ADMIN_PASSWORD must be set}
+      SAND_UPGRADE_RECOVERY_POINT: ${SAND_UPGRADE_RECOVERY_POINT:-}
     command: ["sh", "/usr/local/bin/sandadmin-docker-install"]
     depends_on:
       postgres:

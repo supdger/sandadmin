@@ -241,6 +241,8 @@ require_grep 'release-artifact\.sh install' docs/install/bt-panel.md '宝塔安�
 require_grep 'release-artifact\.sh upgrade' docs/install/upgrade-rollback.md '裸机升级消费生产发行制品'
 reject_grep 'pnpm build' docs/install/bt-panel.md '宝塔安装不在生产机构建前端'
 require_grep 'migrate\.php up --recovery-point' docs/install/upgrade-rollback.md '升级文档迁移先于接流量'
+require_grep 'SAND_UPGRADE_RECOVERY_POINT' docs/install/upgrade-rollback.md 'Docker 升级文档要求真实恢复点'
+require_grep 'bash deploy/docker/init-env.sh' docs/install/upgrade-rollback.md 'Docker 升级前补齐新增环境键'
 require_grep '/health/ready' docs/install/upgrade-rollback.md '升级文档要求就绪探针'
 require_grep '外部 witness' docs/install/docker.md 'Docker 文档写明 witness 阻塞说明'
 require_grep '^APP_ENV=local$' deploy/docker/compose.env.example 'Compose 默认单机开箱模式'

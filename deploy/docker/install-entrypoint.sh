@@ -8,7 +8,11 @@ umask 077
 
 if [ -f runtime/install.lock ]; then
   echo "发现已有安装锁：执行升级增量迁移；迁移未完成前 server 不会启动。"
-  recovery_point=${SAND_UPGRADE_RECOVERY_POINT:-docker-upgrade-$(date -u +%Y%m%d%H%M%S)}
+  if [ -z "${SAND_UPGRADE_RECOVERY_POINT:-}" ]; then
+    echo "FAIL 存量升级必须先做数据库备份，并用 SAND_UPGRADE_RECOVERY_POINT=<备份或快照编号> 重跑 Compose 升级；不会虚构恢复点。" >&2
+    exit 2
+  fi
+  recovery_point=$SAND_UPGRADE_RECOVERY_POINT
   set +e
   php plugin/sandadmin/bin/migrate.php up --recovery-point="$recovery_point"
   migration_code=$?

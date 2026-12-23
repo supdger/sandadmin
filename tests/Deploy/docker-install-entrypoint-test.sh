@@ -30,7 +30,7 @@ run_entrypoint() {
   docker run --rm \
     --entrypoint /bin/sh \
     -e PATH=/fixture:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
-    -e SAND_UPGRADE_RECOVERY_POINT=compose-backup-1 \
+    -e SAND_UPGRADE_RECOVERY_POINT="${SAND_UPGRADE_RECOVERY_POINT-compose-backup-1}" \
     -e UPGRADE_TEST_FAIL_ONCE="${UPGRADE_TEST_FAIL_ONCE:-0}" \
     -e UPGRADE_TEST_LOG=/fixture/actions.log \
     -e UPGRADE_TEST_STATE=/fixture/failed.once \
@@ -38,6 +38,25 @@ run_entrypoint() {
     -v "$TMP/fixture:/fixture" \
     -v "$PWD/deploy/docker/install-entrypoint.sh:/entrypoint.sh:ro" \
     postgres:17-alpine /entrypoint.sh
+}
+
+# 存量升级没有真实恢复点时必须先阻断，不能用时间戳假装有备份。
+set +e
+output=$(SAND_UPGRADE_RECOVERY_POINT= run_entrypoint 2>&1)
+code=$?
+set -e
+[ "$code" = "2" ] || {
+  echo "FAIL 缺少恢复点应阻断 installer（实际 $code）" >&2
+  printf '%s
+' "$output" >&2
+  exit 1
+}
+printf '%s
+' "$output" | grep -q '不会虚构恢复点' || {
+  echo 'FAIL 缺少恢复点时没有明确提示' >&2
+  printf '%s
+' "$output" >&2
+  exit 1
 }
 
 export UPGRADE_TEST_FAIL_ONCE=1
