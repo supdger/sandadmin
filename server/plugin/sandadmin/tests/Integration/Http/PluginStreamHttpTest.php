@@ -32,6 +32,8 @@ final class PluginStreamHttpTest extends TestCase
 
     private const PHONE = '13900000077';
 
+    private const DEPT = '插件流测试部';
+
     public function testFormalEntryStreamsForTrustedSessionAndStopsOnDisable(): void
     {
         $url = getenv('SAND_TEST_DB_URL');
@@ -55,9 +57,13 @@ final class PluginStreamHttpTest extends TestCase
         $this->cleanup($connection);
         try {
             $connection->executeStatement(
-                'INSERT INTO sand_system_user (phone, nickname, password_hash, status, must_change_password)'
-                . " VALUES (?, 'stream user', 'test-hash', 1, FALSE)",
-                [self::PHONE],
+                'INSERT INTO sand_system_dept (name, status) VALUES (?, 1)',
+                [self::DEPT],
+            );
+            $connection->executeStatement(
+                'INSERT INTO sand_system_user (phone, nickname, password_hash, dept_id, status, must_change_password)'
+                . " SELECT ?, 'stream user', 'test-hash', id, 1, FALSE FROM sand_system_dept WHERE name = ?",
+                [self::PHONE, self::DEPT],
             );
             $userId = $connection->fetchOne('SELECT id FROM sand_system_user WHERE phone = ?', [self::PHONE]);
             $token = bin2hex(random_bytes(32));
@@ -142,5 +148,6 @@ final class PluginStreamHttpTest extends TestCase
         );
         $connection->executeStatement('DELETE FROM sand_system_user WHERE phone = ?', [self::PHONE]);
         $connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [self::PLUGIN]);
+        $connection->executeStatement('DELETE FROM sand_system_dept WHERE name = ?', [self::DEPT]);
     }
 }

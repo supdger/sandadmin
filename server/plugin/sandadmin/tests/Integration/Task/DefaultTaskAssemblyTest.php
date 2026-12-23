@@ -15,7 +15,6 @@ use Sandadmin\Task\TaskRun;
 use Sandadmin\Task\TaskRuntime;
 use Sandadmin\Tests\Integration\Support\PgTaskCase;
 use Sandadmin\Tests\Support\DefaultAssembly;
-use Sandadmin\Tests\Support\RecordingPluginTaskHandler;
 use Sandadmin\Tests\Support\TaskRunFixture;
 
 /**
@@ -31,13 +30,19 @@ final class DefaultTaskAssemblyTest extends PgTaskCase
     {
         $configDir = sys_get_temp_dir() . '/sand-task-config-' . getmypid();
         mkdir($configDir);
+        // webman 只装载带 app.php 的配置目录。
+        file_put_contents($configDir . '/app.php', '<?php return [];');
         file_put_contents($configDir . '/task.php', "<?php return ['plugin_task_handlers' => ['sand_default.sync' => ["
             . "'plugin' => '" . self::PLUGIN . "', 'handler' => new \\Sandadmin\\Tests\\Support\\RecordingPluginTaskHandler()]]];");
         \Webman\Config::load(dirname(__DIR__, 3) . '/config', ['route', 'container'], 'plugin.sandadmin');
         \Webman\Config::load($configDir, [], 'plugin.sandadmin');
         unlink($configDir . '/task.php');
+        unlink($configDir . '/app.php');
         rmdir($configDir);
-        self::assertTrue(class_exists(RecordingPluginTaskHandler::class));
+        self::assertArrayHasKey(
+            'sand_default.sync',
+            \Sandadmin\Application\Plugin\PluginExecutionCatalog::resolveTaskHandlers((array) config('plugin.sandadmin.task')),
+        );
 
         $registry = DefaultAssembly::registry((string) getenv('SAND_TEST_DB_URL'));
         $registry->freezeHostExecutionAssembly();
