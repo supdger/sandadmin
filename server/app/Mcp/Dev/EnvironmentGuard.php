@@ -24,7 +24,7 @@ final class EnvironmentGuard
     public static function assertDevEnvironment(?string $appEnv, string $serverRoot): void
     {
         $serverRoot = rtrim($serverRoot, DIRECTORY_SEPARATOR);
-        self::assertNoProductionReleaseMarker($serverRoot);
+        self::rejectReleaseMarker($serverRoot);
         self::assertNotProductionEnvironment($appEnv);
 
         $manifestFile = $serverRoot . '/build-manifest.json';
@@ -49,7 +49,7 @@ final class EnvironmentGuard
     public static function assertFromEnvironment(string $serverRoot): void
     {
         $serverRoot = rtrim($serverRoot, DIRECTORY_SEPARATOR);
-        self::assertNoProductionReleaseMarker($serverRoot);
+        self::rejectReleaseMarker($serverRoot);
         $envFile = $serverRoot . '/.env';
         $inheritedAppEnv = DotEnvReader::processValue('APP_ENV');
         self::assertNotProductionEnvironment($inheritedAppEnv);
@@ -58,7 +58,7 @@ final class EnvironmentGuard
     }
 
     /** @throws ProductionEnvironmentException */
-    private static function assertNoProductionReleaseMarker(string $serverRoot): void
+    private static function rejectReleaseMarker(string $serverRoot): void
     {
         if (is_file($serverRoot . '/.sand-production-release') || is_file($serverRoot . '/.sand-release')) {
             throw new ProductionEnvironmentException(

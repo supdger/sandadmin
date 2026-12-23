@@ -80,12 +80,12 @@ final class ResourceRegistry
 
     private function boundaryText(): string
     {
-        $generatedList = '';
+        $generatedLines = '';
         foreach (GeneratedZonePolicy::publicPatterns() as $pattern) {
             if (str_starts_with($pattern, '新编号迁移文件')) {
-                $generatedList .= '- ' . $pattern . "\n";
+                $generatedLines .= '- ' . $pattern . "\n";
             } else {
-                $generatedList .= '- `' . $pattern . '`' . "\n";
+                $generatedLines .= '- `' . $pattern . '`' . "\n";
             }
         }
 
@@ -94,7 +94,7 @@ final class ResourceRegistry
 
 ## 生成区（只能由受控生成链写）
 
-{$generatedList}
+{$generatedLines}
 这些文件通常带有 `<contract-generated>` 或 `.generated.` 标记。外部 Agent 不得直接手改。
 
 ## 手写区（人按正常开发流程维护）
