@@ -6,6 +6,7 @@ declare(strict_types=1);
 
 namespace App\Tests\Unit\Mcp\Dev;
 
+use App\Mcp\Dev\FileLock;
 use App\Mcp\Dev\FileLockStore;
 use App\Mcp\Dev\PathPolicy;
 use App\Mcp\Dev\WriteGuardException;
@@ -30,6 +31,24 @@ final class FileLockTest extends TestCase
 
         $first->release();
         $second = $locks->acquire('shared:server/plugin/sandadmin/config/route.generated.php');
+        $second->release();
+
+        foreach (glob($directory . '/*.lock') ?: [] as $file) {
+            unlink($file);
+        }
+        rmdir($directory);
+    }
+
+    public function testSimilarTargetLockNamesDoNotCollide(): void
+    {
+        $directory = sys_get_temp_dir() . '/sand-dev-lock-test-' . bin2hex(random_bytes(6));
+        mkdir($directory, 0775, true);
+        $locks = new FileLockStore($directory);
+        $first = $locks->acquire('target:server/plugin/sandadmin/src/Contract/Generated/Nested/Example.php');
+        $second = $locks->acquire('target:server/plugin/sandadmin/src/Contract/Generated/Nested_Example.php');
+        self::assertInstanceOf(FileLock::class, $first);
+        self::assertInstanceOf(FileLock::class, $second);
+        $first->release();
         $second->release();
 
         foreach (glob($directory . '/*.lock') ?: [] as $file) {

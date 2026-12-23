@@ -33,6 +33,6 @@ final class FileLockStore
             throw new WriteGuardException('WRITE_LOCK_UNAVAILABLE', '文件锁名称非法');
         }
 
-        return rtrim($this->lockDirectory, '/') . '/' . hash('sha256', $normalized) . '.lock';
+        return rtrim($this->lockDirectory, '/') . '/' . hash('sha256', $lockName) . '.lock';
     }
 }
