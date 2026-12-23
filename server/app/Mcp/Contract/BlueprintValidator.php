@@ -749,8 +749,8 @@ final class BlueprintValidator
                 $metricIds[$metricId] = true;
             }
 
-            $contributionLimit = $metric['contribution_limit'] ?? null;
-            if (!is_int($contributionLimit) || $contributionLimit < 1) {
+            $contributionLimit = self::positiveInteger($metric['contribution_limit'] ?? null);
+            if ($contributionLimit === null) {
                 $errors[] = new ValidationError(
                     'invalid_type',
                     $path . '.contribution_limit',
@@ -889,6 +889,18 @@ final class BlueprintValidator
     private static function isProtection(string $value): bool
     {
         return FieldProtection::tryFrom($value) instanceof FieldProtection;
+    }
+
+    private static function positiveInteger(mixed $value): ?int
+    {
+        if (is_int($value) && $value >= 1) {
+            return $value;
+        }
+        if (is_float($value) && $value >= 1.0 && $value <= PHP_INT_MAX && floor($value) === $value) {
+            return (int) $value;
+        }
+
+        return null;
     }
 
     /** @param array<string, mixed> $field */

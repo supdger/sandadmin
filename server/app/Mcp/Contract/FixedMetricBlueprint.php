@@ -67,11 +67,14 @@ final readonly class FixedMetricBlueprint
     private static function positiveInt(array $data, string $key): int
     {
         $value = $data[$key] ?? null;
-        if (!is_int($value) || $value < 1) {
-            throw new InvalidArgumentException($key . ' 必须是正整数');
+        if (is_int($value) && $value >= 1) {
+            return $value;
+        }
+        if (is_float($value) && $value >= 1.0 && $value <= PHP_INT_MAX && floor($value) === $value) {
+            return (int) $value;
         }
 
-        return $value;
+        throw new InvalidArgumentException($key . ' 必须是正整数');
     }
 
     /** @param array<string, mixed> $data */

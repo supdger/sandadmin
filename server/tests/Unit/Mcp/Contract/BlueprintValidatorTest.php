@@ -190,6 +190,25 @@ final class BlueprintValidatorTest extends TestCase
         self::assertContains('unknown_suppression_field', $codes);
     }
 
+    public function testWholeNumberContributionLimitFollowsJsonSchemaInteger(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $metrics = self::arrayAt($blueprint, 'fixed_metrics');
+        $metric = self::objectAt($metrics, 0);
+        $metric['contribution_limit'] = 1.0;
+        $metrics[0] = $metric;
+        $blueprint['fixed_metrics'] = $metrics;
+
+        self::assertSame([], $this->errorCodes($blueprint));
+        $contract = ModuleBlueprint::fromArray($blueprint);
+        self::assertSame(1, $contract->fixedMetrics[0]->contributionLimit);
+
+        $metric['contribution_limit'] = 1.5;
+        $metrics[0] = $metric;
+        $blueprint['fixed_metrics'] = $metrics;
+        self::assertContains('invalid_type', $this->errorCodes($blueprint));
+    }
+
     public function testUnsupportedTypeIsRejected(): void
     {
         $blueprint = self::exampleBlueprint();
