@@ -595,8 +595,8 @@ function purityMigrationSha256Map(string $root, array $migrations): array
     return $hashes;
 }
 
-/** @return list<string> 核心表名（仅 table 对象，去掉类型与 schema 前缀） */
-function purityManagedCoreTables(string $file, string $check, array &$violations): array
+/** @return list<string> 最新空安装终态核心表名（仅 table 对象，去掉类型与 schema 前缀） */
+function purityFinalCoreTables(string $file, string $check, array &$violations): array
 {
     $relFile = str_replace('\\', '/', $file);
     if (!is_file($file)) {
@@ -623,26 +623,56 @@ function purityManagedCoreTables(string $file, string $check, array &$violations
         purityAdd($violations, 'DB_SCHEMA_CONTRACT_EMPTY', $check, 'schema-contract.json 核心对象清单为空', $relFile);
         return [];
     }
-    $tables = [];
     foreach ($objects as $object) {
         if (!is_string($object)) {
             purityAdd($violations, 'DB_SCHEMA_CONTRACT_SHAPE_INVALID', $check, 'schema-contract.json managed_objects 含非字符串条目', $relFile);
+        }
+    }
+
+    // managed_objects 是历史受管全集，已 drop 的对象也会保留；纯净度判断必须用
+    // 最新已审定版本的 objects 终态，否则 N10 删除 AI 表后仍会被历史登记误拦。
+    $versions = is_array($host) ? ($host['versions'] ?? null) : null;
+    if (!is_array($versions)) {
+        purityAdd($violations, 'DB_SCHEMA_CONTRACT_SHAPE_INVALID', $check, 'schema-contract.json 缺少 namespaces.host.versions 对象', $relFile);
+        return [];
+    }
+    $finalVersion = null;
+    $finalObjects = null;
+    foreach ($versions as $version => $entry) {
+        if (!is_string($version) || preg_match('/^\d{4}$/', $version) !== 1 || !is_array($entry)) {
             continue;
         }
+        $entryObjects = $entry['objects'] ?? null;
+        if (($entry['complete'] ?? null) !== true || !is_array($entryObjects)) {
+            continue;
+        }
+        if ($finalVersion === null || strcmp($version, $finalVersion) > 0) {
+            $finalVersion = $version;
+            $finalObjects = $entryObjects;
+        }
+    }
+    if (!is_array($finalObjects)) {
+        purityAdd($violations, 'DB_SCHEMA_CONTRACT_SHAPE_INVALID', $check, 'schema-contract.json 缺少已审定版本的终态 objects', $relFile);
+        return [];
+    }
+
+    $tables = [];
+    foreach (array_keys($finalObjects) as $object) {
+        $object = (string) $object;
         if (!str_starts_with($object, 'table:')) {
             continue;
         }
         $name = substr($object, strlen('table:'));
         $parts = explode('.', $name);
         $table = end($parts);
-        if (is_string($table) && $table !== '') {
+        if ($table !== '') {
             $tables[] = strtolower($table);
         }
     }
     sort($tables);
     $tables = array_values(array_unique($tables));
     if ($tables === []) {
-        purityAdd($violations, 'DB_SCHEMA_CONTRACT_EMPTY', $check, 'schema-contract.json 未登记任何核心表对象', $relFile);
+        purityAdd($violations, 'DB_SCHEMA_CONTRACT_EMPTY', $check, 'schema-contract.json 最新终态未登记任何核心表对象', $relFile);
     }
     return $tables;
 }
@@ -673,8 +703,8 @@ function purityScanDatabase(string $root, array $files, ?string $schemaDump, boo
     $mysqlContract = $root . '/' . $base . '/mysql/schema-contract.json';
     purityCheckFrozenHashes($root, $files, $base, 'PostgreSQL', $violations);
     purityCheckFrozenHashes($root, $files, $base . '/mysql', 'MySQL', $violations);
-    $pgTables = purityManagedCoreTables($pgContract, 'database_object_inventory', $violations);
-    $mysqlTables = purityManagedCoreTables($mysqlContract, 'database_object_inventory', $violations);
+    $pgTables = purityFinalCoreTables($pgContract, 'database_object_inventory', $violations);
+    $mysqlTables = purityFinalCoreTables($mysqlContract, 'database_object_inventory', $violations);
     foreach (['pgsql' => $pgTables, 'mysql' => $mysqlTables] as $driver => $tables) {
         foreach ($tables as $table) {
             if (str_starts_with($table, 'sand_ai_')) {

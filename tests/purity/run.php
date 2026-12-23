@@ -76,11 +76,11 @@ function purityTestCleanCore(string $root): void
     purityTestWrite($root . '/server/plugin/sandadmin/database/migrations/mysql/0001_baseline_1_0_0.sql', "CREATE TABLE sand_system_user (id bigint PRIMARY KEY);\n");
     purityTestWrite(
         $root . '/server/plugin/sandadmin/database/migrations/schema-contract.json',
-        json_encode(['namespaces' => ['host' => ['managed_objects' => ['table:public.sand_system_user']]]], JSON_UNESCAPED_SLASHES) . "\n",
+        json_encode(purityTestContractDocument(['table:public.sand_system_user']), JSON_UNESCAPED_SLASHES) . "\n",
     );
     purityTestWrite(
         $root . '/server/plugin/sandadmin/database/migrations/mysql/schema-contract.json',
-        json_encode(['namespaces' => ['host' => ['managed_objects' => ['table:mysql.sand_system_user']]]], JSON_UNESCAPED_SLASHES) . "\n",
+        json_encode(purityTestContractDocument(['table:mysql.sand_system_user']), JSON_UNESCAPED_SLASHES) . "\n",
     );
     purityTestWrite($root . '/server/composer.json', "{\"require\":{}}\n");
     purityTestWrite($root . '/server/composer.lock', "{\"packages\":[],\"packages-dev\":[]}\n");
@@ -133,6 +133,25 @@ function purityTestMakeManifest(string $repoRoot, string $artifact, string $out)
     }
 }
 
+
+
+/** @param list<string> $objects @return array<string,mixed> */
+function purityTestContractDocument(array $objects): array
+{
+    return [
+        'namespaces' => [
+            'host' => [
+                'managed_objects' => $objects,
+                'versions' => [
+                    '0001' => [
+                        'complete' => true,
+                        'objects' => array_fill_keys($objects, []),
+                    ],
+                ],
+            ],
+        ],
+    ];
+}
 
 /** @return array{tables:list<string>,evidence:string,migration_files:int,migration_sha256:array<string,string>} */
 function purityTestSchemaEvidence(string $root, string $driver, array $tables): array
@@ -662,12 +681,36 @@ try {
     );
 
     purityTestCase(
+        '历史 AI 表 drop 后不按 managed_objects 全集误拦',
+        static function (string $base) use ($cleanCore): string {
+            purityTestCopyTree($cleanCore, $base . '/root');
+            foreach (['' => 'public', 'mysql/' => 'mysql'] as $dialectDir => $schema) {
+                $contract = purityTestContractDocument(["table:{$schema}.sand_system_user"]);
+                $contract['namespaces']['host']['managed_objects'][] = "table:{$schema}.sand_ai_usage";
+                purityTestWrite(
+                    $base . '/root/server/plugin/sandadmin/database/migrations/' . $dialectDir . 'schema-contract.json',
+                    json_encode($contract, JSON_UNESCAPED_SLASHES) . "\n",
+                );
+            }
+            return $base . '/root';
+        },
+        $coreScript,
+        ['--root={target}', '--mode=strict', '--json'],
+        1,
+        false,
+        ['DB_SCHEMA_DUMP_MISSING'],
+        static fn (array $result): bool => !purityTestHasCodes($result['json'] ?? null, ['DB_AI_TABLE_IN_SCHEMA']),
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
         '双库核心表清单不一致被拦截',
         static function (string $base) use ($cleanCore): string {
             purityTestCopyTree($cleanCore, $base . '/root');
             purityTestWrite(
                 $base . '/root/server/plugin/sandadmin/database/migrations/mysql/schema-contract.json',
-                json_encode(['namespaces' => ['host' => ['managed_objects' => ['table:mysql.sand_system_user', 'table:mysql.sand_system_extra']]]], JSON_UNESCAPED_SLASHES) . "\n",
+                json_encode(purityTestContractDocument(['table:mysql.sand_system_user', 'table:mysql.sand_system_extra']), JSON_UNESCAPED_SLASHES) . "\n",
             );
             return $base . '/root';
         },
