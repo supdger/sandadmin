@@ -9,6 +9,8 @@ namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
@@ -434,7 +436,7 @@ final class PackageOps
         } catch (\Throwable $error) {
             // 终态事务整体回滚后，立即按持久申请重新领证并补写 failed；补写也走同一租约门禁。
             error_log('生命周期终态提交失败 ' . $error::class . ': ' . $error->getMessage());
-            $this->markTerminalFailure($coordinator, $ticket, $repair, OrgSql::int($row['id'] ?? 0));
+            $this->markTerminalFailure($coordinator, $ticket, $repair, OrgSql::int($row['id'] ?? 0), $error);
         }
     }
 
@@ -444,20 +446,24 @@ final class PackageOps
         SingleFlightTicket $ticket,
         callable $repair,
         int $requestDbId,
+        \Throwable $cause,
     ): void {
         try {
+            $errorCode = $cause instanceof LockUnavailable && $cause->reason() === 'release_conflict'
+                ? ErrorCodeRegistry::STALE_VERSION
+                : ErrorCodeRegistry::INTERNAL_ERROR;
             $grant = $coordinator->resume($ticket, $repair);
             $coordinator->complete(
                 $grant,
                 'failed',
-                function (Connection $transaction) use ($requestDbId, $grant): void {
+                function (Connection $transaction) use ($requestDbId, $grant, $errorCode): void {
                     $this->writeFailureDetails(
                         $transaction,
                         $requestDbId,
                         $grant->fenceToken(),
-                        ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR),
-                        ErrorCodeRegistry::INTERNAL_ERROR,
-                        ErrorText::forCode(ErrorCodeRegistry::INTERNAL_ERROR),
+                        ErrorText::forCode($errorCode),
+                        $errorCode,
+                        ErrorText::forCode($errorCode),
                     );
                 },
             );
@@ -832,6 +838,7 @@ final class PackageOps
             return;
         }
         if ($kind === 'plugin_uninstall') {
+            self::assertRequestedVersion($transaction, $kind, $code, $row['from_version'] ?? null);
             $purge = $this->booleanValue($row['purge_data'] ?? null);
             if (!$purge) {
                 (new DbalPluginRegistry($transaction))->recordUninstall($code, false);
@@ -844,22 +851,20 @@ final class PackageOps
             return;
         }
         if ($kind === 'plugin_upgrade_batch') {
-            $batchReleases = self::batchPreviousReleases($row['items'] ?? null);
-            foreach (self::CATALOG as $entry) {
-                $current = $this->installedVersion($entry['code']);
-                if ($current !== null && $current !== $entry['latest_version']) {
-                    if (!array_key_exists($entry['code'], $batchReleases)) {
-                        throw new LockUnavailable('release_conflict', 'batch release snapshot missing for plugin: ' . $entry['code']);
-                    }
-                    $this->recordVersion($transaction, $entry['code'], $entry['name'], $entry['latest_version']);
-                    $this->switchPluginRelease(
-                        $transaction,
-                        $entry['code'],
-                        $batchReleases[$entry['code']],
-                        self::releaseId($entry['code'], $entry['latest_version']),
-                        $fenceToken,
-                    );
+            foreach (self::batchItemSnapshots($row['items'] ?? null) as $itemCode => $item) {
+                $entry = $this->catalogEntry($itemCode);
+                if ($entry === null || $item['to_version'] !== $entry['latest_version']) {
+                    throw new LockUnavailable('release_conflict', 'batch item target is no longer supported: ' . $itemCode);
                 }
+                self::assertRequestedVersion($transaction, $kind, $itemCode, $item['from_version']);
+                $this->recordVersion($transaction, $itemCode, $entry['name'], $item['to_version']);
+                $this->switchPluginRelease(
+                    $transaction,
+                    $itemCode,
+                    $item['previous_release_id'],
+                    self::releaseId($itemCode, $item['to_version']),
+                    $fenceToken,
+                );
             }
 
             return;
@@ -869,6 +874,7 @@ final class PackageOps
             return;
         }
         $version = is_string($row['to_version'] ?? null) ? $row['to_version'] : $entry['version'];
+        self::assertRequestedVersion($transaction, $kind, $code, $row['from_version'] ?? null);
         $this->recordVersion($transaction, $code, $entry['name'], $version);
         $this->switchPluginRelease(
             $transaction,
@@ -892,32 +898,58 @@ final class PackageOps
     }
 
     /**
-     * 批量申请逐项冻结的发布指针；快照缺失或形状损坏时 fail-closed。
+     * 批量申请逐项冻结的版本与发布指针；快照缺失或形状损坏时 fail-closed。
      *
-     * @return array<string, string|null>
+     * @return array<string, array{from_version: string, to_version: string, previous_release_id: string|null}>
      */
-    private static function batchPreviousReleases(mixed $itemsValue): array
+    private static function batchItemSnapshots(mixed $itemsValue): array
     {
         if (!is_string($itemsValue) || $itemsValue === '') {
             throw new LockUnavailable('grant_unknown', 'batch items release snapshot missing');
         }
         $decoded = json_decode($itemsValue, true);
-        if (!is_array($decoded)) {
+        if (!is_array($decoded) || $decoded === []) {
             throw new LockUnavailable('grant_unknown', 'batch items release snapshot unreadable');
         }
-        $releases = [];
+        $items = [];
         foreach ($decoded as $item) {
             if (!is_array($item) || !is_string($item['code'] ?? null) || !array_key_exists('previous_release_id', $item)) {
                 throw new LockUnavailable('grant_unknown', 'batch items release snapshot shape incomplete');
             }
+            $code = $item['code'];
+            $fromVersion = $item['from_version'] ?? null;
+            $toVersion = $item['to_version'] ?? null;
             $release = $item['previous_release_id'];
-            if ($release !== null && !is_string($release)) {
+            if (!is_string($fromVersion) || $fromVersion === '' || !is_string($toVersion) || $toVersion === ''
+                || ($release !== null && !is_string($release)) || array_key_exists($code, $items)) {
                 throw new LockUnavailable('grant_unknown', 'batch items release snapshot type invalid');
             }
-            $releases[$item['code']] = is_string($release) && $release !== '' ? $release : null;
+            $items[$code] = [
+                'from_version' => $fromVersion,
+                'to_version' => $toVersion,
+                'previous_release_id' => is_string($release) && $release !== '' ? $release : null,
+            ];
         }
 
-        return $releases;
+        return $items;
+    }
+
+    /** 版本快照也必须停在登记那一刻；否则发布后移的指针会把过期卸载误认为新鲜请求。 */
+    private static function assertRequestedVersion(Connection $transaction, string $kind, string $code, mixed $fromVersion): void
+    {
+        if ($fromVersion !== null && !is_string($fromVersion)) {
+            throw new LockUnavailable('grant_unknown', 'lifecycle version snapshot type invalid');
+        }
+        $expected = is_string($fromVersion) && $fromVersion !== '' ? $fromVersion : null;
+        if ($kind === 'plugin_install' && $expected !== null) {
+            throw new LockUnavailable('grant_unknown', 'install version snapshot must be empty');
+        }
+        if (($kind === 'plugin_upgrade' || $kind === 'plugin_uninstall') && $expected === null) {
+            throw new LockUnavailable('grant_unknown', 'plugin version snapshot missing');
+        }
+        if (self::lockedInstalledVersion($transaction, $code) !== $expected) {
+            throw new LockUnavailable('release_conflict', 'plugin version changed after the request was queued');
+        }
     }
 
     /**
@@ -1149,7 +1181,28 @@ final class PackageOps
 
     private function installedVersion(string $code): ?string
     {
-        $version = $this->connection->fetchOne(
+        return self::installedVersionOn($this->connection, $code);
+    }
+
+    /** 终态核验先锁住插件账本行；否则校验后到写入前仍可能被共享账本插队。 */
+    private static function lockedInstalledVersion(Connection $transaction, string $code): ?string
+    {
+        $sql = 'SELECT version, state FROM sand_system_plugin WHERE code = ?';
+        $platform = $transaction->getDatabasePlatform();
+        if ($platform instanceof PostgreSQLPlatform || $platform instanceof AbstractMySQLPlatform) {
+            $sql .= ' FOR UPDATE';
+        }
+        $row = $transaction->fetchAssociative($sql, [$code]);
+        if (!is_array($row) || ($row['state'] ?? null) === 'uninstalled') {
+            return null;
+        }
+
+        return is_string($row['version'] ?? null) ? $row['version'] : null;
+    }
+
+    private static function installedVersionOn(Connection $connection, string $code): ?string
+    {
+        $version = $connection->fetchOne(
             'SELECT version FROM sand_system_plugin WHERE code = ? AND state <> \'uninstalled\'',
             [$code],
         );

@@ -253,6 +253,9 @@ final class PackageOpsDialectTest extends TestCase
     {
         $connection = $this->mockConnection(true);
         $statements = [];
+        $connection->expects($this->once())
+            ->method('fetchAssociative')
+            ->willReturn(['version' => '1.0.0', 'state' => 'disabled']);
         $connection->expects($this->exactly(2))
             ->method('executeStatement')
             ->willReturnCallback(function (string $sql) use (&$statements): int {
@@ -264,12 +267,30 @@ final class PackageOpsDialectTest extends TestCase
         self::invokePrivate(
             new PackageOps($connection),
             'apply',
-            [['kind' => 'plugin_uninstall', 'target_code' => 'flow', 'purge_data' => 1], $connection, 1],
+            [['kind' => 'plugin_uninstall', 'target_code' => 'flow', 'from_version' => '1.0.0', 'purge_data' => 1], $connection, 1],
         );
 
         self::assertCount(2, $statements);
         self::assertStringContainsString('active_release_id = NULL', $statements[0]);
         self::assertSame('DELETE FROM sand_system_plugin WHERE code = ?', $statements[1]);
+    }
+
+    public function testApplyUninstallRejectsChangedVersionBeforeWriting(): void
+    {
+        $connection = $this->mockConnection(true);
+        $connection->expects($this->once())
+            ->method('fetchAssociative')
+            ->willReturn(['version' => '1.1.0', 'state' => 'disabled']);
+        $connection->expects($this->never())->method('executeStatement');
+
+        $this->expectException(\Sandadmin\Infra\Lock\LockUnavailable::class);
+        $this->expectExceptionMessage('plugin version changed');
+
+        self::invokePrivate(
+            new PackageOps($connection),
+            'apply',
+            [['kind' => 'plugin_uninstall', 'target_code' => 'flow', 'from_version' => '1.0.0', 'purge_data' => 1], $connection, 1],
+        );
     }
 
     public function testStorePackageMysqlUsesSnowflakeId(): void
