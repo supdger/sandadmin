@@ -197,7 +197,7 @@ final class LifecycleConcurrencyIntegrationTest extends TestCase
                 'version' => '1.0.0',
                 'host_constraint' => '^1.0',
                 'manifest' => hash('sha256', 'probe-plugin-manifest'),
-                'state' => 'installed',
+                'state' => 'disabled',
             ],
         );
     }
