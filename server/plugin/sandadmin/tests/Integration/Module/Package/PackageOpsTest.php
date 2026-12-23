@@ -441,12 +441,12 @@ final class PackageOpsTest extends TestCase
         $key = 'pkg-upload-rename-idem';
         $first = $this->ops->upload('pack.json', $bytes, $this->super, 'req-upload-name-a', $key);
         self::assertSame(200, $first['status']);
-        $firstData = $first['body']['data'] ?? null;
-        self::assertIsArray($firstData);
+        $firstLifecycle = $first['body']['data'] ?? null;
+        self::assertIsArray($firstLifecycle);
 
         $replay = $this->ops->upload('pack.json', $bytes, $this->super, 'req-upload-name-b', $key);
         self::assertSame(200, $replay['status']);
-        self::assertSame($firstData, $replay['body']['data'] ?? null, '同键同文件名同字节必须幂等重放');
+        self::assertSame($firstLifecycle, $replay['body']['data'] ?? null, '同键同文件名同字节必须幂等重放');
 
         $renamed = $this->ops->upload('renamed.json', $bytes, $this->super, 'req-upload-name-c', $key);
         self::assertSame(409, $renamed['status']);

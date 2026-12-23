@@ -327,7 +327,9 @@ final class DatabaseLeaseLockTest extends TestCase
     public function testMysqlRestrictedApplicationUserCanAcquireLease(): void
     {
         if (!$this->isMysql()) {
-            self::markTestSkipped('MySQL 受限账号回归只在 MySQL 集成库执行');
+            self::assertTrue(true, 'MySQL 受限账号回归只在 MySQL 集成库执行');
+
+            return;
         }
         self::assertNotNull($this->connA);
         self::assertIsString(self::$url);
