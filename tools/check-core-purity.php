@@ -580,6 +580,21 @@ function purityCheckFrozenHashes(string $root, array $files, string $dir, string
     }
 }
 
+
+/** @param array<string,string> $migrations @return array<string,string> 迁移号到 up 文件 sha256 */
+function purityMigrationSha256Map(string $root, array $migrations): array
+{
+    $hashes = [];
+    foreach ($migrations as $number => $rel) {
+        $hash = hash_file('sha256', $root . '/' . $rel);
+        if (is_string($hash)) {
+            $hashes[$number] = strtolower($hash);
+        }
+    }
+    ksort($hashes, SORT_STRING);
+    return $hashes;
+}
+
 /** @return list<string> 核心表名（仅 table 对象，去掉类型与 schema 前缀） */
 function purityManagedCoreTables(string $file, string $check, array &$violations): array
 {
@@ -710,8 +725,16 @@ function purityScanDatabase(string $root, array $files, ?string $schemaDump, boo
                 if ($requireSchemaDump) {
                     $evidenceKind = is_array($driverEvidence) ? ($driverEvidence['evidence'] ?? null) : null;
                     $migrationFiles = is_array($driverEvidence) ? ($driverEvidence['migration_files'] ?? null) : null;
+                    $migrationHashes = is_array($driverEvidence) ? ($driverEvidence['migration_sha256'] ?? null) : null;
+                    if (is_array($migrationHashes)) {
+                        ksort($migrationHashes, SORT_STRING);
+                    }
                     $expectedMigrationFiles = $driver === 'pgsql' ? count($pg) : count($mysql);
-                    if ($evidenceKind !== 'actual-empty-install-migration-probe' || !is_int($migrationFiles) || $migrationFiles !== $expectedMigrationFiles) {
+                    $expectedMigrationHashes = purityMigrationSha256Map($root, $driver === 'pgsql' ? $pg : $mysql);
+                    if ($evidenceKind !== 'actual-empty-install-migration-probe'
+                        || !is_int($migrationFiles)
+                        || $migrationFiles !== $expectedMigrationFiles
+                        || $migrationHashes !== $expectedMigrationHashes) {
                         purityAdd($violations, 'DB_SCHEMA_DUMP_EVIDENCE_INVALID', 'dual_database_empty_install', "strict 模式 {$driver} 证据必须来自同一候选真实空库迁移现场探针，手写表名数组或跨候选证据无效", $schemaDump);
                     }
                 }

@@ -133,6 +133,29 @@ function purityTestMakeManifest(string $repoRoot, string $artifact, string $out)
     }
 }
 
+
+/** @return array{tables:list<string>,evidence:string,migration_files:int,migration_sha256:array<string,string>} */
+function purityTestSchemaEvidence(string $root, string $driver, array $tables): array
+{
+    $base = $root . '/server/plugin/sandadmin/database/migrations';
+    $dir = $driver === 'mysql' ? $base . '/mysql' : $base;
+    $hashes = [];
+    foreach (glob($dir . '/[0-9][0-9][0-9][0-9]_*.sql') ?: [] as $file) {
+        $baseName = basename($file);
+        if (str_ends_with($baseName, '.down.sql')) {
+            continue;
+        }
+        $hashes[substr($baseName, 0, 4)] = hash_file('sha256', $file);
+    }
+    ksort($hashes, SORT_STRING);
+    return [
+        'tables' => $tables,
+        'evidence' => 'actual-empty-install-migration-probe',
+        'migration_files' => count($hashes),
+        'migration_sha256' => $hashes,
+    ];
+}
+
 /** @param list<string> $codes */
 function purityTestHasCodes(?array $report, array $codes): bool
 {
@@ -677,8 +700,10 @@ try {
     purityTestCase(
         '空安装 schema dump 与契约不一致被拦截',
         static function (string $base) use ($cleanCore, $scratchRoot): string {
-            $evidence = static fn (array $tables): array => ['tables' => $tables, 'evidence' => 'actual-empty-install-migration-probe', 'migration_files' => 1];
-            purityTestWrite($scratchRoot . '/bad-schema-dump.json', json_encode(['pgsql' => $evidence(['sand_system_wrong']), 'mysql' => $evidence(['sand_system_user'])], JSON_UNESCAPED_SLASHES) . "\n");
+            purityTestWrite($scratchRoot . '/bad-schema-dump.json', json_encode([
+                'pgsql' => purityTestSchemaEvidence($cleanCore, 'pgsql', ['sand_system_wrong']),
+                'mysql' => purityTestSchemaEvidence($cleanCore, 'mysql', ['sand_system_user']),
+            ], JSON_UNESCAPED_SLASHES) . "\n");
             return $cleanCore;
         },
         $coreScript,

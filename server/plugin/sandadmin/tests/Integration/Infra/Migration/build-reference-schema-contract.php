@@ -70,7 +70,9 @@ try {
     }
 
     $snapshots = [];
+    $migrationHashes = [];
     foreach ($files as $file) {
+        $migrationHashes[$file->version] = $file->checksum;
         executeReferenceSql($conn, $dialect, $file->sql());
         $snapshot = stripControlObjects(MigrationSchema::probeObjects($conn, $dialect));
         $snapshots[$file->version] = $snapshot;
@@ -89,6 +91,7 @@ try {
                 'tables' => $installTables,
                 'evidence' => 'actual-empty-install-migration-probe',
                 'migration_files' => count($files),
+                'migration_sha256' => $migrationHashes,
             ],
         ];
         $dumpJson = json_encode($dump, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
