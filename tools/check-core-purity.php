@@ -595,8 +595,8 @@ function purityMigrationSha256Map(string $root, array $migrations): array
     return $hashes;
 }
 
-/** @return list<string> 最新空安装终态核心表名（仅 table 对象，去掉类型与 schema 前缀） */
-function purityFinalCoreTables(string $file, string $check, array &$violations): array
+/** @return list<string> 空安装末端终态核心表名（仅 table 对象，去掉类型与 schema 前缀） */
+function purityTerminalCoreTables(string $file, string $check, array &$violations): array
 {
     $relFile = str_replace('\\', '/', $file);
     if (!is_file($file)) {
@@ -636,8 +636,8 @@ function purityFinalCoreTables(string $file, string $check, array &$violations):
         purityAdd($violations, 'DB_SCHEMA_CONTRACT_SHAPE_INVALID', $check, 'schema-contract.json 缺少 namespaces.host.versions 对象', $relFile);
         return [];
     }
-    $finalVersion = null;
-    $finalObjects = null;
+    $terminalVersion = null;
+    $terminalObjects = null;
     foreach ($versions as $version => $entry) {
         if (!is_string($version) || preg_match('/^\d{4}$/', $version) !== 1 || !is_array($entry)) {
             continue;
@@ -646,18 +646,18 @@ function purityFinalCoreTables(string $file, string $check, array &$violations):
         if (($entry['complete'] ?? null) !== true || !is_array($entryObjects)) {
             continue;
         }
-        if ($finalVersion === null || strcmp($version, $finalVersion) > 0) {
-            $finalVersion = $version;
-            $finalObjects = $entryObjects;
+        if ($terminalVersion === null || strcmp($version, $terminalVersion) > 0) {
+            $terminalVersion = $version;
+            $terminalObjects = $entryObjects;
         }
     }
-    if (!is_array($finalObjects)) {
+    if (!is_array($terminalObjects)) {
         purityAdd($violations, 'DB_SCHEMA_CONTRACT_SHAPE_INVALID', $check, 'schema-contract.json 缺少已审定版本的终态 objects', $relFile);
         return [];
     }
 
     $tables = [];
-    foreach (array_keys($finalObjects) as $object) {
+    foreach (array_keys($terminalObjects) as $object) {
         $object = (string) $object;
         if (!str_starts_with($object, 'table:')) {
             continue;
@@ -703,8 +703,8 @@ function purityScanDatabase(string $root, array $files, ?string $schemaDump, boo
     $mysqlContract = $root . '/' . $base . '/mysql/schema-contract.json';
     purityCheckFrozenHashes($root, $files, $base, 'PostgreSQL', $violations);
     purityCheckFrozenHashes($root, $files, $base . '/mysql', 'MySQL', $violations);
-    $pgTables = purityFinalCoreTables($pgContract, 'database_object_inventory', $violations);
-    $mysqlTables = purityFinalCoreTables($mysqlContract, 'database_object_inventory', $violations);
+    $pgTables = purityTerminalCoreTables($pgContract, 'database_object_inventory', $violations);
+    $mysqlTables = purityTerminalCoreTables($mysqlContract, 'database_object_inventory', $violations);
     foreach (['pgsql' => $pgTables, 'mysql' => $mysqlTables] as $driver => $tables) {
         foreach ($tables as $table) {
             if (str_starts_with($table, 'sand_ai_')) {
