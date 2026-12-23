@@ -80,18 +80,21 @@ final class ResourceRegistry
 
     private function boundaryText(): string
     {
-        return <<<'Markdown'
+        $generatedList = '';
+        foreach (GeneratedZonePolicy::publicPatterns() as $pattern) {
+            if (str_starts_with($pattern, '新编号迁移文件')) {
+                $generatedList .= '- ' . $pattern . "\n";
+            } else {
+                $generatedList .= '- `' . $pattern . '`' . "\n";
+            }
+        }
+
+        return <<<Markdown
 # SandAdmin 1.x 生成区 / 手写区边界
 
 ## 生成区（只能由受控生成链写）
 
-- `server/plugin/*/src/Contract/Generated/**`
-- `server/plugin/*/tests/Contract/Generated/**`
-- `server/plugin/*/config/*.generated.*`
-- `admin-web/src/api/v1/contract.generated.ts`
-- `server/plugin/*/database/migrations/**/schema-contract.json`
-- 新编号迁移文件可以随已确认蓝图新增；已落盘迁移不可覆盖。
-
+{$generatedList}
 这些文件通常带有 `<contract-generated>` 或 `.generated.` 标记。外部 Agent 不得直接手改。
 
 ## 手写区（人按正常开发流程维护）
@@ -110,4 +113,5 @@ final class ResourceRegistry
 5. 确认落盘只能由人类在确认台完成；本 MCP 不提供 AI 自批落盘工具。
 Markdown;
     }
+
 }

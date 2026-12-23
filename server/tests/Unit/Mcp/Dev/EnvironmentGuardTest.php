@@ -145,6 +145,19 @@ final class EnvironmentGuardTest extends TestCase
         self::assertStringContainsString(EnvironmentGuard::CODE_PRODUCTION_BUILD, $result['stderr']);
     }
 
+    public function testCliPrioritizesProductionReleaseMarkerOverMalformedDotEnv(): void
+    {
+        $serverRoot = $this->cliServerFixture();
+        file_put_contents($serverRoot . '/.sand-production-release', 'production');
+        file_put_contents($serverRoot . '/.env', "APP_ENV=\"unterminated\n");
+        $result = $this->runCli($serverRoot, null);
+
+        self::assertSame(69, $result['exit_code']);
+        self::assertSame('', $result['stdout']);
+        self::assertStringContainsString(EnvironmentGuard::CODE_PRODUCTION_BUILD, $result['stderr']);
+        self::assertStringNotContainsString('SAND_DEV_MCP_DOTENV_INVALID', $result['stderr']);
+    }
+
     public function testCompiledManifestIsRejected(): void
     {
         $root = $this->serverFixture('production');

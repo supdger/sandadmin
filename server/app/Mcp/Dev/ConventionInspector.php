@@ -37,13 +37,7 @@ final class ConventionInspector
                 'generated_registry' => 'server/plugin/sandadmin/src/Contract/Generated/PermissionRegistry.php',
             ],
             'generated_vs_manual' => [
-                'generated_zone' => [
-                    'server/plugin/*/src/Contract/Generated/**',
-                    'server/plugin/*/tests/Contract/Generated/**',
-                    'server/plugin/*/config/*.generated.*',
-                    'admin-web/src/api/v1/contract.generated.ts',
-                    'database migration schema-contract.json',
-                ],
+                'generated_zone' => GeneratedZonePolicy::publicPatterns(),
                 'manual_zone' => '除生成区和新增迁移文件以外的源码、文档、配置、契约源文件',
                 'hard_rule' => '外部 Agent 严禁手改生成区；写入前必须经过 DevWriteGuard 登记、哈希校验和人工确认。',
                 'migration_rule' => '迁移文件只允许新增编号文件；已落盘迁移不可覆盖，根目录为 PostgreSQL 方言，mysql/ 为 MySQL 方言。',

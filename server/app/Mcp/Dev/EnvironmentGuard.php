@@ -23,15 +23,9 @@ final class EnvironmentGuard
     /** @throws ProductionEnvironmentException */
     public static function assertDevEnvironment(?string $appEnv, string $serverRoot): void
     {
-        self::assertNotProductionEnvironment($appEnv);
-
         $serverRoot = rtrim($serverRoot, DIRECTORY_SEPARATOR);
-        if (is_file($serverRoot . '/.sand-production-release') || is_file($serverRoot . '/.sand-release')) {
-            throw new ProductionEnvironmentException(
-                self::CODE_PRODUCTION_BUILD,
-                '开发 MCP 禁止在生产发行包内启动：检出生产发行标记文件',
-            );
-        }
+        self::assertNoProductionReleaseMarker($serverRoot);
+        self::assertNotProductionEnvironment($appEnv);
 
         $manifestFile = $serverRoot . '/build-manifest.json';
         $manifest = is_file($manifestFile) ? file_get_contents($manifestFile) : false;
@@ -54,11 +48,24 @@ final class EnvironmentGuard
     /** @throws ProductionEnvironmentException */
     public static function assertFromEnvironment(string $serverRoot): void
     {
-        $envFile = rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env';
+        $serverRoot = rtrim($serverRoot, DIRECTORY_SEPARATOR);
+        self::assertNoProductionReleaseMarker($serverRoot);
+        $envFile = $serverRoot . '/.env';
         $inheritedAppEnv = DotEnvReader::processValue('APP_ENV');
         self::assertNotProductionEnvironment($inheritedAppEnv);
         $fileAppEnv = DotEnvReader::fileValue('APP_ENV', $envFile);
         self::assertDevEnvironment($fileAppEnv ?? $inheritedAppEnv, $serverRoot);
+    }
+
+    /** @throws ProductionEnvironmentException */
+    private static function assertNoProductionReleaseMarker(string $serverRoot): void
+    {
+        if (is_file($serverRoot . '/.sand-production-release') || is_file($serverRoot . '/.sand-release')) {
+            throw new ProductionEnvironmentException(
+                self::CODE_PRODUCTION_BUILD,
+                '开发 MCP 禁止在生产发行包内启动：检出生产发行标记文件',
+            );
+        }
     }
 
     /** @throws ProductionEnvironmentException */

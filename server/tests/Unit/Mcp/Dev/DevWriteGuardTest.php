@@ -213,6 +213,232 @@ final class DevWriteGuardTest extends TestCase
         self::assertSame($nextMigration, $result['path']);
     }
 
+    public function testGeneratedMarkerOutsidePublishedAllowlistIsRejectedAtRegistrationAndCommit(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $path = 'server/plugin/sandadmin/src/Service/Sneaky.generated.php';
+
+        try {
+            $guard->registerExecution('bp-outside-generated', [$path], 'tester');
+            self::fail('允许清单外的生成标记文件应在登记阶段被拒绝');
+        } catch (WriteGuardException $error) {
+            self::assertSame('WRITE_OUTSIDE_GENERATED_ZONE', $error->errorCode);
+        }
+
+        $executionId = 'exec_20261223_000000_abcdef123456';
+        mkdir($state . '/executions', 0775, true);
+        $record = [
+            'format_version' => 1,
+            'execution_id' => $executionId,
+            'planned_files' => [[
+                'path' => $path,
+                'kind' => 'generated',
+                'preexisting_sha256' => null,
+                'preexisting_device' => null,
+                'preexisting_inode' => null,
+                'preexisting_mtime' => null,
+                'preexisting_size' => null,
+            ]],
+        ];
+        file_put_contents($state . '/executions/' . $executionId . '.json', json_encode($record));
+        try {
+            $guard->writeFile($executionId, $path, "<?php\n// must not be written\n");
+            self::fail('允许清单外的生成标记文件应在提交阶段被拒绝');
+        } catch (WriteGuardException $error) {
+            self::assertSame('WRITE_OUTSIDE_GENERATED_ZONE', $error->errorCode);
+        }
+        self::assertFileDoesNotExist($root . '/' . $path);
+    }
+
+    public function testPublishedGeneratedConfigAndMigrationSchemaContractRemainWritable(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $config = 'server/plugin/sandadmin/config/route.generated.php';
+        $schema = 'server/plugin/sandadmin/database/migrations/mysql/schema-contract.json';
+        $registration = $guard->registerExecution('bp-published-zone', [$config, $schema], 'tester');
+
+        $guard->writeFile($registration['execution_id'], $config, "<?php\nreturn [];\n");
+        $guard->writeFile($registration['execution_id'], $schema, "{\"tables\":[]}\n");
+
+        self::assertFileExists($root . '/' . $config);
+        self::assertFileExists($root . '/' . $schema);
+    }
+
+    public function testLegalMigrationUpgradeAndRollbackPairCanBeWrittenTogether(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $up = 'server/plugin/sandadmin/database/migrations/0001_create_example.sql';
+        $down = 'server/plugin/sandadmin/database/migrations/0001_create_example.down.sql';
+        $registration = $guard->registerExecution('bp-migration-pair', [$up, $down], 'tester');
+
+        $guard->writeFile($registration['execution_id'], $down, "DROP TABLE example;\n");
+        $guard->writeFile($registration['execution_id'], $up, "CREATE TABLE example (id int);\n");
+
+        self::assertSame("DROP TABLE example;\n", file_get_contents($root . '/' . $down));
+        self::assertSame("CREATE TABLE example (id int);\n", file_get_contents($root . '/' . $up));
+    }
+
+    public function testRollbackMigrationWithoutMatchingUpgradeIsRejected(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $down = 'server/plugin/sandadmin/database/migrations/0001_create_example.down.sql';
+        $registration = $guard->registerExecution('bp-migration-orphan-down', [$down], 'tester');
+
+        try {
+            $guard->writeFile($registration['execution_id'], $down, "DROP TABLE example;\n");
+            self::fail('没有配对升级文件的回退迁移应被拒绝');
+        } catch (WriteGuardException $error) {
+            self::assertSame('WRITE_MIGRATION_PAIR_MISSING', $error->errorCode);
+        }
+        self::assertFileDoesNotExist($root . '/' . $down);
+    }
+
+    public function testConcurrentSameVersionMigrationUpgradesHaveOnlyOneWinner(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $writes = [];
+        foreach (['alpha', 'beta'] as $name) {
+            $path = 'server/plugin/sandadmin/database/migrations/0001_create_' . $name . '.sql';
+            $registration = $guard->registerExecution('bp-migration-conflict-' . $name, [$path], 'tester');
+            $writes[] = [
+                'execution_id' => $registration['execution_id'],
+                'path' => $path,
+                'content' => "CREATE TABLE " . $name . " (id int);\n",
+            ];
+        }
+
+        $results = $this->runConcurrentWrites($root, $state, $writes);
+        $winnerIndexes = [];
+        foreach ($results as $index => $result) {
+            if ($result['ok']) {
+                $winnerIndexes[] = $index;
+            } else {
+                self::assertSame('WRITE_MIGRATION_VERSION_CONFLICT', $result['code']);
+            }
+        }
+
+        self::assertCount(1, $winnerIndexes);
+        $winnerIndex = $winnerIndexes[0];
+        self::assertSame($writes[$winnerIndex]['content'], file_get_contents($root . '/' . $writes[$winnerIndex]['path']));
+        self::assertFileDoesNotExist($root . '/' . $writes[1 - $winnerIndex]['path']);
+    }
+
+    public function testInvalidFormalMigrationNamesAreRejected(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        foreach ([
+            '0001create_example.sql',
+            '0001_Create_example.sql',
+            '0000_create_example.sql',
+            '0001_create-example.sql',
+            '0001_create_example.DOWN.sql',
+        ] as $file) {
+            $path = 'server/plugin/sandadmin/database/migrations/' . $file;
+            try {
+                $guard->registerExecution('bp-invalid-migration-' . $file, [$path], 'tester');
+                self::fail('非法迁移命名应被拒绝：' . $file);
+            } catch (WriteGuardException $error) {
+                self::assertSame('WRITE_OUTSIDE_GENERATED_ZONE', $error->errorCode, $file);
+            }
+            self::assertFileDoesNotExist($root . '/' . $path);
+        }
+    }
+
+    public function testSameContentReplacementAfterRegistrationIsDetectedByFileStat(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $path = 'server/plugin/sandadmin/src/Contract/Generated/StatGuarded.php';
+        $content = "<?php\n// same bytes\n";
+        $first = $guard->registerExecution('bp-stat-first', [$path], 'tester');
+        $guard->writeFile($first['execution_id'], $path, $content);
+        $second = $guard->registerExecution('bp-stat-second', [$path], 'tester');
+
+        unlink($root . '/' . $path);
+        file_put_contents($root . '/.inode-filler', 'filler');
+        file_put_contents($root . '/' . $path, $content);
+        touch($root . '/' . $path, time() + 2);
+        try {
+            $guard->writeFile($second['execution_id'], $path, "<?php\n// replacement\n");
+            self::fail('同内容替换后的 inode/stat 变化应中止写入');
+        } catch (WriteGuardException $error) {
+            self::assertSame('WRITE_MANUAL_MODIFICATION_DETECTED', $error->errorCode);
+            self::assertIsString($error->details['diff_file'] ?? null);
+        }
+        self::assertSame($content, file_get_contents($root . '/' . $path));
+    }
+
+    public function testParentDirectoryReplacementAfterRegistrationAbortsWriteWithDiff(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $path = 'server/plugin/sandadmin/src/Contract/Generated/ParentGuarded.php';
+        $parent = dirname($root . '/' . $path);
+        mkdir($parent, 0775, true);
+        $registration = $guard->registerExecution('bp-parent-replaced', [$path], 'tester');
+
+        rename($parent, $parent . '-moved');
+        mkdir($parent, 0775, true);
+        try {
+            $guard->writeFile($registration['execution_id'], $path, "<?php\n// replacement\n");
+            self::fail('父目录身份变化应中止写入');
+        } catch (WriteGuardException $error) {
+            self::assertSame('WRITE_PATH_BOUNDARY_CHANGED', $error->errorCode);
+            $diffFile = $error->details['diff_file'] ?? null;
+            self::assertIsString($diffFile);
+            self::assertFileExists($diffFile);
+        }
+        self::assertFileDoesNotExist($root . '/' . $path);
+    }
+
+    public function testParentDirectoryAppearingAfterRegistrationAbortsWrite(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $path = 'server/plugin/sandadmin/src/Contract/Generated/AppearingParentGuarded.php';
+        $parent = dirname($root . '/' . $path);
+        $registration = $guard->registerExecution('bp-parent-appeared', [$path], 'tester');
+
+        mkdir($parent, 0775, true);
+        try {
+            $guard->writeFile($registration['execution_id'], $path, "<?php\n// replacement\n");
+            self::fail('登记后人工新增父目录应中止写入');
+        } catch (WriteGuardException $error) {
+            self::assertSame('WRITE_PATH_BOUNDARY_CHANGED', $error->errorCode);
+            self::assertIsString($error->details['diff_file'] ?? null);
+        }
+        self::assertFileDoesNotExist($root . '/' . $path);
+    }
+
+    public function testParentDirectorySymlinkEscapeAbortsWriteWithoutTouchingOutsideTarget(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $path = 'server/plugin/sandadmin/src/Contract/Generated/SymlinkGuarded.php';
+        $parent = dirname($root . '/' . $path);
+        mkdir($parent, 0775, true);
+        $registration = $guard->registerExecution('bp-parent-symlink', [$path], 'tester');
+
+        $outside = $root . '/outside-generated';
+        mkdir($outside, 0775, true);
+        rename($parent, $parent . '-moved');
+        self::assertTrue(symlink($outside, $parent));
+        try {
+            $guard->writeFile($registration['execution_id'], $path, "<?php\n// replacement\n");
+            self::fail('父目录符号链接逃逸应中止写入');
+        } catch (WriteGuardException $error) {
+            self::assertSame('WRITE_PATH_INVALID', $error->errorCode);
+            self::assertIsString($error->details['diff_file'] ?? null);
+        }
+        self::assertFileDoesNotExist($outside . '/SymlinkGuarded.php');
+    }
+
     /**
      * @param list<array{execution_id: string, path: string, content: string}> $writes
      *
@@ -327,7 +553,7 @@ PHP;
             if (!$item instanceof \SplFileInfo) {
                 continue;
             }
-            if ($item->isDir()) {
+            if ($item->isDir() && !$item->isLink()) {
                 rmdir($item->getPathname());
             } else {
                 unlink($item->getPathname());

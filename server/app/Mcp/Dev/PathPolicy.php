@@ -15,16 +15,6 @@ final class PathPolicy
 
     public const KIND_MANUAL = 'manual';
 
-    /** @var list<string> */
-    private const SHARED_GENERATED_FILES = [
-        'admin-web/src/api/v1/contract.generated.ts',
-        'server/plugin/sandadmin/config/connection-budget.generated.json',
-        'server/plugin/sandadmin/config/plugin-routes.generated.json',
-        'server/plugin/sandadmin/config/route.generated.php',
-        'server/plugin/sandadmin/database/migrations/mysql/schema-contract.json',
-        'server/plugin/sandadmin/database/migrations/schema-contract.json',
-    ];
-
     /** @throws WriteGuardException */
     public static function normalizeRelativePath(string $path): string
     {
@@ -55,38 +45,68 @@ final class PathPolicy
     public static function classify(string $relativePath): string
     {
         $path = str_replace('\\', '/', $relativePath);
+        if (!GeneratedZonePolicy::allowsControlledWrite($path)) {
+            return self::KIND_MANUAL;
+        }
         if (self::isMigrationPath($path)) {
             return self::KIND_MIGRATION;
         }
-        if (in_array($path, self::SHARED_GENERATED_FILES, true)) {
-            return self::KIND_GENERATED;
-        }
-        $base = basename($path);
-        if (str_contains($base, '.generated.') || str_contains($path, '/Generated/') || str_contains($path, '/generated/')) {
-            return self::KIND_GENERATED;
-        }
 
-        return self::KIND_MANUAL;
+        return self::KIND_GENERATED;
     }
 
     public static function isMigrationPath(string $relativePath): bool
     {
-        return preg_match(
-            '#^server/plugin/[^/]+/database/migrations/(?:mysql/)?\d{4}[A-Za-z0-9_]*(?:\.down)?\.sql$#',
-            str_replace('\\', '/', $relativePath),
-        ) === 1;
+        return self::migrationDetails($relativePath) !== null;
+    }
+
+    /**
+     * 按 MigrationCatalog 正式命名规则解析迁移文件。
+     *
+     * @return array{directory: string, file: string, up_file: string, version: string, direction: 'up'|'down'}|null
+     */
+    public static function migrationDetails(string $relativePath): ?array
+    {
+        $path = str_replace('\\', '/', $relativePath);
+        if (preg_match(
+            '#^(server/plugin/[^/]+/database/migrations/(?:mysql/)?)([^/]+\.sql)$#',
+            $path,
+            $matches,
+        ) !== 1) {
+            return null;
+        }
+        $directory = $matches[1];
+        $file = $matches[2];
+        $direction = null;
+        $version = null;
+        if (preg_match('/^(\d{4})_[a-z0-9_]+\.sql$/', $file, $upMatch) === 1) {
+            $direction = 'up';
+            $version = $upMatch[1];
+            $upFile = $file;
+        } elseif (preg_match('/^(\d{4})_[a-z0-9_]+\.down\.sql$/', $file, $downMatch) === 1) {
+            $direction = 'down';
+            $version = $downMatch[1];
+            $upFile = substr($file, 0, -9) . '.sql';
+        } else {
+            return null;
+        }
+        if ($version === '0000') {
+            return null;
+        }
+
+        return [
+            'directory' => $directory,
+            'file' => $file,
+            'up_file' => $upFile,
+            'version' => $version,
+            'direction' => $direction,
+        ];
     }
 
     public static function sharedLockName(string $relativePath): ?string
     {
         $path = str_replace('\\', '/', $relativePath);
-        if (in_array($path, self::SHARED_GENERATED_FILES, true)) {
-            return 'shared:' . $path;
-        }
-        if (preg_match('#^server/plugin/[^/]+/src/Contract/Generated/[^/]+\.php$#', $path) === 1) {
-            return 'shared:' . $path;
-        }
-        if (preg_match('#^server/plugin/[^/]+/tests/Contract/Generated/[^/]+\.php$#', $path) === 1) {
+        if (GeneratedZonePolicy::isGeneratedFile($path)) {
             return 'shared:' . $path;
         }
 
@@ -95,14 +115,11 @@ final class PathPolicy
 
     public static function migrationLockName(string $relativePath): ?string
     {
-        $path = str_replace('\\', '/', $relativePath);
-        if (!self::isMigrationPath($path)) {
-            return null;
-        }
-        if (preg_match('#^(server/plugin/[^/]+/database/migrations/(?:mysql/)?)#', $path, $matches) !== 1) {
+        $details = self::migrationDetails($relativePath);
+        if ($details === null) {
             return null;
         }
 
-        return 'migration:' . $matches[1];
+        return 'migration:' . $details['directory'];
     }
 }
