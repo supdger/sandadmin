@@ -203,7 +203,7 @@ final class DatabaseFlightGate implements SingleFlightGateInterface
         if (strlen($ticket->requestHash) !== 64 || !ctype_xdigit($ticket->requestHash)) {
             throw new \InvalidArgumentException('requestHash 必须是 64 位十六进制 SHA-256 摘要');
         }
-        foreach (['from_version', 'to_version', 'items', 'executor_id', 'stage'] as $field) {
+        foreach (['from_version', 'to_version', 'items', 'executor_id', 'stage', 'previous_release_id'] as $field) {
             if (array_key_exists($field, $details) && $details[$field] !== null && !is_string($details[$field])) {
                 throw new \InvalidArgumentException('生命周期申请明细字段必须是字符串或 null：' . $field);
             }
@@ -217,6 +217,10 @@ final class DatabaseFlightGate implements SingleFlightGateInterface
         $executorId = $details['executor_id'] ?? null;
         if (is_string($executorId) && strlen($executorId) > 128) {
             throw new \InvalidArgumentException('生命周期申请 executor_id 不能超过 128 字符');
+        }
+        $previousReleaseId = $details['previous_release_id'] ?? null;
+        if (is_string($previousReleaseId) && strlen($previousReleaseId) > 64) {
+            throw new \InvalidArgumentException('生命周期申请 previous_release_id 不能超过 64 字符');
         }
         $stage = $details['stage'] ?? null;
         if (is_string($stage) && strlen($stage) > 32) {
@@ -254,6 +258,7 @@ final class DatabaseFlightGate implements SingleFlightGateInterface
             'package_file_id' => $packageFileId,
             'purge_data' => $details['purge_data'] ?? false,
             'items' => $details['items'] ?? null,
+            'previous_release_id' => $details['previous_release_id'] ?? null,
             'state' => 'queued',
             'stage' => $stage,
             'requested_by' => $details['requested_by'] ?? null,
@@ -274,10 +279,10 @@ final class DatabaseFlightGate implements SingleFlightGateInterface
         $this->conn->executeStatement(
             'INSERT INTO sand_system_lifecycle_request ('
             . $idColumn . 'kind, target_code, from_version, to_version, source, package_file_id, purge_data, items,'
-            . ' state, stage, progress, requested_by, request_id, executor_id, actor_type, actor_ref, request_hash'
+            . ' previous_release_id, state, stage, progress, requested_by, request_id, executor_id, actor_type, actor_ref, request_hash'
             . ') VALUES ('
             . $idValue . ':kind, :target_code, :from_version, :to_version, :source, :package_file_id, :purge_data, '
-            . $itemsSql . ', :state, :stage, 0, :requested_by, :request_id, :executor_id,'
+            . $itemsSql . ', :previous_release_id, :state, :stage, 0, :requested_by, :request_id, :executor_id,'
             . ' :actor_type, :actor_ref, :request_hash'
             . ')',
             $params,

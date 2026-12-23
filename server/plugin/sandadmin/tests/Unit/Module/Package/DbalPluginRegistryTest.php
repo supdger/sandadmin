@@ -285,6 +285,23 @@ final class DbalPluginRegistryTest extends TestCase
 
     private function applyWeb(string $kind, string $code, string $version): void
     {
+        $previousRelease = null;
+        $snapshotCode = $kind === 'plugin_upgrade_batch' ? 'flow' : $code;
+        if ($kind !== 'plugin_install') {
+            $storedRelease = $this->conn->fetchOne('SELECT active_release_id FROM sand_system_plugin WHERE code = ?', [$snapshotCode]);
+            $previousRelease = is_string($storedRelease) && $storedRelease !== '' ? $storedRelease : null;
+        }
+        $items = null;
+        if ($kind === 'plugin_upgrade_batch') {
+            $encodedItems = json_encode([[
+                'code' => 'flow',
+                'from_version' => '1.0.0',
+                'to_version' => $version,
+                'state' => 'queued',
+                'previous_release_id' => $previousRelease,
+            ]], JSON_UNESCAPED_UNICODE);
+            $items = is_string($encodedItems) ? $encodedItems : null;
+        }
         (new \ReflectionMethod(PackageOps::class, 'apply'))->invoke(
             new PackageOps($this->conn),
             [
@@ -292,6 +309,8 @@ final class DbalPluginRegistryTest extends TestCase
                 'target_code' => $code,
                 'from_version' => $kind === 'plugin_install' ? null : '1.0.0',
                 'to_version' => $version,
+                'items' => $items,
+                'previous_release_id' => $previousRelease,
             ],
             $this->conn,
             1,

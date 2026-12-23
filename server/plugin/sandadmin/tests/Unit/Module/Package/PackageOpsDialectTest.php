@@ -74,7 +74,7 @@ final class PackageOpsDialectTest extends TestCase
     public function testInstallPostgresqlUsesDialectInsert(): void
     {
         $connection = $this->mockConnection(false);
-        $connection->expects($this->once())->method('fetchOne')->willReturn(false);
+        $connection->expects($this->exactly(2))->method('fetchOne')->willReturnOnConsecutiveCalls(false, false);
         $empty = $this->createMock(Result::class);
         $empty->method('fetchAssociative')->willReturn(false);
         $connection->expects($this->once())->method('executeQuery')->willReturn($empty);
@@ -102,6 +102,8 @@ final class PackageOpsDialectTest extends TestCase
         self::assertFalse($insert['params']['purge_data'] ?? true);
         self::assertArrayHasKey('items', $insert['params']);
         self::assertNull($insert['params']['items']);
+        self::assertArrayHasKey('previous_release_id', $insert['params']);
+        self::assertNull($insert['params']['previous_release_id']);
         self::assertIsString($insert['params']['request_hash'] ?? null);
         self::assertSame(64, strlen($insert['params']['request_hash']));
     }
@@ -109,7 +111,7 @@ final class PackageOpsDialectTest extends TestCase
     public function testUpgradeAllPostgresqlBindsItemsAsJsonText(): void
     {
         $connection = $this->mockConnection(false);
-        $connection->expects($this->exactly(2))->method('fetchOne')->willReturnOnConsecutiveCalls('1.0.0', false);
+        $connection->expects($this->exactly(3))->method('fetchOne')->willReturnOnConsecutiveCalls('1.0.0', false, 'rel-old');
         $empty = $this->createMock(Result::class);
         $empty->method('fetchAssociative')->willReturn(false);
         $connection->expects($this->once())->method('executeQuery')->willReturn($empty);
@@ -130,7 +132,7 @@ final class PackageOpsDialectTest extends TestCase
         self::assertSame(200, $accepted['status']);
         self::assertIsArray($insert);
         self::assertSame(
-            '[{"code":"flow","from_version":"1.0.0","to_version":"1.1.0","state":"queued"}]',
+            '[{"code":"flow","from_version":"1.0.0","to_version":"1.1.0","state":"queued","previous_release_id":"rel-old"}]',
             $insert['params']['items'] ?? null,
         );
         self::assertStringContainsString('CAST(:items AS jsonb)', $insert['sql']);
@@ -139,7 +141,7 @@ final class PackageOpsDialectTest extends TestCase
     public function testUninstallMysqlReadsPublicIdBackByRequestId(): void
     {
         $connection = $this->mockConnection(true);
-        $connection->expects($this->exactly(2))->method('fetchOne')->willReturnOnConsecutiveCalls('1.0.0', '1.0.0');
+        $connection->expects($this->exactly(3))->method('fetchOne')->willReturnOnConsecutiveCalls('1.0.0', '1.0.0', 'rel-old');
         $empty = $this->createMock(Result::class);
         $empty->method('fetchAssociative')->willReturn(false);
         $connection->expects($this->once())->method('executeQuery')->willReturn($empty);
@@ -169,6 +171,7 @@ final class PackageOpsDialectTest extends TestCase
         self::assertIsArray($insert);
         self::assertStringContainsString(':purge_data,', $insert['sql']);
         self::assertTrue($insert['params']['purge_data'] ?? false);
+        self::assertSame('rel-old', $insert['params']['previous_release_id'] ?? null);
         self::assertIsArray($readBack);
         self::assertStringContainsString('CAST(public_id AS CHAR) AS public_id', $readBack['sql']);
         self::assertCount(1, $readBack['params']);
@@ -249,16 +252,24 @@ final class PackageOpsDialectTest extends TestCase
     public function testApplyUninstallReadsMysqlBooleanOne(): void
     {
         $connection = $this->mockConnection(true);
-        $connection->expects($this->once())
+        $statements = [];
+        $connection->expects($this->exactly(2))
             ->method('executeStatement')
-            ->with('DELETE FROM sand_system_plugin WHERE code = ?', ['flow'])
-            ->willReturn(1);
+            ->willReturnCallback(function (string $sql) use (&$statements): int {
+                $statements[] = $sql;
+
+                return 1;
+            });
 
         self::invokePrivate(
             new PackageOps($connection),
             'apply',
             [['kind' => 'plugin_uninstall', 'target_code' => 'flow', 'purge_data' => 1], $connection, 1],
         );
+
+        self::assertCount(2, $statements);
+        self::assertStringContainsString('active_release_id = NULL', $statements[0]);
+        self::assertSame('DELETE FROM sand_system_plugin WHERE code = ?', $statements[1]);
     }
 
     public function testStorePackageMysqlUsesSnowflakeId(): void

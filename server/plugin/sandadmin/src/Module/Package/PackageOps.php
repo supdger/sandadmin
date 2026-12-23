@@ -213,12 +213,14 @@ final class PackageOps
         }
         $items = [];
         foreach ($this->marketItems() as $item) {
-            if ($item['installed'] === true && $item['upgrade_available'] === true) {
+            $code = $item['code'] ?? null;
+            if ($item['installed'] === true && $item['upgrade_available'] === true && is_string($code) && $code !== '') {
                 $items[] = [
-                    'code' => $item['code'],
+                    'code' => $code,
                     'from_version' => $item['version'],
                     'to_version' => $item['latest_version'],
                     'state' => 'queued',
+                    'previous_release_id' => $this->currentPluginRelease($this->connection, $code),
                 ];
             }
         }
@@ -306,7 +308,7 @@ final class PackageOps
         $publicId = strtolower($publicId);
         $row = $this->connection->fetchAssociative(
             'SELECT id, kind, target_code, source, from_version, to_version, purge_data, state, stage_key, progress, items,'
-            . ' request_id, request_hash, actor_ref, executor_id, fence_token, package_file_id'
+            . ' request_id, request_hash, actor_ref, executor_id, fence_token, package_file_id, previous_release_id'
             . ' FROM sand_system_lifecycle_request WHERE public_id = ?'
             . ' AND state IN (\'queued\', \'running\')',
             [$publicId],
@@ -633,6 +635,9 @@ final class PackageOps
         $clientKey = self::clientRequestKey($idempotencyKey);
         $hashTarget = $source === 'upload' ? '' : $target;
         $requestHash = self::payloadHash($kind, $hashTarget, $source, $deletePluginRow, $payloadFingerprint);
+        $previousReleaseId = in_array($kind, ['plugin_install', 'plugin_upgrade', 'plugin_uninstall'], true)
+            ? $this->currentPluginRelease($this->connection, $target)
+            : null;
         try {
             LifecycleRuntime::flightGate($this->connection)->claim(
                 $clientKey,
@@ -647,6 +652,7 @@ final class PackageOps
                     'to_version' => $toVersion,
                     'purge_data' => $deletePluginRow,
                     'items' => $items,
+                    'previous_release_id' => $previousReleaseId,
                     'requested_by' => $actor->userId,
                     'executor_id' => null,
                 ],
@@ -827,25 +833,29 @@ final class PackageOps
         }
         if ($kind === 'plugin_uninstall') {
             $purge = $this->booleanValue($row['purge_data'] ?? null);
+            if (!$purge) {
+                (new DbalPluginRegistry($transaction))->recordUninstall($code, false);
+            }
+            $this->retirePluginRelease($transaction, $code, self::requestedPreviousRelease($row), $fenceToken);
             if ($purge) {
                 $transaction->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$code]);
-            } else {
-                $fromVersion = is_string($row['from_version'] ?? null) ? $row['from_version'] : null;
-                (new DbalPluginRegistry($transaction))->recordUninstall($code, false);
-                $this->retirePluginRelease($transaction, $code, $this->expectedPluginRelease($transaction, $code, $fromVersion), $fenceToken);
             }
 
             return;
         }
         if ($kind === 'plugin_upgrade_batch') {
+            $batchReleases = self::batchPreviousReleases($row['items'] ?? null);
             foreach (self::CATALOG as $entry) {
                 $current = $this->installedVersion($entry['code']);
                 if ($current !== null && $current !== $entry['latest_version']) {
+                    if (!array_key_exists($entry['code'], $batchReleases)) {
+                        throw new LockUnavailable('release_conflict', 'batch release snapshot missing for plugin: ' . $entry['code']);
+                    }
                     $this->recordVersion($transaction, $entry['code'], $entry['name'], $entry['latest_version']);
                     $this->switchPluginRelease(
                         $transaction,
                         $entry['code'],
-                        $this->expectedPluginRelease($transaction, $entry['code'], $current),
+                        $batchReleases[$entry['code']],
                         self::releaseId($entry['code'], $entry['latest_version']),
                         $fenceToken,
                     );
@@ -860,11 +870,10 @@ final class PackageOps
         }
         $version = is_string($row['to_version'] ?? null) ? $row['to_version'] : $entry['version'];
         $this->recordVersion($transaction, $code, $entry['name'], $version);
-        $fromVersion = is_string($row['from_version'] ?? null) ? $row['from_version'] : null;
         $this->switchPluginRelease(
             $transaction,
             $code,
-            $this->expectedPluginRelease($transaction, $code, $fromVersion),
+            self::requestedPreviousRelease($row),
             self::releaseId($code, $version),
             $fenceToken,
         );
@@ -882,18 +891,52 @@ final class PackageOps
         return 'rel_' . substr(hash('sha256', $code . '@' . $version), 0, 32);
     }
 
-    /** 有来源版本时按申请快照防并发回退；无来源版本的安装/重装接受当前指针，兼容 CLI 保留卸载。 */
-    private function expectedPluginRelease(Connection $transaction, string $code, ?string $fromVersion): ?string
+    /**
+     * 批量申请逐项冻结的发布指针；快照缺失或形状损坏时 fail-closed。
+     *
+     * @return array<string, string|null>
+     */
+    private static function batchPreviousReleases(mixed $itemsValue): array
     {
-        $active = $transaction->fetchOne('SELECT active_release_id FROM sand_system_plugin WHERE code = ?', [$code]);
-        if (!is_string($active) || $active === '') {
-            return null;
+        if (!is_string($itemsValue) || $itemsValue === '') {
+            throw new LockUnavailable('grant_unknown', 'batch items release snapshot missing');
         }
-        if ($fromVersion === null) {
-            return $active;
+        $decoded = json_decode($itemsValue, true);
+        if (!is_array($decoded)) {
+            throw new LockUnavailable('grant_unknown', 'batch items release snapshot unreadable');
+        }
+        $releases = [];
+        foreach ($decoded as $item) {
+            if (!is_array($item) || !is_string($item['code'] ?? null) || !array_key_exists('previous_release_id', $item)) {
+                throw new LockUnavailable('grant_unknown', 'batch items release snapshot shape incomplete');
+            }
+            $release = $item['previous_release_id'];
+            if ($release !== null && !is_string($release)) {
+                throw new LockUnavailable('grant_unknown', 'batch items release snapshot type invalid');
+            }
+            $releases[$item['code']] = is_string($release) && $release !== '' ? $release : null;
         }
 
-        return self::releaseId($code, $fromVersion);
+        return $releases;
+    }
+
+    /**
+     * 申请登记时冻结的发布指针；缺快照就按空指针核验，过期请求 fail-closed。
+     *
+     * @param array<string, mixed> $row
+     */
+    private static function requestedPreviousRelease(array $row): ?string
+    {
+        $release = $row['previous_release_id'] ?? null;
+
+        return is_string($release) && $release !== '' ? $release : null;
+    }
+
+    private function currentPluginRelease(Connection $connection, string $code): ?string
+    {
+        $active = $connection->fetchOne('SELECT active_release_id FROM sand_system_plugin WHERE code = ?', [$code]);
+
+        return is_string($active) && $active !== '' ? $active : null;
     }
 
     private function switchPluginRelease(
