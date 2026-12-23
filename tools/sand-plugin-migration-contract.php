@@ -47,9 +47,16 @@ function spmcMysqlColumn(string $type, bool $nullable, ?string $default, ?string
     ];
 }
 
+function spmcPostgresIdentifier(string $name): string
+{
+    return strlen($name) > 63 ? substr($name, 0, 63) : $name;
+}
+
 /** @return array<string, mixed> */
 function spmcPostgresTableObject(string $table): array
 {
+    $primaryKey = spmcPostgresIdentifier('pk_' . $table);
+
     return [
         'type' => 'table',
         'relation_kind' => 'r',
@@ -65,7 +72,7 @@ function spmcPostgresTableObject(string $table): array
             'update_time' => spmcPostgresColumn('timestamp(0) with time zone', false, 'CURRENT_TIMESTAMP', null),
         ],
         'constraints' => [
-            'pk_' . $table => [
+            $primaryKey => [
                 'deferrable' => false,
                 'definition' => 'PRIMARY KEY (id)',
                 'initially_deferred' => false,
@@ -75,8 +82,8 @@ function spmcPostgresTableObject(string $table): array
             ],
         ],
         'indexes' => [
-            'pk_' . $table => [
-                'definition' => 'CREATE UNIQUE INDEX pk_' . $table . ' ON public.' . $table . ' USING btree (id)',
+            $primaryKey => [
+                'definition' => 'CREATE UNIQUE INDEX ' . $primaryKey . ' ON public.' . $table . ' USING btree (id)',
                 'method' => 'btree',
                 'predicate' => null,
                 'primary' => true,

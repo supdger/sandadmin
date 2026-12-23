@@ -52,4 +52,28 @@ final class ProbeMigrationSchemaTest extends TestCase
             }
         }
     }
+
+    public function testPostgresPrimaryKeyShapeMatchesTruncatedIdentifier(): void
+    {
+        require_once dirname(__DIR__, 7) . '/tools/sand-plugin-migration-contract.php';
+
+        $table = str_repeat('a', 61);
+        $object = spmcPostgresTableObject($table);
+        $primaryKey = substr('pk_' . $table, 0, 63);
+        $constraints = $object['constraints'] ?? null;
+        $indexes = $object['indexes'] ?? null;
+        self::assertIsArray($constraints);
+        self::assertIsArray($indexes);
+        self::assertSame(64, strlen('pk_' . $table));
+        self::assertSame(63, strlen($primaryKey));
+        self::assertArrayHasKey($primaryKey, $constraints);
+        self::assertArrayNotHasKey('pk_' . $table, $constraints);
+        self::assertArrayHasKey($primaryKey, $indexes);
+        $index = $indexes[$primaryKey] ?? null;
+        self::assertIsArray($index);
+        self::assertSame(
+            'CREATE UNIQUE INDEX ' . $primaryKey . ' ON public.' . $table . ' USING btree (id)',
+            $index['definition'] ?? null,
+        );
+    }
 }
