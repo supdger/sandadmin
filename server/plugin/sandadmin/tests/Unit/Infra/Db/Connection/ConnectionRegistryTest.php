@@ -251,9 +251,9 @@ final class ConnectionRegistryTest extends TestCase
         $allowedBody = json_decode($allowed->rawBody(), true);
         self::assertIsArray($allowedBody);
         self::assertSame('OK', $allowedBody['code'] ?? null);
-        $allowedData = $allowedBody['data'] ?? null;
-        self::assertIsArray($allowedData);
-        self::assertSame('sand-probe', $allowedData['plugin'] ?? null);
+        $allowedPayload = $allowedBody['data'] ?? null;
+        self::assertIsArray($allowedPayload);
+        self::assertSame('sand-probe', $allowedPayload['plugin'] ?? null);
 
         $disabled = $dispatch(
             $kernelFor(new OrgActor(1, 'tester', null, false, ['sand_probe:record:read']), false),

@@ -23,7 +23,7 @@ use Sandadmin\Infra\Migration\MigrationRunner;
  *
  * @phpstan-import-type Params from DriverManager
  */
-final class PluginProbeMigrationRunnerTest extends TestCase
+final class ProbeMigrationRunnerTest extends TestCase
 {
     private const APP = 'sand-probe';
     private const TABLE = 'sand_probe_record';
@@ -113,7 +113,7 @@ final class PluginProbeMigrationRunnerTest extends TestCase
         $driver = self::$dialect === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
         $dir = dirname(__DIR__, 7) . '/tests/fixtures/probe-plugins/' . self::APP . '/database/migrations/' . $driver;
         $target = MigrationDownPolicy::probeTarget($this->conn(), self::$dialect);
-        $target['purpose'] = 'isolated_plugin_probe_migration_test';
+        $target['purpose'] = 'isolated_migration_test';
 
         return new MigrationRunner(
             $this->conn(),

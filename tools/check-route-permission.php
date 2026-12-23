@@ -179,7 +179,7 @@ if (PHP_SAPI === 'cli' && realpath((string) ($_SERVER['argv'][0] ?? '')) === __F
         // 标识符）；凡不是「动词 + 单引号路径 + [Class::class,'m']」的形态一律判违规。
         foreach (routeCallSites($content) as $site) {
             $tail = substr($content, $site['offset']);
-            if (!isRecognizedGeneratedRouteShape($tail)) {
+            if (!matchesGeneratedRoute($tail)) {
 
                 $violations[] = "{$rel}:{$site['line']} 未识别的 Route::{$site['method']} 形态，门禁无法对账";
             }
@@ -821,7 +821,7 @@ function parseUseLines(string $content): array
 }
 
 /** 生成路由只认两种登记形态：宿主直接控制器数组，或插件 PluginHttpEntry 包装闭包。 */
-function isRecognizedGeneratedRouteShape(string $tail): bool
+function matchesGeneratedRoute(string $tail): bool
 {
     $direct = '/^(?:\\\\?[\w\\\\]+\\\\)?Route::(?:' . implode('|', ROUTE_METHODS) . ")\s*\(\s*'[^']+'\s*,\s*\[[^\]]+\]/";
     $wrapped = '/^(?:\\\\?[\w\\\\]+\\\\)?Route::(?:' . implode('|', ROUTE_METHODS) . ")\s*\(\s*'[^']+'\s*,\s*(?:\\\\?[A-Za-z_][\w\\\\]*\\\\)?PluginHttpEntry::callback\s*\(/";

@@ -13,7 +13,7 @@ use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationSchema;
 
 /** 探针插件双库迁移清单必须被主干真实 MigrationCatalog/MigrationSchema 接受。 */
-final class PluginProbeMigrationSchemaTest extends TestCase
+final class ProbeMigrationSchemaTest extends TestCase
 {
     public function testProbeMigrationContractsPassRealSchemaValidation(): void
     {
