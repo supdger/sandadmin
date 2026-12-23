@@ -21,15 +21,16 @@
 - 后端 API 固定监听 `8791`；反向代理把 `/api/` 转到 `127.0.0.1:8791`。
 - 只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件才进 `server/vendor/`；未发包代码全部放 `server/plugin/`。
 - 生产编译制品只有插件查看、启用、停用；安装、升级、卸载只在未编译的隔离/构建环境做，验证后随受控发布进入生产。
-- 上传文件默认在 Web 根之外（当前配置为 `server/runtime/files`）。不要因为图方便把上传目录暴露成可执行 PHP 的目录；需要静态直出时只用 `docs/deploy/` 的 `/uploads/` 只读 alias，并确认该目录禁止执行脚本。
-- 生产运行期只有 `server/runtime/` 应持续写入；源码、`server/vendor/`、`server/plugin/` 与 `server/public/` 对运行账号只读。
+- 上传文件默认在 Web 根之外（当前配置为 `server/runtime/files`；生产实际状态目录应持久化在制品外，通常是 `/srv/sandadmin/runtime/files`）。不要因为图方便把上传目录暴露成可执行 PHP 的目录；需要静态直出时只用 `docs/deploy/` 的 `/uploads/` 只读 alias，并确认该目录禁止执行脚本。
+- 生产运行期只有 `server/runtime/` 指向的外部持久目录应持续写入；源码、`server/vendor/`、`server/plugin/` 与 `server/public/` 对运行账号只读。
+- `server/.env` 应指向制品外的 `.env` 主文件（通常是 `/srv/sandadmin/config/env`），避免切换发行目录时丢生产配置。
 
 ## 环境配置底线
 
 生产 `.env` 至少要核对：
 
 - `APP_ENV=production`、`APP_DEBUG=false`；
-- `DB_*` 指向受支持数据库，密码不是占位值；
+- `DB_*` 指向受支持数据库，密码不是占位值；生产数据库 TLS 使用 `verify-full`；
 - `SANDADMIN_SERVER_PORT=8791`；宿主机直接运行时 `SANDADMIN_SERVER_LISTEN=http://127.0.0.1:8791`；
 - `SAND_SITE_ORIGIN` 与最终访问地址完全一致（scheme、host、端口，无尾斜杠）；
 - `SAND_TRUSTED_PROXIES` 只填真实反向代理 IP/CIDR；没有可信代理就留空；
@@ -48,7 +49,7 @@
 ## 升级与回退
 
 1. 升级前先确认数据库备份或快照可用；拿不到恢复点就不要迁移。
-2. 先停流量或进入维护窗口，再替换编译制品；不要在生产重新跑 Composer/pnpm。
+2. 先停流量或进入维护窗口，再替换编译制品；不要在生产重新跑 Composer/pnpm。切换 `current` 前，按生产手册把外部 `.env` 与 `runtime` 接进新版制品；
 3. 迁移只走仓库声明的 CLI 入口；不使用网页终端、不手工执行来历不明的 SQL。
 4. 生产回退 = 切回上一版可用制品并按需恢复备份；不要把迁移回退脚本当常规生产回滚手段。
 5. 升级后按普通使用者视角验收全站：登录、核心菜单、表单保存、上传/下载、流式输出、退出登录。

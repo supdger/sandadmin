@@ -67,9 +67,9 @@ php start.php reload   # 重载
 
 现成的反代模板在 [docs/deploy/](docs/deploy/README.md)。
 
-## 自动化安装（备选）
+## 自动化与生产安装
 
-命令行只作脚本化和自动化备选，不是给人的首选路径：
+本机试用优先网页向导；脚本化环境和正式生产用命令行（生产原因见部署手册）：
 
 ```bash
 cd server

@@ -10,7 +10,7 @@
 
 ### Added
 
-- 补齐 1.x 开源发行与生产部署文档：README 5 分钟本机跑通、生产部署手册、安全边界说明、宿主机 logrotate 示例，以及带容器日志上限和 MySQL binlog 过期配置的 `docker-compose.prod.yml` 参考编排。
+- 补齐 1.x 开源发行与生产部署文档：README 5 分钟本机跑通、生产部署手册、安全边界说明、宿主机 logrotate 示例，以及带容器日志上限、数据库 TLS 初始化、外部 `.env`/runtime 挂载和 MySQL binlog 过期配置的 `docker-compose.prod.yml` 参考编排。
 
 ### Changed
 

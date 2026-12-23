@@ -28,7 +28,7 @@
    systemctl reload nginx
    ```
 
-5. 把 `server/.env` 里的 `SAND_SITE_ORIGIN` 改成最终访问地址，例如 `https://admin.example.com`。Nginx 与 Webman 同机时，`SAND_TRUSTED_PROXIES` 填 `127.0.0.1/32`；有外层 CDN/负载均衡时只填真实代理地址段。然后：
+5. 把 `.env` 主文件（按生产手册通常是 `/srv/sandadmin/config/env`）里的 `SAND_SITE_ORIGIN` 改成最终访问地址，例如 `https://admin.example.com`。Nginx 与 Webman 同机时，`SAND_TRUSTED_PROXIES` 填 `127.0.0.1/32`；有外层 CDN/负载均衡时只填真实代理地址段。然后：
 
    ```bash
    cd /opt/sandadmin/current/server
@@ -41,7 +41,7 @@
 1. 在宝塔创建 PHP 站点，域名填后台域名；不需要选择“一键部署”或另建运行目录。
 2. 项目放在 `/www/wwwroot/sandadmin` 时，直接复制 [baota-sandadmin.conf](baota-sandadmin.conf)；路径不同就改 `root` 和 `/uploads/` 的 `alias`。
 3. 在宝塔「网站 → 设置 → 配置文件」里合并模板内容；若面板已经生成 443/server 块，就优先保留宝塔的 SSL 证书行，只合并本模板的 `root`、`client_max_body_size` 和各 `location` 块。
-4. 在宝塔申请/开启 HTTPS 后，把 `server/.env` 的 `SAND_SITE_ORIGIN` 改成 `https://你的域名`；同机宝塔反代时 `SAND_TRUSTED_PROXIES` 填 `127.0.0.1/32`。
+4. 在宝塔申请/开启 HTTPS 后，把 `.env` 主文件的 `SAND_SITE_ORIGIN` 改成 `https://你的域名`；同机宝塔反代时 `SAND_TRUSTED_PROXIES` 填 `127.0.0.1/32`。
 5. 启动后端：
 
    ```bash
@@ -53,7 +53,7 @@
 
 ## 日志防爆磁盘
 
-- 宿主机：复制 [logrotate-sandadmin.conf](logrotate-sandadmin.conf) 到 `/etc/logrotate.d/sandadmin`，改项目路径和运行用户。
+- 宿主机：复制 [logrotate-sandadmin.conf](logrotate-sandadmin.conf) 到 `/etc/logrotate.d/sandadmin`，按实际持久运行目录和运行用户调整。
 - Docker：使用仓库根 [../../docker-compose.prod.yml](../../docker-compose.prod.yml)；每个容器必须保留 `max-size: "50m"`、`max-file: "5"`。
 - MySQL：必须配置 `binlog_expire_logs_seconds` 与 `max_binlog_size`；示例编排已经内置。
 

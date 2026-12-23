@@ -1,6 +1,6 @@
 # SandAdmin 1.x 生产部署手册
 
-本文面向正式环境。试用或开发请先看 [../README.md](../README.md) 与 [install.md](install.md)；本文的目标是：服务能长期跑、源码不被运行期改写、日志和数据库日志不会把磁盘写满。
+本文面向正式环境。试用或开发请先看 [../README.md](../README.md) 与 [install.md](install.md)；本文的目标是：服务能长期跑、源码不被运行期改写、升级不丢配置和上传文件、日志和数据库日志不会把磁盘写满。
 
 ## 1. 先确认支持矩阵
 
@@ -8,7 +8,7 @@
 | --- | --- | --- |
 | PHP | 8.4+ | 需要 `pdo_pgsql` 或 `pdo_mysql`，按实际数据库二选一 |
 | PostgreSQL | 15+，示例覆盖 15/17 | 推荐使用 PostgreSQL；低于 15 不支持 |
-| MySQL | 8.4 LTS | 低于 8.4 不支持；必须配置 binlog 过期清理 |
+| MySQL | 8.4 LTS | 低于 8.4 不支持；必须配置 binlog 过期清理；当前首装受第 3 节已知内核边界限制 |
 | 后端端口 | `8791` | 只监听本机或只绑到 `127.0.0.1`，公网入口交给 Nginx |
 | 前端 | 发行包内的 `server/public` | 发行包会把前端构建产物并入 `server/public`；不要再到 `admin-web/dist` 找生产静态文件 |
 | Redis | 按启用项配置 | 会话、缓存或限流选择 Redis 驱动时才需要 |
@@ -24,10 +24,22 @@
 | `server/` | Webman 宿主，入口是 `server/start.php` |
 | `server/vendor/` | 已随包构建好的生产依赖，不要在生产再跑 Composer |
 | `server/public/` | 后台前端静态产物，Nginx 的 `root` 指这里 |
-| `server/runtime/` | 唯一应持续写入的应用状态目录：日志、pid、上传文件、安装锁 |
+| `server/runtime/` | 运行状态入口：日志、pid、上传文件、安装锁；生产应指向制品外的持久目录 |
+| `server/.env` | 本机环境配置入口；生产应指向制品外的持久主文件 |
 | `server/plugin/` | 插件运行目录；生产编译制品不在网页或生产 CLI 安装、升级、卸载插件 |
 
 `admin-web/` 是源码仓库里的前端源码目录。构建发行包时，前端产物已经复制进 `server/public`，随后 `admin-web/dist` 会从发行包中删除；所以生产模板统一使用 `server/public`。
+
+推荐的状态目录布局：
+
+```text
+/opt/sandadmin/releases/sandadmin-<版本>/   # 只读制品
+/opt/sandadmin/current                     # 指向当前制品的符号链接
+/srv/sandadmin/runtime/                    # 持久运行状态
+/srv/sandadmin/config/env                  # 持久 .env 主文件
+```
+
+每版制品里的 `server/runtime` 和 `server/.env` 都应是指向 `/srv/sandadmin/` 的入口。这样切换 `current` 到新版制品时，配置、上传文件、日志和安装锁不会留在旧版目录里。
 
 ## 3. 准备数据库
 
@@ -40,7 +52,7 @@ CREATE USER sandadmin WITH PASSWORD '换成强密码';
 CREATE DATABASE sandadmin OWNER sandadmin;
 ```
 
-安装向导或命令行安装参数：
+安装参数：
 
 - 类型：`pgsql`
 - 主机：数据库地址；Docker 示例编排中是 `postgres17` 或 `postgres15`
@@ -48,7 +60,15 @@ CREATE DATABASE sandadmin OWNER sandadmin;
 - 库名：`sandadmin`
 - 账号：`sandadmin`
 
-跨机器连接生产数据库时启用 TLS，并按安装界面填写 CA、客户端证书和私钥路径。
+生产数据库连接必须使用 `verify-full` TLS。数据库服务器要启用 TLS，服务端证书必须能被客户端 CA 验证，并且证书主机名要匹配你填写的数据库主机。 PostgreSQL 示例：
+
+```conf
+ssl = on
+ssl_cert_file = '/etc/postgresql/server.crt'
+ssl_key_file = '/etc/postgresql/server.key'
+```
+
+网页安装向导出于安全原因不接收服务器证书文件路径；生产首次安装请用 `php webman sand:install` 命令行，并通过 `--db-tls-ca` 传入 CA。数据库要求客户端证书时，再传 `--db-tls-cert` 与 `--db-tls-key`。
 
 ### MySQL 8.4
 
@@ -60,6 +80,18 @@ FLUSH PRIVILEGES;
 ```
 
 安装参数：类型 `mysql`，端口 `3306`；Docker 示例编排中的主机名是 `mysql84`。生产账号只授权 `sandadmin` 这一个库，不要用 root 跑业务。
+
+MySQL 生产 TLS 示例：
+
+```ini
+[mysqld]
+require_secure_transport=ON
+ssl_ca=/etc/mysql/ca.crt
+ssl_cert=/etc/mysql/server.crt
+ssl_key=/etc/mysql/server.key
+```
+
+**当前 1.x 已知安装边界**：初始管理员创建链路使用 Doctrine `pdo_mysql` DSN，TLS CA 没有传到底层 PDO；MySQL 服务端开启 `require_secure_transport=ON` 时，安装会在迁移完成后、创建管理员前失败。这不是证书或账号配置错误。该内核问题修复前，不要用 MySQL 做生产首装；可先选 PostgreSQL，或先单独修复内核后再启用 `mysql84` 首装。
 
 #### MySQL binlog 防爆磁盘硬配置
 
@@ -92,37 +124,59 @@ PostgreSQL 会按检查点和 WAL 保留规则清理 WAL，但失效复制槽、
 
 ```bash
 sudo mkdir -p /opt/sandadmin/releases
-sudo tar -xzf sandadmin-<版本>.tar.gz -C /opt/sandadmin/releases
+sudo tar -xzf sandadmin-<版本>.tar.gz -C /opt/sandadmin/releases --no-same-owner
 sudo ln -sfn /opt/sandadmin/releases/sandadmin-<版本> /opt/sandadmin/current
 ```
 
-### 4.2 启动安装进程
+### 4.2 用命令行完成首次安装
+
+生产不要先打开网页安装入口。命令行安装不会生成网页安装令牌，也不会暴露 `/install`；密码会在终端隐藏输入，不写进命令行历史。
+
+以 PostgreSQL 为例：
 
 ```bash
 cd /opt/sandadmin/current/server
-SANDADMIN_SERVER_LISTEN=http://127.0.0.1:8791 php start.php start -d
+sudo php webman sand:install \
+  --db-type=pgsql \
+  --db-host=<数据库主机> \
+  --db-port=5432 \
+  --db-name=sandadmin \
+  --db-user=sandadmin \
+  --db-tls-mode=verify-full \
+  --db-tls-ca=/etc/sandadmin/db-ca.crt \
+  --admin-username=admin \
+  --admin-phone=<管理员手机号> \
+  --admin-nickname=<管理员姓名>
 ```
 
-命令前的 `SANDADMIN_SERVER_LISTEN` 只覆盖这一次安装窗口，让安装进程不监听公网网卡。只从受信网络打开 `http://127.0.0.1:8791/install`；在远程服务器上优先用 SSH 隧道：
+数据库要求客户端证书时，增加 `--db-tls-cert` 与 `--db-tls-key`。完整参数以 `php webman sand:install --help` 为准。MySQL 参数是 `--db-type=mysql`、`--db-port=3306`，但在第 3 节所述内核安装边界修复前，不要用它做生产首装。
+
+安装器会自动生成密钥、写入精简 `server/.env`、执行迁移并创建初始管理员。不要手工复制 `.env.example`，不要手搓密钥。
+
+### 4.3 把配置和运行状态移出制品目录
+
+安装刚完成时，`server/.env` 和 `server/runtime` 还在当前制品里。立即移到持久位置，再把制品内的同名入口改成符号链接：
 
 ```bash
-ssh -L 8791:127.0.0.1:8791 <服务器登录名>@<服务器地址>
+sudo mkdir -p /srv/sandadmin/runtime /srv/sandadmin/config
+sudo cp -a /opt/sandadmin/current/server/runtime/. /srv/sandadmin/runtime/
+sudo mv /opt/sandadmin/current/server/.env /srv/sandadmin/config/env
+sudo rm -rf /opt/sandadmin/current/server/runtime
+sudo chown -R root:root /opt/sandadmin/releases/sandadmin-<版本>
+sudo ln -s /srv/sandadmin/runtime /opt/sandadmin/current/server/runtime
+sudo ln -s /srv/sandadmin/config/env /opt/sandadmin/current/server/.env
+sudo chown -R www-data:www-data /srv/sandadmin/runtime
+sudo chown root:www-data /srv/sandadmin/config/env
+sudo chmod 0640 /srv/sandadmin/config/env
 ```
 
-安装向导会填写数据库、站点地址和初始管理员，并自动生成密钥、写入精简 `server/.env`、执行迁移、创建管理员。不要手工复制 `.env.example`，不要手搓密钥，也不要把安装入口直接暴露到公网。
+顺序不能乱：先移出状态并删除制品里的临时 `runtime` 目录，再收回制品树属主，最后建两个符号链接。以后改配置只改 `/srv/sandadmin/config/env`；它就是当前 `server/.env` 指向的同一个文件。
 
-安装完成后：
+### 4.4 生产环境前必须补齐发号配置
 
-```bash
-cd /opt/sandadmin/current/server
-php start.php stop
-```
+安装器默认值偏向单机开箱：`APP_ENV=local`、`SANDADMIN_INSTANCES=1`、`SAND_IDGEN_ALLOCATION_MODE=standalone`。这个 standalone 模式只允许非生产单实例；把 `APP_ENV` 改成 `production` 前，必须先配置 `fixed` 或 `lease` 发号，否则生产启动会拒绝。
 
-### 4.3 生产环境前必须补齐发号配置
-
-安装向导默认值偏向单机开箱：`APP_ENV=local`、`SANDADMIN_INSTANCES=1`、`SAND_IDGEN_ALLOCATION_MODE=standalone`。这个 standalone 模式只允许非生产单实例；把 `APP_ENV` 改成 `production` 前，必须先配置 `fixed` 或 `lease` 发号，否则生产启动会拒绝。
-
-生产 `.env` 至少要核对：
+编辑 `/srv/sandadmin/config/env`，至少核对：
 
 ```dotenv
 APP_ENV=production
@@ -156,8 +210,8 @@ SANDADMIN_INSTANCES=1
 安装完成后，按这个原则收口：
 
 - 发行包源码、`server/vendor/`、`server/plugin/`、`server/public/` 归 root 或部署账号所有，运行账号只读；
-- `server/runtime/` 归运行账号可写，并单独持久化备份其中的上传文件；
-- `server/.env` 只允许运行账号和部署管理组读取，权限建议 `0640`；
+- `/srv/sandadmin/runtime` 归运行账号可写，并单独持久化备份其中的上传文件；
+- `/srv/sandadmin/config/env` 只允许运行账号和部署管理组读取，权限建议 `0640`；
 - 不在生产执行插件安装、升级、卸载；生产只保留查看、启用、停用。要加插件，先在未编译的隔离/构建环境验签、安装、验收，再随新一轮受控发布进入生产。
 
 这能同时满足两个目标：运行期不能改源码；即使后台账号被盗，也不能借网页通道把新 PHP 代码写进生产。
@@ -213,7 +267,7 @@ sudo nginx -t
 sudo systemctl reload nginx
 ```
 
-`server/.env` 中的 `SAND_SITE_ORIGIN` 必须与浏览器最终地址完全一致，例如 `https://admin.example.com`，末尾不带 `/`。同机 Nginx 时，`SAND_TRUSTED_PROXIES` 填 `127.0.0.1/32`；有 CDN 或负载均衡时只填真实代理地址段。
+`/srv/sandadmin/config/env` 中的 `SAND_SITE_ORIGIN` 必须与浏览器最终地址完全一致，例如 `https://admin.example.com`，末尾不带 `/`。同机 Nginx 时，`SAND_TRUSTED_PROXIES` 填 `127.0.0.1/32`；有 CDN 或负载均衡时只填真实代理地址段。
 
 宝塔部署同理，使用 [deploy/baota-sandadmin.conf](deploy/baota-sandadmin.conf)，但静态根仍然是 `server/public`。
 
@@ -221,31 +275,56 @@ sudo systemctl reload nginx
 
 仓库提供 [../docker-compose.prod.yml](../docker-compose.prod.yml) 与 [../docker/prod/Dockerfile](../docker/prod/Dockerfile)。它不是一键公开暴露的玩具环境，而是生产参考模板，特点是：
 
+- 首次安装是一次性 CLI 容器，不启动网页安装入口，不会把网页安装令牌留在容器日志；
 - 正式 `sandadmin` 容器用只读 rootfs，发行包整树以 `:ro` 挂载；
-- 只有 `server/runtime` 单独可写；
-- `sandadmin-setup` 只在首次安装窗口启动，装完立即停止；
+- `server/runtime` 与 `.env` 都从制品外持久位置挂载，升级切换 `current` 不丢状态；
 - PostgreSQL 17、PostgreSQL 15、MySQL 8.4 是三个互斥 profile，只能选一个；
+- 内置数据库 profile 自动生成本部署专用 CA 和服务端证书，应用固定用 `verify-full` 连接；
 - 每个服务都强制 `json-file` 日志 `max-size: "50m"`、`max-file: "5"`；
-- MySQL 服务内置 `binlog_expire_logs_seconds=604800` 与 `max_binlog_size=100M`。
+- MySQL 服务内置 `require_secure_transport=ON`、`binlog_expire_logs_seconds=604800` 与 `max_binlog_size=100M`；但受上一节已知安装边界影响，内核修复前不要把 `mysql84` 当作可完成首装的生产路径。
 
 ### 6.1 准备变量和目录
 
-在编排文件所在目录创建本地 `.env.compose`（不要提交、不要外发）：
+在编排文件所在目录创建本地 `.env.compose`（不要提交、不要外发）。下面是 PostgreSQL 17 例子：
 
 ```dotenv
 SANDADMIN_RELEASE_DIR=/opt/sandadmin/current
 SANDADMIN_RUNTIME_DIR=/srv/sandadmin/runtime
-SAND_DB_PASSWORD=换成强密码
+SANDADMIN_ENV_FILE=/srv/sandadmin/config/env
+SAND_DB_TLS_DIR=/srv/sandadmin/db-tls
+SAND_DB_TYPE=pgsql
+SAND_DB_HOST=postgres17
+SAND_DB_PORT=5432
+SAND_DB_NAME=sandadmin
+SAND_DB_USER=sandadmin
+SAND_DB_PASSWORD=换成数据库强密码
+SAND_DB_ROOT_PASSWORD=只在用 MySQL profile 时换成 root 强密码
+SAND_ADMIN_USERNAME=admin
+SAND_ADMIN_PHONE=13900001111
+SAND_ADMIN_NICKNAME=系统管理员
+SAND_ADMIN_PASSWORD=换成管理员强密码
 ```
 
-准备目录。`33:33` 是 Debian PHP 镜像里的 `www-data`；安装器需要在首次安装窗口原子写入 `server/.env` 和 `server/runtime`。
+用 PostgreSQL 15 时把 `SAND_DB_HOST` 改成 `postgres15`；用 MySQL 8.4 时改成 `SAND_DB_TYPE=mysql`、`SAND_DB_HOST=mysql84`、`SAND_DB_PORT=3306`。
+
+准备目录。`33:33` 是 Debian PHP 镜像里的 `www-data`；安装器需要在首次安装窗口原子写入 `server/.env` 和 `server/runtime`。注意 `/opt/sandadmin/current/` 末尾的 `/` 不能省，它用来穿过 `current` 符号链接整理真实发行目录：
 
 ```bash
-sudo mkdir -p /opt/sandadmin/current/server/runtime /srv/sandadmin/runtime
-sudo chown -R 33:33 /opt/sandadmin/current /srv/sandadmin/runtime
+sudo mkdir -p /opt/sandadmin/current/server/runtime \
+  /srv/sandadmin/runtime /srv/sandadmin/config /srv/sandadmin/db-tls
+sudo install -m 0640 -o root -g 33 /dev/null /srv/sandadmin/config/env
+sudo chown -R 33:33 /opt/sandadmin/current/ /srv/sandadmin/runtime
 ```
 
-`/opt/sandadmin/current/server/runtime` 必须先作为空挂载点存在；Docker 不能在只读制品树里自动补这个目录，少了它正式容器会启动失败。
+`/opt/sandadmin/current/server/runtime` 必须先作为空挂载点存在；Docker 不能在只读制品树里自动补这个目录，少了它正式容器会启动失败。同理，正式容器用的 `.env` 文件挂载也要求制品内有一个空 `.env` 挂载点；首次安装后按下面步骤清出这个挂载点。
+
+使用外部数据库时，不要使用 compose 自动生成的内置数据库证书；把外部数据库 CA 放到：
+
+```text
+/srv/sandadmin/db-tls/app/ca.crt
+```
+
+这个 CA 必须能验证 `SAND_DB_HOST` 对应的服务端证书。内置 profile 则不用手工放证书，编排会生成只覆盖 `postgres17`、`postgres15`、`mysql84` 三个服务名的本地证书。
 
 ### 6.2 选择一种数据库并启动
 
@@ -267,31 +346,29 @@ MySQL 8.4：
 docker compose --env-file .env.compose -f docker-compose.prod.yml --profile mysql84 up -d mysql84
 ```
 
-这三个数据库不要同时启动。已有外部数据库时跳过这一步，编排只启动应用。
+这三个数据库不要同时启动。已有外部数据库时跳过这一步，编排只启动应用。第一次启动内置数据库时，`sandadmin-db-tls-init` 会先一次性生成证书并退出，数据库随后才启动。
 
-### 6.3 首次安装窗口
+### 6.3 首次安装
 
 ```bash
-docker compose --env-file .env.compose -f docker-compose.prod.yml build sandadmin
-docker compose --env-file .env.compose -f docker-compose.prod.yml --profile setup up -d sandadmin-setup
+docker compose --env-file .env.compose -f docker-compose.prod.yml build sandadmin-setup
+docker compose --env-file .env.compose -f docker-compose.prod.yml --profile setup run --rm sandadmin-setup
 ```
 
-用 SSH 隧道打开 `http://127.0.0.1:8791/install`。数据库主机按 profile 填 `postgres17`、`postgres15` 或 `mysql84`；外部数据库填真实主机。安装完成后立即停止安装容器：
+安装容器执行完会自动退出并删除，不会留下网页安装令牌或初始密码在容器日志里。看到安装失败时先修数据库、TLS 或密码配置，不要并发重复安装。
+
+安装窗口结束后，把制品里的 `.env` 复制成外部主文件，再把制品内副本清空为空挂载点，最后把制品树从安装期的 `33:33` 收回 root：
 
 ```bash
-docker compose --env-file .env.compose -f docker-compose.prod.yml --profile setup stop sandadmin-setup
-```
-
-安装窗口结束后，先把制品树从安装期的 `33:33` 收回 root；运行状态仍只留在独立的 `/srv/sandadmin/runtime`：
-
-```bash
+sudo install -m 0640 -o root -g 33 \
+  /opt/sandadmin/current/server/.env \
+  /srv/sandadmin/config/env
+sudo install -m 0640 -o root -g 33 /dev/null /opt/sandadmin/current/server/.env
 sudo chown -R root:root /opt/sandadmin/current/
 sudo chown -R 33:33 /srv/sandadmin/runtime
-sudo chown root:33 /opt/sandadmin/current/server/.env
-sudo chmod 0640 /opt/sandadmin/current/server/.env
 ```
 
-按第 4.3 节改好 `/opt/sandadmin/current/server/.env` 的生产值，再启动正式容器。**Docker 例外**：容器内不能把 `SANDADMIN_SERVER_LISTEN` 写成 `127.0.0.1`，否则宿主机端口转发进不来；删掉这一行使用默认 `0.0.0.0`，或明确写成 `http://0.0.0.0:8791`。
+编辑 `/srv/sandadmin/config/env`，按第 4.4 节改好生产值，再启动正式容器。**Docker 例外**：容器内不能把 `SANDADMIN_SERVER_LISTEN` 写成 `127.0.0.1`，否则宿主机端口转发进不来；删掉这一行使用默认 `0.0.0.0`，或明确写成 `http://0.0.0.0:8791`。
 
 ```bash
 docker compose --env-file .env.compose -f docker-compose.prod.yml --profile pgsql17 up -d sandadmin
@@ -340,28 +417,57 @@ sudo logrotate -d /etc/logrotate.d/sandadmin
 
 ```bash
 df -h
-sudo du -sh /opt/sandadmin/current/server/runtime/logs
+sudo du -sh /srv/sandadmin/runtime/logs
 ```
 
 ## 8. 升级、备份与回退
 
 1. 升级前确认数据库备份或快照可用；拿不到恢复点就不迁移。
-2. 停流量或进入维护窗口，替换到新的 `sandadmin-<版本>` 目录并切换 `current` 符号链接。
-3. 迁移只走仓库声明的 CLI 入口；不要在网页终端或手工 SQL 里迁移生产库。
-4. 升级后先查 `/health/live`、`/health/ready`，再按普通用户视角验收登录、核心菜单、表单保存、上传/下载、流式输出、退出登录。
-5. 生产回退 = 切回上一版制品并按需恢复备份；不要把迁移回退脚本当常规生产回滚手段。
-6. 旧版本目录至少保留上一版；确认新版本稳定后再按保留策略清理。
+2. 停流量或进入维护窗口。
+3. 解压新版制品。宿主机部署先收回属主，再把外部状态和配置接进新版：
+
+   ```bash
+   sudo tar -xzf sandadmin-<新版本>.tar.gz -C /opt/sandadmin/releases --no-same-owner
+   new=/opt/sandadmin/releases/sandadmin-<新版本>
+   sudo chown -R root:root "$new"
+   sudo rm -rf "$new/server/runtime"
+   sudo ln -s /srv/sandadmin/runtime "$new/server/runtime"
+   sudo ln -sfn /srv/sandadmin/config/env "$new/server/.env"
+   ```
+
+   Docker 部署不用建这两个符号链接；编排会直接挂载 `/srv/sandadmin/runtime` 和 `/srv/sandadmin/config/env`。但新版制品里仍要先创建空目录与空文件两个挂载点：
+
+   ```bash
+   sudo mkdir -p /opt/sandadmin/releases/sandadmin-<新版本>/server/runtime
+   sudo install -m 0640 -o root -g 33 /dev/null \
+     /opt/sandadmin/releases/sandadmin-<新版本>/server/.env
+   ```
+
+4. 切换 `current` 符号链接：
+
+   ```bash
+   sudo ln -sfn /opt/sandadmin/releases/sandadmin-<新版本> /opt/sandadmin/current
+   ```
+
+5. 迁移只走仓库声明的 CLI 入口；不要在网页终端或手工 SQL 里迁移生产库。
+6. 重启宿主机服务或 Docker 应用容器后，先查 `/health/live`、`/health/ready`，再按普通用户视角验收登录、核心菜单、表单保存、上传/下载、流式输出、退出登录。
+7. 生产回退 = 切回上一版制品并按需恢复备份；不要把迁移回退脚本当常规生产回滚手段。
+8. 旧版本目录至少保留上一版；确认新版本稳定后再按保留策略清理。
+
+因为 `.env`、`runtime`、上传文件和安装锁都在 `/srv/sandadmin/` 下，切换 `current` 本身不会把生产状态留在旧制品里。不要在未停机复制的情况下手工搬运行中的 `runtime`。
 
 ## 9. 上线前核对清单
 
 - [ ] 数据库是 PostgreSQL 15/17 或 MySQL 8.4，库为空或有明确备份；
+- [ ] 数据库 TLS 是 `verify-full`，证书主机名与连接主机一致；
 - [ ] MySQL 已确认 `binlog_expire_logs_seconds` 与 `max_binlog_size`；
 - [ ] `server/public/index.html` 存在，Nginx `root` 指向 `server/public`；
 - [ ] `/api/` 反代到 `127.0.0.1:8791`，`proxy_pass` 末尾没有 `/`；
-- [ ] `.env` 是 `APP_ENV=production`、`APP_DEBUG=false`，端口 `8791`，站点源无尾斜杠；
+- [ ] `.env` 主文件是 `APP_ENV=production`、`APP_DEBUG=false`，端口 `8791`，站点源无尾斜杠；
 - [ ] 生产 `fixed` 或 `lease` 发号配置完整，未使用 standalone；
-- [ ] 源码和插件目录对运行账号只读，只有 `server/runtime` 可写；
+- [ ] 制品源码和插件目录对运行账号只读；只有 `/srv/sandadmin/runtime` 可写；
+- [ ] `.env`、上传文件和安装锁都在制品外，切换 `current` 不会丢状态；
 - [ ] Docker 每个服务都有 50m×5 日志上限，或宿主机 logrotate 已生效；
 - [ ] 上传目录不放在可执行 PHP 的 Web 根下；
-- [ ] 安装容器或安装入口已关闭，临时截图、日志、测试报告和 `output/` 已清理；
+- [ ] 安装容器未常驻，网页安装入口未暴露，临时截图、日志、测试报告和 `output/` 已清理；
 - [ ] 普通用户视角全站验收完成。
