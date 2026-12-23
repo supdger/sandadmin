@@ -4,14 +4,14 @@ import { useTranslation } from 'react-i18next';
 import type { AuditLogItem } from '@/api/v1/logs';
 import { formatDateTime } from '@/lib/format';
 
-export interface AuditLogDetailSheetProps {
+export interface DetailSheetProps {
   item: AuditLogItem | null;
   moduleName: string | undefined;
   onClose: () => void;
 }
 
 /** 审计日志详情；内容只读展示，不提供任何编辑入口。 */
-export function AuditLogDetailSheet({ item, moduleName, onClose }: AuditLogDetailSheetProps) {
+export function LogDetailSheet({ item, moduleName, onClose }: DetailSheetProps) {
   const { t } = useTranslation('logs');
 
   return (

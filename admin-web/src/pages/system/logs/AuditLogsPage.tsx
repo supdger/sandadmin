@@ -24,7 +24,7 @@ import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
 import { PageHeader } from '@/components/PageHeader';
 import { formatDateTime } from '@/lib/format';
-import { AuditLogDetailSheet } from './AuditLogDetailSheet';
+import { LogDetailSheet } from './LogDetailSheet';
 import { toDateOnly } from './dateOnly';
 import { useLogQueryState } from './useLogQueryState';
 
@@ -253,7 +253,7 @@ export function AuditLogsPage() {
         </>
       )}
 
-      <AuditLogDetailSheet
+      <LogDetailSheet
         item={detail}
         moduleName={detail ? moduleNames.get(detail.module) : undefined}
         onClose={() => setDetail(null)}

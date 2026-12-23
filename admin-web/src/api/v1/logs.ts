@@ -25,7 +25,7 @@ export interface LoginLogItem {
   login_time: string | null;
 }
 
-export interface AuditLogListQuery extends LogListQuery {
+export interface AuditLogsQuery extends LogListQuery {
   module?: string;
 }
 
@@ -58,7 +58,7 @@ export function listLoginLogs(query?: LogListQuery): Promise<Page<LoginLogItem>>
   return adminGet<Page<LoginLogItem>>('/login-logs', { query });
 }
 
-export function listAuditLogs(query?: AuditLogListQuery): Promise<Page<AuditLogItem>> {
+export function listAuditLogs(query?: AuditLogsQuery): Promise<Page<AuditLogItem>> {
   return adminGet<Page<AuditLogItem>>('/audit-logs', { query });
 }
 

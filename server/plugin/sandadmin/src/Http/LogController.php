@@ -9,7 +9,6 @@ namespace Sandadmin\Http;
 
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Module\Audit\LogException;
-use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
 use Throwable;
 use Webman\Http\Request;
@@ -24,35 +23,20 @@ final class LogController
 
     public function loginLogs(Request $request): Response
     {
-        return $this->run($request, PermissionRegistry::LOGIN_LOG_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
-            unset($actor);
-
-            return ApiOutcome::ok($kernel->auditLogs->loginLogs($this->query($request)), $requestId);
-        });
+        return $this->run($request, PermissionRegistry::LOGIN_LOG_INDEX, 'login-logs');
     }
 
     public function auditLogs(Request $request): Response
     {
-        return $this->run($request, PermissionRegistry::AUDIT_LOG_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
-            unset($actor);
-
-            return ApiOutcome::ok($kernel->auditLogs->auditLogs($this->query($request)), $requestId);
-        });
+        return $this->run($request, PermissionRegistry::AUDIT_LOG_INDEX, 'audit-logs');
     }
 
     public function auditModuleOptions(Request $request): Response
     {
-        return $this->run($request, PermissionRegistry::AUDIT_LOG_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
-            unset($actor, $request);
-
-            return ApiOutcome::ok($kernel->auditLogs->moduleOptions(), $requestId);
-        });
+        return $this->run($request, PermissionRegistry::AUDIT_LOG_INDEX, 'audit-module-options');
     }
 
-    /**
-     * @param callable(BizKernel, OrgActor, Request, string): array{status: int, body: array<string, mixed>} $work
-     */
-    private function run(Request $request, string $permission, callable $work): Response
+    private function run(Request $request, string $permission, string $action): Response
     {
         $requestId = $this->contexts->ensure($request)->requestId;
         try {
@@ -68,7 +52,14 @@ final class LogController
                 throw OrgException::denied();
             }
 
-            return $this->send($work($kernel, $actor, $request, $requestId));
+            $outcome = match ($action) {
+                'login-logs' => ApiOutcome::ok($kernel->auditLogs->loginLogs($this->query($request)), $requestId),
+                'audit-logs' => ApiOutcome::ok($kernel->auditLogs->auditLogs($this->query($request)), $requestId),
+                'audit-module-options' => ApiOutcome::ok($kernel->auditLogs->moduleOptions(), $requestId),
+                default => throw new \InvalidArgumentException('unknown log action'),
+            };
+
+            return $this->send($outcome);
         } catch (OrgException $error) {
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
         } catch (LogException $error) {

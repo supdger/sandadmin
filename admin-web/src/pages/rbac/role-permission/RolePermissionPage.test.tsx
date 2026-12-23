@@ -89,7 +89,7 @@ describe('RolePermissionPage', () => {
     expect(typeof putBody!.base_version).toBe('number');
   });
 
-  it('lets a custom data scope include a disabled department', async () => {
+  it('lets a custom data scope include a disabled dept', async () => {
     renderPage('role-ops');
     expect(await screen.findByText('运营专员')).toBeInTheDocument();
 
