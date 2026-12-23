@@ -12,6 +12,7 @@ use app\Mcp\Contract\ContractSchema;
 use app\Mcp\Contract\DatabaseTypeMap;
 use app\Mcp\Contract\FieldProtection;
 use app\Mcp\Contract\ModuleBlueprint;
+use app\Mcp\Contract\ValidationError;
 use LogicException;
 use PHPUnit\Framework\TestCase;
 
@@ -183,6 +184,28 @@ final class BlueprintValidatorTest extends TestCase
         }
     }
 
+    public function testJsonObjectsAreNotAcceptedAsLists(): void
+    {
+        $blueprint = self::exampleBlueprint();
+        $fields = self::arrayAt($blueprint, 'fields');
+        $blueprint['fields'] = (object) ['0' => (object) self::objectAt($fields, 0)];
+        $json = json_encode($blueprint);
+        self::assertIsString($json);
+        self::assertTrue(self::hasErrorAt($this->validator->validateJson($json), '$.fields'));
+
+        $blueprint = self::exampleBlueprint();
+        $blueprint['tombstones'] = (object) [];
+        $json = json_encode($blueprint);
+        self::assertIsString($json);
+        self::assertTrue(self::hasErrorAt($this->validator->validateJson($json), '$.tombstones'));
+
+        $blueprint = self::exampleBlueprint();
+        $blueprint['fixed_metrics'] = (object) [];
+        $json = json_encode($blueprint);
+        self::assertIsString($json);
+        self::assertTrue(self::hasErrorAt($this->validator->validateJson($json), '$.fixed_metrics'));
+    }
+
     public function testSchemaFileIsFrozenJsonAndEmptyObjectGetsFieldErrors(): void
     {
         $schemaJson = file_get_contents(ContractSchema::schemaPath());
@@ -217,6 +240,20 @@ final class BlueprintValidatorTest extends TestCase
         }
 
         return self::stringKeyedArray($decoded);
+    }
+
+    /**
+     * @param list<ValidationError> $errors
+     */
+    private static function hasErrorAt(array $errors, string $path): bool
+    {
+        foreach ($errors as $error) {
+            if ($error->jsonPath === $path && $error->code === 'invalid_type') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

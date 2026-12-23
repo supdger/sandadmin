@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace app\Mcp\Contract;
 
+use stdClass;
+
 use function array_key_exists;
 use function array_keys;
 use function in_array;
@@ -77,8 +79,8 @@ final class BlueprintValidator
     public function validateJson(string $json): array
     {
         $trimmed = trim($json);
-        $decoded = json_decode($trimmed, true);
-        if ($trimmed === '' || $trimmed[0] !== '{' || !is_array($decoded)) {
+        $decoded = json_decode($trimmed);
+        if (!$decoded instanceof stdClass) {
             return [new ValidationError(
                 'invalid_json_document',
                 '$',
@@ -87,7 +89,61 @@ final class BlueprintValidator
             )];
         }
 
-        return $this->validate(self::stringKeyedArray($decoded));
+        $document = json_decode($trimmed, true);
+        if (!is_array($document)) {
+            return [new ValidationError(
+                'invalid_json_document',
+                '$',
+                '蓝图必须是合法 JSON 对象。',
+                '修正 JSON 语法，并确保顶层是对象而不是数组或标量。',
+            )];
+        }
+
+        return array_merge(
+            $this->jsonShapeErrors($decoded),
+            $this->validate(self::stringKeyedArray($document)),
+        );
+    }
+
+    /**
+     * JSON 关联解码会把顺序数字键对象抹成数组；这里在原始对象树上补回数组位置检查。
+     *
+     * @return list<ValidationError>
+     */
+    private function jsonShapeErrors(stdClass $root): array
+    {
+        $errors = [];
+        foreach (['fields', 'tombstones', 'fixed_metrics'] as $key) {
+            $value = $root->{$key} ?? null;
+            if ($value instanceof stdClass) {
+                $errors[] = new ValidationError(
+                    'invalid_type',
+                    '$.' . $key,
+                    $key . ' 必须是 JSON 数组，不能是对象。',
+                    '把该属性改成 [] 包裹的数组；空数组写 []，不是 {}。',
+                );
+            }
+        }
+
+        $metrics = $root->fixed_metrics ?? null;
+        if (is_array($metrics)) {
+            foreach ($metrics as $index => $metric) {
+                if (!$metric instanceof stdClass) {
+                    continue;
+                }
+                $suppression = $metric->complementary_suppression_fields ?? null;
+                if ($suppression instanceof stdClass) {
+                    $errors[] = new ValidationError(
+                        'invalid_type',
+                        '$.fixed_metrics[' . $index . '].complementary_suppression_fields',
+                        'complementary_suppression_fields 必须是 JSON 数组，不能是对象。',
+                        '把字段名放进 [] 数组；空数组写 []，不是 {}。',
+                    );
+                }
+            }
+        }
+
+        return $errors;
     }
 
     /**
