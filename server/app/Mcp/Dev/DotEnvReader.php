@@ -9,6 +9,9 @@ namespace App\Mcp\Dev;
 use Dotenv\Dotenv;
 use Dotenv\Exception\ExceptionInterface;
 use Dotenv\Repository\Adapter\ArrayAdapter;
+use Dotenv\Repository\Adapter\EnvConstAdapter;
+use Dotenv\Repository\Adapter\PutenvAdapter;
+use Dotenv\Repository\Adapter\ServerConstAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 
 /** 本地 .env 读取器：复用宿主 phpdotenv 语义，但不写入进程环境。 */
@@ -29,22 +32,16 @@ final class DotEnvReader
         if (!is_file($file) || !is_readable($file)) {
             return null;
         }
-        $content = file_get_contents($file);
-        if (!is_string($content)) {
-            return null;
-        }
         $adapterOption = ArrayAdapter::create();
         if (!$adapterOption->isDefined()) {
             return null;
         }
-        $adapter = $adapterOption->get();
-        foreach (self::referencedNames($content) as $name) {
-            $processValue = self::processValue($name);
-            if ($processValue !== null) {
-                $adapter->write($name, $processValue);
-            }
-        }
-        $repository = RepositoryBuilder::createWithNoAdapters()->addAdapter($adapter)->make();
+        $repository = RepositoryBuilder::createWithNoAdapters()
+            ->addAdapter($adapterOption->get())
+            ->addReader(ServerConstAdapter::class)
+            ->addReader(EnvConstAdapter::class)
+            ->addReader(PutenvAdapter::class)
+            ->make();
         try {
             $values = Dotenv::create($repository, dirname($file), basename($file))->load();
         } catch (ExceptionInterface) {
@@ -56,16 +53,6 @@ final class DotEnvReader
         }
 
         return trim($value);
-    }
-
-    /** @return list<non-empty-string> */
-    private static function referencedNames(string $content): array
-    {
-        preg_match_all('/\$\{([A-Za-z_][A-Za-z0-9_]*)\}/', $content, $matches);
-        $names = $matches[1];
-        sort($names);
-
-        return array_values(array_unique($names));
     }
 
     public static function processValue(string $key): ?string

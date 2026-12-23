@@ -78,6 +78,22 @@ final class EnvironmentGuardTest extends TestCase
         }
     }
 
+    public function testDotEnvReadDoesNotWriteProcessEnvironment(): void
+    {
+        $root = $this->serverFixture();
+        file_put_contents($root . '/.env', "APP_ENV = dev\n");
+        $backup = $this->backupAppEnv();
+        $this->clearAppEnv();
+        try {
+            self::assertSame('dev', DotEnvReader::fileValue('APP_ENV', $root . '/.env'));
+            self::assertFalse(getenv('APP_ENV'));
+            self::assertArrayNotHasKey('APP_ENV', $_ENV);
+            self::assertArrayNotHasKey('APP_ENV', $_SERVER);
+        } finally {
+            $this->restoreAppEnv($backup);
+        }
+    }
+
     public function testMalformedDotEnvErrorDoesNotExposeSecretContent(): void
     {
         $root = $this->serverFixture();
@@ -89,6 +105,44 @@ final class EnvironmentGuardTest extends TestCase
             self::assertStringNotContainsString('abcsecret', $error->getMessage());
             self::assertStringContainsString('原始配置内容已隐藏', $error->getMessage());
         }
+    }
+
+    public function testCliRejectsInheritedProductionWithEmptyStdout(): void
+    {
+        $serverRoot = $this->cliServerFixture();
+        $result = $this->runCli($serverRoot, 'production');
+
+        self::assertSame(69, $result['exit_code']);
+        self::assertSame('', $result['stdout']);
+        self::assertStringContainsString(EnvironmentGuard::CODE_PRODUCTION_ENV, $result['stderr']);
+    }
+
+    public function testCliRejectsSpacedQuotedAndCommentedDotEnvProductionWithEmptyStdout(): void
+    {
+        $serverRoot = $this->cliServerFixture();
+        foreach ([
+            'APP_ENV = production',
+            'APP_ENV = "production" # 发行环境',
+            "APP_ENV\t=\t'production'",
+        ] as $line) {
+            file_put_contents($serverRoot . '/.env', $line . "\n");
+            $result = $this->runCli($serverRoot, null);
+
+            self::assertSame(69, $result['exit_code'], $line);
+            self::assertSame('', $result['stdout'], $line);
+            self::assertStringContainsString(EnvironmentGuard::CODE_PRODUCTION_ENV, $result['stderr'], $line);
+        }
+    }
+
+    public function testCliRejectsProductionReleaseMarkerWithEmptyStdout(): void
+    {
+        $serverRoot = $this->cliServerFixture();
+        file_put_contents($serverRoot . '/.sand-production-release', 'production');
+        $result = $this->runCli($serverRoot, null);
+
+        self::assertSame(69, $result['exit_code']);
+        self::assertSame('', $result['stdout']);
+        self::assertStringContainsString(EnvironmentGuard::CODE_PRODUCTION_BUILD, $result['stderr']);
     }
 
     public function testCompiledManifestIsRejected(): void
@@ -121,6 +175,58 @@ final class EnvironmentGuardTest extends TestCase
         } catch (ProductionEnvironmentException $error) {
             self::assertSame(EnvironmentGuard::CODE_DEV_MARKER_MISSING, $error->errorCode);
         }
+    }
+
+    private function cliServerFixture(): string
+    {
+        $root = $this->temporaryDirectory();
+        $serverRoot = $root . '/server';
+        mkdir($serverRoot . '/bin', 0775, true);
+        mkdir($serverRoot . '/vendor', 0775, true);
+        $sourceRoot = dirname(__DIR__, 4);
+        if (!copy($sourceRoot . '/bin/sand-dev-mcp', $serverRoot . '/bin/sand-dev-mcp')) {
+            self::fail('无法复制 CLI 入口');
+        }
+        $autoload = "<?php\nrequire " . var_export($sourceRoot . '/vendor/autoload.php', true) . ";\n";
+        file_put_contents($serverRoot . '/vendor/autoload.php', $autoload);
+        file_put_contents($serverRoot . '/build-manifest.json', "{\"build_kind\":\"development\"}\n");
+        file_put_contents($serverRoot . '/.sand-dev-build', '');
+
+        return $serverRoot;
+    }
+
+    /** @return array{exit_code: int, stdout: string, stderr: string} */
+    private function runCli(string $serverRoot, ?string $processAppEnv): array
+    {
+        $environment = getenv();
+        if ($processAppEnv === null) {
+            unset($environment['APP_ENV']);
+        } else {
+            $environment['APP_ENV'] = $processAppEnv;
+        }
+        $pipes = [];
+        $process = proc_open(
+            [PHP_BINARY, $serverRoot . '/bin/sand-dev-mcp'],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+            null,
+            $environment,
+        );
+        if (!is_resource($process)) {
+            self::fail('无法启动 CLI 子进程');
+        }
+        fclose($pipes[0]);
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $exitCode = proc_close($process);
+
+        return [
+            'exit_code' => $exitCode,
+            'stdout' => is_string($stdout) ? $stdout : '',
+            'stderr' => is_string($stderr) ? $stderr : '',
+        ];
     }
 
     private function serverFixture(string $buildKind = 'development'): string

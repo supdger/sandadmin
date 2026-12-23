@@ -7,6 +7,7 @@ declare(strict_types=1);
 namespace App\Tests\Unit\Mcp\Dev;
 
 use App\Mcp\Dev\DevWriteGuard;
+use App\Mcp\Dev\FileLockStore;
 use App\Mcp\Dev\WriteGuardException;
 use PHPUnit\Framework\TestCase;
 
@@ -57,6 +58,94 @@ final class DevWriteGuardTest extends TestCase
         self::assertSame($result['sha256'], $entry['sha256'] ?? null);
     }
 
+    public function testSameTargetLockContentionBacksOffWithoutWriting(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $path = 'server/plugin/sandadmin/src/Contract/Generated/LockContention.php';
+        $registration = $guard->registerExecution('bp-lock-contention', [$path], 'tester');
+        $blockingLock = (new FileLockStore($state . '/locks'))->acquire('target:' . $path);
+
+        try {
+            try {
+                $guard->writeFile($registration['execution_id'], $path, "<?php\n// must not be written\n");
+                self::fail('同目标锁争用应安全退避');
+            } catch (WriteGuardException $error) {
+                self::assertSame('WRITE_LOCK_BUSY', $error->errorCode);
+            }
+        } finally {
+            $blockingLock->release();
+        }
+        self::assertFileDoesNotExist($root . '/' . $path);
+    }
+
+    public function testConcurrentWritesToDifferentTargetsPreserveEveryLedgerEntry(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $writes = [];
+        foreach (['Alpha', 'Beta', 'Gamma', 'Delta', 'Epsilon', 'Zeta'] as $name) {
+            $path = 'server/plugin/sandadmin/src/Contract/Generated/Concurrent' . $name . '.php';
+            $registration = $guard->registerExecution('bp-different-' . $name, [$path], 'tester');
+            $writes[] = [
+                'execution_id' => $registration['execution_id'],
+                'path' => $path,
+                'content' => "<?php\n// generated " . $name . "\n",
+            ];
+        }
+
+        $results = $this->runConcurrentWrites($root, $state, $writes);
+        foreach ($results as $result) {
+            self::assertTrue($result['ok'], (string) $result['code']);
+        }
+        $ledger = json_decode((string) file_get_contents($state . '/write-ledger.json'), true);
+        self::assertIsArray($ledger);
+        $files = $ledger['files'] ?? null;
+        self::assertIsArray($files);
+        foreach ($writes as $write) {
+            self::assertArrayHasKey($write['path'], $files);
+            $entry = $files[$write['path']] ?? null;
+            self::assertIsArray($entry);
+            self::assertSame(hash('sha256', $write['content']), $entry['sha256'] ?? null);
+        }
+    }
+
+    public function testConcurrentWritesToSameTargetHaveOnlyOneWinnerAndNeverOverwrite(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $path = 'server/plugin/sandadmin/src/Contract/Generated/ConcurrentSame.php';
+        $writes = [];
+        foreach (range(0, 5) as $index) {
+            $registration = $guard->registerExecution('bp-same-' . $index, [$path], 'tester');
+            $writes[] = [
+                'execution_id' => $registration['execution_id'],
+                'path' => $path,
+                'content' => "<?php\n// competing writer " . $index . "\n",
+            ];
+        }
+
+        $results = $this->runConcurrentWrites($root, $state, $writes);
+        $winnerIndexes = [];
+        foreach ($results as $index => $result) {
+            if ($result['ok']) {
+                $winnerIndexes[] = $index;
+                continue;
+            }
+            self::assertContains($result['code'], ['WRITE_LOCK_BUSY', 'WRITE_UNTRACKED_EXISTING_FILE']);
+        }
+        self::assertCount(1, $winnerIndexes);
+        $winnerIndex = $winnerIndexes[0];
+        self::assertSame($writes[$winnerIndex]['content'], file_get_contents($root . '/' . $path));
+        $ledger = json_decode((string) file_get_contents($state . '/write-ledger.json'), true);
+        self::assertIsArray($ledger);
+        $files = $ledger['files'] ?? null;
+        self::assertIsArray($files);
+        $entry = $files[$path] ?? null;
+        self::assertIsArray($entry);
+        self::assertSame(hash('sha256', $writes[$winnerIndex]['content']), $entry['sha256'] ?? null);
+    }
+
     public function testManualModificationAfterGenerationAbortsOverwriteWithDiffPath(): void
     {
         [$root, $state] = $this->fixture();
@@ -83,23 +172,23 @@ final class DevWriteGuardTest extends TestCase
         self::assertSame("<?php\n// human edit\n", file_get_contents($root . '/' . $path));
     }
 
-    public function testModificationBetweenRegistrationAndWriteAborts(): void
+    public function testExistingFileWithoutLedgerRecordIsNeverReregisteredOrOverwritten(): void
     {
         [$root, $state] = $this->fixture();
         $guard = new DevWriteGuard($root, $state);
         $path = 'server/plugin/sandadmin/src/Contract/Generated/ExampleRegistry.php';
         mkdir(dirname($root . '/' . $path), 0775, true);
-        file_put_contents($root . '/' . $path, "<?php\n// original generated\n");
-        $registration = $guard->registerExecution('bp-race', [$path], 'tester');
-        file_put_contents($root . '/' . $path, "<?php\n// modified by human\n");
+        $original = "<?php\n// original human-owned file\n";
+        file_put_contents($root . '/' . $path, $original);
+        $registration = $guard->registerExecution('bp-missing-ledger', [$path], 'tester');
 
         try {
             $guard->writeFile($registration['execution_id'], $path, "<?php\n// replacement\n");
-            self::fail('登记后修改应中止覆盖');
+            self::fail('缺少可信账本记录的既有文件应拒写');
         } catch (WriteGuardException $error) {
-            self::assertSame('WRITE_MANUAL_MODIFICATION_DETECTED', $error->errorCode);
-            self::assertArrayHasKey('diff_file', $error->details);
+            self::assertSame('WRITE_LEDGER_RECORD_MISSING', $error->errorCode);
         }
+        self::assertSame($original, file_get_contents($root . '/' . $path));
     }
 
     public function testExistingMigrationIsImmutableAndNewMigrationUsesNamespaceLock(): void
@@ -122,6 +211,89 @@ final class DevWriteGuardTest extends TestCase
         $nextRegistration = $guard->registerExecution('bp-migration-new', [$nextMigration], 'tester');
         $result = $guard->writeFile($nextRegistration['execution_id'], $nextMigration, "CREATE TABLE example (id int);\n");
         self::assertSame($nextMigration, $result['path']);
+    }
+
+    /**
+     * @param list<array{execution_id: string, path: string, content: string}> $writes
+     *
+     * @return list<array{ok: bool, code: string|null}>
+     */
+    private function runConcurrentWrites(string $root, string $state, array $writes): array
+    {
+        $worker = $this->writeWorkerScript($root);
+        $autoload = dirname(__DIR__, 4) . '/vendor/autoload.php';
+        /** @var list<array{process: resource, stdout: resource, stderr: resource}> $running */
+        $running = [];
+        foreach ($writes as $index => $write) {
+            $contentFile = $root . '/.write-content-' . $index . '.php';
+            file_put_contents($contentFile, $write['content']);
+            $pipes = [];
+            $process = proc_open(
+                [PHP_BINARY, $worker, $autoload, $root, $state, $write['execution_id'], $write['path'], $contentFile],
+                [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipes,
+            );
+            if (!is_resource($process) || !isset($pipes[1], $pipes[2])) {
+                self::fail('无法启动并发写入子进程');
+            }
+            $running[] = ['process' => $process, 'stdout' => $pipes[1], 'stderr' => $pipes[2]];
+        }
+
+        $results = [];
+        foreach ($running as $run) {
+            $stdout = stream_get_contents($run['stdout']);
+            $stderr = stream_get_contents($run['stderr']);
+            fclose($run['stdout']);
+            fclose($run['stderr']);
+            $exitCode = proc_close($run['process']);
+            self::assertSame('', is_string($stderr) ? $stderr : '');
+            self::assertSame(0, $exitCode, is_string($stdout) ? $stdout : '');
+            $decoded = json_decode(is_string($stdout) ? $stdout : '', true);
+            if (!is_array($decoded) || !is_bool($decoded['ok'] ?? null)) {
+                self::fail('并发写入子进程没有返回稳定 JSON');
+            }
+            $code = $decoded['code'] ?? null;
+            if ($code !== null && !is_string($code)) {
+                self::fail('并发写入子进程错误码损坏');
+            }
+            $results[] = ['ok' => $decoded['ok'], 'code' => $code];
+        }
+
+        return $results;
+    }
+
+    private function writeWorkerScript(string $root): string
+    {
+        $worker = $root . '/.write-worker.php';
+        $script = <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+use App\Mcp\Dev\DevWriteGuard;
+use App\Mcp\Dev\WriteGuardException;
+
+require $argv[1];
+
+try {
+    $content = file_get_contents($argv[6]);
+    if (!is_string($content)) {
+        exit(2);
+    }
+    $guard = new DevWriteGuard($argv[2], $argv[3]);
+    $guard->writeFile($argv[4], $argv[5], $content);
+    echo (string) json_encode(['ok' => true, 'code' => null]);
+    exit(0);
+} catch (WriteGuardException $error) {
+    echo (string) json_encode(['ok' => false, 'code' => $error->errorCode]);
+    exit(0);
+} catch (Throwable) {
+    exit(2);
+}
+PHP;
+        file_put_contents($worker, $script . "\n");
+
+        return $worker;
     }
 
     /** @return array{0: string, 1: string} */

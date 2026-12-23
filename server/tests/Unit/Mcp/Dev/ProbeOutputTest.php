@@ -57,7 +57,7 @@ final class ProbeOutputTest extends TestCase
 
         self::assertSame(true, $postgres['exists'] ?? null);
         self::assertGreaterThan(0, $postgres['migration_count'] ?? 0);
-        self::assertGreaterThan(0, $postgres['table_count'] ?? 0);
+        self::assertGreaterThanOrEqual(54, $postgres['table_count'] ?? 0);
         self::assertArrayHasKey('sand_system_user', $tables);
         self::assertArrayHasKey('sand_system_metric_sample', $tables);
 
@@ -79,8 +79,44 @@ final class ProbeOutputTest extends TestCase
 
         $mysql = $this->arrayAt($dialects, 'mysql');
         $mysqlTables = $this->arrayAt($mysql, 'tables');
+        self::assertGreaterThanOrEqual(54, $mysql['table_count'] ?? 0);
         self::assertArrayHasKey('sand_system_user', $mysqlTables);
         self::assertArrayHasKey('sand_ai_confirmation', $mysqlTables);
+
+        $coreTables = [
+            'sand_system_user',
+            'sand_system_dept',
+            'sand_system_post',
+            'sand_system_role',
+            'sand_system_user_role',
+            'sand_system_role_dept',
+            'sand_system_role_permission',
+            'sand_system_menu_override',
+            'sand_system_menu_custom',
+            'sand_system_setting',
+        ];
+        foreach ($coreTables as $coreTable) {
+            self::assertArrayHasKey($coreTable, $tables);
+            self::assertArrayHasKey($coreTable, $mysqlTables);
+        }
+        self::assertSame(array_keys($tables), array_keys($mysqlTables));
+        foreach ($tables as $table => $tableInfo) {
+            self::assertIsArray($tableInfo);
+            $postgresColumns = $tableInfo['columns'] ?? null;
+            self::assertIsArray($postgresColumns);
+            $mysqlTable = $mysqlTables[$table] ?? null;
+            self::assertIsArray($mysqlTable);
+            self::assertSame($postgresColumns, $mysqlTable['columns'] ?? null, $table);
+            foreach (['CREATE', 'ON', 'KEY', 'INDEX', 'CONSTRAINT', 'PRIMARY', 'FOREIGN', 'UNIQUE', 'CHECK'] as $keyword) {
+                self::assertNotContains($keyword, $postgresColumns, $table);
+            }
+        }
+        $role = $this->arrayAt($mysqlTables, 'sand_system_role');
+        self::assertSame(
+            ['id', 'name', 'code', 'remark', 'data_scope', 'is_system', 'is_super', 'status', 'authz_version', 'create_time', 'update_time', 'created_by', 'updated_by'],
+            $role['columns'] ?? null,
+        );
+
         $mysqlSetting = $this->arrayAt($mysqlTables, 'sand_system_setting');
         self::assertSame(['key', 'value', 'group_code', 'create_time', 'update_time'], $mysqlSetting['columns'] ?? null);
         $mysqlMetric = $this->arrayAt($mysqlTables, 'sand_system_metric_sample');
@@ -89,6 +125,33 @@ final class ProbeOutputTest extends TestCase
         $note = $result['note'] ?? null;
         self::assertIsString($note);
         self::assertStringContainsString('不执行 SQL', $note);
+    }
+
+    public function testSchemaProbeParsesMysqlTableOptionsWithoutTreatingIndexesAsColumns(): void
+    {
+        $root = $this->temporaryDirectory();
+        $migrationDirectory = $root . '/server/plugin/sandadmin/database/migrations/mysql';
+        mkdir($migrationDirectory, 0775, true);
+        file_put_contents($migrationDirectory . '/0001_probe_fixture.sql', <<<'SQL'
+CREATE TABLE sandbox_demo (
+    id bigint NOT NULL AUTO_INCREMENT,
+    `key` varchar(64) NOT NULL,
+    name varchar(64) NOT NULL,
+    CONSTRAINT pk_sandbox_demo PRIMARY KEY (id),
+    KEY ix_sandbox_demo_key (`key`),
+    INDEX ix_sandbox_demo_name USING BTREE (name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin
+  COMMENT='带表选项的探针夹具';
+CREATE INDEX ix_sandbox_demo_outer ON sandbox_demo (name);
+SQL);
+
+        $result = (new SchemaInspector($root))->inspect();
+        $dialects = $this->arrayAt($result, 'dialects');
+        $mysql = $this->arrayAt($dialects, 'mysql');
+        $tables = $this->arrayAt($mysql, 'tables');
+        $table = $this->arrayAt($tables, 'sandbox_demo');
+
+        self::assertSame(['id', 'key', 'name'], $table['columns'] ?? null);
     }
 
     public function testProjectProbeReadsDatabaseShapeFromDotEnvWithoutValues(): void

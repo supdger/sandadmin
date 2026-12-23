@@ -125,19 +125,21 @@ final class DevWriteGuard
         }
 
         $heldLocks = [];
-        $sharedLock = PathPolicy::sharedLockName($path);
-        if ($sharedLock !== null) {
-            $heldLocks[] = $this->locks->acquire($sharedLock);
-        }
-        $migrationLock = PathPolicy::migrationLockName($path);
-        if ($migrationLock !== null) {
-            $heldLocks[] = $this->locks->acquire($migrationLock);
-        }
-
         try {
+            $heldLocks[] = $this->locks->acquire('target:' . $path);
+            $sharedLock = PathPolicy::sharedLockName($path);
+            if ($sharedLock !== null) {
+                $heldLocks[] = $this->locks->acquireWaiting($sharedLock);
+            }
+            $migrationLock = PathPolicy::migrationLockName($path);
+            if ($migrationLock !== null) {
+                $heldLocks[] = $this->locks->acquireWaiting($migrationLock);
+            }
+            $heldLocks[] = $this->locks->acquireWaiting('ledger:write-ledger');
+
             return $this->writeRegisteredFile($executionId, $path, $planned, $content);
         } finally {
-            foreach ($heldLocks as $lock) {
+            foreach (array_reverse($heldLocks) as $lock) {
                 $lock->release();
             }
         }
@@ -173,6 +175,13 @@ final class DevWriteGuard
                 ['path' => $path],
             );
         }
+        if ($exists && $ledgerHash === null) {
+            throw new WriteGuardException(
+                'WRITE_LEDGER_RECORD_MISSING',
+                '目标文件已存在但缺少可信生成账本记录，写入已中止；绝不重新登记覆盖',
+                ['path' => $path],
+            );
+        }
         if (!$exists && $ledgerHash !== null) {
             throw new WriteGuardException(
                 'WRITE_MANUAL_MODIFICATION_DETECTED',
@@ -202,7 +211,7 @@ final class DevWriteGuard
                 ['path' => $path, 'diff_file' => $this->writeDifferenceReport($executionId, $path, $registeredHash, $currentHash, $content)],
             );
         }
-        if ($exists && $ledgerHash !== null && $currentHash !== $ledgerHash) {
+        if ($exists && $currentHash !== $ledgerHash) {
             throw new WriteGuardException(
                 'WRITE_MANUAL_MODIFICATION_DETECTED',
                 '生成文件上次生成后被人手修改，写入已中止；请查看差异后人工处理',
@@ -211,7 +220,7 @@ final class DevWriteGuard
         }
 
         $directory = dirname($absolute);
-        if (!is_dir($directory) && !mkdir($directory, 0775, true) && !is_dir($directory)) {
+        if (!is_dir($directory) && !@mkdir($directory, 0775, true) && !is_dir($directory)) {
             throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '无法创建目标目录', ['path' => $path]);
         }
         $temporary = $directory . '/.sand-dev-write-' . bin2hex(random_bytes(6)) . '.tmp';
@@ -311,7 +320,12 @@ final class DevWriteGuard
             $sha256 = $entry['sha256'] ?? null;
             $entryExecutionId = $entry['execution_id'] ?? null;
             $writtenAt = $entry['written_at'] ?? null;
-            if (!is_string($sha256) || !is_string($entryExecutionId) || !is_string($writtenAt)) {
+            if (
+                !is_string($sha256)
+                || preg_match('/^[0-9a-f]{64}$/', $sha256) !== 1
+                || !is_string($entryExecutionId)
+                || !is_string($writtenAt)
+            ) {
                 throw new WriteGuardException('WRITE_LEDGER_INVALID', '生成哈希账本条目字段损坏');
             }
             $files[$path] = [
@@ -350,7 +364,7 @@ final class DevWriteGuard
     private function writeJsonAtomic(string $file, array $data): void
     {
         $directory = dirname($file);
-        if (!is_dir($directory) && !mkdir($directory, 0775, true) && !is_dir($directory)) {
+        if (!is_dir($directory) && !@mkdir($directory, 0775, true) && !is_dir($directory)) {
             throw new WriteGuardException('WRITE_STATE_UNWRITABLE', '无法创建状态目录', ['path' => $directory]);
         }
         $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -373,7 +387,7 @@ final class DevWriteGuard
         }
         $file = $this->stateDirectory . '/diffs/' . $executionId . '/' . $safeName . '.diff.txt';
         $directory = dirname($file);
-        if (!is_dir($directory) && !mkdir($directory, 0775, true) && !is_dir($directory)) {
+        if (!is_dir($directory) && !@mkdir($directory, 0775, true) && !is_dir($directory)) {
             throw new WriteGuardException('WRITE_STATE_UNWRITABLE', '无法写入差异报告', ['path' => $directory]);
         }
         $absolute = $this->absolutePath($path);

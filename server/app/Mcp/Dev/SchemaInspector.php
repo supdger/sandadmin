@@ -170,7 +170,15 @@ final class SchemaInspector
         $columns = [];
         foreach ($this->splitDefinitions($clean) as $definition) {
             $definition = trim($definition, " \t\n\r,");
-            if ($definition === '' || preg_match('/^(constraint|primary|unique|foreign|check|exclude|fulltext|spatial)\b/i', $definition) === 1) {
+            $isIndexDefinition = preg_match(
+                '/^(?:key|index)\s+(?:["`]?[A-Za-z0-9_]+["`]?\s+)?(?:using\s+[A-Za-z]+\s+)?\(/i',
+                $definition,
+            ) === 1;
+            if (
+                $definition === ''
+                || $isIndexDefinition
+                || preg_match('/^(constraint|primary|unique|foreign|check|exclude|fulltext|spatial)\b/i', $definition) === 1
+            ) {
                 continue;
             }
             if (preg_match('/^["`]?([A-Za-z0-9_]+)["`]?\s+/', $definition, $match) === 1) {

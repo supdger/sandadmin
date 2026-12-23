@@ -129,6 +129,20 @@ jobs:
       - name: PHPUnit unit + contract
         run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite unit,contract
 
+      # dev stdio MCP 测试在 server/tests/Unit/Mcp/Dev，防止将来配置漂移后
+      # PHPUnit “全绿但实际没发现这批测试”。
+      - name: Verify MCP Dev tests are discovered
+        shell: bash
+        run: |
+          set -euo pipefail
+          tests="$(vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite unit --list-tests)"
+          for test_class in DevWriteGuardTest EnvironmentGuardTest FileLockTest ProbeOutputTest StdioProtocolTest; do
+            printf '%s\n' "$tests" | grep -q "App\\\\Tests\\\\Unit\\\\Mcp\\\\Dev\\\\${test_class}::" || {
+              echo "MCP Dev 测试未被 PHPUnit 发现：${test_class}" >&2
+              exit 1
+            }
+          done
+
   phpstan:
     name: phpstan
     runs-on: ubuntu-latest
