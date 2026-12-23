@@ -328,7 +328,17 @@ final class MigrationCommand
         );
         $query = self::tlsQueryParams($driver, $environment);
 
-        return $query === [] ? $url : $url . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+        if ($query === []) {
+            return $url;
+        }
+        // Doctrine DsnParser 会先 rawurldecode 整个 query，parse_str 再解一次；
+        // 与 InstallEnvironment::databaseUrl 保持同一口径，先预编码一层保证路径 round-trip。
+        $encodedQuery = [];
+        foreach ($query as $name => $value) {
+            $encodedQuery[$name] = rawurlencode($value);
+        }
+
+        return $url . '?' . http_build_query($encodedQuery, '', '&', PHP_QUERY_RFC3986);
     }
 
     /**

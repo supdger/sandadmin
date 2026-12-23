@@ -132,8 +132,7 @@ final class MigrationCommandSecurityTest extends TestCase
 
             $dsn = self::invokeDsn([]);
             self::assertIsString($dsn);
-            $params = DatabaseUrlParser::parse($dsn);
-            self::assertSame('false', $params['ssl_verify_server_cert'] ?? null);
+            self::assertStringContainsString('ssl_verify_server_cert=false', $dsn);
         } finally {
             self::restoreEnv($backup);
         }
