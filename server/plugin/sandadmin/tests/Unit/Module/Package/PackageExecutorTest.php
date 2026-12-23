@@ -340,6 +340,50 @@ final class PackageExecutorTest extends TestCase
         self::assertSame($state, $this->registry->stateOf('sand-hello'));
     }
 
+    public function testFailedUninstallKeepsJournalWhenLedgerRestoreFails(): void
+    {
+        // 收集失败后的原地回滚若账本写回失败，journal 必须留下并回到
+        // “unregistered 未结案”状态；解除故障后 recover 再按快照补齐账本。
+        $this->installAs('enabled');
+        $other = $this->pluginPath('sand-bad') . '/contract';
+        mkdir($other, 0755, true);
+        file_put_contents($other . '/openapi.yaml', self::CONFLICT_YAML);
+        $this->registry->failRestore();
+
+        $result = $this->executor()->uninstall('sand-hello', 'keep');
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('collect', $result['stage']);
+        self::assertDirectoryExists($this->pluginPath('sand-hello'));
+        self::assertSame('uninstalled', $this->registry->stateOf('sand-hello'));
+        self::assertStringContainsString('journal 保留待下次恢复', implode("\n", $result['problems']));
+        $journals = glob($this->dir . '/work/uninstall-*.json');
+        self::assertIsArray($journals);
+        self::assertCount(1, $journals);
+        $raw = file_get_contents($journals[0]);
+        self::assertIsString($raw);
+        $data = json_decode($raw, true);
+        self::assertIsArray($data);
+        $steps = $data['steps'] ?? null;
+        if (!is_array($steps)) {
+            self::fail('保留的 journal 缺少步骤清单');
+        }
+        self::assertNotContains('unregistered', $steps);
+        $snapshot = $data['registry_snapshot'] ?? null;
+        if (!is_array($snapshot)) {
+            self::fail('保留的 journal 缺少账本快照');
+        }
+        self::assertSame('enabled', $snapshot['state'] ?? null);
+
+        FileKit::removeTree($this->pluginPath('sand-bad'));
+        $this->registry->failRestore(false);
+        $recovered = $this->executor()->recover();
+
+        self::assertSame('ok', $recovered['result'], implode("\n", $recovered['problems']));
+        self::assertSame('enabled', $this->registry->stateOf('sand-hello'));
+        self::assertSame([], glob($this->dir . '/work/uninstall-*.json') ?: []);
+    }
+
     private function installAs(string $state): void
     {
         $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
@@ -517,6 +561,103 @@ final class PackageExecutorTest extends TestCase
         $again = $executor->recover();
         self::assertSame('enabled', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
         self::assertSame('ok', $again['result'], implode("\n", $again['problems']));
+        $conn->close();
+    }
+
+    public function testRecoverRetainsJournalWhenDirectoryRestoreFailsThenRetries(): void
+    {
+        // 故障注入回归：账本已提交 uninstalled、unregistered 未落盘；
+        // 首次 recover 恢复目录失败，journal 与 enabled 快照必须保留，
+        // 解除故障后第二次 recover 幂等恢复目录和账本，结案后才清 journal。
+        $this->installAs('enabled');
+        $conn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        foreach ([
+            'CREATE TABLE sand_system_plugin ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(64) NOT NULL UNIQUE, name VARCHAR(64) NOT NULL,'
+            . ' version VARCHAR(32) NOT NULL, host_constraint VARCHAR(32), manifest_sha256 VARCHAR(64),'
+            . ' state VARCHAR(16) NOT NULL, desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\','
+            . ' state_version INTEGER NOT NULL DEFAULT 1, migration_namespace VARCHAR(64), uninstall_time DATETIME, update_time DATETIME)',
+            'CREATE TABLE sand_system_schedule ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(128) NOT NULL, plugin_code VARCHAR(64),'
+            . ' suspend_time DATETIME, update_time DATETIME)',
+            'CREATE TABLE sand_system_plugin_extension ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, plugin_code VARCHAR(64), suspend_time DATETIME, update_time DATETIME)',
+        ] as $sql) {
+            $conn->executeStatement($sql);
+        }
+        $registry = new DbalPluginRegistry($conn);
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $registry->recordEnable('sand-hello');
+        $conn->executeStatement(
+            'INSERT INTO sand_system_schedule (code, plugin_code) VALUES (?, ?)',
+            ['sand-hello.tick', 'sand-hello'],
+        );
+
+        $work = $this->dir . '/work';
+        $plugin = $this->pluginPath('sand-hello');
+        $writer = new PackageJournal($work, $this->repoDir . '/server/plugin', $registry);
+        $snapshot = $registry->snapshot('sand-hello');
+        self::assertNotNull($snapshot);
+        $id = $writer->begin('uninstall', 'sand-hello', 'keep', $plugin, $snapshot);
+        $journalFile = $work . '/' . $id . '.json';
+        $backup = $work . '/backup-sand-hello-' . $id;
+        $writer->setPaths($id, backup: $backup);
+        self::assertTrue(rename($plugin, $backup));
+        $writer->mark($id, 'removed');
+        $registry->recordUninstall('sand-hello', false);
+        self::assertSame('uninstalled', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
+        self::assertFileExists($journalFile);
+        self::assertFileDoesNotExist($plugin . '/manifest.json');
+
+        // 目录恢复故障：backup 路径先被符号链接占位，SafeFs 在改名前拒绝；
+        // 真备份挪到旁边，解除故障后第二次 recover 仍可幂等恢复。
+        $backupHold = $work . '/held-backup';
+        self::assertTrue(rename($backup, $backupHold));
+        self::assertTrue(symlink($work, $backup));
+        $executor = new PackageExecutor(
+            $registry,
+            $this->repoDir,
+            $this->repoDir . '/server/plugin',
+            $work,
+            'pgsql',
+            $this->manifestPath(),
+        );
+
+        $first = $executor->recover();
+
+        self::assertSame('ok', $first['result'], implode("\n", $first['problems']));
+        self::assertFileExists($journalFile);
+        self::assertTrue(is_link($backup));
+        self::assertDirectoryExists($backupHold);
+        self::assertFileDoesNotExist($plugin . '/manifest.json');
+        self::assertSame('uninstalled', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
+        $raw = file_get_contents($journalFile);
+        self::assertIsString($raw);
+        $retained = json_decode($raw, true);
+        self::assertIsArray($retained);
+        $retainedSnapshot = $retained['registry_snapshot'] ?? null;
+        if (!is_array($retainedSnapshot)) {
+            self::fail('保留的 journal 缺少账本快照');
+        }
+        self::assertSame('enabled', $retainedSnapshot['state'] ?? null);
+        self::assertSame('enabled', $retainedSnapshot['desired_state'] ?? null);
+        $firstNotes = implode("\n", $first['notes']);
+        self::assertStringContainsString('插件目录未恢复，账本保持卸载态不变', $firstNotes);
+        self::assertStringContainsString('journal 保留待下次恢复', $firstNotes);
+
+        self::assertTrue(unlink($backup));
+        self::assertTrue(rename($backupHold, $backup));
+        $second = $executor->recover();
+
+        self::assertSame('ok', $second['result'], implode("\n", $second['problems']));
+        self::assertFileExists($plugin . '/manifest.json');
+        self::assertDirectoryDoesNotExist($backup);
+        self::assertSame('enabled', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
+        self::assertSame('enabled', $conn->fetchOne('SELECT desired_state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
+        self::assertTrue($registry->isExecutable('sand-hello'));
+        self::assertSame(0, $conn->fetchOne('SELECT COUNT(*) FROM sand_system_schedule WHERE suspend_time IS NOT NULL'));
+        self::assertFileDoesNotExist($journalFile);
+        self::assertStringContainsString('恢复插件账本动作前状态', implode("\n", $second['notes']));
         $conn->close();
     }
 

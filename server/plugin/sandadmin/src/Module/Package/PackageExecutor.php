@@ -135,10 +135,24 @@ final class PackageExecutor
             if (!$restored) {
                 $problems[] = '插件目录未能恢复，需人工核查 ' . $pluginPath;
             }
+            $registryRestored = true;
             if ($unregistered) {
-                $this->revertRegistry($app, $snapshot, $problems);
+                $registryRestored = $this->revertRegistry($app, $snapshot, $problems);
             }
-            $journal->finish($id);
+            if ($restored && $registryRestored) {
+                $journal->finish($id);
+            } else {
+                if ($unregistered) {
+                    try {
+                        // 回滚未结案时 unregistered 不再代表最终取向：撤掉该步，
+                        // 后续 recover 才能按快照恢复目录与账本，而不是向前删 backup。
+                        $journal->unmark($id, 'unregistered');
+                    } catch (\Throwable $journalError) {
+                        $problems[] = PackageText::message('journal_rollback_mark_failed', ['message' => $journalError->getMessage()]);
+                    }
+                }
+                $problems[] = PackageText::message('journal_retained', ['id' => $id]);
+            }
 
             return $this->fail($app, $current, $stage, $problems, false);
         }
@@ -477,13 +491,32 @@ final class PackageExecutor
     }
 
     /** @param list<string> $problems */
-    private function revertRegistry(string $app, PluginSnapshot $snapshot, array &$problems): void
+    private function revertRegistry(string $app, PluginSnapshot $snapshot, array &$problems): bool
     {
         try {
             $this->registry->restore($app, $snapshot);
+            $restored = $this->registry->snapshot($app);
+            if ($restored !== null && self::sameSnapshot($restored, $snapshot)) {
+                return true;
+            }
+            $problems[] = PackageText::message('executor_registry_restore_verify_failed', ['app' => $app]);
+
+            return false;
         } catch (\Throwable $error) {
             $problems[] = '账本回写失败：' . $error->getMessage();
+
+            return false;
         }
+    }
+
+    private static function sameSnapshot(PluginSnapshot $left, PluginSnapshot $right): bool
+    {
+        return $left->name === $right->name
+            && $left->version === $right->version
+            && $left->manifestSha256 === $right->manifestSha256
+            && $left->state === $right->state
+            && $left->desiredState === $right->desiredState
+            && $left->uninstallTime === $right->uninstallTime;
     }
 
     /** 生命周期闸只看构建清单：development 之外的缺失、坏 JSON 与取值都按编译制品拒绝。 */

@@ -56,6 +56,19 @@ final class PackageJournal
         $this->write($id, $data);
     }
 
+    public function unmark(string $id, string $step): void
+    {
+        $data = $this->read($id);
+        if ($data === null) {
+            return;
+        }
+        $data['steps'] = array_values(array_filter(
+            $data['steps'],
+            static fn (string $done): bool => $done !== $step,
+        ));
+        $this->write($id, $data);
+    }
+
     public function setPaths(string $id, ?string $staged = null, ?string $backup = null, ?string $plugin = null): void
     {
         $data = $this->read($id);
@@ -139,8 +152,11 @@ final class PackageJournal
                     } elseif (!$this->restoreRegistrySnapshot($data['app'], $snapshot, $notes)) {
                         $canFinish = false;
                     }
-                } elseif ($snapshot !== null) {
-                    $notes[] = PackageText::message('journal_registry_restore_deferred');
+                } else {
+                    if ($snapshot !== null) {
+                        $notes[] = PackageText::message('journal_registry_restore_deferred');
+                    }
+                    $canFinish = false;
                 }
             }
         } else {
@@ -251,6 +267,15 @@ final class PackageJournal
             }
             if (!self::sameSnapshot($current, $snapshot)) {
                 $this->registry->restore($app, $snapshot);
+                $restored = $this->registry->snapshot($app);
+                if ($restored === null || !self::sameSnapshot($restored, $snapshot)) {
+                    $notes[] = PackageText::message('journal_registry_restore_failed', [
+                        'app' => $app,
+                        'message' => PackageText::message('journal_registry_restore_mismatch'),
+                    ]);
+
+                    return false;
+                }
                 $notes[] = PackageText::message('journal_registry_restored', ['app' => $app]);
             }
 

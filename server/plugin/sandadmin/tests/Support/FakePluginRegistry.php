@@ -16,6 +16,8 @@ final class FakePluginRegistry implements PluginRegistry
     /** @var array<string, array{name: string, version: string, sha256: string, state: string}> */
     private array $rows = [];
 
+    private bool $restoreFails = false;
+
     public function installedVersion(string $app): ?string
     {
         $row = $this->rows[$app] ?? null;
@@ -98,8 +100,16 @@ final class FakePluginRegistry implements PluginRegistry
         );
     }
 
+    public function failRestore(bool $fails = true): void
+    {
+        $this->restoreFails = $fails;
+    }
+
     public function restore(string $app, PluginSnapshot $snapshot): void
     {
+        if ($this->restoreFails) {
+            throw new \RuntimeException('注入账本回写故障');
+        }
         if (isset($this->rows[$app])) {
             $this->rows[$app] = [
                 'name' => $snapshot->name,
