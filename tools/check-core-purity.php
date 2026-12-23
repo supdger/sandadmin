@@ -254,7 +254,18 @@ const FROZEN_AI_MIGRATION_SHA256 = [
 ];
 
 const TEXT_EXTENSIONS = [
-    'php', 'phtml', 'ts', 'tsx', 'js', 'jsx', 'vue', 'json', 'yaml', 'yml', 'xml', 'sql', 'md', 'txt', 'env', 'ini', 'css', 'html',
+    'php', 'phtml', 'ts', 'tsx', 'js', 'jsx', 'vue', 'json', 'yaml', 'yml', 'xml', 'sql', 'md', 'txt', 'env', 'ini', 'css', 'html', 'dist', 'example',
+];
+
+/** 已登记的脚本文本文件；脚本必须逐个登记，新增未登记脚本直接 fail-closed。 */
+const REGISTERED_SCRIPT_FILES = [
+    'server/plugin/sandadmin/tests/Support/tls/make-certs.sh',
+    'server/plugin/sandadmin/tests/Support/tls/proxy.py',
+];
+
+/** 已登记的二进制格式；这些文件不做文本扫描，未登记格式一律 fail-closed。 */
+const REGISTERED_BINARY_EXTENSIONS = [
+    'png', 'jpg', 'jpeg', 'gif', 'webp', 'ico', 'svgz', 'woff', 'woff2', 'ttf', 'otf', 'eot', 'pdf', 'zip', 'gz', 'tgz', 'mp4', 'mov',
 ];
 
 /** @return array{code:string,check:string,message:string,file:?string,line:?int} */
@@ -316,7 +327,20 @@ function purityListFiles(string $root): array
 function purityIsTextFile(string $path): bool
 {
     $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
-    return in_array($extension, TEXT_EXTENSIONS, true);
+    return in_array($extension, TEXT_EXTENSIONS, true) || in_array(str_replace('\\', '/', $path), REGISTERED_SCRIPT_FILES, true);
+}
+
+function purityIsRegisteredBinaryFile(string $path): bool
+{
+    $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
+    return in_array($extension, REGISTERED_BINARY_EXTENSIONS, true);
+}
+
+function purityIsRegisteredScriptFile(string $path): bool
+{
+    $extension = strtolower(pathinfo($path, PATHINFO_EXTENSION));
+    return in_array($extension, ['sh', 'bash', 'zsh', 'py', 'rb', 'pl'], true)
+        && in_array(str_replace('\\', '/', $path), REGISTERED_SCRIPT_FILES, true);
 }
 
 /** 契约文档与 D01 冻结迁移是显式历史材料，不按业务残留计。 */
@@ -357,7 +381,14 @@ function purityScanAiResidue(string $root, array $files, array &$violations): in
                 break;
             }
         }
-        if (!$inScope || purityIsAiWhitelist($rel) || !purityIsTextFile($rel)) {
+        if (!$inScope || purityIsAiWhitelist($rel)) {
+            continue;
+        }
+        if (!purityIsTextFile($rel)) {
+            if (purityIsRegisteredBinaryFile($rel) || purityIsRegisteredScriptFile($rel)) {
+                continue;
+            }
+            purityAdd($violations, 'CORE_UNREGISTERED_FILE_TYPE', 'scan_fail_closed', '扫描范围内出现未知扩展名或未登记的二进制/脚本文件，禁止静默跳过', $rel);
             continue;
         }
         $full = $root . '/' . $rel;

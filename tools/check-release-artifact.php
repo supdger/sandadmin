@@ -93,6 +93,9 @@ function releaseListFiles(string $root): array
         if (!$item instanceof SplFileInfo) {
             continue;
         }
+        if (!$item->isFile() && !$item->isLink()) {
+            continue;
+        }
         $path = str_replace('\\', '/', $item->getPathname());
         $rel = substr($path, strlen(str_replace('\\', '/', $root)) + 1);
         $files[] = $rel;
@@ -509,6 +512,167 @@ function releaseScanManifests(string $root, array $files, ?string $stripManifest
         releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', 'release manifest 不是合法 JSON', $releaseManifest);
         return;
     }
+
+    if (($decoded['format_version'] ?? null) === 1 && ($decoded['manifest_kind'] ?? null) === 'authoritative-release-file-manifest') {
+        releaseScanAuthoritativeManifest($root, $files, $releaseManifest, $decoded, $violations);
+        return;
+    }
+
+    releaseScanLegacyManifest($root, $files, $releaseManifest, $decoded, $violations);
+}
+
+function releaseManifestPathInvalid(string $path): bool
+{
+    return $path === ''
+        || str_starts_with($path, '/')
+        || str_contains($path, "\0")
+        || preg_match('#(?:^|/)\.\.(?:/|$)#', $path) === 1;
+}
+
+/** @param list<string> $patterns @param list<string> $files @param list<array<string,mixed>> $violations */
+function releaseScanManifestForbidden(array $patterns, array $files, string $releaseManifest, array &$violations): void
+{
+    foreach ($patterns as $path) {
+        if (!is_string($path)) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', 'release manifest forbidden 条目不是字符串', $releaseManifest);
+            continue;
+        }
+        foreach ($files as $rel) {
+            if (releaseGlobMatch($path, $rel)) {
+                releaseAdd($violations, 'RELEASE_MANIFEST_FORBIDDEN_RESIDUE', 'release_manifest', "发行清单禁止文件残留：{$path}", $rel);
+            }
+        }
+    }
+}
+
+/**
+ * 权威发行清单：文件集合必须精确一致，普通文件逐个比对 sha256，
+ * 软链接逐个比对目标；未登记新增文件与登记缺失文件都 fail-closed。
+ *
+ * @param list<string> $files
+ * @param array<string,mixed> $decoded
+ * @param list<array<string,mixed>> $violations
+ */
+function releaseScanAuthoritativeManifest(string $root, array $files, string $releaseManifest, array $decoded, array &$violations): void
+{
+    $manifestFiles = $decoded['files'] ?? null;
+    if (!is_array($manifestFiles) || array_is_list($manifestFiles) || $manifestFiles === []) {
+        releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', '权威发行清单缺少非空 files 对象', $releaseManifest);
+        return;
+    }
+    $manifestHashes = [];
+    foreach ($manifestFiles as $path => $entry) {
+        if (!is_string($path) || releaseManifestPathInvalid($path)) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', '权威发行清单 files 含非法路径', $releaseManifest);
+            continue;
+        }
+        $sha256 = is_array($entry) ? ($entry['sha256'] ?? null) : $entry;
+        if (!is_string($sha256) || preg_match('/\A[a-f0-9]{64}\z/', $sha256) !== 1) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', "权威发行清单 {$path} 缺少合法 sha256", $releaseManifest);
+            continue;
+        }
+        $manifestHashes[$path] = $sha256;
+    }
+
+    $manifestLinks = $decoded['symlinks'] ?? [];
+    if (!is_array($manifestLinks) || ($manifestLinks !== [] && array_is_list($manifestLinks))) {
+        releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', '权威发行清单 symlinks 必须是对象', $releaseManifest);
+        $manifestLinks = [];
+    }
+
+    $devZero = $decoded['dev_crud_mcp_zero'] ?? null;
+    $devPaths = is_array($devZero) ? ($devZero['forbidden_paths'] ?? null) : null;
+    $devSymbols = is_array($devZero) ? ($devZero['forbidden_symbols'] ?? null) : null;
+    if (!is_array($devPaths) || $devPaths === [] || !is_array($devSymbols) || $devSymbols === []) {
+        releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', '权威发行清单缺少开发期 CRUD MCP 零残留校验声明', $releaseManifest);
+    } else {
+        foreach (array_merge($devPaths, $devSymbols) as $item) {
+            if (!is_string($item) || $item === '') {
+                releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', '开发期 CRUD MCP 零残留校验声明含空条目', $releaseManifest);
+                break;
+            }
+        }
+        releaseScanManifestForbidden($devPaths, $files, $releaseManifest, $violations);
+    }
+
+    foreach (($decoded['required'] ?? []) as $path) {
+        if (!is_string($path) || releaseManifestPathInvalid($path)) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', '权威发行清单 required 条目非法', $releaseManifest);
+            continue;
+        }
+        if (!in_array($path, $files, true) && !is_dir($root . '/' . $path)) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_REQUIRED_MISSING', 'release_manifest', "发行清单要求文件缺失：{$path}", $path);
+        }
+    }
+    $forbidden = $decoded['forbidden'] ?? [];
+    if (is_array($forbidden)) {
+        releaseScanManifestForbidden($forbidden, $files, $releaseManifest, $violations);
+    } else {
+        releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', '权威发行清单 forbidden 必须是数组', $releaseManifest);
+    }
+
+    $actualFiles = [];
+    $actualLinks = [];
+    foreach ($files as $rel) {
+        $full = $root . '/' . $rel;
+        if (is_link($full)) {
+            $target = readlink($full);
+            if (is_string($target)) {
+                $actualLinks[$rel] = $target;
+            }
+            continue;
+        }
+        if (is_file($full)) {
+            $actualFiles[$rel] = true;
+        }
+    }
+
+    foreach ($manifestHashes as $path => $expectedHash) {
+        if (!isset($actualFiles[$path])) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_FILE_MISSING', 'release_manifest', "权威发行清单登记文件缺失：{$path}", $path);
+            continue;
+        }
+        $actualHash = hash_file('sha256', $root . '/' . $path);
+        if (!is_string($actualHash)) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_FILE_UNREADABLE', 'release_manifest', "权威发行清单登记文件不可读：{$path}", $path);
+            continue;
+        }
+        if (strtolower($actualHash) !== strtolower($expectedHash)) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_HASH_MISMATCH', 'release_manifest', "权威发行清单 sha256 不符：{$path}", $path);
+        }
+    }
+    foreach (array_keys($actualFiles) as $path) {
+        if (!isset($manifestHashes[$path])) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_UNLISTED_FILE', 'release_manifest', "发行包含权威清单未登记文件：{$path}", $path);
+        }
+    }
+    foreach ($manifestLinks as $path => $target) {
+        if (!is_string($path) || releaseManifestPathInvalid($path) || !is_string($target) || $target === '') {
+            releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', '权威发行清单 symlinks 含非法条目', $releaseManifest);
+            continue;
+        }
+        if (!array_key_exists($path, $actualLinks)) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_FILE_MISSING', 'release_manifest', "权威发行清单登记软链接缺失：{$path}", $path);
+        } elseif ($actualLinks[$path] !== $target) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_SYMLINK_MISMATCH', 'release_manifest', "权威发行清单软链接目标不符：{$path}", $path);
+        }
+    }
+    foreach ($actualLinks as $path => $target) {
+        if (!array_key_exists($path, $manifestLinks)) {
+            releaseAdd($violations, 'RELEASE_MANIFEST_UNLISTED_FILE', 'release_manifest', "发行包含权威清单未登记软链接：{$path}", $path);
+        }
+    }
+}
+
+/**
+ * 旧版 required/forbidden 清单仍用于门禁自测负例；生产发包必须使用权威格式。
+ *
+ * @param list<string> $files
+ * @param array<mixed> $decoded
+ * @param list<array<string,mixed>> $violations
+ */
+function releaseScanLegacyManifest(string $root, array $files, string $releaseManifest, array $decoded, array &$violations): void
+{
     $required = [];
     $forbidden = [];
     $hasKnownStructure = false;
@@ -553,17 +717,7 @@ function releaseScanManifests(string $root, array $files, ?string $stripManifest
             releaseAdd($violations, 'RELEASE_MANIFEST_REQUIRED_MISSING', 'release_manifest', "发行清单要求文件缺失：{$path}", $path);
         }
     }
-    foreach ($forbidden as $path) {
-        if (!is_string($path)) {
-            releaseAdd($violations, 'RELEASE_MANIFEST_INVALID', 'release_manifest', 'release manifest forbidden 条目不是字符串', $releaseManifest);
-            continue;
-        }
-        foreach ($files as $rel) {
-            if (releaseGlobMatch($path, $rel)) {
-                releaseAdd($violations, 'RELEASE_MANIFEST_FORBIDDEN_RESIDUE', 'release_manifest', "发行清单禁止文件残留：{$path}", $rel);
-            }
-        }
-    }
+    releaseScanManifestForbidden($forbidden, $files, $releaseManifest, $violations);
 }
 
 /** @param list<array<string,mixed>> $violations @return array<string,mixed> */

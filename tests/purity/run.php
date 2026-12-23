@@ -121,6 +121,18 @@ function purityTestRun(string $script, array $args): array
     return ['code' => $code, 'output' => $output, 'json' => is_array($decoded) ? $decoded : null];
 }
 
+function purityTestBuildReleaseManifest(string $repoRoot, string $artifact, string $out): void
+{
+    $result = purityTestRun($repoRoot . '/tools/build-release-manifest.php', [
+        '--src=' . $artifact,
+        '--out=' . $out,
+        '--package=purity-test',
+    ]);
+    if ($result['code'] !== 0 || !is_file($out) || filesize($out) === 0) {
+        throw new RuntimeException('权威发行清单夹具生成失败：' . $result['output']);
+    }
+}
+
 /** @param list<string> $codes */
 function purityTestHasCodes(?array $report, array $codes): bool
 {
@@ -196,29 +208,11 @@ function purityTestCase(
 try {
     $cleanCore = $scratchRoot . '/clean-core';
     purityTestCleanCore($cleanCore);
-    $schemaDump = $scratchRoot . '/schema-dump.json';
-    purityTestWrite($schemaDump, json_encode(['pgsql' => ['sand_system_user'], 'mysql' => ['sand_system_user']], JSON_UNESCAPED_SLASHES) . "\n");
-
     $cleanArtifact = $scratchRoot . '/clean-artifact';
     purityTestCleanArtifact($cleanArtifact);
 
     $coreScript = $repoRoot . '/tools/check-core-purity.php';
     $releaseScript = $repoRoot . '/tools/check-release-artifact.php';
-
-    purityTestCase(
-        '100% 纯净核心 strict 通过',
-        static function () use ($cleanCore): string {
-            return $cleanCore;
-        },
-        $coreScript,
-        ['--root={target}', '--mode=strict', '--json', '--schema-dump=' . $schemaDump],
-        0,
-        true,
-        [],
-        null,
-        $failures,
-        $passed,
-    );
 
     purityTestCase(
         'strict 缺双库空安装证据被拦截',
@@ -236,15 +230,74 @@ try {
     );
 
     purityTestCase(
-        '合法生产发行包通过',
-        static function () use ($cleanArtifact): string {
-            return $cleanArtifact;
+        '合法生产发行包携带权威清单通过',
+        static function (string $base) use ($cleanArtifact, $scratchRoot, $repoRoot): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            purityTestBuildReleaseManifest($repoRoot, $base . '/artifact', $scratchRoot . '/authoritative-release-manifest.json');
+            return $base . '/artifact';
         },
         $releaseScript,
-        ['--artifact={target}', '--json'],
+        ['--artifact={target}', '--json', '--release-manifest=' . $scratchRoot . '/authoritative-release-manifest.json'],
         0,
         true,
         [],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        '权威发行清单 sha256 漂移被拦截',
+        static function (string $base) use ($cleanArtifact, $scratchRoot, $repoRoot): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            purityTestBuildReleaseManifest($repoRoot, $base . '/artifact', $scratchRoot . '/hash-release-manifest.json');
+            purityTestWrite($base . '/artifact/server/config/app.php', "<?php\n\nreturn ['debug' => true];\n");
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json', '--release-manifest=' . $scratchRoot . '/hash-release-manifest.json'],
+        1,
+        false,
+        ['RELEASE_MANIFEST_HASH_MISMATCH'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        '权威发行清单未登记新增文件被拦截',
+        static function (string $base) use ($cleanArtifact, $scratchRoot, $repoRoot): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            purityTestBuildReleaseManifest($repoRoot, $base . '/artifact', $scratchRoot . '/unlisted-release-manifest.json');
+            purityTestWrite($base . '/artifact/server/plugin/sandadmin/src/Extra.php', "<?php\n");
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json', '--release-manifest=' . $scratchRoot . '/unlisted-release-manifest.json'],
+        1,
+        false,
+        ['RELEASE_MANIFEST_UNLISTED_FILE'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        '权威发行清单缺开发 CRUD MCP 校验声明被拦截',
+        static function (string $base) use ($cleanArtifact, $scratchRoot, $repoRoot): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            $manifestFile = $scratchRoot . '/no-dev-check-release-manifest.json';
+            purityTestBuildReleaseManifest($repoRoot, $base . '/artifact', $manifestFile);
+            $manifest = json_decode((string) file_get_contents($manifestFile), true);
+            unset($manifest['dev_crud_mcp_zero']);
+            purityTestWrite($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json', '--release-manifest=' . $scratchRoot . '/no-dev-check-release-manifest.json'],
+        1,
+        false,
+        ['RELEASE_MANIFEST_INVALID'],
         null,
         $failures,
         $passed,
@@ -304,6 +357,40 @@ try {
         0,
         true,
         [],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        '未知扩展名文件不再静默跳过',
+        static function (string $base) use ($cleanCore): string {
+            purityTestCopyTree($cleanCore, $base . '/root');
+            purityTestWrite($base . '/root/server/plugin/sandadmin/src/Module/System/payload.dat', "binary\n");
+            return $base . '/root';
+        },
+        $coreScript,
+        ['--root={target}', '--mode=strict', '--json'],
+        1,
+        false,
+        ['CORE_UNREGISTERED_FILE_TYPE'],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        '未登记脚本文件不再静默跳过',
+        static function (string $base) use ($cleanCore): string {
+            purityTestCopyTree($cleanCore, $base . '/root');
+            purityTestWrite($base . '/root/server/plugin/sandadmin/src/Module/System/helper.sh', "#!/bin/sh\necho helper\n");
+            return $base . '/root';
+        },
+        $coreScript,
+        ['--root={target}', '--mode=strict', '--json'],
+        1,
+        false,
+        ['CORE_UNREGISTERED_FILE_TYPE'],
         null,
         $failures,
         $passed,

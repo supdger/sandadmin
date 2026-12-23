@@ -59,6 +59,7 @@ rm tools/strip-dev.php
 rm tools/strip-vendor-tests.php
 rm tools/strip-vendor-extra.php
 rm tools/build-release.sh
+rm tools/build-release-manifest.php
 rm tools/package-trust-root-check.php
 rm tools/pre-merge.sh
 rm tools/check-test-integrity.php

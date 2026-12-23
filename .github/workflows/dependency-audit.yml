@@ -105,4 +105,5 @@ jobs:
           path: |
             dist/*.sbom.json
             dist/*.provenance.json
+            dist/*.release-manifest.json
           if-no-files-found: error

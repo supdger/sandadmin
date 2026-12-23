@@ -28,7 +28,11 @@ foreach (array_slice($argv, 1) as $arg) {
         $options['migrations'] = $match[1];
         continue;
     }
-    fwrite(STDERR, "用法：APP_ENV=test php tests/Integration/Infra/Migration/build-reference-schema-contract.php [--migrations=<dir>]\n");
+    if (preg_match('/^--schema-dump=(.+)$/', $arg, $match) === 1) {
+        $options['schema_dump'] = $match[1];
+        continue;
+    }
+    fwrite(STDERR, "用法：APP_ENV=test php tests/Integration/Infra/Migration/build-reference-schema-contract.php [--migrations=<dir>] [--schema-dump=<file>]\n");
     exit(2);
 }
 $baseDir = $options['migrations'] ?? dirname(__DIR__, 4) . '/database/migrations';
@@ -75,6 +79,22 @@ try {
             'evidence' => 'ci-clean-reference-up-and-probe',
             'objects' => $snapshot,
         ];
+    }
+
+    if (isset($options['schema_dump'])) {
+        $driver = $dialect === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
+        $finalTables = referenceTableNames($snapshot ?? []);
+        $dump = [
+            $driver => [
+                'tables' => $finalTables,
+                'evidence' => 'actual-empty-install-migration-probe',
+                'migration_files' => count($files),
+            ],
+        ];
+        $dumpJson = json_encode($dump, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if (!is_string($dumpJson) || file_put_contents((string) $options['schema_dump'], $dumpJson . "\n") === false) {
+            throw new RuntimeException('空安装实表证据写入失败');
+        }
     }
 
     // down 净结构必须由实际演练证实：从最高版本倒序执行到第一份带 down 的文件，
@@ -137,6 +157,29 @@ try {
 } catch (Throwable $error) {
     fwrite(STDERR, '参考库结构采集失败：' . $error::class . ' ' . $error->getMessage() . "\n");
     exit(1);
+}
+
+/**
+ * @param array<string, mixed> $objects
+ * @return list<string>
+ */
+function referenceTableNames(array $objects): array
+{
+    $tables = [];
+    foreach (array_keys($objects) as $key) {
+        $key = (string) $key;
+        if (!str_starts_with($key, 'table:')) {
+            continue;
+        }
+        $name = substr($key, strlen('table:'));
+        $parts = explode('.', $name);
+        $table = end($parts);
+        if (is_string($table) && $table !== '') {
+            $tables[] = strtolower($table);
+        }
+    }
+    sort($tables, SORT_STRING);
+    return array_values(array_unique($tables));
 }
 
 function executeReferenceSql(Doctrine\DBAL\Connection $conn, MigrationDialect $dialect, string $sql): void

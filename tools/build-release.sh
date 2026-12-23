@@ -11,7 +11,8 @@
 # --self-check 跑完整剔除链与全部自检断言但不打 tar.gz、不产出制品，
 # 供 CI 快档复用本脚本做发布门禁。
 # 打出的包追加登记进 dist/releases.txt（版本号、包名、sha256、构建时间，
-# 一行一版），并维护 dist/previous 记录上一版版本号，供
+# 一行一版），并配套发布权威文件清单（全量文件 + sha256 + 开发期 CRUD MCP
+# 零残留校验声明）；同时维护 dist/previous 记录上一版版本号，供
 # tools/rollback-release.sh 取回退目标；旧包不清理，至少保留上一版。
 # 版本号默认取 git describe --tags --always（在标签上即纯版本号）。
 # vendor 打进包里：发布形态是开箱即用的编译制品（skill：生产环境不安装、
@@ -202,12 +203,24 @@ fi
 php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --verify
 php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --check-classmap
 
+# 权威发行清单必须由发包链现场生成：全量文件 + sha256 + 软链接目标 +
+# 开发期 CRUD MCP 零残留校验声明。清单缺失、形状非法、文件漂移或 hash
+# 不符都会让发行制品门禁非零退出，发包直接失败。
+echo "== 6.1/8 生成权威发行清单"
+RELEASE_MANIFEST="$WORK/$PKG.release-manifest.json"
+php "$ROOT/tools/build-release-manifest.php" --src="$SRC" --out="$RELEASE_MANIFEST" --package="$PKG"
+if [ ! -s "$RELEASE_MANIFEST" ]; then
+    echo "FAIL 权威发行清单未生成或为空" >&2
+    exit 1
+fi
+
 # 发行制品门禁先检查实际待发目录：开发 MCP/dev 链、密钥、测试夹具、
-# 实际安装依赖载荷、Webman 目录契约与剔除清单交叉比对，任一违例直接阻断出包。
-echo "== 6.1/8 发行制品门禁（归档前实际待发目录）"
+# 实际安装依赖载荷、Webman 目录契约、剔除清单与权威发行清单交叉比对，任一违例直接阻断出包。
+echo "== 6.2/8 发行制品门禁（归档前实际待发目录）"
 php "$ROOT/tools/check-release-artifact.php" \
     --artifact="$SRC" \
-    --strip-manifest="$ROOT/tools/dev-only-paths.txt"
+    --strip-manifest="$ROOT/tools/dev-only-paths.txt" \
+    --release-manifest="$RELEASE_MANIFEST"
 
 echo "== 7/8 自检：PHP 语法与 dev-only 引用扫描"
 find "$SRC" -name '*.php' -not -path '*/vendor/*' -not -path '*/node_modules/*' -print0 \
@@ -249,8 +262,9 @@ echo "PASS 生产启动守卫自检通过\n";
 ' "$SRC"
 
 if [ "$SELF_CHECK" = "1" ]; then
-    # --self-check 也产出 SBOM 与 provenance（subjects 只含 sbom），
+    # --self-check 也产出权威发行清单、SBOM 与 provenance（subjects 只含 sbom），
     # 供 dependency-audit job 上传 artifact 验证元数据链可用
+    cp "$RELEASE_MANIFEST" "$DIST/$PKG.release-manifest.json"
     php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION"
     rm -rf "$WORK"
     # $ 变量名后紧跟全角字符时必须加大括号，否则 bash 把多字节首字节并进变量名
@@ -267,14 +281,16 @@ TMP_OUT="$TMP_RELEASE_DIR/$PKG.tar.gz"
 COPYFILE_DISABLE=1 tar -czf "$TMP_OUT" -C "$WORK" "$PKG"
 php "$ROOT/tools/check-release-artifact.php" \
     --artifact="$TMP_OUT" \
-    --strip-manifest="$ROOT/tools/dev-only-paths.txt"
+    --strip-manifest="$ROOT/tools/dev-only-paths.txt" \
+    --release-manifest="$RELEASE_MANIFEST"
+cp "$RELEASE_MANIFEST" "$TMP_RELEASE_DIR/$PKG.release-manifest.json"
 # subjects 含 tar.gz 与 sbom 的 sha256，须在 $WORK 清理前生成
 # （SBOM 读剥离副本内的 lockfile，口径与制品内容一致）
 php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$TMP_RELEASE_DIR" --version "$VERSION" --artifact "$TMP_OUT"
 
 rollback_release_publish() {
     local name
-    for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json"; do
+    for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json" "$PKG.release-manifest.json"; do
         if [ -f "$TMP_RELEASE_DIR/old/$name" ]; then
             mv -f "$TMP_RELEASE_DIR/old/$name" "$DIST/$name"
         else
@@ -284,7 +300,7 @@ rollback_release_publish() {
 }
 
 mkdir -p "$TMP_RELEASE_DIR/old"
-for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json"; do
+for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json" "$PKG.release-manifest.json"; do
     if [ -f "$DIST/$name" ]; then
         ln "$DIST/$name" "$TMP_RELEASE_DIR/old/$name"
     fi
@@ -295,6 +311,10 @@ if ! mv -f "$TMP_RELEASE_DIR/$PKG.sbom.json" "$DIST/$PKG.sbom.json"; then
     exit 1
 fi
 if ! mv -f "$TMP_RELEASE_DIR/$PKG.provenance.json" "$DIST/$PKG.provenance.json"; then
+    rollback_release_publish
+    exit 1
+fi
+if ! mv -f "$TMP_RELEASE_DIR/$PKG.release-manifest.json" "$DIST/$PKG.release-manifest.json"; then
     rollback_release_publish
     exit 1
 fi
