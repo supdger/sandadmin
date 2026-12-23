@@ -322,14 +322,14 @@ final class BlueprintValidator
             }
         }
 
-        /** @var array<string, true> $lockedSecretNeverFieldIds */
-        $lockedSecretNeverFieldIds = [];
-        $fieldIdentityRotationReported = false;
+        /** @var array<string, true> $secretFieldIds */
+        $secretFieldIds = [];
+        $rotationReported = false;
         foreach ($baselineFields as $fieldId => $baselineField) {
             $sameIdField = $candidateFields[$fieldId] ?? null;
             if ($sameIdField !== null) {
                 if ($baselineField['protection'] === FieldProtection::SecretNever->value) {
-                    $lockedSecretNeverFieldIds[$fieldId] = true;
+                    $secretFieldIds[$fieldId] = true;
                     if ($sameIdField['protection'] !== FieldProtection::SecretNever->value) {
                         $errors[] = new ValidationError(
                             'secret_never_protection_downgraded',
@@ -341,11 +341,11 @@ final class BlueprintValidator
                 }
                 $otherBaselineField = $baselineByName[$sameIdField['name']] ?? null;
                 if (
-                    !$fieldIdentityRotationReported
+                    !$rotationReported
                     && $otherBaselineField !== null
                     && $otherBaselineField['field_id'] !== $fieldId
                 ) {
-                    $fieldIdentityRotationReported = true;
+                    $rotationReported = true;
                     $errors[] = new ValidationError(
                         'published_field_ids_swapped',
                         '$.fields',
@@ -424,7 +424,7 @@ final class BlueprintValidator
             }
         }
 
-        self::validateLockedSecretMetricReferences($candidateDocument, $candidateFields, $lockedSecretNeverFieldIds, $errors);
+        self::validateSecretMetricReferences($candidateDocument, $candidateFields, $secretFieldIds, $errors);
 
         return $errors;
     }
@@ -1132,20 +1132,20 @@ final class BlueprintValidator
      *
      * @param array<string, mixed> $candidateDocument
      * @param array<string, array{field_id:string,name:string,protection:string}> $candidateFields
-     * @param array<string, true> $lockedSecretNeverFieldIds
+     * @param array<string, true> $secretFieldIds
      * @param list<ValidationError> $errors
      */
-    private static function validateLockedSecretMetricReferences(
+    private static function validateSecretMetricReferences(
         array $candidateDocument,
         array $candidateFields,
-        array $lockedSecretNeverFieldIds,
+        array $secretFieldIds,
         array &$errors,
     ): void {
-        if ($lockedSecretNeverFieldIds === []) {
+        if ($secretFieldIds === []) {
             return;
         }
         $lockedNames = [];
-        foreach (array_keys($lockedSecretNeverFieldIds) as $fieldId) {
+        foreach (array_keys($secretFieldIds) as $fieldId) {
             $candidateField = $candidateFields[$fieldId] ?? null;
             if ($candidateField !== null) {
                 $lockedNames[$candidateField['name']] = true;
