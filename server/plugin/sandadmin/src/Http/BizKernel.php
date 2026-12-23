@@ -11,6 +11,8 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Audit\AuditModuleOptions;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Infra\Log\RequestScope;
@@ -21,6 +23,7 @@ use Sandadmin\Module\Org\DeptDeletion;
 use Sandadmin\Module\Org\DeptRepository;
 use Sandadmin\Module\Org\DeptService;
 use Sandadmin\Module\Org\OrgAudit;
+use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\PostService;
 use Sandadmin\Module\Org\RoleRepository;
@@ -81,6 +84,7 @@ final readonly class BizKernel
         ConnectionRegistry $registry,
         ?PluginRegistry $plugins = null,
         ?PluginExecutionCatalog $executionCatalog = null,
+        ?PrincipalProvider $principal = null,
     ): self {
         $connection = $registry->host();
         $resolvedPlugins = $plugins;
@@ -89,7 +93,7 @@ final readonly class BizKernel
         }
         $registry->resolvePluginScope($resolvedPlugins);
 
-        return self::fromConnection($connection, $registry, $resolvedPlugins, $executionCatalog);
+        return self::fromConnection($connection, $registry, $resolvedPlugins, $executionCatalog, $principal);
     }
 
     public static function fromConnection(
@@ -97,6 +101,7 @@ final readonly class BizKernel
         ?ConnectionRegistry $registry = null,
         ?PluginRegistry $plugins = null,
         ?PluginExecutionCatalog $executionCatalog = null,
+        ?PrincipalProvider $principal = null,
     ): self {
         if ($registry instanceof ConnectionRegistry) {
             $executionCatalog = $registry->resolveExecutionCatalog($executionCatalog);
@@ -119,7 +124,7 @@ final readonly class BizKernel
             new DictService($connection, $audit, $keys),
             new MenuService($connection, $audit, $keys),
             new AuditLogQueryService($connection, new AuditModuleOptions($connection)),
-            self::principal($connection),
+            $principal ?? self::principal($connection),
             $registry,
             $plugins,
             $executionCatalog,
@@ -148,6 +153,24 @@ final readonly class BizKernel
         $scope = $registry->resolvePluginScope($this->plugins);
         $requestScope = new RequestScope();
         $boundRequest = $requestId !== null && $requestId !== '';
+        $effectiveRequestId = is_string($requestId) && $requestId !== '' ? $requestId : '';
+        try {
+            $this->assertPluginHttpPermission($method, $path, $handlerKey, $request);
+        } catch (OrgException $error) {
+            return self::response(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $effectiveRequestId));
+        }
+        if ($this->executionCatalog instanceof PluginExecutionCatalog) {
+            $pluginCode = $this->executionCatalog->pluginForHttp($method, $path, $handlerKey);
+            if (is_string($pluginCode) && $scope->installedVersion($pluginCode) === null) {
+                return self::response(ApiOutcome::fail(
+                    403,
+                    ErrorCodeRegistry::PLUGIN_DISABLED,
+                    ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DISABLED),
+                    [],
+                    $effectiveRequestId,
+                ));
+            }
+        }
         $registry->beginUse();
         if ($boundRequest) {
             $requestScope->bind($requestId);
@@ -170,6 +193,53 @@ final readonly class BizKernel
                     $requestScope->clear();
                 }
             }
+        }
+    }
+
+    /** @param array{status: int, body: array<string, mixed>} $outcome */
+    private static function response(array $outcome): Response
+    {
+        $requestId = $outcome['body']['request_id'] ?? '';
+
+        return new Response(
+            $outcome['status'],
+            ['Content-Type' => 'application/json; charset=utf-8', 'X-Request-Id' => is_string($requestId) ? $requestId : ''],
+            (string) json_encode($outcome['body'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        );
+    }
+
+    private function assertPluginHttpPermission(string $method, string $path, string $handlerKey, Request $request): void
+    {
+        if (!$this->executionCatalog instanceof PluginExecutionCatalog) {
+            throw new ConnectionAccessException('HTTP dispatch kernel is not bound to a plugin execution catalog');
+        }
+        $permission = $this->executionCatalog->httpPermission($method, $path, $handlerKey);
+        if ($permission === null) {
+            throw new ConnectionAccessException('plugin HTTP route is not bound in the host execution catalog');
+        }
+        if ($permission['kind'] === 'public') {
+            return;
+        }
+        $actor = $this->principal->resolve($request);
+        if ($actor === null) {
+            throw OrgException::unauthenticated();
+        }
+        $allowed = match ($permission['kind']) {
+            'authenticated' => true,
+            'super' => $actor->isSuper,
+            'single' => $actor->can($permission['codes'][0]),
+            'any_of' => count(array_filter(
+                $permission['codes'],
+                static fn (string $code): bool => $actor->can($code),
+            )) > 0,
+            'all_of' => count(array_filter(
+                $permission['codes'],
+                static fn (string $code): bool => !$actor->can($code),
+            )) === 0,
+            default => false,
+        };
+        if (!$allowed) {
+            throw OrgException::denied();
         }
     }
 

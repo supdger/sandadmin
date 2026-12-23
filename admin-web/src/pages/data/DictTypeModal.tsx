@@ -59,6 +59,9 @@ export function DictTypeModal({ visible, type, onClose, onSaved }: DictTypeModal
   });
 
   const handleSubmit = () => {
+    if (save.isPending) {
+      return;
+    }
     const trimmed = name.trim();
     if (!trimmed) {
       setNameError(t('typeModal.nameRequired'));

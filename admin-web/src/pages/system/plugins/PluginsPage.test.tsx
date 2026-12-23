@@ -5,25 +5,95 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
-import type { LifecycleRequest } from '@/api/v1/lifecycle';
-import { getLifecycleRequest } from '@/api/v1/lifecycle';
+import { env } from '@/config/env';
+import type { PluginMarketItem, PluginsOverview } from '@/api/v1/plugins';
 import { clearToken, setToken } from '@/lib/authToken';
 import { server } from '@/mocks/server';
-import { mockPluginsOverview, resetLifecycleMock } from '@/mocks/handlers/lifecycle';
+import { resetLifecycleMock } from '@/mocks/handlers/lifecycle';
 import { resetV1Mock } from '@/mocks/handlers/_v1data';
 import { PluginsPage } from './PluginsPage';
 
-vi.mock('@/api/v1/lifecycle', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('@/api/v1/lifecycle')>();
-  return { ...orig, getLifecycleRequest: vi.fn() };
-});
+const v1 = `${env.apiBaseUrl}/admin/v1`;
+const HASH = 'a'.repeat(64);
 
-const fetchRequest = vi.mocked(getLifecycleRequest);
+function ok<T>(data: T) {
+  return HttpResponse.json({ code: 'OK', message: '操作成功', data, request_id: 'test' });
+}
 
-function makeRequest(patch: Partial<LifecycleRequest>): LifecycleRequest {
+function fail(status: number, code: string, message: string) {
+  return HttpResponse.json({ code, message, request_id: 'test' }, { status });
+}
+
+function plugin(partial: Partial<PluginMarketItem> & Pick<PluginMarketItem, 'code' | 'name'>): PluginMarketItem {
+  return {
+    id: `plugin-${partial.code}`,
+    version: '1.0.0',
+    state: 'uninstalled',
+    derived_state: 'ready',
+    task_state: null,
+    rolled_back: false,
+    signature_verified: true,
+    description: null,
+    provides: null,
+    install_time: null,
+    latest_version: '1.0.0',
+    installed: false,
+    upgrade_available: false,
+    databases: ['pgsql', 'mysql'],
+    ...partial,
+  };
+}
+
+function runtimeManifest(items: PluginMarketItem[]) {
+  return {
+    assembly_release_id: 'release-1',
+    assembly_sha256: HASH,
+    state_version: 7,
+    authz_version: 3,
+    generated_time: '2026-12-21T00:00:00+08:00',
+    plugins: items
+      .filter((item) => item.installed)
+      .map((item) => ({
+        app: item.code,
+        version: item.version,
+        state: item.state === 'installed' ? 'enabled' : item.state,
+        derived_state: item.derived_state ?? 'ready',
+        state_version: item.state_version ?? 7,
+        route_prefix: `/api/admin/v1/plugin/${item.code}/`,
+        frontend_route_prefix: `/plugin/${item.code}/`,
+        frontend_entry: item.provides ? item.code : null,
+        menu_keys: [],
+        extension_slots: [],
+        active_release_id: 'release-1',
+      })),
+  };
+}
+
+function mockPluginApi(items: PluginMarketItem[], overviewPatch?: Partial<PluginsOverview>) {
+  const overview: PluginsOverview = {
+    compiled: false,
+    package_ops_enabled: true,
+    signature_required: true,
+    database_driver: 'mysql',
+    database_version: '8.4',
+    state_version: 7,
+    ...overviewPatch,
+  };
+  server.use(
+    http.get(`${v1}/plugins/runtime`, () => ok(runtimeManifest(items))),
+    http.get(`${v1}/plugins/overview`, () => ok(overview)),
+    http.get(`${v1}/plugins/market`, () => ok({ items })),
+    http.get(`${v1}/plugins/installed`, () => ok({ items: items.filter((item) => item.installed) })),
+    ...items.map((item) =>
+      http.get(`${v1}/plugins/${item.code}`, () => ok(item)),
+    ),
+  );
+}
+
+function lifecycleResponse(patch?: Record<string, unknown>) {
   return {
     id: 'req-1',
     kind: 'plugin_install',
@@ -33,18 +103,24 @@ function makeRequest(patch: Partial<LifecycleRequest>): LifecycleRequest {
     to_version: '2.1.0',
     purge_data: false,
     items: null,
-    state: 'running',
-    stage: '正在处理',
+    state: 'succeeded',
+    stage: '完成',
     stage_key: null,
-    progress: 30,
+    progress: 100,
     rolled_back: false,
     error_code: null,
     error_message: null,
-    create_time: '2026-06-10T10:00:00+08:00',
-    start_time: '2026-06-10T10:00:01+08:00',
-    finish_time: null,
+    create_time: '2026-12-21T00:00:00+08:00',
+    start_time: '2026-12-21T00:00:01+08:00',
+    finish_time: '2026-12-21T00:00:02+08:00',
     ...patch,
   };
+}
+
+function mockLifecycle(patch?: Record<string, unknown>) {
+  server.use(
+    http.get(`${v1}/lifecycle-requests/:requestId`, () => ok(lifecycleResponse(patch))),
+  );
 }
 
 function renderPage() {
@@ -60,11 +136,8 @@ function renderPage() {
   );
 }
 
-function cardOf(name: string): HTMLElement {
-  const card = screen.getByTestId(
-    `plugin-card-${{ 流程审批: 'flow', 微信互通: 'wechat', 数据看板: 'stats', 打卡签到: 'signin' }[name]}`,
-  );
-  return card;
+function cardOf(code: string): HTMLElement {
+  return screen.getByTestId(`plugin-card-${code}`);
 }
 
 describe('PluginsPage', () => {
@@ -75,101 +148,248 @@ describe('PluginsPage', () => {
   });
   afterEach(() => {
     clearToken();
-    fetchRequest.mockReset();
   });
 
-  it('按市场列表渲染卡片并区分安装态', async () => {
+  it('按真实市场接口展示版本、数据库支持和不兼容原因', async () => {
+    mockPluginApi([
+      plugin({
+        code: 'flow', name: '流程审批', state: 'enabled', installed: true,
+        version: '1.2.0', latest_version: '1.4.0', upgrade_available: true,
+        description: '请假报销审批', provides: { menus: [{ title: '审批中心', url: '/plugin/flow' }] },
+      }),
+      plugin({ code: 'stats', name: '数据看板', description: '首页数据卡片' }),
+      plugin({
+        code: 'pg-only', name: '空间分析', databases: ['pgsql'],
+        incompatible_reason: '当前数据库是 MySQL 8.4，这个插件只支持 PostgreSQL',
+      }),
+    ]);
     renderPage();
+
     expect(await screen.findByText('插件管理')).toBeInTheDocument();
-    expect(await screen.findByText('给后台加功能，或者升级、卸载已有的功能')).toBeInTheDocument();
     expect(await screen.findByText('流程审批')).toBeInTheDocument();
-    expect(screen.getByText('微信互通')).toBeInTheDocument();
-    expect(screen.getByText('数据看板')).toBeInTheDocument();
-    // 「数据看板」未安装：卡片上是「安装」按钮
-    expect(within(cardOf('数据看板')).getByRole('button', { name: '安装' })).toBeInTheDocument();
-    // 「流程审批」已安装且有新版本：卡片上是「升级」按钮 + 有新版本标记
-    expect(within(cardOf('流程审批')).getByRole('button', { name: '升级' })).toBeInTheDocument();
-    expect(within(cardOf('流程审批')).getByText('有新版本')).toBeInTheDocument();
-    // 头部「全部升级（1）」
-    expect(screen.getByRole('button', { name: /全部升级（1）/ })).toBeInTheDocument();
+    expect(screen.getAllByText('PostgreSQL').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('MySQL').length).toBeGreaterThan(0);
+    expect(within(cardOf('pg-only')).getByText('不支持当前数据库')).toBeInTheDocument();
+    expect(within(cardOf('pg-only')).getByRole('button', { name: '安装并启用' })).toBeDisabled();
+    expect(within(cardOf('stats')).getByRole('button', { name: '安装并启用' })).toBeEnabled();
+    expect(within(cardOf('flow')).getByText('1.2.0 → 1.4.0')).toBeInTheDocument();
   });
 
-  it('点安装 → 受理后轮询 → 完成提示带名字', async () => {
-    fetchRequest
-      .mockResolvedValueOnce(makeRequest({ state: 'running', progress: 40 }))
-      .mockResolvedValue(makeRequest({ state: 'succeeded', progress: 100 }));
+  it('覆盖七种持久状态和异常诊断展示', async () => {
+    mockPluginApi([
+      plugin({ code: 'enabled-one', name: '已启用件', state: 'enabled', installed: true }),
+      plugin({ code: 'disabled-one', name: '已停用件', state: 'disabled', installed: true }),
+      plugin({ code: 'installing-one', name: '安装中件', state: 'installing', installed: true }),
+      plugin({ code: 'upgrading-one', name: '升级中件', state: 'upgrading', installed: true }),
+      plugin({ code: 'uninstalling-one', name: '卸载中件', state: 'uninstalling', installed: true }),
+      plugin({ code: 'new-one', name: '未安装件', state: 'uninstalled' }),
+      plugin({ code: 'broken-one', name: '异常件', state: 'broken', installed: true, derived_state: 'files_missing' }),
+    ]);
     renderPage();
 
-    await screen.findByText('数据看板');
-    await userEvent.click(within(cardOf('数据看板')).getByRole('button', { name: '安装' }));
-
-    // 进行中横幅出现（自己的申请在跑）
-    expect(await screen.findByText(/「数据看板」正在安装/)).toBeInTheDocument();
-    // 其他按钮在忙碌时被禁按
-    expect(within(cardOf('打卡签到')).getByRole('button', { name: '安装' })).toBeDisabled();
-
-    // 终态提示带返回的名字
-    expect(
-      await screen.findByText(/已安装「数据看板」/, {}, { timeout: 8000 }),
-    ).toBeInTheDocument();
+    await screen.findByText('已启用件');
+    for (const text of ['已启用', '已停用', '安装中', '升级中', '卸载中', '未安装', '异常', '文件缺失']) {
+      expect(screen.getAllByText(text).length).toBeGreaterThan(0);
+    }
+    expect(within(cardOf('broken-one')).getByText('插件文件缺失')).toBeInTheDocument();
   });
 
-  it('别人的申请在跑时整页互斥，只显示提示条', async () => {
-    // 已有进行中申请（flow 升级中）：市场列表带 task_state，无 request_id 可看进度。
+  it('安装请求真实提交并读取申请进度，完成后提示', async () => {
+    mockPluginApi([plugin({ code: 'stats', name: '数据看板' })]);
+    let installBody: unknown = null;
     server.use(
-      http.get('/api/admin/v1/plugins/market', () =>
-        HttpResponse.json({ code: 'OK',
-          request_id: 'x',
-          data: {
-            items: [
-              {
-                id: 'plugin-flow', code: 'flow', name: '流程审批', version: '1.2.0',
-                state: 'installed', task_state: 'running', rolled_back: false,
-                signature_verified: true, description: null, provides: null,
-                install_time: null, latest_version: '1.4.0', installed: true, upgrade_available: true,
-              },
-              {
-                id: 'plugin-stats', code: 'stats', name: '数据看板', version: '2.1.0',
-                state: 'uninstalled', task_state: null, rolled_back: false,
-                signature_verified: true, description: null, provides: null,
-                install_time: null, latest_version: '2.1.0', installed: false, upgrade_available: false,
-              },
-            ],
-          },
-        }),
-      ),
+      http.post(`${v1}/plugins/stats/install`, async ({ request }) => {
+        installBody = await request.json();
+        return ok({ request_id: 'req-install', state: 'queued' });
+      }),
     );
+    mockLifecycle({ target_code: 'stats' });
     renderPage();
 
     await screen.findByText('数据看板');
-    // 顶部互斥提示条 + 其他卡片按钮禁按
-    expect(await screen.findByText(/「流程审批」还没做完/)).toBeInTheDocument();
-    await waitFor(() =>
-      expect(within(cardOf('数据看板')).getByRole('button', { name: '安装' })).toBeDisabled(),
+    await userEvent.click(await within(cardOf('stats')).findByRole('button', { name: '安装并启用' }));
+
+    await waitFor(() => expect(installBody).toEqual({}));
+    expect(await screen.findByText(/已安装「数据看板」/)).toBeInTheDocument();
+  });
+
+  it('一键升级真实提交批量申请并显示汇总', async () => {
+    mockPluginApi([
+      plugin({
+        code: 'flow', name: '流程审批', state: 'enabled', installed: true,
+        version: '1.0.0', latest_version: '1.1.0', upgrade_available: true,
+      }),
+    ]);
+    let batchBody: unknown = null;
+    server.use(
+      http.post(`${v1}/plugins/upgrade-all`, async ({ request }) => {
+        batchBody = await request.json();
+        return ok({ request_id: 'req-batch', state: 'queued' });
+      }),
     );
-    expect(within(cardOf('流程审批')).getByText('执行中')).toBeInTheDocument();
-  });
-
-  it('编译版只读：副标题不提升级卸载，卡片没有操作按钮', async () => {
-    mockPluginsOverview.compiled = true;
+    mockLifecycle({
+      kind: 'plugin_upgrade_batch',
+      target_code: '*',
+      to_version: null,
+      items: [{ code: 'flow', from_version: '1.0.0', to_version: '1.1.0', state: 'queued' }],
+    });
     renderPage();
-    expect(await screen.findByText('查看已经安装的插件')).toBeInTheDocument();
-    expect(await screen.findByText(/不能在网页上安装或升级插件/)).toBeInTheDocument();
-    expect(screen.queryByText('给后台加功能，或者升级、卸载已有的功能')).not.toBeInTheDocument();
-    await screen.findByText('数据看板');
-    expect(within(cardOf('数据看板')).queryByRole('button', { name: '安装' })).not.toBeInTheDocument();
-    expect(within(cardOf('流程审批')).queryByRole('button', { name: '升级' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: /全部升级/ })).not.toBeInTheDocument();
-  });
 
-  it('详情抽屉显示版本与菜单清单', async () => {
-    renderPage();
     await screen.findByText('流程审批');
-    await userEvent.click(screen.getByText('流程审批'));
+    await userEvent.click(screen.getByRole('button', { name: '全部升级（1）' }));
 
-    expect(await screen.findByText('插件详情')).toBeInTheDocument();
-    expect(await screen.findByText(/审批中心/)).toBeInTheDocument();
-    // 抽屉里有卸载入口（更多按钮）
-    expect(await screen.findByLabelText('更多')).toBeInTheDocument();
+    await waitFor(() => expect(batchBody).toEqual({}));
+    expect(await screen.findByText(/已升级 1 个插件/)).toBeInTheDocument();
+  });
+
+  it('安装执行失败时展示失败原因和恢复引导', async () => {
+    mockPluginApi([plugin({ code: 'stats', name: '数据看板' })]);
+    server.use(
+      http.post(`${v1}/plugins/stats/install`, () => ok({ request_id: 'req-failed', state: 'queued' })),
+    );
+    mockLifecycle({
+      target_code: 'stats',
+      state: 'failed',
+      progress: 60,
+      recovery_required: true,
+      error_message: '迁移执行到一半连接断开',
+    });
+    renderPage();
+
+    await screen.findByText('数据看板');
+    await userEvent.click(await within(cardOf('stats')).findByRole('button', { name: '安装并启用' }));
+
+    expect(await screen.findByText('没做完，也没能自动恢复，请马上联系负责部署的人')).toBeInTheDocument();
+    expect(screen.getByText(/迁移执行到一半连接断开/)).toBeInTheDocument();
+    expect(screen.getByText(/离线恢复流程/)).toBeInTheDocument();
+  });
+
+  it('停用遇到二次验证时完成密码验证并带一次性凭据重试', async () => {
+    mockPluginApi([
+      plugin({ code: 'flow', name: '流程审批', state: 'enabled', installed: true }),
+    ]);
+    const sudoToken = `sudo-${crypto.randomUUID()}`;
+    const password = `  ${crypto.randomUUID()}  `;
+    let disableCalls = 0;
+    let sawSudoHeader = false;
+    let challengeBody: Record<string, unknown> | null = null;
+    server.use(
+      http.post(`${v1}/plugins/flow/disable`, ({ request }) => {
+        disableCalls += 1;
+        if (disableCalls === 1) {
+          return fail(403, 'SUDO_REQUIRED', '这项高危操作需要先完成二次验证');
+        }
+        sawSudoHeader = request.headers.get('x-sudo-token') === sudoToken;
+        return ok({
+          request_id: 'req-disable', request_hash: HASH, plugin_code: 'flow', kind: 'disable',
+          status: 'queued', stage_key: 'queued', actor_type: 'user', actor_ref: 'u-admin',
+          attempt_no: 1, recovery_required: false, create_time: '2026-12-21T00:00:00+08:00',
+          update_time: '2026-12-21T00:00:00+08:00',
+        });
+      }),
+      http.post(`${v1}/security/sudo/challenges`, async ({ request }) => {
+        challengeBody = await request.json() as Record<string, unknown>;
+        return ok({ challenge_id: 'challenge-1', methods: ['password'], expires_at: '2026-12-21T00:05:00+08:00' });
+      }),
+      http.post(`${v1}/security/sudo/verify`, async ({ request }) => {
+        const body = await request.json() as Record<string, unknown>;
+        expect(body).toMatchObject({ challenge_id: 'challenge-1', method: 'password', credential: password });
+        return ok({
+          approval_id: 'approval-1', sudo_token: sudoToken, user_id: 'u-admin', session_id: 's-1',
+          authz_version: 3, operation: 'plugin_disable', plugin_code: 'flow', request_hash: HASH,
+          expires_at: '2026-12-21T00:05:00+08:00', consumed_at: null,
+        });
+      }),
+    );
+    mockLifecycle({ kind: 'plugin_disable', target_code: 'flow' });
+    renderPage();
+
+    await screen.findByText('流程审批');
+    await userEvent.click(await within(cardOf('flow')).findByRole('button', { name: '停用' }));
+    const passwordInput = await screen.findByPlaceholderText('当前密码');
+    await userEvent.type(passwordInput, password);
+    await userEvent.click(within(screen.getByRole('dialog', { name: '再次确认身份' })).getByLabelText('confirm'));
+
+    await waitFor(() => expect(disableCalls).toBe(2));
+    expect(sawSudoHeader).toBe(true);
+    expect(challengeBody).toMatchObject({ operation: 'plugin_disable', plugin_code: 'flow' });
+    expect(await screen.findByText(/已停用「流程审批」/)).toBeInTheDocument();
+  });
+
+  it('卸载确认明确保留业务数据且没有删表选项，提交 purge_data=false', async () => {
+    mockPluginApi([
+      plugin({ code: 'flow', name: '流程审批', state: 'installed', installed: true }),
+    ]);
+    server.use(
+      http.get(`${v1}/plugins/runtime`, () => fail(404, 'NOT_FOUND', '接口不存在')),
+    );
+    let uninstallBody: Record<string, unknown> | null = null;
+    server.use(
+      http.post(`${v1}/plugins/flow/uninstall`, async ({ request }) => {
+        uninstallBody = await request.json() as Record<string, unknown>;
+        return ok({ request_id: 'req-uninstall', state: 'queued' });
+      }),
+    );
+    mockLifecycle({ kind: 'plugin_disable', target_code: 'flow' });
+    renderPage();
+
+    await userEvent.click(await screen.findByText('流程审批'));
+    await userEvent.click(await screen.findByRole('button', { name: '卸载' }));
+
+    expect(await screen.findByText('业务数据表永远保留，1.0 不提供网页删表清理；重新安装后可以继续使用原有数据。', { exact: false })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: /同时删除/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /删除数据/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+
+    await userEvent.click(within(screen.getByRole('dialog', { name: '卸载「流程审批」？' })).getByLabelText('confirm'));
+    await waitFor(() => expect(uninstallBody).toEqual({ purge_data: false }));
+    expect(await screen.findByText(/业务数据已保留/)).toBeInTheDocument();
+  });
+
+  it('正式部署版本关闭安装升级卸载入口并保留诊断说明', async () => {
+    mockPluginApi([
+      plugin({ code: 'flow', name: '流程审批', state: 'enabled', installed: true, derived_state: 'assembly_mismatch' }),
+      plugin({ code: 'stats', name: '数据看板' }),
+    ], { compiled: true });
+    renderPage();
+
+    expect(await screen.findByText(/正式部署版本/)).toBeInTheDocument();
+    await screen.findByText('数据看板');
+    expect(screen.queryByRole('button', { name: '安装并启用' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '上传安装包' })).not.toBeInTheDocument();
+    expect(within(cardOf('flow')).getByText('插件装配异常')).toBeInTheDocument();
+    expect(within(cardOf('flow')).getByRole('button', { name: '停用' })).toBeEnabled();
+  });
+
+  it('别的会话还有操作时会继续刷新列表，不一直锁住页面', async () => {
+    const item = plugin({ code: 'flow', name: '流程审批', state: 'enabled', installed: true, task_state: 'running' });
+    let marketRequests = 0;
+    mockPluginApi([item]);
+    server.use(
+      http.get(`${v1}/plugins/market`, () => {
+        marketRequests += 1;
+        return ok({ items: [item] });
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('流程审批');
+    const firstCount = marketRequests;
+
+    await waitFor(() => expect(marketRequests).toBeGreaterThan(firstCount), { timeout: 4000 });
+  });
+
+  it('运行清单接口未就绪时不吞错，启停入口禁用并给出说明', async () => {
+    mockPluginApi([
+      plugin({ code: 'flow', name: '流程审批', state: 'enabled', installed: true }),
+    ]);
+    server.use(
+      http.get(`${v1}/plugins/runtime`, () => fail(404, 'NOT_FOUND', '接口不存在')),
+    );
+    renderPage();
+
+    expect(await screen.findByText(/插件运行清单接口还没有就绪/)).toBeInTheDocument();
+    await screen.findByText('流程审批');
+    expect(within(cardOf('flow')).getByRole('button', { name: '停用' })).toBeDisabled();
   });
 });

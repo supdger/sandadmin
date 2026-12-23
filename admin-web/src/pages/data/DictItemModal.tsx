@@ -108,6 +108,9 @@ export function DictItemModal({
   });
 
   const handleSubmit = () => {
+    if (save.isPending) {
+      return;
+    }
     const trimmed = label.trim();
     if (!trimmed) {
       setLabelError(t('itemModal.labelRequired'));

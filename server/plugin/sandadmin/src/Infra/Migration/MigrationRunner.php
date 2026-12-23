@@ -166,7 +166,7 @@ final class MigrationRunner
             foreach ($files as $file) {
                 $fileByVersion[$file->version] = $file;
             }
-            if (!isset($fileByVersion[$to])) {
+            if ($to !== '0000' && !isset($fileByVersion[$to])) {
                 throw new MigrationException("目标版本 {$to} 在命名空间 {$namespace} 里不存在");
             }
             $appliedVersions = [];
@@ -175,7 +175,7 @@ final class MigrationRunner
                     $appliedVersions[] = $row->version;
                 }
             }
-            if (!in_array($to, $appliedVersions, true)) {
+            if ($to !== '0000' && !in_array($to, $appliedVersions, true)) {
                 throw new MigrationException("目标版本 {$to} 未处于 applied 状态，无法作为回退边界");
             }
             $planVersions = array_values(array_filter(
