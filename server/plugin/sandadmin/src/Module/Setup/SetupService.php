@@ -26,22 +26,22 @@ final class SetupService
     /** @var Closure(array<string, string>): PDO */
     private readonly Closure $connectDatabase;
 
-    /** @var Closure(array<string, string>, string): int */
+    /** @var Closure(array<string, string>, string, PDO): int */
     private readonly Closure $runMigration;
 
     /** @var Closure(string): bool */
     private readonly Closure $signalReload;
 
-    /** @var Closure(array<string, string>, string, string, string, string): array{created:bool,username:string,user_id:int|null,existing_username:string|null} */
+    /** @var Closure(array<string, string>, string, string, string, string, PDO): array{created:bool,username:string,user_id:int|null,existing_username:string|null} */
     private readonly Closure $createAdmin;
 
     private readonly SetupLayout $layout;
 
     /**
      * @param null|Closure(array<string, string>): PDO $connectDatabase 测试注入
-     * @param null|Closure(array<string, string>, string): int $runMigration 测试注入
+     * @param null|Closure(array<string, string>, string, PDO): int $runMigration 测试注入
      * @param null|Closure(string): bool $signalReload 测试注入
-     * @param null|Closure(array<string, string>, string, string, string, string): array{created:bool,username:string,user_id:int|null,existing_username:string|null} $createAdmin 测试注入
+     * @param null|Closure(array<string, string>, string, string, string, string, PDO): array{created:bool,username:string,user_id:int|null,existing_username:string|null} $createAdmin 测试注入
      */
     public function __construct(
         private readonly string $serverRoot,
@@ -68,7 +68,7 @@ final class SetupService
     }
 
     /** @param array<string, string> $env */
-    private static function runRuntimeMigration(#[\SensitiveParameter] array $env, string $root): int
+    private static function runRuntimeMigration(#[\SensitiveParameter] array $env, string $root, PDO $session): int
     {
         return MigrationCommand::execute(
             [
@@ -78,7 +78,7 @@ final class SetupService
                 '--recovery-point=' . 'initial-install-' . gmdate('Ymd-His'),
             ],
             $root,
-            null,
+            new LockedSessionProvider($session),
             [
                 'APP_ENV' => $env['APP_ENV'] ?? 'local',
                 'DB_TYPE' => $env['DB_TYPE'] ?? '',
@@ -101,8 +101,9 @@ final class SetupService
         #[\SensitiveParameter] string $password,
         string $phone,
         string $nickname,
+        PDO $session,
     ): array {
-        $dbal = SetupEnvironment::connectDbal($env);
+        $dbal = (new LockedSessionProvider($session))->connect(SetupEnvironment::databaseUrl($env));
 
         return (new AdminInitializer($dbal))->initialize($username, $password, $phone, $nickname);
     }
@@ -345,7 +346,7 @@ final class SetupService
             }
 
             // 使用合并后的最终配置（含最终 APP_ENV）连接校验，避免预检通、重载后拒启。
-            // 同一条目标库会话继续持有跨实例初始化锁：写配置、迁移、建管理员、落完成锁都在锁内完成。
+            // 同一条目标库会话持有跨实例初始化锁，迁移和建管理员也只用它写库，落完成锁前再核对持锁。
             $pdo = $this->connectChecked($env);
             try {
                 $version = $this->serverVersion($pdo);
@@ -380,7 +381,7 @@ final class SetupService
                         $migrationDone = false;
 
                         try {
-                            $migrationCode = ($this->runMigration)($env, $this->serverRoot);
+                            $migrationCode = ($this->runMigration)($env, $this->serverRoot, $pdo);
                             if ($migrationCode !== 0) {
                                 throw new SetupException(
                                     ErrorText::detail('setup_migration_failed'),
@@ -389,6 +390,7 @@ final class SetupService
                                 );
                             }
                             $migrationDone = true;
+                            SetupCoordinator::assertHeld($pdo);
 
                             $adminResult = ($this->createAdmin)(
                                 $env,
@@ -396,39 +398,36 @@ final class SetupService
                                 $admin['password'],
                                 $admin['phone'],
                                 $admin['nickname'],
+                                $pdo,
                             );
                             $createdUserId = $adminResult['user_id'];
                             if (!is_int($createdUserId) || $createdUserId <= 0) {
                                 throw new \RuntimeException(ErrorText::detail('setup_admin_id_missing'));
                             }
+                            SetupCoordinator::assertHeld($pdo);
                             SetupLock::writeCompletion($this->serverRoot, $createdUserId, $this->layout);
                             SetupToken::destroy($this->serverRoot, $this->layout);
 
                             return $createdUserId;
                         } catch (SetupException $error) {
-                            if (!$migrationDone) {
-                                $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
-                            }
                             throw $error;
                         } catch (\InvalidArgumentException $error) {
-                            if (!$migrationDone) {
-                                $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
-                            }
                             throw new SetupException(
                                 $error->getMessage(),
                                 ErrorCodeRegistry::VALIDATION_FAILED,
                                 422,
                             );
                         } catch (\Throwable $error) {
-                            if (!$migrationDone) {
-                                $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
-                            }
                             $this->logSanitizedError('setup.install', $error, $database['DB_PASSWORD']);
                             throw new SetupException(
                                 ErrorText::detail('setup_install_failed'),
                                 ErrorCodeRegistry::INTERNAL_ERROR,
                                 500,
                             );
+                        } finally {
+                            if (!$migrationDone) {
+                                $this->restoreOwnedEnv($pdo, $env, $envPath, $previousEnv, $renderedEnv);
+                            }
                         }
                     },
                 );
@@ -890,6 +889,30 @@ final class SetupService
     private function envPath(): string
     {
         return $this->layout->envFile;
+    }
+
+    /**
+     * 失锁后须用新会话抢到锁并确认目标库仍未装完才还原，避免删掉接手者写下的 .env。
+     *
+     * @param array<string, string> $env
+     */
+    private function restoreOwnedEnv(PDO $session, #[\SensitiveParameter] array $env, string $envPath, ?string $previousEnv, string $renderedEnv): void
+    {
+        if (SetupCoordinator::isHeld($session)) {
+            $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
+
+            return;
+        }
+        try {
+            $fresh = $this->connectChecked($env);
+            SetupCoordinator::runExclusive($fresh, function () use ($fresh, $envPath, $previousEnv, $renderedEnv): void {
+                if (SetupCoordinator::installationCompleted($fresh) === false) {
+                    $this->restoreEnv($envPath, $previousEnv, $renderedEnv);
+                }
+            });
+        } catch (\Throwable) {
+            // 无法确认归属时保留现有配置。
+        }
     }
 
     private function restoreEnv(string $envPath, ?string $previousEnv, string $renderedEnv): void

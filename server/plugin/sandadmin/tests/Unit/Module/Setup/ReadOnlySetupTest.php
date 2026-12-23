@@ -383,10 +383,13 @@ final class SetupFakePdo extends PDO
     /** @param array<array-key, mixed> $options */
     public function prepare(string $query, array $options = []): PDOStatement|false
     {
+        if (str_contains($query, 'pg_locks')) {
+            return parent::prepare('SELECT 1 WHERE (:high IS NOT NULL AND :low IS NOT NULL)', $options);
+        }
         if (
             str_contains($query, 'pg_try_advisory_lock')
             || str_contains($query, 'pg_advisory_unlock')
-            || str_contains($query, 'GET_LOCK')
+            || str_contains($query, 'GET_LOCK') || str_contains($query, 'IS_USED_LOCK')
             || str_contains($query, 'RELEASE_LOCK')
         ) {
             $parameter = str_contains($query, ':key') ? 'key' : 'name';

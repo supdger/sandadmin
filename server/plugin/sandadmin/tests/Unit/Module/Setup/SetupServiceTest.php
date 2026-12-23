@@ -443,7 +443,7 @@ final class MysqlVersionPdo extends PDO
     /** @param array<array-key, mixed> $options */
     public function prepare(string $query, array $options = []): \PDOStatement|false
     {
-        if (str_contains($query, 'GET_LOCK') || str_contains($query, 'RELEASE_LOCK')) {
+        if (str_contains($query, 'GET_LOCK') || str_contains($query, 'IS_USED_LOCK') || str_contains($query, 'RELEASE_LOCK')) {
             return parent::prepare('SELECT 1 WHERE (:name IS NULL OR 1 = 1)', $options);
         }
 

@@ -114,11 +114,15 @@ final class TransactionGuard
         try {
             if ($this->isolateConnection instanceof Closure) {
                 ($this->isolateConnection)();
-            } else {
-                $connection->close();
             }
         } catch (\Throwable) {
             // 隔离失败不能再抛出第二个异常覆盖原业务错误；连接已在指标中计数。
+        }
+        try {
+            // 路由连接有自己的嵌套计数，只隔离主库账本清不掉。
+            $connection->close();
+        } catch (\Throwable) {
+            // 同上，保留原业务错误。
         }
     }
 

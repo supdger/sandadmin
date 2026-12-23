@@ -226,18 +226,11 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
     /** 执行单元或进程收尾时显式关闭物理连接；DBAL 外壳仍是稳定代理对象。 */
     public function close(): void
     {
-        $this->rollbackDbal();
-        $pdo = $this->pdo;
-        if ($pdo instanceof \PDO) {
-            try {
-                if ($pdo->inTransaction()) {
-                    $pdo->rollBack();
-                }
-            } catch (\PDOException $error) {
-                $this->noteException($error);
-            }
+        $this->rollbackResidue();
+        // 清理失败路径已销毁会话并保留 broken，再次丢弃会让迁移连接重新可连。
+        if ($this->pdo instanceof \PDO) {
+            $this->discard();
         }
-        $this->discard();
         $this->verified = false;
     }
 
@@ -305,59 +298,47 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
     /** 执行单元收尾断言；发现残留事务先尽力回滚，再让当前请求/任务失败。 */
     public function assertNoTransaction(): void
     {
-        $pdo = $this->pdo;
-        if (!$pdo instanceof \PDO) {
+        if (!$this->pdo instanceof \PDO || !$this->rollbackResidue()) {
             return;
         }
-        $dbalWasActive = $this->rollbackDbal();
-        $active = false;
-        try {
-            $active = $pdo->inTransaction();
-        } catch (\PDOException $error) {
-            $this->noteException($error);
-        }
-        if ($active) {
-            try {
-                if (!$this->broken) {
-                    $pdo->rollBack();
-                }
-            } catch (\PDOException $error) {
-                $this->noteException($error);
-            }
-        }
-        if (!$dbalWasActive && !$active) {
-            return;
-        }
-        if ($this->broken) {
-            $this->discard();
-        }
-
         throw new TransactionResidueException('请求结束存在未提交事务，已回滚并拒绝复用该执行结果');
     }
 
-    /** DBAL 嵌套计数必须按自己的回滚路径清零；直接物理回滚会让下一层误用保存点。 */
-    private function rollbackDbal(): bool
+    /**
+     * DBAL 嵌套计数必须按自己的回滚路径清零；直接物理回滚会让下一层误用保存点。
+     * 任何回滚异常（不限连接类）都说明会话状态不可信，计数后销毁。返回是否发现残留。
+     */
+    private function rollbackResidue(): bool
     {
+        $pdo = $this->pdo;
         $dbal = $this->dbal;
-        if (!$dbal instanceof Connection || !$dbal->isTransactionActive()) {
-            return false;
-        }
-        $levels = max(1, $dbal->getTransactionNestingLevel());
-        for ($index = 0; $index < $levels && $dbal->isTransactionActive(); $index++) {
-            try {
+        $found = false;
+        try {
+            while ($dbal instanceof Connection && $dbal->isTransactionActive()) {
+                $found = true;
                 $dbal->rollBack();
-            } catch (\Throwable) {
-                break;
             }
-        }
-        if ($dbal->isTransactionActive()) {
-            $dbal->close();
-            if ($this->dbal === $dbal) {
-                $this->dbal = null;
+            if ($pdo instanceof \PDO && $pdo->inTransaction()) {
+                $found = true;
+                if ($this->broken) {
+                    $this->isolateAfterCleanupFailure();
+                } else {
+                    $pdo->rollBack();
+                }
             }
+        } catch (\Throwable $error) {
+            if ($error instanceof \PDOException) {
+                $this->noteException($error);
+            }
+            $this->metrics?->increment('sandadmin_db_transaction_cleanup_failures_total', [
+                'worker_pid' => MetricsRegistry::resolveWorkerPid(),
+            ]);
+            $this->isolateAfterCleanupFailure();
+
+            return true;
         }
 
-        return true;
+        return $found;
     }
 
     /** DB 查询只按驱动计数与计时；SQL 文本、参数、租户和用户永不进指标。 */

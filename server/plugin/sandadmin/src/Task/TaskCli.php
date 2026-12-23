@@ -13,6 +13,7 @@ use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionUsage;
 use Sandadmin\Infra\Db\Observation\SqlLogObserver;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Module\Setup\SetupLayout;
 
 /**
  * CLI 入口装配：加载 .env 与 config/task.php，构造 TaskRuntime。
@@ -25,7 +26,7 @@ final class TaskCli
      */
     public static function boot(string $basePath): array
     {
-        self::loadEnvFile($basePath . DIRECTORY_SEPARATOR . '.env');
+        self::loadEnvFile(SetupLayout::fromServerRoot($basePath)->envFile);
         if (is_file($basePath . DIRECTORY_SEPARATOR . 'support' . DIRECTORY_SEPARATOR . 'gssencmode.php')) {
             require_once $basePath . DIRECTORY_SEPARATOR . 'support' . DIRECTORY_SEPARATOR . 'gssencmode.php';
         }
@@ -90,9 +91,10 @@ final class TaskCli
             return;
         }
         $path = dirname($file);
+        $name = basename($file);
         // 与 support/bootstrap.php 保持同一 Dotenv 语法和覆盖优先级，
         // 防止 webman 与 task CLI 对同一行内注释/引号配置读出不同模式。
-        \Dotenv\Dotenv::createUnsafeMutable($path)->load();
+        \Dotenv\Dotenv::createUnsafeMutable($path, $name)->load();
     }
 
     private static function workerId(): string

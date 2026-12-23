@@ -104,6 +104,23 @@ $connection = [
     ],
 ];
 
+// 副本与独立迁移账号按分项目标连接，不能继承主库 URL；URL 里的端口、字符集和 TLS 参数在分项缺省时沿用。
+$primary = $hasDatabaseUrl && \Sandadmin\Infra\Db\DatabaseConfig::isComplete($connection)
+    ? \Sandadmin\Infra\Db\DatabaseConfig::normalize($connection)
+    : null;
+$splitBase = $connection;
+$splitBase['url'] = '';
+if ($primary !== null) {
+    $splitBase['charset'] = $primary['charset'];
+    $urlValues = \Sandadmin\Module\Setup\SetupEnvironment::databaseValues(['DB_URL' => $databaseUrl]);
+    foreach (['mode' => 'DB_TLS_MODE', 'ca' => 'DB_TLS_CA', 'cert' => 'DB_TLS_CERT', 'key' => 'DB_TLS_KEY'] as $tlsKey => $envName) {
+        if ($tls[$tlsKey] === '') {
+            $splitBase['tls'][$tlsKey] = $urlValues[$envName] ?? '';
+        }
+    }
+}
+$primaryPort = $primary !== null ? $primary['port'] : (int) $envValues['DB_PORT'];
+
 // 只读副本只有显式登记才存在；任一 DB_READ_* 形状残缺即拒绝启动，禁止静默回主库。
 $readHost = env('DB_READ_HOST');
 $readHost = is_string($readHost) ? trim($readHost) : '';
@@ -111,7 +128,7 @@ $readPort = env('DB_READ_PORT');
 if (is_string($readPort) && trim($readPort) !== '' && preg_match('/^\d+$/', trim($readPort)) !== 1) {
     throw new \RuntimeException('DB_READ_PORT 必须是正整数端口，残缺或非法的只读副本配置不得静默回落。');
 }
-$readPort = is_string($readPort) && preg_match('/^\d+$/', trim($readPort)) === 1 ? (int) trim($readPort) : (int) $envValues['DB_PORT'];
+$readPort = is_string($readPort) && preg_match('/^\d+$/', trim($readPort)) === 1 ? (int) trim($readPort) : $primaryPort;
 $readDatabase = env('DB_READ_NAME');
 $readDatabase = is_string($readDatabase) ? trim($readDatabase) : '';
 $readUser = env('DB_READ_USER');
@@ -123,7 +140,7 @@ if ($readHost !== '' || $readDatabase !== '' || $readUser !== '' || $readPasswor
     if ($readHost === '' || $readDatabase === '' || $readUser === '') {
         throw new \RuntimeException('DB_READ_HOST、DB_READ_NAME、DB_READ_USER 必须同时配置；未登记只读副本时不得静默回落主库。');
     }
-    $readConnection = $connection;
+    $readConnection = $splitBase;
     $readConnection['host'] = $readHost;
     $readConnection['port'] = $readPort;
     $readConnection['database'] = $readDatabase;
@@ -141,7 +158,7 @@ $migrationPort = env('DB_MIGRATION_PORT');
 if (is_string($migrationPort) && trim($migrationPort) !== '' && preg_match('/^\d+$/', trim($migrationPort)) !== 1) {
     throw new \RuntimeException('DB_MIGRATION_PORT 必须是正整数端口，残缺或非法的迁移配置不得静默回落。');
 }
-$migrationPort = is_string($migrationPort) && preg_match('/^\d+$/', trim($migrationPort)) === 1 ? (int) trim($migrationPort) : (int) $envValues['DB_PORT'];
+$migrationPort = is_string($migrationPort) && preg_match('/^\d+$/', trim($migrationPort)) === 1 ? (int) trim($migrationPort) : $primaryPort;
 $migrationDatabase = env('DB_MIGRATION_NAME');
 $migrationDatabase = is_string($migrationDatabase) ? trim($migrationDatabase) : '';
 $migrationUser = env('DB_MIGRATION_USER');
@@ -162,7 +179,7 @@ if ($migrationUrl !== '') {
         'connect_timeout' => (int) env('DB_CONNECT_TIMEOUT', 2),
     ];
 } elseif ($migrationUser !== '') {
-    $migrationConnection = $connection;
+    $migrationConnection = $splitBase;
     if ($migrationHost === '' || $migrationDatabase === '') {
         throw new \RuntimeException('DB_MIGRATION_HOST、DB_MIGRATION_NAME、DB_MIGRATION_USER 必须同时配置，禁止借用运行连接目标。');
     }
@@ -180,18 +197,18 @@ if (!is_string($schema) || preg_match('/^[A-Za-z0-9_]+$/', $schema) !== 1) {
     throw new \RuntimeException('DB_SCHEMA 只能包含字母、数字、下划线，非法值不得静默回退 public。');
 }
 $targetScheme = $isMysql ? 'mysql' : 'pgsql';
-$runtimeTargetKey = $targetScheme . '://' . $connection['host'] . ':' . $connection['port'] . '/' . $connection['database']
-    . ($isMysql ? '' : '/' . $schema);
+$runtimeTargetKey = $targetScheme . '://' . ($primary['host'] ?? $connection['host']) . ':' . ($primary['port'] ?? $connection['port'])
+    . '/' . ($primary['dbname'] ?? $connection['database']) . ($isMysql ? '' : '/' . $schema);
 $readTargetKey = is_array($readConnection)
     ? $targetScheme . '://' . $readConnection['host'] . ':' . $readConnection['port'] . '/' . $readConnection['database']
         . ($isMysql ? '' : '/' . $schema)
     : '';
 $migrationTargetKey = $runtimeTargetKey;
-if (is_array($migrationConnection) && !isset($migrationConnection['url'])) {
+if (is_array($migrationConnection) && ($migrationConnection['url'] ?? '') === '') {
     $migrationTargetKey = $targetScheme . '://' . $migrationConnection['host'] . ':' . $migrationConnection['port']
         . '/' . $migrationConnection['database'] . ($isMysql ? '' : '/' . $schema);
 }
-if (is_array($migrationConnection) && isset($migrationConnection['url']) && is_string($migrationConnection['url'])) {
+if (is_array($migrationConnection) && is_string($migrationConnection['url'] ?? null) && $migrationConnection['url'] !== '') {
     $urlParts = parse_url($migrationConnection['url']);
     $urlScheme = is_array($urlParts) && is_string($urlParts['scheme'] ?? null) ? strtolower($urlParts['scheme']) : '';
     $urlDialect = str_contains($urlScheme, 'mysql') ? 'mysql' : (str_contains($urlScheme, 'pgsql') || str_contains($urlScheme, 'postgres') ? 'pgsql' : '');

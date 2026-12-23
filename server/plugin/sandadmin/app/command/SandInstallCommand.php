@@ -9,6 +9,7 @@ namespace plugin\sandadmin\app\command;
 
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Module\Auth\AdminInitializer;
+use Sandadmin\Module\Setup\LockedSessionProvider;
 use Sandadmin\Module\Setup\SetupCoordinator;
 use Sandadmin\Module\Setup\SetupLock;
 use Sandadmin\Module\Setup\SetupToken;
@@ -154,7 +155,7 @@ final class SandInstallCommand extends Command
                     '--recovery-point=' . $recoveryPoint,
                 ],
                 InstallEnvironment::serverRoot(),
-                null,
+                new LockedSessionProvider($databaseLockPdo),
                 [
                     'APP_ENV' => $env['APP_ENV'] ?? 'local',
                     'DB_TYPE' => $env['DB_TYPE'] ?? '',
@@ -173,7 +174,7 @@ final class SandInstallCommand extends Command
 
             $admin = $this->adminAnswers($input, $output);
             try {
-                $dbal = InstallEnvironment::connectDbal($env);
+                $dbal = (new LockedSessionProvider($databaseLockPdo))->connect(InstallEnvironment::databaseUrl($env));
                 $result = (new AdminInitializer($dbal))->initialize(
                     $admin['username'],
                     $admin['password'],
@@ -184,6 +185,7 @@ final class SandInstallCommand extends Command
                 if (!is_int($userId) || $userId < 1) {
                     throw new \RuntimeException('初始管理员编号缺失，安装落锁失败');
                 }
+                SetupCoordinator::assertHeld($databaseLockPdo);
                 SetupLock::writeCompletion(InstallEnvironment::serverRoot(), $userId);
             } catch (\Throwable $error) {
                 $output->writeln('<error>FAIL 初始管理员创建或安装落锁失败：' . $error->getMessage() . '</error>');
@@ -203,7 +205,6 @@ final class SandInstallCommand extends Command
                 }
             }
 
-            $this->writeInstallLock((int) $result['user_id']);
             SetupToken::destroy(InstallEnvironment::serverRoot());
 
             $port = (int) ($env['SANDADMIN_SERVER_PORT'] ?? InstallEnvironment::DEFAULT_PORT);
@@ -220,44 +221,6 @@ final class SandInstallCommand extends Command
                 }
             }
             SetupLock::releaseInstalling($installing);
-        }
-    }
-
-    /** CLI 安装完成同步写入 runtime/install.lock（0600），与网页安装向导共用同一锁定口径。 */
-    private function writeInstallLock(int $userId): void
-    {
-        $runtime = InstallEnvironment::runtimePath();
-        if (!is_dir($runtime) && !@mkdir($runtime, 0775, true) && !is_dir($runtime)) {
-            return;
-        }
-        $path = InstallEnvironment::runtimePath('install.lock');
-        $payload = json_encode([
-            'installed_at' => gmdate('c'),
-            'host_version' => '1.0.0',
-            'admin_user_id' => $userId,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
-        if (!is_string($payload)) {
-            return;
-        }
-        $temporary = $path . '.tmp-' . bin2hex(random_bytes(8));
-        $oldUmask = umask(0077);
-        try {
-            $handle = @fopen($temporary, 'xb');
-            if ($handle === false) {
-                return;
-            }
-            try {
-                fwrite($handle, $payload . "\n");
-            } finally {
-                fclose($handle);
-            }
-            @chmod($temporary, 0600);
-            @rename($temporary, $path);
-        } finally {
-            umask($oldUmask);
-            if (is_file($temporary)) {
-                @unlink($temporary);
-            }
         }
     }
 

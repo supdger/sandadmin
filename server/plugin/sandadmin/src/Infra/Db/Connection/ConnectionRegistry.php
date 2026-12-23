@@ -15,6 +15,7 @@ use Sandadmin\Infra\Db\ConnectionBudget;
 use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\Observation\SqlLogObserver;
 use Sandadmin\Infra\Db\DatabaseSession;
+use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Db\ReplicaRouter;
@@ -385,6 +386,13 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
                 } else {
                     error_log("命名连接 {$key} 收尾清理失败 " . $error::class);
                 }
+            }
+        }
+        // 路由连接的嵌套计数不在进程账本里，物理回滚后仍需复位。
+        foreach ($this->routedHostConnections as $connection) {
+            if ($connection->isTransactionActive()) {
+                $connection->close();
+                $firstFailure ??= new TransactionResidueException('请求结束存在未提交事务，已回滚并拒绝复用该执行结果');
             }
         }
         if ($firstFailure instanceof \Throwable) {

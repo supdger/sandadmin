@@ -53,6 +53,41 @@ final class SetupCoordinator
         throw new \RuntimeException(ErrorText::detail('setup_env_db_type_invalid'));
     }
 
+    /** 本会话仍持有初始化锁才返回 true；会话断开或查询失败一律按已失锁处理。 */
+    public static function isHeld(PDO $pdo): bool
+    {
+        try {
+            if (self::driverOf($pdo) === 'mysql') {
+                $statement = $pdo->prepare('SELECT IS_USED_LOCK(:name) = CONNECTION_ID()');
+                $params = ['name' => self::MYSQL_LOCK_NAME];
+            } else {
+                // pg_locks 把 bigint 键拆成高低两个 32 位。
+                $statement = $pdo->prepare(
+                    "SELECT COUNT(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND granted AND classid = :high AND objid = :low AND objsubid = 1",
+                );
+                $params = ['high' => intdiv(self::PG_LOCK_KEY, 4294967296), 'low' => self::PG_LOCK_KEY % 4294967296];
+            }
+            if (!$statement instanceof \PDOStatement || !$statement->execute($params)) {
+                return false;
+            }
+
+            return in_array($statement->fetchColumn(), [1, '1'], true);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    public static function assertHeld(PDO $pdo): void
+    {
+        if (!self::isHeld($pdo)) {
+            throw new SetupException(
+                ErrorText::detail('setup_state_uncertain'),
+                ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE,
+                503,
+            );
+        }
+    }
+
     public static function release(PDO $pdo): void
     {
         $driver = self::driverOf($pdo);
