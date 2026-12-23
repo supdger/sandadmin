@@ -50,7 +50,7 @@ x-error-catalog:
   MENU_LOCKED:         {http_status: 409, summary: 菜单被锁，不能这样操作}
   MENU_URL_INVALID:    {http_status: 422, summary: 链接地址不正确，只能是 http 或 https 开头}
   MENU_DEPTH_EXCEEDED: {http_status: 422, summary: 菜单最多两级，不能再往里放}
-  DICT_TYPE_TAKEN:     {http_status: 409, summary: 这个分组名称已经存在了}
+  DICT_TYPE_TAKEN:     {http_status: 409, summary: 这个分组已经存在了}
   DICT_ITEM_TAKEN:     {http_status: 409, summary: 这个选项已经存在了}
   TASK_NOT_FOUND:      {http_status: 404, summary: 要找的内容不存在或已被删除}
   TASK_RUN_NOT_FOUND:  {http_status: 404, summary: 任务不存在或已过期}
@@ -1334,9 +1334,9 @@ paths:
       operationId: loginLogsIndex
       summary: 登录日志列表
       description: >-
-        查询登录日志。查询参数：keyword（string，可选，最多 64 字，按登录账号模糊匹配）、
+        查询登录日志。查询参数：keyword（string，可选，最多 64 字，按登录账号精确匹配；账号展示仍脱敏）、
         result（string，可选，success/failed）、start_time/end_time（string，可选，
-        YYYY-MM-DD 或 ISO 8601 时间；日期分别按当天开始与结束，start_time 不得晚于 end_time）、
+        YYYY-MM-DD 或 ISO 8601 时间；日期分别按 UTC 当天开始与结束，start_time 不得晚于 end_time）、
         page（integer，默认 1，最小 1）、page_size（integer，默认 20，1-100）。
         返回账号与 IP 已脱敏；本接口只读，不提供修改、删除或导出。
       tags: [logs]
@@ -1351,7 +1351,7 @@ paths:
         查询操作审计日志。查询参数：keyword（string，可选，最多 64 字，匹配操作人、说明、
         对象名称与 request_id）、module（string，可选，最多 64 字，取 module-options 返回的 value）、
         result（string，可选，success/failed）、start_time/end_time（string，可选，
-        YYYY-MM-DD 或 ISO 8601 时间；日期分别按当天开始与结束，start_time 不得晚于 end_time）、
+        YYYY-MM-DD 或 ISO 8601 时间；日期分别按 UTC 当天开始与结束，start_time 不得晚于 end_time）、
         page（integer，默认 1，最小 1）、page_size（integer，默认 20，1-100）。
         返回 IP 已脱敏，变更内容按审计脱敏规则输出；本接口只读，不提供修改、删除或导出。
       tags: [logs]
@@ -1433,7 +1433,7 @@ paths:
     post:
       operationId: menusMove
       summary: 移动菜单
-      description: index 是目标上级同级中的零起插入位置；服务端会先取出移动项再插入，并把同级排序重排为连续序号，超出末尾按追加处理。
+      description: index 是目标上级同级中的零起插入位置；服务端会先取出移动项再插入，并把同级排序重排为连续序号，超出末尾按追加处理。工作台固定第一位；内置页面可以在分组间移动，但不能移到顶层。
       tags: [menus]
       x-handler: 'Sandadmin\Http\MenuController::move'
       x-permission: system:menu:update
@@ -1921,7 +1921,7 @@ paths:
       summary: 新建选项
       description: >-
         新建选项。请求体：label（string，必填，最多 20 字，同组唯一）、value（string，可选，最多 64 位，
-        只能用字母、数字、下划线、点或短横线，同组唯一；不传自动生成）、color（string，可选，必须是预设色）、
+        只能用字母、数字、下划线、点或短横线，首字符不能是点或短横线，同组唯一；不传自动生成）、color（string，可选，必须是预设色）、
         is_default（boolean，默认 false）、status（enabled/disabled，默认 enabled）、sort（integer，默认 0）。
         value 创建成功后不再修改。
       tags: [dicts]

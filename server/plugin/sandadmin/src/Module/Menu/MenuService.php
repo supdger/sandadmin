@@ -68,7 +68,10 @@ final class MenuService
      */
     public function mergeSidebar(array $items): array
     {
-        return $this->attachCustom($this->pruneHidden($this->applyOverrides($items)), true);
+        $merged = $this->attachCustom($this->applyOverrides($items), true);
+        $merged = $this->relocateCatalogPages($merged);
+
+        return $this->arrangeTree($this->pruneHidden($merged));
     }
 
     /**
@@ -222,7 +225,11 @@ final class MenuService
             'SELECT COUNT(*) FROM sand_system_menu_custom WHERE parent_key = ?',
             [$key],
         ));
-        if ($childCount > 0) {
+        $overrideChildCount = OrgSql::int($this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_menu_override WHERE parent_key = ?',
+            [$key],
+        ));
+        if ($childCount > 0 || $overrideChildCount > 0) {
             throw MenuException::invalid([], '先删掉或移走里面的菜单，再删这个分组');
         }
         $title = OrgSql::str($custom['title'] ?? null);
@@ -239,84 +246,208 @@ final class MenuService
     public function moveNode(string $key, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
     {
         $this->assertVersion($body);
-        $custom = $this->customByKey($key);
-        if ($custom === null) {
-            if ($this->isCatalogKey($key)) {
-                throw MenuException::locked('系统菜单不能挪位置，只能改名字、图标和显示');
-            }
-            throw MenuException::notFound();
-        }
-        $parentKey = array_key_exists('parent_key', $body) ? $this->textOrNull($body['parent_key']) : $this->textOrNull($custom['parent_key'] ?? null);
-        $kind = OrgSql::str($custom['kind'] ?? null);
-        if ($kind === 'group' && $parentKey !== null) {
-            throw MenuException::tooDeep();
-        }
-        if ($kind === 'link') {
-            $this->assertLinkParent($parentKey);
-        }
         $index = is_numeric($body['index'] ?? null) ? (int) $body['index'] : 0;
         if ($index < 0) {
             throw MenuException::invalid(['index' => ['排序位置不正确']]);
         }
-        $title = OrgSql::str($custom['title'] ?? null);
-        $oldParentKey = $this->textOrNull($custom['parent_key'] ?? null);
-        $this->connection->transactional(function () use ($key, $parentKey, $oldParentKey, $index, $actor, $title, $requestId, $ip, $device): void {
-            // index 是同级里的插入位置，不是可重复的 sort 值。锁住整张自定义菜单小表，
-            // 先取出移动项，再插入目标位置并把同级顺序重排成连续序号，避免并发和重复排序。
-            $rows = $this->connection->fetchAllAssociative(
-                'SELECT menu_key, parent_key, sort FROM sand_system_menu_custom ORDER BY sort, menu_key FOR UPDATE',
+
+        $this->connection->transactional(function () use ($key, $body, $index, $actor, $requestId, $ip, $device): void {
+            // 先锁两张菜单小表，再按同一快照算合并树。index 是取出移动项后的零起插入位置。
+            $customRows = $this->connection->fetchAllAssociative(
+                'SELECT menu_key, kind, parent_key, sort FROM sand_system_menu_custom ORDER BY sort, menu_key FOR UPDATE',
             );
-            $moving = null;
-            foreach ($rows as $row) {
-                if (OrgSql::str($row['menu_key'] ?? null) === $key) {
-                    $moving = $row;
-                    break;
-                }
-            }
-            if ($moving === null) {
+            $overrideRows = $this->connection->fetchAllAssociative(
+                'SELECT menu_key, parent_key, sort FROM sand_system_menu_override FOR UPDATE',
+            );
+            $tree = $this->assemble();
+            $found = $this->findTreeRow($tree, $key);
+            if ($found === null) {
                 throw MenuException::notFound();
             }
+            if ($key === 'home') {
+                throw MenuException::locked('工作台固定在第一位');
+            }
 
-            $affectedParents = [$oldParentKey];
+            $customByKey = [];
+            foreach ($customRows as $row) {
+                $rowKey = OrgSql::str($row['menu_key'] ?? null);
+                if ($rowKey !== '') {
+                    $customByKey[$rowKey] = $row;
+                }
+            }
+            $isCustom = array_key_exists($key, $customByKey);
+            if (!$isCustom && !$this->isCatalogKey($key)) {
+                throw MenuException::notFound();
+            }
+            $node = $found['node'];
+            $type = $isCustom
+                ? (OrgSql::str($customByKey[$key]['kind'] ?? null) === 'group' ? 'group' : 'link')
+                : OrgSql::str($node['type'] ?? null);
+            $oldParentKey = $found['parent_key'];
+            $parentKey = array_key_exists('parent_key', $body) ? $this->textOrNull($body['parent_key']) : $oldParentKey;
+
+            if ($parentKey === null && $index === 0) {
+                throw MenuException::invalid(['index' => ['工作台固定在第一位']]);
+            }
+            if ($type === 'group') {
+                if ($oldParentKey !== null) {
+                    throw MenuException::locked('里面的分组不能挪位置');
+                }
+                if ($parentKey !== null) {
+                    throw MenuException::tooDeep();
+                }
+            } elseif ($parentKey === null) {
+                throw MenuException::invalid(['parent_key' => ['页面和链接必须放在分组里']]);
+            }
+            if ($parentKey !== null) {
+                if ($parentKey === $key) {
+                    throw MenuException::invalid(['parent_key' => ['不能移到自己里面']]);
+                }
+                $target = $this->findTreeRow($tree, $parentKey);
+                if ($target === null || OrgSql::str($target['node']['type'] ?? null) !== 'group') {
+                    throw MenuException::invalid(['parent_key' => ['上级必须是分组']]);
+                }
+            }
+
+            $defaults = $this->treeParentMap($this->assembleCatalog());
             if ($parentKey !== $oldParentKey) {
-                $affectedParents[] = $parentKey;
+                $oldSiblings = $this->withoutTreeNode($this->siblingNodes($tree, $oldParentKey), $key);
+                $this->writeSiblingOrder($oldSiblings, $oldParentKey, $customByKey, $overrideRows, $defaults, $actor);
             }
-            foreach ($affectedParents as $affectedParent) {
-                $siblings = [];
-                foreach ($rows as $row) {
-                    $rowKey = OrgSql::str($row['menu_key'] ?? null);
-                    if ($rowKey === $key) {
-                        continue;
-                    }
-                    if ($this->textOrNull($row['parent_key'] ?? null) === $affectedParent) {
-                        $siblings[] = $row;
-                    }
-                }
-                if ($affectedParent === $parentKey) {
-                    $position = min($index, count($siblings));
-                    array_splice($siblings, $position, 0, [$moving]);
-                }
-                foreach ($siblings as $position => $row) {
-                    $rowKey = OrgSql::str($row['menu_key'] ?? null);
-                    $nextSort = $position + 1;
-                    $isMoving = $rowKey === $key;
-                    if (!$isMoving && OrgSql::int($row['sort'] ?? null) === $nextSort) {
-                        continue;
-                    }
-                    $this->connection->executeStatement(
-                        'UPDATE sand_system_menu_custom SET parent_key = :parent_key, sort = :sort, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE menu_key = :menu_key',
-                        [
-                            'parent_key' => $isMoving ? $parentKey : $affectedParent,
-                            'sort' => $nextSort,
-                            'by' => $actor->writerId(),
-                            'menu_key' => $rowKey,
-                        ],
-                    );
-                }
-            }
+
+            $siblings = $this->withoutTreeNode($this->siblingNodes($tree, $parentKey), $key);
+            $position = min($index, count($siblings));
+            array_splice($siblings, $position, 0, [$node]);
+            $this->writeSiblingOrder($siblings, $parentKey, $customByKey, $overrideRows, $defaults, $actor);
+
+            $title = OrgSql::str($node['title'] ?? null);
             $this->bumpVersion();
             $this->audit->record($actor, 'menu', 'update', '调整了菜单' . $title . '的位置', 'menu', $key, $title, $requestId, $ip, $device);
         });
+    }
+
+    /**
+     * @param list<array<string, mixed>> $items
+     * @param array<string, string|null> $parents
+     *
+     * @return array<string, string|null>
+     */
+    private function treeParentMap(array $items, ?string $parentKey = null, array $parents = []): array
+    {
+        foreach ($items as $item) {
+            $key = OrgSql::str($item['key'] ?? null);
+            if ($key === '') {
+                continue;
+            }
+            $parents[$key] = $parentKey;
+            $children = $item['children'] ?? null;
+            if (is_array($children)) {
+                $parents = $this->treeParentMap($this->stringRows($children), $key, $parents);
+            }
+        }
+
+        return $parents;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $tree
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function siblingNodes(array $tree, ?string $parentKey): array
+    {
+        if ($parentKey === null) {
+            return $tree;
+        }
+        $parent = $this->findTreeRow($tree, $parentKey);
+        if ($parent === null) {
+            return [];
+        }
+        $children = $parent['node']['children'] ?? null;
+
+        return is_array($children) ? $this->stringRows($children) : [];
+    }
+
+    /**
+     * @param list<array<string, mixed>> $items
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function withoutTreeNode(array $items, string $key): array
+    {
+        $kept = [];
+        foreach ($items as $item) {
+            if (OrgSql::str($item['key'] ?? null) !== $key) {
+                $kept[] = $item;
+            }
+        }
+
+        return $kept;
+    }
+
+    /**
+     * 把同一级菜单重排成连续序号。清单项写覆盖表，自建项写自建表；
+     * 只有真正变化的行才更新，避免一次排序把整棵树的修改人全部改掉。
+     *
+     * @param list<array<string, mixed>> $siblings
+     * @param array<string, array<string, mixed>> $customByKey
+     * @param list<array<string, mixed>> $overrideRows
+     * @param array<string, string|null> $defaults
+     */
+    private function writeSiblingOrder(array $siblings, ?string $parentKey, array $customByKey, array $overrideRows, array $defaults, OrgActor $actor): void
+    {
+        $overrideByKey = [];
+        foreach ($overrideRows as $row) {
+            $key = OrgSql::str($row['menu_key'] ?? null);
+            if ($key !== '') {
+                $overrideByKey[$key] = $row;
+            }
+        }
+        foreach ($siblings as $position => $node) {
+            $key = OrgSql::str($node['key'] ?? null);
+            if ($key === '') {
+                continue;
+            }
+            $sort = $position + 1;
+            if (array_key_exists($key, $customByKey)) {
+                $row = $customByKey[$key];
+                if ($this->textOrNull($row['parent_key'] ?? null) === $parentKey && OrgSql::int($row['sort'] ?? null) === $sort) {
+                    continue;
+                }
+                $this->connection->executeStatement(
+                    'UPDATE sand_system_menu_custom SET parent_key = :parent_key, sort = :sort, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE menu_key = :menu_key',
+                    [
+                        'parent_key' => $parentKey,
+                        'sort' => $sort,
+                        'by' => $actor->writerId(),
+                        'menu_key' => $key,
+                    ],
+                );
+                continue;
+            }
+
+            $defaultParent = $defaults[$key] ?? $parentKey;
+            $overrideParent = $parentKey === $defaultParent ? null : $parentKey;
+            $existing = $overrideByKey[$key] ?? null;
+            if (is_array($existing)
+                && $this->textOrNull($existing['parent_key'] ?? null) === $overrideParent
+                && ($existing['sort'] ?? null) !== null
+                && OrgSql::int($existing['sort']) === $sort) {
+                continue;
+            }
+            $this->connection->executeStatement(
+                'INSERT INTO sand_system_menu_override (menu_key, parent_key, sort) VALUES (:menu_key, :parent_key, :sort)'
+                . ' ' . $this->dialect()->upsertClause(
+                    ['menu_key'],
+                    ['parent_key' => null, 'sort' => null, 'update_time' => 'CURRENT_TIMESTAMP'],
+                ),
+                [
+                    'menu_key' => $key,
+                    'parent_key' => $overrideParent,
+                    'sort' => $sort,
+                ],
+            );
+        }
     }
 
     /**
@@ -429,7 +560,39 @@ final class MenuService
         $ai = $this->catalogNode('ai', 'group', 'SandAI', 'star', null);
         $ai['children'] = $aiChildren;
         $items = [$home, $system, $ai];
-        return $this->attachCustom($this->applyOverrides($items), false);
+        $merged = $this->attachCustom($this->applyOverrides($items), false);
+        $merged = $this->relocateCatalogPages($merged);
+
+        return $this->arrangeTree($merged);
+    }
+
+    /**
+     * 未加覆盖层与自建节点的随包树，用来判断清单节点的默认上级。
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function assembleCatalog(): array
+    {
+        $home = $this->catalogNode('home', 'page', '工作台', 'home', '/');
+        $systemChildren = [];
+        $aiChildren = [];
+        foreach (PermissionRegistry::SIDEBAR as $menu) {
+            $node = $this->catalogNode($menu['key'], 'page', $menu['title'], $menu['icon'], $menu['path']);
+            if (str_starts_with($menu['key'], 'ai:')) {
+                $aiChildren[] = $node;
+            } else {
+                $systemChildren[] = $node;
+            }
+        }
+        foreach ($this->pluginItems(null, true) as $node) {
+            $systemChildren[] = $node;
+        }
+        $system = $this->catalogNode('system', 'group', '系统', 'setting', null);
+        $system['children'] = $systemChildren;
+        $ai = $this->catalogNode('ai', 'group', 'SandAI', 'star', null);
+        $ai['children'] = $aiChildren;
+
+        return [$home, $system, $ai];
     }
 
     /**
@@ -482,6 +645,172 @@ final class MenuService
         }
 
         return $items;
+    }
+
+    /**
+     * 清单页面被拖到其他分组后，parent_key 存在覆盖表里。这里只搬没有子级的
+     * page；group 不允许进分组，所以不会形成循环。
+     *
+     * @param list<array<string, mixed>> $items
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function relocateCatalogPages(array $items): array
+    {
+        $moves = [];
+        foreach ($this->overrideRows() as $row) {
+            $key = OrgSql::str($row['menu_key'] ?? null);
+            $parentKey = $this->textOrNull($row['parent_key'] ?? null);
+            if ($key !== '' && $parentKey !== null) {
+                $moves[$key] = $parentKey;
+            }
+        }
+        foreach ($moves as $key => $parentKey) {
+            $found = $this->findTreeRow($items, $key);
+            $target = $this->findTreeRow($items, $parentKey);
+            if ($found === null || $target === null) {
+                continue;
+            }
+            $node = $found['node'];
+            if (OrgSql::str($node['type'] ?? null) !== 'page' || OrgSql::str($target['node']['type'] ?? null) !== 'group') {
+                continue;
+            }
+            if ($found['parent_key'] === $parentKey) {
+                continue;
+            }
+            $pulled = $this->pullTreeNode($items, $key);
+            if ($pulled['node'] === null) {
+                continue;
+            }
+            $placed = $this->pushChild($pulled['items'], $parentKey, $pulled['node']);
+            $items = $placed['placed'] ? $placed['items'] : $items;
+        }
+
+        return $items;
+    }
+
+    /**
+     * 只有发生过跨清单/自建混排的分组，才用库里的连续序号重排；
+     * 没动过的分组保持随包顺序，自建节点仍按既有相对顺序挂在后面。
+     *
+     * @param list<array<string, mixed>> $items
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function arrangeTree(array $items): array
+    {
+        $customSorts = [];
+        foreach ($this->customRows() as $row) {
+            $key = OrgSql::str($row['menu_key'] ?? null);
+            if ($key !== '') {
+                $customSorts[$key] = OrgSql::int($row['sort'] ?? null);
+            }
+        }
+        $overrideSorts = [];
+        foreach ($this->overrideRows() as $row) {
+            $key = OrgSql::str($row['menu_key'] ?? null);
+            if ($key !== '' && $row['sort'] !== null) {
+                $overrideSorts[$key] = OrgSql::int($row['sort']);
+            }
+        }
+
+        return $this->arrangeList($items, $customSorts, $overrideSorts);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $items
+     * @param array<string, int> $customSorts
+     * @param array<string, int> $overrideSorts
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function arrangeList(array $items, array $customSorts, array $overrideSorts): array
+    {
+        $hasMergedOrder = false;
+        foreach ($items as $item) {
+            $key = OrgSql::str($item['key'] ?? null);
+            if (!array_key_exists($key, $customSorts) && array_key_exists($key, $overrideSorts)) {
+                $hasMergedOrder = true;
+                break;
+            }
+        }
+        if ($hasMergedOrder) {
+            $positions = [];
+            foreach ($items as $index => $item) {
+                $positions[OrgSql::str($item['key'] ?? null)] = $index;
+            }
+            usort($items, static function (array $left, array $right) use ($customSorts, $overrideSorts, $positions): int {
+                $leftKey = OrgSql::str($left['key'] ?? null);
+                $rightKey = OrgSql::str($right['key'] ?? null);
+                $leftSort = $customSorts[$leftKey] ?? $overrideSorts[$leftKey] ?? (1000000 + ($positions[$leftKey] ?? 0));
+                $rightSort = $customSorts[$rightKey] ?? $overrideSorts[$rightKey] ?? (1000000 + ($positions[$rightKey] ?? 0));
+                if ($leftSort === $rightSort) {
+                    return ($positions[$leftKey] ?? 0) <=> ($positions[$rightKey] ?? 0);
+                }
+
+                return $leftSort <=> $rightSort;
+            });
+        }
+        foreach ($items as $index => $item) {
+            $children = $item['children'] ?? null;
+            if (is_array($children)) {
+                $item['children'] = $this->arrangeList($this->stringRows($children), $customSorts, $overrideSorts);
+                $items[$index] = $item;
+            }
+        }
+
+        return $items;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $items
+     *
+     * @return array{node: array<string, mixed>, parent_key: string|null, index: int}|null
+     */
+    private function findTreeRow(array $items, string $key, ?string $parentKey = null): ?array
+    {
+        foreach ($items as $index => $item) {
+            if (OrgSql::str($item['key'] ?? null) === $key) {
+                return ['node' => $item, 'parent_key' => $parentKey, 'index' => $index];
+            }
+            $children = $item['children'] ?? null;
+            if (is_array($children)) {
+                $found = $this->findTreeRow($this->stringRows($children), $key, OrgSql::str($item['key'] ?? null));
+                if ($found !== null) {
+                    return $found;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $items
+     *
+     * @return array{items: list<array<string, mixed>>, node: array<string, mixed>|null}
+     */
+    private function pullTreeNode(array $items, string $key): array
+    {
+        foreach ($items as $index => $item) {
+            if (OrgSql::str($item['key'] ?? null) === $key) {
+                unset($items[$index]);
+
+                return ['items' => array_values($items), 'node' => $item];
+            }
+            $children = $item['children'] ?? null;
+            if (is_array($children)) {
+                $pulled = $this->pullTreeNode($this->stringRows($children), $key);
+                if ($pulled['node'] !== null) {
+                    $item['children'] = $pulled['items'];
+                    $items[$index] = $item;
+
+                    return ['items' => $items, 'node' => $pulled['node']];
+                }
+            }
+        }
+
+        return ['items' => $items, 'node' => null];
     }
 
     /**
@@ -694,7 +1023,7 @@ final class MenuService
             'path' => $path,
             'source' => ['kind' => 'system', 'plugin_label' => null],
             'visible' => true,
-            'locked' => ['move' => false, 'hide' => false],
+            'locked' => ['move' => $key === 'home', 'hide' => false],
             'new_until' => null,
             'rename_suggested' => false,
             'url' => null,

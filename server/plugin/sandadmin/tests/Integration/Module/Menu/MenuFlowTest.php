@@ -153,6 +153,85 @@ final class MenuFlowTest extends TestCase
         self::assertSame([1, 2, 3], array_map(static fn (array $row): int => OrgSql::int($row['sort'] ?? null), $rows));
     }
 
+    public function testMoveCustomRootUsesMergedTreePosition(): void
+    {
+        $group = self::$kernel->menus->createGroup(
+            ['title' => '测根分组'],
+            $this->actor,
+            'req-root-sort-group',
+            '127.0.0.1',
+            null,
+            null,
+        );
+
+        self::$kernel->menus->moveNode(
+            $group['key'],
+            ['parent_key' => null, 'index' => 2],
+            $this->actor,
+            'req-root-sort-move',
+            '127.0.0.1',
+            null,
+        );
+
+        $keys = self::rootKeys(self::$kernel->menus->loadTree(null, null)['items']);
+        self::assertSame(['home', 'system', $group['key'], 'ai'], array_slice($keys, 0, 4));
+        self::assertSame(
+            3,
+            OrgSql::int(self::$conn->fetchOne("SELECT COUNT(*) FROM sand_system_menu_override WHERE menu_key IN ('home', 'system', 'ai') AND sort IS NOT NULL")),
+            '三个清单根节点都应写入排序覆盖',
+        );
+
+        self::$kernel->menus->moveNode(
+            $group['key'],
+            ['parent_key' => null, 'index' => 3],
+            $this->actor,
+            'req-root-sort-back',
+            '127.0.0.1',
+            null,
+        );
+        $keys = self::rootKeys(self::$kernel->menus->loadTree(null, null)['items']);
+        self::assertSame(['home', 'system', 'ai', $group['key']], array_slice($keys, 0, 4));
+    }
+
+    public function testMoveCatalogGroupAndPageArePersisted(): void
+    {
+        self::$kernel->menus->moveNode(
+            'ai',
+            ['parent_key' => null, 'index' => 1],
+            $this->actor,
+            'req-catalog-root-move',
+            '127.0.0.1',
+            null,
+        );
+        self::assertSame(['home', 'ai', 'system'], self::rootKeys(self::$kernel->menus->loadTree(null, null)['items']));
+
+        self::$kernel->menus->moveNode(
+            'system:user',
+            ['parent_key' => 'ai', 'index' => 0],
+            $this->actor,
+            'req-catalog-page-move',
+            '127.0.0.1',
+            null,
+        );
+        $tree = self::$kernel->menus->loadTree(null, null)['items'];
+        self::assertSame('system:user', self::firstChildKey($tree, 'ai'));
+        self::assertSame('ai', OrgSql::str(self::$conn->fetchOne(
+            "SELECT parent_key FROM sand_system_menu_override WHERE menu_key = 'system:user'",
+        )));
+
+        self::$kernel->menus->moveNode(
+            'system:user',
+            ['parent_key' => 'system', 'index' => 0],
+            $this->actor,
+            'req-catalog-page-back',
+            '127.0.0.1',
+            null,
+        );
+        $parent = self::$conn->fetchOne("SELECT parent_key FROM sand_system_menu_override WHERE menu_key = 'system:user'");
+        self::assertTrue($parent === null || $parent === '');
+        self::assertSame('system:user', self::firstChildKey(self::$kernel->menus->loadTree(null, null)['items'], 'system'));
+    }
+
     public function testRenameChecksBaseVersion(): void
     {
         $group = self::$kernel->menus->createGroup(
@@ -248,6 +327,39 @@ final class MenuFlowTest extends TestCase
     }
 
     /**
+     * @param list<array<string, mixed>> $items
+     *
+     * @return list<string>
+     */
+    private static function rootKeys(array $items): array
+    {
+        $keys = [];
+        foreach ($items as $item) {
+            $keys[] = OrgSql::str($item['key'] ?? null);
+        }
+
+        return $keys;
+    }
+
+    /** @param list<array<string, mixed>> $items */
+    private static function firstChildKey(array $items, string $parentKey): string
+    {
+        foreach ($items as $item) {
+            if (OrgSql::str($item['key'] ?? null) !== $parentKey) {
+                continue;
+            }
+            $children = $item['children'] ?? [];
+            if (!is_array($children) || $children === [] || !is_array($children[0])) {
+                return '';
+            }
+
+            return OrgSql::str($children[0]['key'] ?? null);
+        }
+
+        return '';
+    }
+
+    /**
      * 与 MeController::items 同构的最小侧栏清单。
      *
      * @return list<array<string, mixed>>
@@ -305,7 +417,7 @@ final class MenuFlowTest extends TestCase
     private static function wipe(): void
     {
         self::$conn->executeStatement("DELETE FROM sand_system_menu_custom WHERE menu_key LIKE 'custom:%' OR title LIKE '测%' OR title LIKE '坏%'");
-        self::$conn->executeStatement("DELETE FROM sand_system_menu_override WHERE title LIKE '测%' OR menu_key = 'system:plugin'");
+        self::$conn->executeStatement('DELETE FROM sand_system_menu_override');
         self::$conn->executeStatement("DELETE FROM sand_system_audit_log WHERE module = 'menu' AND actor_name = '测试账号'");
     }
 }
