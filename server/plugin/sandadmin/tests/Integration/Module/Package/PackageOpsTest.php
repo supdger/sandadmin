@@ -248,12 +248,12 @@ final class PackageOpsTest extends TestCase
         $key = 'pkg-integration-idem-1';
         $first = $this->ops->install('flow', $this->super, 'req-idem-a', $key);
         self::assertSame(200, $first['status']);
-        $firstData = $first['body']['data'] ?? null;
-        self::assertIsArray($firstData);
+        $firstLifecycle = $first['body']['data'] ?? null;
+        self::assertIsArray($firstLifecycle);
 
         $replay = $this->ops->install('flow', $this->super, 'req-idem-b', $key);
         self::assertSame(200, $replay['status']);
-        self::assertSame($firstData, $replay['body']['data'] ?? null, '同键同体必须返回原申请而不是新建');
+        self::assertSame($firstLifecycle, $replay['body']['data'] ?? null, '同键同体必须返回原申请而不是新建');
 
         $count = self::$conn->fetchOne(
             'SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE request_id = ?',
@@ -267,9 +267,9 @@ final class PackageOpsTest extends TestCase
         $this->installPlugin('flow', '1.0.0');
         $terminalReplay = $this->ops->install('flow', $this->super, 'req-idem-terminal', $key);
         self::assertSame(200, $terminalReplay['status'], '已完成终态上的同键同体重放不得变成已安装冲突');
-        $terminalData = $terminalReplay['body']['data'] ?? null;
-        self::assertIsArray($terminalData);
-        self::assertSame('succeeded', $terminalData['state'] ?? null);
+        $terminalLifecycle = $terminalReplay['body']['data'] ?? null;
+        self::assertIsArray($terminalLifecycle);
+        self::assertSame('succeeded', $terminalLifecycle['state'] ?? null);
         self::$conn->executeStatement('DELETE FROM sand_system_lifecycle_request WHERE request_id = ?', [$key]);
 
         $conflictKey = 'pkg-integration-idem-2';
