@@ -81,18 +81,18 @@ try {
         ];
     }
 
-    // down 净结构必须由实际演练证实：从最高版本倒序执行到第一份带 down 的文件，
-    // 每个终态与对应 up 边界逐字节规范化比对；不等价时采集直接失败。
+    // down 净结构必须由实际演练证实；D01 退役区间只登记历史终态映射、不执行，
+    // 活跃迁移每个终态与对应 up 边界逐字节规范化比对，不等价时采集直接失败。
     $downTerminal = [];
-    $downFiles = array_values(array_filter(
-        $files,
-        static fn (MigrationFile $file): bool => $file->hasDown() && !MigrationRetirement::isRetired($file),
-    ));
+    $downFiles = array_values(array_filter($files, static fn (MigrationFile $file): bool => $file->hasDown()));
     usort($downFiles, static fn (MigrationFile $left, MigrationFile $right): int => strcmp($right->version, $left->version));
     foreach ($downFiles as $file) {
-        executeReferenceSql($conn, $dialect, $file->downSql());
         $terminal = str_pad((string) ((int) $file->version - 1), 4, '0', STR_PAD_LEFT);
         $downTerminal[$file->version] = $terminal;
+        if (MigrationRetirement::isRetired($file)) {
+            continue;
+        }
+        executeReferenceSql($conn, $dialect, $file->downSql());
         $actual = stripControlObjects(MigrationSchema::probeObjects($conn, $dialect));
         $drift = MigrationSchema::diff($snapshots[$terminal] ?? [], $actual);
         if ($drift !== []) {
