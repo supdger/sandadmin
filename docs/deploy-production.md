@@ -260,7 +260,7 @@ root /opt/sandadmin/current/server/public;
 proxy_pass http://127.0.0.1:8791;
 ```
 
-`proxy_pass` 末尾不能多写 `/`。上传与私有附件只允许走 `/api/admin/v1/files/{file_id}/download` 的后端鉴权下载；不要新增 `/uploads/` 或任何指向 `server/runtime/files` 的公开 `alias`。确有公开静态资源时，把它们放到发行包 `server/public` 或独立的公开静态目录，绝不放在私有上传目录里。
+`proxy_pass` 末尾不能多写 `/`。上传与私有附件只允许走 `/api/admin/v1/files/{file_id}/download` 的后端鉴权下载；不要新增 `/uploads/` 或任何指向 `server/runtime/files` 的公开 `alias`。从旧配置升级时，必须先删除原有的 `/uploads/` `location`/`alias` 并 reload Nginx；保留它会让私有附件绕过登录直接暴露。确有公开静态资源时，把它们放到发行包 `server/public` 或独立的公开静态目录，绝不放在私有上传目录里。
 
 检查并加载：
 
@@ -287,7 +287,14 @@ sudo systemctl reload nginx
 
 ### 6.1 准备变量和目录
 
-在编排文件所在目录创建本地 `.env.compose`（不要提交、不要外发）。下面是 PostgreSQL 17 例子：
+在编排文件所在目录先创建只有 owner 可读写的本地 `.env.compose`（不要提交、不要外发），再写入变量：
+
+```bash
+(umask 077; touch .env.compose)
+chmod 0600 .env.compose
+```
+
+下面是 PostgreSQL 17 例子：
 
 ```dotenv
 SANDADMIN_RELEASE_DIR=/opt/sandadmin/current
@@ -309,6 +316,13 @@ SAND_ADMIN_PASSWORD=换成管理员强密码
 ```
 
 用 PostgreSQL 15 时把 `SAND_DB_HOST` 改成 `postgres15`；用 MySQL 8.4 时改成 `SAND_DB_TYPE=mysql`、`SAND_DB_HOST=mysql84`、`SAND_DB_PORT=3306`。
+
+`.env.compose` 含有数据库和管理员口令，创建后立刻收成只有 owner 可读写；口令必须原样填写，安装链路不会也不能替你裁剪首尾空白，但空值和纯空白口令会被拒绝：
+
+```bash
+chmod 0600 .env.compose
+ls -l .env.compose   # 必须是 -rw-------
+```
 
 准备目录。`33:33` 是 Debian PHP 镜像里的 `www-data`；安装器需要在首次安装窗口原子写入 `server/.env` 和 `server/runtime`。注意 `/opt/sandadmin/current/` 末尾的 `/` 不能省，它用来穿过 `current` 符号链接整理真实发行目录：
 
@@ -351,22 +365,22 @@ sudo install -m 0640 -o root -g 33 \
 PostgreSQL 17：
 
 ```bash
-docker compose --env-file .env.compose -f docker-compose.prod.yml --profile pgsql17 up -d postgres17
+docker compose --env-file .env.compose -f docker-compose.prod.yml --profile pgsql17 up -d --wait postgres17
 ```
 
 PostgreSQL 15：
 
 ```bash
-docker compose --env-file .env.compose -f docker-compose.prod.yml --profile pgsql15 up -d postgres15
+docker compose --env-file .env.compose -f docker-compose.prod.yml --profile pgsql15 up -d --wait postgres15
 ```
 
 MySQL 8.4：
 
 ```bash
-docker compose --env-file .env.compose -f docker-compose.prod.yml --profile mysql84 up -d mysql84
+docker compose --env-file .env.compose -f docker-compose.prod.yml --profile mysql84 up -d --wait mysql84
 ```
 
-这三个数据库不要同时启动。已有外部数据库时跳过这一步，编排只启动应用。第一次启动内置数据库时，`sandadmin-db-tls-init` 会先一次性生成证书并退出，数据库随后才启动。
+这三个数据库不要同时启动。已有外部数据库时跳过这一步，编排只启动应用。第一次启动内置数据库时，`sandadmin-db-tls-init` 会先一次性生成证书并退出，数据库随后才启动。`--wait` 会等数据库容器健康检查通过；MySQL 健康检查用 `MYSQL_PWD` 环境变量做真实 `SELECT 1`，口令不进客户端命令行。即使不使用 `--wait`，首装容器也会用同一账号和 `verify-full` TLS 反复完成真实 `SELECT 1` 后才执行安装，最多等待 120 秒，错误 CA、证书主机名不匹配或口令错误都会安全失败，不会退回明文连接。
 
 ### 6.3 首次安装
 
@@ -386,6 +400,20 @@ sudo install -m 0640 -o root -g 33 \
 sudo install -m 0640 -o root -g 33 /dev/null /opt/sandadmin/current/server/.env
 sudo chown -R root:root /opt/sandadmin/current/
 sudo chown -R 33:33 /srv/sandadmin/runtime
+```
+
+首装成功后，安装专用管理员口令已经完成使命，立刻从 `.env.compose` 删除所有 `SAND_ADMIN_*` 初始化项，避免管理员口令长期躺在这份编排变量文件里；文件权限仍必须是 `0600`：
+
+```bash
+sed -i '/^SAND_ADMIN_/d' .env.compose
+chmod 0600 .env.compose
+```
+
+MySQL 的 `SAND_DB_ROOT_PASSWORD` 只在第一次初始化空数据卷时使用，首装成功后也是无需保留的临时凭据，可一并删除；以后要重建空数据卷时再临时写回。使用内置 MySQL 时，`SAND_DB_PASSWORD` 仍被健康检查用来做真实 `SELECT 1`，不能直接清空；使用 PostgreSQL 或外部数据库时，`SAND_DB_PASSWORD` 在首装后也不是应用运行输入（应用读取 `/srv/sandadmin/config/env`），可以删除。无论删除哪些临时项，仍需要保留数据库口令的场景只许把它放在这份 `0600` 文件里，不能写进命令行、脚本日志或截图。
+
+```bash
+sed -i '/^SAND_DB_ROOT_PASSWORD=/d' .env.compose
+chmod 0600 .env.compose
 ```
 
 编辑 `/srv/sandadmin/config/env`，按第 4.4 节改好生产值，再启动正式容器。Docker 编排里的发号见证文件路径固定是容器内路径：

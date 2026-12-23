@@ -77,7 +77,7 @@ php webman sand:doctor
 php webman sand:install --help
 ```
 
-按 `--help` 传数据库参数；密码不放命令行，使用 `SAND_INSTALL_DB_PASSWORD` / `SAND_INSTALL_ADMIN_PASSWORD`。安装器同样会自动生成密钥并写精简 `.env`。
+按 `--help` 传数据库参数；密码不放命令行，使用 `SAND_INSTALL_DB_PASSWORD` / `SAND_INSTALL_ADMIN_PASSWORD`。两个密码都必须非空且不能全是空白，安装器逐字节透传、不裁剪、不回显；它同样会自动生成密钥并写精简 `.env`。
 
 ## 配置口径
 

@@ -56,10 +56,33 @@ foreach (['docs/deploy/nginx-sandadmin.conf', 'docs/deploy/baota-sandadmin.conf'
     );
 }
 
+$deploymentDoc = $read('DEPLOYMENT.md');
+$check(
+    !str_contains($deploymentDoc, '需要静态直出时只用') && !str_contains($deploymentDoc, '/uploads/` 只读 alias'),
+    'DEPLOYMENT.md 仍残留恢复 /uploads/ 私有附件静态直出的推荐',
+);
+$check(
+    str_contains($deploymentDoc, '必须先删除原有的 `/uploads/` `location`/`alias`'),
+    'DEPLOYMENT.md 未写清旧配置升级必须删除 /uploads/ location/alias',
+);
+$baotaTemplate = $read('docs/deploy/baota-sandadmin.conf');
+$check(
+    !str_contains($baotaTemplate, 'uploads alias'),
+    'docs/deploy/baota-sandadmin.conf 仍引导修改 uploads alias',
+);
+
 $compose = $read('docker-compose.prod.yml');
 $check(
     preg_match('/\$\{SAND_IDGEN_WITNESS_TLS_DIR:-\/srv\/sandadmin\/idgen-witness\}:\/run\/idgen-witness:ro/', $compose) === 1,
     'docker-compose.prod.yml 缺少发号见证 mTLS 凭据只读挂载 /run/idgen-witness:ro',
+);
+$check(
+    str_contains($compose, 'setup-db-wait.php:/usr/local/bin/setup-db-wait.php:ro'),
+    'docker-compose.prod.yml 未把首装数据库就绪等待脚本挂入 setup 容器',
+);
+$check(
+    str_contains($compose, 'MYSQL_PWD=') && str_contains($compose, "--ssl-mode=REQUIRED"),
+    'docker-compose.prod.yml 缺少 MySQL 真实 SELECT 1 健康检查',
 );
 foreach (['require_secure_transport=ON', '--ssl_ca=/run/db-tls/ca.crt', '--ssl_cert=/run/db-tls/server.crt', '--ssl_key=/run/db-tls/server.key'] as $needle) {
     $check(str_contains($compose, $needle), "docker-compose.prod.yml 缺少 MySQL TLS 配置 {$needle}");
@@ -107,6 +130,28 @@ $check(
     str_contains($installEnvironment, 'return SetupEnvironment::connectDbal($values);'),
     'sand:install 的 InstallEnvironment::connectDbal 必须复用带 PDO TLS driverOptions 的内核连接',
 );
+$installCommand = $read('server/plugin/sandadmin/app/command/SandInstallCommand.php');
+$check(
+    !str_contains($installCommand, 'is_string($password) ? trim($password)')
+        && !str_contains($installCommand, 'return trim($value);')
+        && str_contains($installCommand, 'assertUsablePassword'),
+    'sand:install 仍在裁剪口令或缺少空/纯空白口令校验',
+);
+$check(
+    !str_contains($installCommand, '初始密码只显示') && !str_contains($installCommand, 'InstallEnvironment::generatePassword()'),
+    'sand:install 仍会生成并回显初始管理员口令',
+);
+
+$setupScript = $read('docker/prod/setup-install.sh');
+$check(
+    str_contains($setupScript, "tr -d '[:space:]'") && str_contains($setupScript, 'setup-db-wait.php'),
+    'setup-install.sh 缺少纯空白口令拒收或数据库就绪等待',
+);
+$setupWait = $read('docker/prod/setup-db-wait.php');
+$check(
+    str_contains($setupWait, 'str_replace($dbPassword') && !str_contains($setupWait, 'print_r'),
+    'setup-db-wait.php 缺少口令脱敏或存在口令回显风险',
+);
 
 $workerCapTest = $read('server/plugin/sandadmin/tests/Unit/Infra/Log/WorkerLogCapTest.php');
 $check(
@@ -134,11 +179,24 @@ $check(
     str_contains($productionDoc, '每个滚动文件 2 MiB') && str_contains($productionDoc, 'stdout.log` 由应用内 `log_retention` 进程每秒修剪到 50 MiB'),
     'docs/deploy-production.md 未写清应用持久日志容量上限',
 );
+$check(
+    str_contains($productionDoc, 'chmod 0600 .env.compose')
+        && str_contains($productionDoc, "sed -i '/^SAND_ADMIN_/d' .env.compose")
+        && str_contains($productionDoc, "sed -i '/^SAND_DB_ROOT_PASSWORD=/d' .env.compose"),
+    'docs/deploy-production.md 未写清 .env.compose 0600 与首装临时凭据清理',
+);
+$check(
+    str_contains($productionDoc, 'up -d --wait mysql84') && str_contains($productionDoc, '最多等待 120 秒'),
+    'docs/deploy-production.md 未写清 MySQL 健康等待与首装前数据库就绪等待',
+);
 
 foreach ([
     'server/plugin/sandadmin/tests/Integration/Infra/Db/InstallerTlsTransportTest.php',
     'server/plugin/sandadmin/tests/Unit/Infra/Log/SizeRotatingFileHandlerTest.php',
     'server/plugin/sandadmin/tests/Unit/Infra/Log/StdoutLogCapTest.php',
+    'server/plugin/sandadmin/tests/Unit/App/Command/SandInstallCommandTest.php',
+    'server/plugin/sandadmin/tests/Unit/Infra/Deployment/ProductionDeploymentBaselineTest.php',
+    'tests/prod-compose-template-test.sh',
 ] as $testFile) {
     $check(is_file($root . '/' . $testFile), "缺少生产基线回归测试 {$testFile}");
 }

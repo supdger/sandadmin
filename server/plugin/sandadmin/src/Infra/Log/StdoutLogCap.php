@@ -11,11 +11,15 @@ namespace Sandadmin\Infra\Log;
  * Workerman stdout 文件容量修剪器。
  *
  * Workerman 在守护进程模式直接把 stdout 追加到文件，框架本身没有大小上限；
- * 这里按 copytruncate 等价方式保留后半段并截断原文件。它只修剪日志文件，
- * 不拦截、不阻塞应用或数据库写入；极端刷屏下丢了被剪掉的 stdout 是容量安全阀的预期代价。
+ * 这里按 copytruncate 等价方式保留后半段并截断原文件。读取和回写都按固定块
+ * 大小进行，不能因为单行日志异常巨大而在一次 fread/fgets/fwrite 中吃入无界数据。
+ * 修剪完成后再核验文件字节数；并发 writer 在修剪窗口内继续写入时，最后会用硬截断
+ * 把容量阀重新压回上限。极端刷屏下丢失被剪掉的 stdout 是容量安全阀的预期代价。
  */
 final class StdoutLogCap
 {
+    private const IO_CHUNK_BYTES = 1048576;
+
     public static function trimIfOversized(string $path, int $maxBytes): bool
     {
         if ($maxBytes < 1024 || $path === '' || str_contains($path, "\0")) {
@@ -48,32 +52,44 @@ final class StdoutLogCap
                         return false;
                     }
                     $keepBytes = intdiv($maxBytes, 2);
-                    if (fseek($source, -$keepBytes, SEEK_END) !== 0) {
+                    $start = max(0, $currentSize - $keepBytes);
+                    if (fseek($source, $start) !== 0) {
                         return false;
                     }
-                    // 优先丢弃第一行残片；若后半段不足一行，则保留这段残片，
+                    $tail = self::readChunked($source, $keepBytes);
+                    if ($tail === null) {
+                        return false;
+                    }
+                    // 优先丢弃第一行残片；若保留段里没有换行，就原样保留这段残片，
                     // 不能因为修剪把 stdout 清零。
-                    $firstFragment = fgets($source);
-                    if ($firstFragment === false && !feof($source)) {
-                        return false;
-                    }
-                    $tail = stream_get_contents($source);
-                    if (!is_string($tail)) {
-                        return false;
-                    }
-                    if ($tail === '' && is_string($firstFragment)) {
-                        $tail = $firstFragment;
+                    $firstNewline = strpos($tail, "\n");
+                    if ($firstNewline !== false) {
+                        $withoutFirstFragment = substr($tail, $firstNewline + 1);
+                        if ($withoutFirstFragment !== '') {
+                            $tail = $withoutFirstFragment;
+                        }
                     }
                     rewind($source);
                     if (!ftruncate($source, 0)) {
                         return false;
                     }
-                    if ($tail !== '' && fwrite($source, $tail) === false) {
+                    if (!self::writeChunked($source, $tail)) {
                         return false;
                     }
                     fflush($source);
 
-                    return true;
+                    $finalSize = self::fileSizeOfStream($source);
+                    if ($finalSize > $maxBytes) {
+                        // stdout writer 不接受这把修剪锁；并发写入穿过修剪窗口时，
+                        // 容量保护优先于保留尾部内容，立即压回硬上限。
+                        if (!ftruncate($source, $maxBytes)) {
+                            return false;
+                        }
+                        fflush($source);
+                        $finalSize = self::fileSizeOfStream($source);
+                    }
+
+                    return $finalSize <= $maxBytes;
                 } finally {
                     fclose($source);
                 }
@@ -83,5 +99,56 @@ final class StdoutLogCap
         } finally {
             fclose($lock);
         }
+    }
+
+    /**
+     * @param resource $stream
+     */
+    private static function readChunked($stream, int $maxBytes): ?string
+    {
+        $result = '';
+        $remaining = $maxBytes;
+        while ($remaining > 0 && !feof($stream)) {
+            $chunk = fread($stream, min(self::IO_CHUNK_BYTES, $remaining));
+            if ($chunk === false) {
+                return null;
+            }
+            if ($chunk === '') {
+                break;
+            }
+            $result .= $chunk;
+            $remaining -= strlen($chunk);
+        }
+
+        return $result;
+    }
+
+    /**
+     * @param resource $stream
+     */
+    private static function writeChunked($stream, string $bytes): bool
+    {
+        $offset = 0;
+        $length = strlen($bytes);
+        while ($offset < $length) {
+            $chunk = substr($bytes, $offset, self::IO_CHUNK_BYTES);
+            $written = fwrite($stream, $chunk);
+            if ($written === false || $written === 0) {
+                return false;
+            }
+            $offset += $written;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param resource $stream
+     */
+    private static function fileSizeOfStream($stream): int
+    {
+        $stat = fstat($stream);
+
+        return $stat === false ? 0 : $stat['size'];
     }
 }

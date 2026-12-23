@@ -7,6 +7,7 @@
 #   tools/pre-merge.sh --fast             # 快档：php -l + 模块测试目录检查
 #                                         #       + 契约一致性 + 路由权限门禁
 #                                         #       + 生产部署基线（附件鉴权/witness/日志容量）
+#                                         #       + 生产 Compose 模板渲染与首装脚本检查
 #                                         #       + 危险函数白名单扫描
 #                                         #       + 输入输出三条禁令扫描
 #                                         #       + 出站 HTTP 原语扫描
@@ -123,6 +124,10 @@ php tools/check-route-permission.php || fail "check-route-permission"
 # ---------- 4.1 生产部署基线 ----------
 step "生产部署基线（附件鉴权、witness 挂载、MySQL TLS、日志容量）"
 php tools/check-production-baseline.php || fail "check-production-baseline"
+
+# ---------- 4.2 生产 Compose 模板渲染与首装脚本 ----------
+step "生产 Compose 模板渲染与首装脚本（bash -n + docker compose config）"
+bash tests/prod-compose-template-test.sh || fail "prod-compose-template-test"
 
 # ---------- 5. 危险函数白名单扫描 ----------
 step "危险函数白名单扫描"

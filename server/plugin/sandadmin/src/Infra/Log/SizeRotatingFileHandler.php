@@ -7,22 +7,26 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Log;
 
-use Monolog\Handler\RotatingFileHandler;
-use Monolog\Logger;
+use Monolog\Handler\StreamHandler;
+use Monolog\Utils;
 
 /**
  * 带单文件字节上限的按天滚动文件日志。
  *
- * Monolog 原生 RotatingFileHandler 只按日期切分，异常刷屏时单个日期文件没有上限。
- * 本处理器在写入前检查当前文件大小，超过 maxBytes 就把当前文件改成同日期序号归档，
- * 并只保留 maxFiles 个最新滚动文件（含当天活动文件）。低输出时仍是一天一个文件；
- * 高输出时容量安全阀优先保证磁盘占用有界。
+ * 文件句柄复核、日期切换、大小轮转和真实写入全部放在同一把跨进程文件锁内。
+ * 这样某个 worker 完成归档后，其他 worker 手里的旧 inode 句柄会在下一次写入前被关闭，
+ * 不会继续把已归档文件写大；锁不可用时拒绝无保护写入，容量安全阀不退化。
  *
  * @phpstan-import-type FormattedRecord from \Monolog\Handler\AbstractProcessingHandler
  */
-final class SizeRotatingFileHandler extends RotatingFileHandler
+final class SizeRotatingFileHandler extends StreamHandler
 {
     private const MIN_MAX_BYTES = 65536;
+    private const DATE_FORMAT = 'Y-m-d';
+
+    private readonly string $filename;
+
+    private readonly int $maxFiles;
 
     private readonly int $maxBytes;
 
@@ -47,8 +51,10 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
         if ($maxBytes < self::MIN_MAX_BYTES) {
             throw new \InvalidArgumentException('滚动日志单文件上限不能小于 64 KiB');
         }
+        $this->filename = Utils::canonicalizePath($filename);
+        $this->maxFiles = $maxFiles;
         $this->maxBytes = $maxBytes;
-        parent::__construct($filename, $maxFiles, $level, $bubble, $filePermission, $useLocking);
+        parent::__construct(self::timedFilename($this->filename), $level, $bubble, $filePermission, $useLocking);
     }
 
     /**
@@ -64,11 +70,10 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
             $record['formatted'] = $formatted;
         }
         if (!$this->acquireRotationLock()) {
-            parent::write($record);
-
-            return;
+            throw new \RuntimeException('滚动日志跨进程锁不可用，已拒绝无容量保护写入');
         }
         try {
+            $this->rollToCurrentDate();
             $this->closeStaleStream();
             $this->rotateWhenOversized(strlen($formatted));
             parent::write($record);
@@ -77,10 +82,13 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
         }
     }
 
-    protected function rotate(): void
+    private static function timedFilename(string $filename): string
     {
-        parent::rotate();
-        $this->pruneOverflowFiles();
+        $info = pathinfo($filename);
+        $timed = ($info['dirname'] ?? '.') . '/' . $info['filename'] . '-' . date(self::DATE_FORMAT);
+        $extension = $info['extension'] ?? null;
+
+        return is_string($extension) && $extension !== '' ? $timed . '.' . $extension : $timed;
     }
 
     /** @return resource|null */
@@ -88,6 +96,10 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
     {
         if (is_resource($this->rotationLock)) {
             return $this->rotationLock;
+        }
+        $directory = dirname($this->filename);
+        if (!is_dir($directory)) {
+            @mkdir($directory, 0777, true);
         }
         $lock = @fopen($this->filename . '.rotate.lock', 'c');
         if (is_resource($lock)) {
@@ -121,6 +133,22 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
         }
     }
 
+    /** 调用方必须已持有 rotationLock；日期变化只是换到新的当天活动文件，不改写旧日期文件。 */
+    private function rollToCurrentDate(): void
+    {
+        $current = self::timedFilename($this->filename);
+        if ($this->url === $current) {
+            return;
+        }
+        if (is_resource($this->stream)) {
+            fclose($this->stream);
+            $this->stream = null;
+        }
+        $this->url = $current;
+        $this->pruneOverflowFiles();
+    }
+
+    /** 调用方必须已持有 rotationLock；路径 inode 与打开句柄不一致时，旧句柄必须废弃。 */
     private function closeStaleStream(): void
     {
         if (!is_resource($this->stream) || $this->url === null) {
@@ -156,6 +184,11 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
         $archive = $this->nextArchivePath($current);
         if (@rename($current, $archive)) {
             $this->pruneOverflowFiles();
+            return;
+        }
+        clearstatcache(true, $current);
+        if (is_file($current)) {
+            throw new \RuntimeException('滚动日志归档失败，已拒绝无容量保护写入');
         }
     }
 
@@ -188,8 +221,8 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
         if (!is_array($files)) {
             return;
         }
-        $realDirectory = realpath($directory);
-        if (!is_string($realDirectory)) {
+        $canonicalDirectory = realpath($directory);
+        if (!is_string($canonicalDirectory)) {
             return;
         }
         $current = $this->url;
@@ -199,7 +232,7 @@ final class SizeRotatingFileHandler extends RotatingFileHandler
                 continue;
             }
             $resolved = realpath($file);
-            if (!is_string($resolved) || !str_starts_with($resolved, $realDirectory . DIRECTORY_SEPARATOR)) {
+            if (!is_string($resolved) || !str_starts_with($resolved, $canonicalDirectory . DIRECTORY_SEPARATOR)) {
                 continue;
             }
             $mtime = filemtime($file);

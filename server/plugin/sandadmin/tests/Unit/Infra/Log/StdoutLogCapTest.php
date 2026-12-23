@@ -54,4 +54,23 @@ final class StdoutLogCapTest extends TestCase
         self::assertFalse(StdoutLogCap::trimIfOversized($path, 1024));
         self::assertSame("short\n", file_get_contents($path));
     }
+
+    public function testHugeSingleLineIsStillBoundedWithoutBeingErased(): void
+    {
+        $path = $this->dir . '/stdout.log';
+        file_put_contents($path, str_repeat('x', 3 * 1024 * 1024));
+
+        self::assertTrue(StdoutLogCap::trimIfOversized($path, 2 * 1024 * 1024));
+        $size = filesize($path);
+        self::assertIsInt($size);
+        self::assertGreaterThan(0, $size);
+        self::assertLessThanOrEqual(1024 * 1024, $size);
+    }
+
+    public function testIoChunkSizeIsExplicitlyBounded(): void
+    {
+        $constant = new \ReflectionClassConstant(StdoutLogCap::class, 'IO_CHUNK_BYTES');
+
+        self::assertSame(1048576, $constant->getValue());
+    }
 }

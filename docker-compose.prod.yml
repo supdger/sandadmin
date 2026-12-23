@@ -61,6 +61,7 @@ services:
       - /tmp
     volumes:
       - ./docker/prod/setup-install.sh:/usr/local/bin/setup-install.sh:ro
+      - ./docker/prod/setup-db-wait.php:/usr/local/bin/setup-db-wait.php:ro
       - ${SANDADMIN_RELEASE_DIR:?set SANDADMIN_RELEASE_DIR to the unpacked release directory}:/opt/sandadmin:rw
       - ${SANDADMIN_RUNTIME_DIR:?set SANDADMIN_RUNTIME_DIR to a persistent runtime directory}:/opt/sandadmin/server/runtime:rw
       - ${SAND_DB_TLS_DIR}/app:/run/db-tls:ro
@@ -185,6 +186,13 @@ services:
     volumes:
       - mysql84-data:/var/lib/mysql
       - ${SAND_DB_TLS_DIR}/mysql:/run/db-tls:ro
+    healthcheck:
+      # MYSQL_PWD 只作为该次客户端进程环境传入，不出现在命令行参数里。
+      test: ["CMD-SHELL", 'MYSQL_PWD=$${MYSQL_PASSWORD} mysql --protocol=TCP -h127.0.0.1 "--user=$${MYSQL_USER}" --ssl-mode=REQUIRED -e "SELECT 1" >/dev/null']
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 20s
     restart: unless-stopped
     logging: *sand-logging
 

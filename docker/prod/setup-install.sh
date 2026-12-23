@@ -6,7 +6,9 @@ set -eu
 missing=""
 need() {
     eval "value=\${$1:-}"
-    if [ -z "$value" ]; then
+    # 只检查、不裁剪：空白字符可以是口令内容，但纯空白口令必须拒绝；
+    # 任何 trim 都会让应用拿到的口令和数据库容器初始化口令不一致。
+    if [ -z "$value" ] || [ -z "$(printf '%s' "$value" | tr -d '[:space:]')" ]; then
         missing="$missing $1"
     fi
 }
@@ -30,6 +32,10 @@ if [ ! -r /run/db-tls/ca.crt ]; then
     echo "missing readable database CA at /run/db-tls/ca.crt" >&2
     exit 2
 fi
+
+# 数据库容器健康检查只代表进程活着；首装前必须用同一账号和 verify-full TLS
+# 完成一次真实 SELECT 1，避免数据库初始化窗口里让安装器半截失败。
+php /usr/local/bin/setup-db-wait.php
 
 exec php webman sand:install \
     --db-type="$SAND_DB_TYPE" \

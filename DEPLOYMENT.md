@@ -21,7 +21,7 @@
 - 后端 API 固定监听 `8791`；反向代理把 `/api/` 转到 `127.0.0.1:8791`。
 - 只有发布到 Packagist 并写进 `server/composer.json` 的标准 Webman 组件才进 `server/vendor/`；未发包代码全部放 `server/plugin/`。
 - 生产编译制品只有插件查看、启用、停用；安装、升级、卸载只在未编译的隔离/构建环境做，验证后随受控发布进入生产。
-- 上传文件默认在 Web 根之外（当前配置为 `server/runtime/files`；生产实际状态目录应持久化在制品外，通常是 `/srv/sandadmin/runtime/files`）。不要因为图方便把上传目录暴露成可执行 PHP 的目录；需要静态直出时只用 `docs/deploy/` 的 `/uploads/` 只读 alias，并确认该目录禁止执行脚本。
+- 上传文件默认在 Web 根之外（当前配置为 `server/runtime/files`；生产实际状态目录应持久化在制品外，通常是 `/srv/sandadmin/runtime/files`）。私有附件一律只经 `/api/admin/v1/files/{file_id}/download` 鉴权下载；禁止为 `server/runtime/files` 或 `/uploads/` 配置任何 Nginx/宝塔静态直出。使用旧配置升级时，必须先删除原有的 `/uploads/` `location`/`alias` 并 reload Nginx，再上线新版本。
 - 生产运行期只有 `server/runtime/` 指向的外部持久目录应持续写入；源码、`server/vendor/`、`server/plugin/` 与 `server/public/` 对运行账号只读。
 - `server/.env` 应指向制品外的 `.env` 主文件（通常是 `/srv/sandadmin/config/env`），避免切换发行目录时丢生产配置。
 

@@ -126,4 +126,77 @@ final class SizeRotatingFileHandlerTest extends TestCase
         self::assertFileExists($archiveOf(2));
         self::assertFileExists($archiveOf(3));
     }
+
+    public function testRotationByOneHandlerDoesNotLetAnotherHandlerGrowArchive(): void
+    {
+        $path = $this->dir . '/app.log';
+        $firstHandler = new SizeRotatingFileHandler($path, 5, Logger::DEBUG, 65536);
+        $secondHandler = new SizeRotatingFileHandler($path, 5, Logger::DEBUG, 65536);
+        $first = new Logger('first');
+        $second = new Logger('second');
+        $first->pushHandler($firstHandler);
+        $second->pushHandler($secondHandler);
+
+        $first->info('first-before-rotation');
+        $second->info(str_repeat('b', 50000));
+        $second->info(str_repeat('c', 50000));
+        $first->info('first-after-rotation');
+        $firstHandler->close();
+        $secondHandler->close();
+
+        $current = $firstHandler->getUrl();
+        self::assertIsString($current);
+        $archive = (string) preg_replace('/\.log$/', '.000001.log', $current);
+        $archiveText = file_get_contents($archive);
+        $currentText = file_get_contents($current);
+        self::assertIsString($archiveText);
+        self::assertIsString($currentText);
+        self::assertStringContainsString('first-before-rotation', $archiveText);
+        self::assertStringNotContainsString('first-after-rotation', $archiveText);
+        self::assertStringContainsString('first-after-rotation', $currentText);
+    }
+
+    public function testConcurrentProcessesKeepFileCountAndTotalBytesBounded(): void
+    {
+        $autoload = dirname(__DIR__, 6) . '/vendor/autoload.php';
+        $logPath = $this->dir . '/app.log';
+        $worker = <<<'PHP'
+require $argv[1];
+$handler = new Sandadmin\Infra\Log\SizeRotatingFileHandler($argv[2], 3, 100, 65536);
+$logger = new Monolog\Logger('worker');
+$logger->pushHandler($handler);
+for ($i = 0; $i < 12; ++$i) {
+    $logger->info(str_repeat('x', 12000));
+}
+$handler->close();
+PHP;
+        $processes = [];
+        for ($workerIndex = 0; $workerIndex < 4; ++$workerIndex) {
+            $process = proc_open(
+                [PHP_BINARY, '-r', $worker, $autoload, $logPath],
+                [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipes,
+            );
+            self::assertIsResource($process);
+            foreach ($pipes as $pipe) {
+                fclose($pipe);
+            }
+            $processes[] = $process;
+        }
+        foreach ($processes as $process) {
+            self::assertSame(0, proc_close($process));
+        }
+
+        $files = glob($this->dir . '/app-*.log') ?: [];
+        self::assertNotEmpty($files);
+        self::assertLessThanOrEqual(3, count($files));
+        $total = 0;
+        foreach ($files as $file) {
+            $size = filesize($file);
+            self::assertIsInt($size);
+            self::assertLessThanOrEqual(65536, $size, $file);
+            $total += $size;
+        }
+        self::assertLessThanOrEqual(3 * 65536, $total);
+    }
 }

@@ -90,7 +90,7 @@ php webman sand:doctor
 php webman sand:install --help
 ```
 
-按当前发行版的 `--help` 传参。密码不放命令行：数据库密码用 `SAND_INSTALL_DB_PASSWORD`，管理员密码用 `SAND_INSTALL_ADMIN_PASSWORD`；非交互执行加 `--no-interaction`。安装器会自动生成 `DB_CURSOR_HMAC_KEY` 和 `SAND_CRYPTO_KEY` 等密钥并写精简 `.env`。
+按当前发行版的 `--help` 传参。密码不放命令行：数据库密码用 `SAND_INSTALL_DB_PASSWORD`，管理员密码用 `SAND_INSTALL_ADMIN_PASSWORD`；非交互执行加 `--no-interaction`，这两个密码都必须非空且不能全是空白。密码会逐字节透传，不会被裁剪，也不会打印到日志或终端。安装器会自动生成 `DB_CURSOR_HMAC_KEY` 和 `SAND_CRYPTO_KEY` 等密钥并写精简 `.env`。
 
 MySQL 部署选择 `mysql` 类型和对应端口；生产 TLS 参数以 `--help` 输出为准。
 
