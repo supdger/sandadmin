@@ -45,7 +45,7 @@ final class AssemblyConfig
     public function resolveReleaseId(): string
     {
         if ($this->releaseId !== '') {
-            if (preg_match('/^[A-Za-z0-9._-]{3,64}$/', $this->releaseId) !== 1) {
+            if (!AssemblyPublisher::validReleaseId($this->releaseId)) {
                 throw new \RuntimeException('装配代次标识格式非法：' . $this->releaseId);
             }
 

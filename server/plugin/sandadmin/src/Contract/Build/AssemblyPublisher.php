@@ -25,6 +25,12 @@ final class AssemblyPublisher
         return rtrim($assemblyRoot, '/') . '/' . self::POINTER_FILE;
     }
 
+    /** 构建、发布、指针解析与回退共用同一代次标识规则。 */
+    public static function validReleaseId(string $releaseId): bool
+    {
+        return preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/', $releaseId) === 1;
+    }
+
     /**
      * 校验候选目录并原子切换激活指针。
      * @return PointerPayload
@@ -41,7 +47,7 @@ final class AssemblyPublisher
         $verification ??= new AssemblyVerification();
         $manifest = AssemblyManifest::verifyDirectory($candidateDir, $verification);
         $releaseId = is_string($manifest['release_id'] ?? null) ? $manifest['release_id'] : '';
-        if (preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/', $releaseId) !== 1) {
+        if (!self::validReleaseId($releaseId)) {
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 清单 release_id 非法');
         }
 
@@ -122,7 +128,7 @@ final class AssemblyPublisher
             }
 
             $releaseId = $targetRelease ?? $current['previous_release_id'];
-            if ($releaseId === null || $releaseId === '' || preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/', $releaseId) !== 1) {
+            if ($releaseId === null || $releaseId === '' || !self::validReleaseId($releaseId)) {
                 throw new \RuntimeException('ASSEMBLY_MISMATCH: 没有可回退的历史装配代次');
             }
 
@@ -178,11 +184,11 @@ final class AssemblyPublisher
         $activatedAt = $decoded['activated_at'] ?? null;
         $contractVersion = $decoded['contract_version'] ?? null;
 
-        if (!is_string($releaseId) || preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/', $releaseId) !== 1
+        if (!is_string($releaseId) || !self::validReleaseId($releaseId)
             || !is_string($manifestHash) || preg_match('/^[a-f0-9]{64}$/', $manifestHash) !== 1
             || !is_string($activatedAt)
             || $contractVersion !== AssemblyManifest::CONTRACT_VERSION
-            || ($previousId !== null && (!is_string($previousId) || preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/', $previousId) !== 1))) {
+            || ($previousId !== null && (!is_string($previousId) || !self::validReleaseId($previousId)))) {
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 激活指针缺少必需字段：' . $pointerFile);
         }
 
@@ -198,7 +204,7 @@ final class AssemblyPublisher
     /** 由统一指针位置解析代次目录，不信任指针里的任何路径字段。 */
     public static function releaseDir(string $assemblyRoot, string $releaseId): string
     {
-        if (preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]*$/', $releaseId) !== 1) {
+        if (!self::validReleaseId($releaseId)) {
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 激活指针 release_id 非法');
         }
         $rootReal = realpath($assemblyRoot);

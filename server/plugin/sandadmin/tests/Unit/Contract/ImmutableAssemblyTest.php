@@ -350,6 +350,22 @@ YAML);
         $this->assertStringContainsString('CONNECTION_BUDGET_EXCEEDED', implode("\n", $built['conflicts']));
     }
 
+    public function testInvalidReleaseIdRejectedBeforeCandidateCreation(): void
+    {
+        $assemblyRoot = $this->workRoot . '/assembly';
+        try {
+            AssemblyBuilder::buildCandidate(
+                $this->workRoot,
+                $assemblyRoot,
+                new AssemblyConfig(releaseId: '_staging', managedPlugins: []),
+            );
+            $this->fail('以下划线开头的代次标识必须在构建前拒绝');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('装配代次标识格式非法', $error->getMessage());
+        }
+        $this->assertDirectoryDoesNotExist($assemblyRoot . '/candidates/_staging');
+    }
+
     public function testManagedSourceHashIgnoresUnmanaged(): void
     {
         self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
