@@ -253,6 +253,25 @@ final class PluginMenuTest extends TestCase
         self::assertSame('sand_hello:page:read', $home['permission']);
     }
 
+    public function testSystemSidebarItemsFollowIndexPermissions(): void
+    {
+        $viewer = new OrgActor(4, '系统查看者', null, false, ['system:user:index', 'system:login-log:index']);
+        $items = $this->service()->sidebarItems($viewer);
+
+        $user = $this->node($items, 'system:user');
+        self::assertSame('system:user:index', $user['permission']);
+        $loginLog = $this->node($items, 'system:login-log');
+        self::assertSame('system:login-log:index', $loginLog['permission']);
+        self::assertNull($this->find($items, 'system:dept'));
+        self::assertNull($this->find($items, 'system:audit-log'));
+        self::assertNull($this->find($items, 'ai:provider'));
+
+        $guest = new OrgActor(5, '无系统权限', null, false, []);
+        $guestItems = $this->service()->sidebarItems($guest);
+        self::assertNull($this->find($guestItems, 'system:user'));
+        self::assertNull($this->find($guestItems, 'system'));
+    }
+
     public function testEmptyGroupDroppedWhenAllChildrenFiltered(): void
     {
         mkdir(self::TMP . '/sand-closed', 0777, true);
@@ -289,5 +308,25 @@ final class PluginMenuTest extends TestCase
         $system = $this->node($items, 'system');
         self::assertNotNull($this->find([$system], 'plugin:sand-hello'));
         self::assertNotNull($this->find([$system], 'system:plugin'));
+    }
+
+    public function testAiCatalogNodeCanBeRenamedAndHidden(): void
+    {
+        try {
+            $this->service()->updateNode('ai:provider', [
+                'title' => '模型商',
+                'visible' => false,
+            ], $this->super, 'req-ai-menu-override', '127.0.0.1', 'phpunit');
+
+            $tree = $this->service()->loadTree(null, null);
+            $provider = $this->node($tree['items'], 'ai:provider');
+            self::assertSame('模型商', $provider['title']);
+            self::assertSame(false, $provider['visible']);
+
+            $sidebar = $this->service()->mergeSidebar($this->service()->sidebarItems($this->super));
+            self::assertNull($this->find($sidebar, 'ai:provider'));
+        } finally {
+            self::$conn->executeStatement('DELETE FROM sand_system_menu_override WHERE menu_key = ?', ['ai:provider']);
+        }
     }
 }

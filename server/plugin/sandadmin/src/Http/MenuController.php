@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
@@ -32,8 +33,22 @@ final class MenuController
         return $this->run($request, PermissionRegistry::MENU_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
             unset($actor);
             $query = $this->query($request);
-            $keyword = is_string($query['keyword'] ?? null) ? $query['keyword'] : null;
-            $source = is_string($query['source'] ?? null) ? $query['source'] : null;
+            $rawKeyword = $query['keyword'] ?? null;
+            if ($rawKeyword !== null && !is_string($rawKeyword)) {
+                throw MenuException::invalid(['keyword' => [ErrorText::detail('query_keyword_invalid')]]);
+            }
+            $keyword = is_string($rawKeyword) ? trim($rawKeyword) : null;
+            if ($keyword !== null && mb_strlen($keyword) > 64) {
+                throw MenuException::invalid(['keyword' => [ErrorText::detail('query_keyword_max_64')]]);
+            }
+            $rawSource = $query['source'] ?? null;
+            if ($rawSource !== null && !is_string($rawSource)) {
+                throw MenuException::invalid(['source' => [ErrorText::detail('menu_source_invalid')]]);
+            }
+            $source = is_string($rawSource) && $rawSource !== '' ? $rawSource : null;
+            if ($source !== null && !in_array($source, ['system', 'plugin', 'custom'], true)) {
+                throw MenuException::invalid(['source' => [ErrorText::detail('menu_source_invalid')]]);
+            }
 
             return ApiOutcome::ok($kernel->menus->loadTree($keyword, $source), $requestId);
         });

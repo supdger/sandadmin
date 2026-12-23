@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:9d1a1abd950ba9c458ff0b080067cea7cd286ad32e9c449632f018d731480d10
+// 源哈希: sha256:0b14952c36b41a90b2eb764551f44a356de9014d5019456291b3ae8475b6e547
 // 生成器: contract-build v1
 
 namespace Sandadmin\Contract\Generated;
@@ -42,6 +42,7 @@ final class PermissionRegistry
     public const ANNOUNCEMENT_PUBLISH = 'system:announcement:publish';
     public const ANNOUNCEMENT_REVOKE = 'system:announcement:revoke';
     public const ANNOUNCEMENT_UPDATE = 'system:announcement:update';
+    public const AUDIT_LOG_INDEX = 'system:audit-log:index';
     public const DEPT_CREATE = 'system:dept:create';
     public const DEPT_DELETE = 'system:dept:delete';
     public const DEPT_INDEX = 'system:dept:index';
@@ -53,6 +54,7 @@ final class PermissionRegistry
     public const FILE_CLEANUP = 'system:file:cleanup';
     public const FILE_DELETE = 'system:file:delete';
     public const FILE_INDEX = 'system:file:index';
+    public const LOGIN_LOG_INDEX = 'system:login-log:index';
     public const MENU_CREATE = 'system:menu:create';
     public const MENU_DELETE = 'system:menu:delete';
     public const MENU_INDEX = 'system:menu:index';
@@ -85,6 +87,8 @@ final class PermissionRegistry
     public const SIDEBAR_DICT = 'system:dict';
     public const SIDEBAR_ANNOUNCEMENT = 'system:announcement';
     public const SIDEBAR_MENU = 'system:menu';
+    public const SIDEBAR_LOGIN_LOG = 'system:login-log';
+    public const SIDEBAR_AUDIT_LOG = 'system:audit-log';
     public const SIDEBAR_PLUGIN = 'system:plugin';
     public const SIDEBAR_UPDATE = 'system:update';
     public const SIDEBAR_AI_CONVERSATION = 'ai:conversation';
@@ -92,13 +96,13 @@ final class PermissionRegistry
     public const SIDEBAR_AI_KNOWLEDGE = 'ai:knowledge';
 
     /** @var list<string> 契约声明的全部权限码 */
-    public const CODES = ['ai:audit:index', 'ai:conversation:chat', 'ai:conversation:create', 'ai:conversation:delete', 'ai:conversation:index', 'ai:conversation:update', 'ai:health:index', 'ai:knowledge:index', 'ai:knowledge:search', 'ai:org:index', 'ai:provider:create', 'ai:provider:delete', 'ai:provider:index', 'ai:provider:test', 'ai:provider:update', 'ai:task:index', 'mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:permission:update', 'system:role:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-password', 'system:user:update'];
+    public const CODES = ['ai:audit:index', 'ai:conversation:chat', 'ai:conversation:create', 'ai:conversation:delete', 'ai:conversation:index', 'ai:conversation:update', 'ai:health:index', 'ai:knowledge:index', 'ai:knowledge:search', 'ai:org:index', 'ai:provider:create', 'ai:provider:delete', 'ai:provider:index', 'ai:provider:test', 'ai:provider:update', 'ai:task:index', 'mcp:dev:errors', 'mcp:dev:gate', 'mcp:dev:phpunit', 'mcp:dev:routes', 'system:announcement:create', 'system:announcement:delete', 'system:announcement:index', 'system:announcement:publish', 'system:announcement:revoke', 'system:announcement:update', 'system:audit-log:index', 'system:dept:create', 'system:dept:delete', 'system:dept:index', 'system:dept:update', 'system:dict:create', 'system:dict:delete', 'system:dict:index', 'system:dict:update', 'system:file:cleanup', 'system:file:delete', 'system:file:index', 'system:login-log:index', 'system:menu:create', 'system:menu:delete', 'system:menu:index', 'system:menu:reset', 'system:menu:update', 'system:plugin:index', 'system:post:create', 'system:post:delete', 'system:post:index', 'system:post:update', 'system:role:create', 'system:role:delete', 'system:role:index', 'system:role:permission:update', 'system:role:update', 'system:task:index', 'system:update:index', 'system:user:assign-role', 'system:user:create', 'system:user:delete', 'system:user:export', 'system:user:index', 'system:user:reset-password', 'system:user:update'];
 
     /** @var list<string> 管理员高危码（顶掉 UserService::ADMIN_CODES） */
     public const ADMIN_CODES = ['system:user:create', 'system:user:update', 'system:user:reset-password', 'system:user:assign-role', 'system:role:permission:update'];
 
     /** @var list<string> 侧栏菜单键（顶掉 MenuService 手写键） */
-    public const MENU_KEYS = ['system:user', 'system:dept', 'system:post', 'system:role', 'system:dict', 'system:announcement', 'system:menu', 'system:plugin', 'system:update', 'ai:conversation', 'ai:provider', 'ai:knowledge'];
+    public const MENU_KEYS = ['system:user', 'system:dept', 'system:post', 'system:role', 'system:dict', 'system:announcement', 'system:menu', 'system:login-log', 'system:audit-log', 'system:plugin', 'system:update', 'ai:conversation', 'ai:provider', 'ai:knowledge'];
 
     /**
      * @var list<array{group_key: string, group_title: string, menu_key: string, title: string, actions: list<array{action: string, label: string}>}>
@@ -242,6 +246,30 @@ final class PermissionRegistry
                 [
                     'action' => 'reset',
                     'label' => '恢复默认',
+                ],
+            ],
+        ],
+        [
+            'group_key' => 'system',
+            'group_title' => '系统',
+            'menu_key' => 'system:login-log',
+            'title' => '登录日志',
+            'actions' => [
+                [
+                    'action' => 'index',
+                    'label' => '查看',
+                ],
+            ],
+        ],
+        [
+            'group_key' => 'system',
+            'group_title' => '系统',
+            'menu_key' => 'system:audit-log',
+            'title' => '操作日志',
+            'actions' => [
+                [
+                    'action' => 'index',
+                    'label' => '查看',
                 ],
             ],
         ],
@@ -466,6 +494,18 @@ final class PermissionRegistry
             'title' => '菜单管理',
             'icon' => 'menu',
             'path' => '/system/menu',
+        ],
+        [
+            'key' => 'system:login-log',
+            'title' => '登录日志',
+            'icon' => 'clock',
+            'path' => '/system/logs/login',
+        ],
+        [
+            'key' => 'system:audit-log',
+            'title' => '操作日志',
+            'icon' => 'list',
+            'path' => '/system/logs/audit',
         ],
         [
             'key' => 'system:plugin',

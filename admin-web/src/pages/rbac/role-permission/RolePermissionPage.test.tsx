@@ -89,6 +89,35 @@ describe('RolePermissionPage', () => {
     expect(typeof putBody!.base_version).toBe('number');
   });
 
+  it('lets a custom data scope include a disabled department', async () => {
+    renderPage('role-ops');
+    expect(await screen.findByText('运营专员')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('radio', { name: /指定部门/ }));
+    const trigger = document.querySelector('.semi-tree-select') as HTMLElement;
+    await userEvent.click(trigger);
+    const input = await screen.findByLabelText('Filter TreeSelect item');
+    await userEvent.type(input, '运营部');
+    const option = await screen.findByText('运营部');
+    await userEvent.click(option);
+
+    let putBody: Record<string, unknown> | null = null;
+    server.use(
+      http.put(`${v1}/roles/role-ops/permissions`, async ({ request }) => {
+        putBody = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ code: 'OK',
+          data: { affected_users: 4 },
+          request_id: 'test',
+        });
+      }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(putBody).not.toBeNull());
+    expect(putBody!.data_scope).toBe('custom');
+    expect(putBody!.dept_ids).toContain('dept-ops');
+  });
+
   it('shows the readonly banner and disables checkboxes for system roles', async () => {
     renderPage('role-admin');
 

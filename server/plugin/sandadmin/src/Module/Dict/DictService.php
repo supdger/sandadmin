@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Dict;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
@@ -25,6 +26,9 @@ final class DictService
 {
     /** @var list<string> */
     private const COLORS = ['#3491FA', '#13C2C2', '#52C41A', '#7B61FF', '#F77234', '#D83931', '#C7A252', '#8C8C8C'];
+
+    private const TYPE_CODE_PATTERN = '/^[a-z][a-z0-9_.-]{1,63}$/';
+    private const ITEM_VALUE_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/';
 
     /** @var array<string, string>|null 插件编码 → 显示名，一次请求里只查一次 */
     private ?array $pluginNames = null;
@@ -46,11 +50,15 @@ final class DictService
     /** @return array{items: list<array<string, mixed>>} */
     public function listTypes(?string $keyword): array
     {
+        if ($keyword !== null && mb_strlen($keyword) > 64) {
+            throw DictException::invalid(['keyword' => [ErrorText::detail('query_keyword_max_64')]]);
+        }
         $params = [];
         $where = '1=1';
         if ($keyword !== null && $keyword !== '') {
             $dialect = $this->dialect();
-            $where = $dialect->likeInsensitive('name', ':kw');
+            $where = '(' . $dialect->likeInsensitive('t.name', ':kw')
+                . ' OR ' . $dialect->likeInsensitive('t.code', ':kw') . ')';
             $params['kw'] = '%' . $dialect->escapeLike($keyword) . '%';
         }
         $rows = $this->connection->fetchAllAssociative(
@@ -97,6 +105,7 @@ final class DictService
     public function createType(array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?string $idempotencyKey = null): array
     {
         $draft = $this->typeDraft($body);
+        $this->assertTypeAvailable($draft['name'], $draft['code'], null);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'dict.type.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
                 $inserted = $this->dialect()->insertAndReturn(
@@ -104,7 +113,7 @@ final class DictService
                     'INSERT INTO sand_system_dict_type (code, name, remark, created_by, updated_by)'
                     . ' VALUES (:code, :name, :remark, :by, :by)',
                     [
-                        'code' => 'dict_' . bin2hex(random_bytes(8)),
+                        'code' => $draft['code'] ?? 'dict_' . bin2hex(random_bytes(8)),
                         'name' => $draft['name'],
                         'remark' => $draft['remark'],
                         'by' => $actor->writerId(),
@@ -131,6 +140,7 @@ final class DictService
     {
         $before = $this->requireType($id);
         $draft = $this->typeDraft($body);
+        $this->assertTypeAvailable($draft['name'], null, $id);
         try {
             $this->connection->transactional(function () use ($id, $draft, $actor, $before, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
@@ -180,8 +190,9 @@ final class DictService
      */
     public function createItem(int $typeId, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?string $idempotencyKey = null): array
     {
-        $this->requireType($typeId);
         $draft = $this->itemDraft($body);
+        $this->requireType($typeId);
+        $this->assertItemAvailable($typeId, $draft['label'], $draft['value'], null);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'dict.item.create.' . $typeId, $body, function () use ($typeId, $draft, $actor, $requestId, $ip, $device): array {
                 if ($draft['is_default']) {
@@ -198,7 +209,7 @@ final class DictService
                     [
                         'type_id' => $typeId,
                         'label' => $draft['label'],
-                        'value' => 'item_' . bin2hex(random_bytes(8)),
+                        'value' => $draft['value'] ?? 'item_' . bin2hex(random_bytes(8)),
                         'color' => $draft['color'],
                         'is_default' => (int) $this->dialect()->booleanValue($draft['is_default']),
                         'status' => $draft['status'],
@@ -227,6 +238,7 @@ final class DictService
     {
         $before = $this->requireItem($id);
         $draft = $this->itemDraft($body);
+        $this->assertItemAvailable(OrgSql::int($before['type_id'] ?? 0), $draft['label'], null, $id);
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
         $typeId = OrgSql::int($before['type_id'] ?? 0);
         try {
@@ -318,7 +330,7 @@ final class DictService
     /**
      * @param array<string, mixed> $body
      *
-     * @return array{name: string, remark: ?string}
+     * @return array{name: string, code: ?string, remark: ?string}
      */
     private function typeDraft(array $body): array
     {
@@ -326,24 +338,32 @@ final class DictService
         if (mb_strlen($name) > 20) {
             throw DictException::invalid(['name' => ['组名称最多 20 个字']]);
         }
+        $code = OrgInput::optionalText($body, 'code');
+        if ($code !== null && preg_match(self::TYPE_CODE_PATTERN, $code) !== 1) {
+            throw DictException::invalid(['code' => [ErrorText::detail('dict_type_code_invalid')]]);
+        }
         $remark = OrgInput::optionalText($body, 'remark');
         if ($remark !== null && mb_strlen($remark) > 100) {
             throw DictException::invalid(['remark' => ['说明最多 100 个字']]);
         }
 
-        return ['name' => $name, 'remark' => $remark];
+        return ['name' => $name, 'code' => $code, 'remark' => $remark];
     }
 
     /**
      * @param array<string, mixed> $body
      *
-     * @return array{label: string, color: ?string, is_default: bool, status: int, sort: int}
+     * @return array{label: string, value: ?string, color: ?string, is_default: bool, status: int, sort: int}
      */
     private function itemDraft(array $body): array
     {
         $label = OrgInput::requiredText($body, 'label');
         if (mb_strlen($label) > 20) {
             throw DictException::invalid(['label' => ['选项名称最多 20 个字']]);
+        }
+        $value = OrgInput::optionalText($body, 'value');
+        if ($value !== null && preg_match(self::ITEM_VALUE_PATTERN, $value) !== 1) {
+            throw DictException::invalid(['value' => [ErrorText::detail('dict_item_value_invalid')]]);
         }
         $color = OrgInput::optionalText($body, 'color');
         if ($color !== null && !in_array($color, self::COLORS, true)) {
@@ -360,6 +380,7 @@ final class DictService
 
         return [
             'label' => $label,
+            'value' => $value,
             'color' => $color,
             'is_default' => $isDefault,
             'status' => OrgInput::status($body, 1),
@@ -522,17 +543,73 @@ final class DictService
         return false;
     }
 
+    private function assertTypeAvailable(string $name, ?string $code, ?int $excludeId): void
+    {
+        $params = ['name' => $name];
+        $sql = 'SELECT id FROM sand_system_dict_type WHERE name = :name';
+        if ($excludeId !== null) {
+            $sql .= ' AND id <> :exclude_id';
+            $params['exclude_id'] = $excludeId;
+        }
+        if ($this->connection->fetchOne($sql, $params) !== false) {
+            throw DictException::typeTaken('name');
+        }
+        if ($code === null) {
+            return;
+        }
+        $params = ['code' => $code];
+        $sql = 'SELECT id FROM sand_system_dict_type WHERE code = :code';
+        if ($excludeId !== null) {
+            $sql .= ' AND id <> :exclude_id';
+            $params['exclude_id'] = $excludeId;
+        }
+        if ($this->connection->fetchOne($sql, $params) !== false) {
+            throw DictException::typeTaken('code');
+        }
+    }
+
+    private function assertItemAvailable(int $typeId, string $label, ?string $value, ?int $excludeId): void
+    {
+        $params = ['type_id' => $typeId, 'label' => $label];
+        $sql = 'SELECT id FROM sand_system_dict_item WHERE type_id = :type_id AND label = :label';
+        if ($excludeId !== null) {
+            $sql .= ' AND id <> :exclude_id';
+            $params['exclude_id'] = $excludeId;
+        }
+        if ($this->connection->fetchOne($sql, $params) !== false) {
+            throw DictException::itemTaken('label');
+        }
+        if ($value === null) {
+            return;
+        }
+        $params = ['type_id' => $typeId, 'value' => $value];
+        $sql = 'SELECT id FROM sand_system_dict_item WHERE type_id = :type_id AND value = :value';
+        if ($excludeId !== null) {
+            $sql .= ' AND id <> :exclude_id';
+            $params['exclude_id'] = $excludeId;
+        }
+        if ($this->connection->fetchOne($sql, $params) !== false) {
+            throw DictException::itemTaken('value');
+        }
+    }
+
     private function map(\Throwable $error): never
     {
         if ($error instanceof DictException || $error instanceof OrgException) {
             throw $error;
         }
         $text = $error->getMessage();
-        if (str_contains($text, 'uk_sand_system_dict_type_name') || str_contains($text, 'uk_sand_system_dict_type_code')) {
-            throw DictException::typeTaken();
+        if (str_contains($text, 'uk_sand_system_dict_type_name')) {
+            throw DictException::typeTaken('name');
         }
-        if (str_contains($text, 'uk_sand_system_dict_item_type_label') || str_contains($text, 'uk_sand_system_dict_item_type_value')) {
-            throw DictException::itemTaken();
+        if (str_contains($text, 'uk_sand_system_dict_type_code')) {
+            throw DictException::typeTaken('code');
+        }
+        if (str_contains($text, 'uk_sand_system_dict_item_type_label')) {
+            throw DictException::itemTaken('label');
+        }
+        if (str_contains($text, 'uk_sand_system_dict_item_type_value')) {
+            throw DictException::itemTaken('value');
         }
         throw $error;
     }

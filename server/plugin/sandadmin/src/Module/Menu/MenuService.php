@@ -86,7 +86,12 @@ final class MenuService
         $systemChildren = [];
         $aiChildren = [];
         foreach (PermissionRegistry::SIDEBAR as $menu) {
+            $permission = $menu['key'] . ':index';
+            if ($actor !== null && !$actor->can($permission)) {
+                continue;
+            }
             $node = self::sidebarPage($menu['key'], $menu['title'], $menu['icon'], $menu['path']);
+            $node['permission'] = $permission;
             if (str_starts_with($menu['key'], 'ai:')) {
                 $aiChildren[] = $node;
             } else {
@@ -96,16 +101,19 @@ final class MenuService
         foreach ($this->pluginItems($actor, false) as $node) {
             $systemChildren[] = $node;
         }
-        $system = $this->sidebarGroup('system', '系统', 'setting');
-        $system['children'] = $systemChildren;
-        $ai = $this->sidebarGroup('ai', 'SandAI', 'star');
-        $ai['children'] = $aiChildren;
+        $items = [self::sidebarPage('home', '工作台', 'home', '/')];
+        if ($systemChildren !== []) {
+            $system = $this->sidebarGroup('system', '系统', 'setting');
+            $system['children'] = $systemChildren;
+            $items[] = $system;
+        }
+        if ($aiChildren !== []) {
+            $ai = $this->sidebarGroup('ai', 'SandAI', 'star');
+            $ai['children'] = $aiChildren;
+            $items[] = $ai;
+        }
 
-        return [
-            self::sidebarPage('home', '工作台', 'home', '/'),
-            $system,
-            $ai,
-        ];
+        return $items;
     }
 
     /**
@@ -251,11 +259,61 @@ final class MenuService
             throw MenuException::invalid(['index' => ['排序位置不正确']]);
         }
         $title = OrgSql::str($custom['title'] ?? null);
-        $this->connection->transactional(function () use ($key, $parentKey, $index, $actor, $title, $requestId, $ip, $device): void {
-            $this->connection->executeStatement(
-                'UPDATE sand_system_menu_custom SET parent_key = :parent_key, sort = :sort, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE menu_key = :menu_key',
-                ['parent_key' => $parentKey, 'sort' => $index, 'by' => $actor->writerId(), 'menu_key' => $key],
+        $oldParentKey = $this->textOrNull($custom['parent_key'] ?? null);
+        $this->connection->transactional(function () use ($key, $parentKey, $oldParentKey, $index, $actor, $title, $requestId, $ip, $device): void {
+            // index 是同级里的插入位置，不是可重复的 sort 值。锁住整张自定义菜单小表，
+            // 先取出移动项，再插入目标位置并把同级顺序重排成连续序号，避免并发和重复排序。
+            $rows = $this->connection->fetchAllAssociative(
+                'SELECT menu_key, parent_key, sort FROM sand_system_menu_custom ORDER BY sort, menu_key FOR UPDATE',
             );
+            $moving = null;
+            foreach ($rows as $row) {
+                if (OrgSql::str($row['menu_key'] ?? null) === $key) {
+                    $moving = $row;
+                    break;
+                }
+            }
+            if ($moving === null) {
+                throw MenuException::notFound();
+            }
+
+            $affectedParents = [$oldParentKey];
+            if ($parentKey !== $oldParentKey) {
+                $affectedParents[] = $parentKey;
+            }
+            foreach ($affectedParents as $affectedParent) {
+                $siblings = [];
+                foreach ($rows as $row) {
+                    $rowKey = OrgSql::str($row['menu_key'] ?? null);
+                    if ($rowKey === $key) {
+                        continue;
+                    }
+                    if ($this->textOrNull($row['parent_key'] ?? null) === $affectedParent) {
+                        $siblings[] = $row;
+                    }
+                }
+                if ($affectedParent === $parentKey) {
+                    $position = min($index, count($siblings));
+                    array_splice($siblings, $position, 0, [$moving]);
+                }
+                foreach ($siblings as $position => $row) {
+                    $rowKey = OrgSql::str($row['menu_key'] ?? null);
+                    $nextSort = $position + 1;
+                    $isMoving = $rowKey === $key;
+                    if (!$isMoving && OrgSql::int($row['sort'] ?? null) === $nextSort) {
+                        continue;
+                    }
+                    $this->connection->executeStatement(
+                        'UPDATE sand_system_menu_custom SET parent_key = :parent_key, sort = :sort, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE menu_key = :menu_key',
+                        [
+                            'parent_key' => $isMoving ? $parentKey : $affectedParent,
+                            'sort' => $nextSort,
+                            'by' => $actor->writerId(),
+                            'menu_key' => $rowKey,
+                        ],
+                    );
+                }
+            }
             $this->bumpVersion();
             $this->audit->record($actor, 'menu', 'update', '调整了菜单' . $title . '的位置', 'menu', $key, $title, $requestId, $ip, $device);
         });
@@ -817,7 +875,7 @@ final class MenuService
 
     private function isCatalogKey(string $key): bool
     {
-        if ($key === 'home' || $key === 'system' || str_starts_with($key, 'system:') || str_starts_with($key, 'plugin:')) {
+        if ($key === 'home' || $key === 'system' || $key === 'ai' || str_starts_with($key, 'system:') || str_starts_with($key, 'ai:') || str_starts_with($key, 'plugin:')) {
             return true;
         }
 

@@ -55,5 +55,33 @@ final class DictServiceTest extends TestCase
         } catch (DictException $e) {
             self::assertArrayHasKey('remark', $e->fields);
         }
+        try {
+            $this->dicts()->createType(['name' => '组', 'code' => 'Bad Code!'], $this->actor, 'r', null, null);
+            self::fail('非法 code 应抛异常');
+        } catch (DictException $e) {
+            self::assertArrayHasKey('code', $e->fields);
+        }
+    }
+
+    public function testCreateItemValidatesValueBeforeStorage(): void
+    {
+        try {
+            $this->dicts()->createItem(1, ['label' => '甲', 'value' => 'bad value!'], $this->actor, 'r', null, null);
+            self::fail('非法 value 应抛异常');
+        } catch (DictException $e) {
+            self::assertSame(422, $e->status);
+            self::assertArrayHasKey('value', $e->fields);
+        }
+    }
+
+    public function testListTypesRejectsOverlongKeywordBeforeStorage(): void
+    {
+        try {
+            $this->dicts()->listTypes(str_repeat('长', 65));
+            self::fail('超长 keyword 应抛异常');
+        } catch (DictException $e) {
+            self::assertSame(422, $e->status);
+            self::assertArrayHasKey('keyword', $e->fields);
+        }
     }
 }

@@ -51,6 +51,8 @@ const MENU_PERMISSION: Record<string, string> = {
   'system:post': 'system:post:index',
   'system:role': 'system:role:index',
   'system:menu': 'system:menu:index',
+  'system:login-log': 'system:login-log:index',
+  'system:audit-log': 'system:audit-log:index',
   'system:task': 'system:task:index',
   'system:dict': 'system:dict:index',
   'system:file': 'system:file:index',
@@ -87,6 +89,7 @@ function toMyMenuNodes(
       url: n.url && !n.url.startsWith('/') ? n.url : null,
       ...(n.title_key ? { title_key: n.title_key } : {}),
       ...(n.plugin ? { plugin: n.plugin } : {}),
+      ...(MENU_PERMISSION[n.key] ? { permission: MENU_PERMISSION[n.key] } : {}),
       ...(n.children ? { children: toMyMenuNodes(n.children, principal) } : {}),
     }))
     // 子项被权限过滤光的 group 不再出现。

@@ -147,7 +147,7 @@ export function RolesPage() {
 
   const replacementRoles = useQuery({
     queryKey: ['rbac', 'roles', 'replacement'],
-    queryFn: () => listRoles({ page: 1, page_size: 100 }),
+    queryFn: () => listRoles({ page: 1, page_size: 100, status: 'enabled' }),
     enabled: reassignRole !== null,
   });
 

@@ -51,7 +51,6 @@ interface DeptOption {
   key: string;
   value: string;
   label: string;
-  disabled?: boolean;
   children?: DeptOption[];
 }
 
@@ -60,7 +59,8 @@ function toDeptOptions(depts: Dept[]): DeptOption[] {
     key: dept.id,
     value: dept.id,
     label: dept.name,
-    disabled: dept.status !== 'enabled',
+    // 数据范围决定“能不能看见这些部门的数据”，不是给部门分配成员；
+    // 停用部门里的人仍在系统中，不能因为部门停用就再也选不到它。
     children: dept.children?.length ? toDeptOptions(dept.children) : undefined,
   }));
 }

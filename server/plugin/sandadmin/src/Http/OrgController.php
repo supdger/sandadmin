@@ -139,7 +139,14 @@ final class OrgController
         return $this->run($request, PermissionRegistry::DEPT_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
             unset($actor);
             $query = $this->query($request);
-            $keyword = is_string($query['keyword'] ?? null) ? $query['keyword'] : null;
+            $rawKeyword = $query['keyword'] ?? null;
+            if ($rawKeyword !== null && !is_string($rawKeyword)) {
+                throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_invalid')]]);
+            }
+            $keyword = is_string($rawKeyword) ? trim($rawKeyword) : null;
+            if (is_string($keyword) && mb_strlen($keyword) > 64) {
+                throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_max_64')]]);
+            }
             $status = match ($query['status'] ?? null) {
                 'enabled' => 1,
                 'disabled' => 2,

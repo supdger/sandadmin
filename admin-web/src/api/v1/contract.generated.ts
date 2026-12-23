@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:9d1a1abd950ba9c458ff0b080067cea7cd286ad32e9c449632f018d731480d10
+// 源哈希: sha256:0b14952c36b41a90b2eb764551f44a356de9014d5019456291b3ae8475b6e547
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -155,6 +155,7 @@ export type PermissionCode =
   | 'system:announcement:publish'
   | 'system:announcement:revoke'
   | 'system:announcement:update'
+  | 'system:audit-log:index'
   | 'system:dept:create'
   | 'system:dept:delete'
   | 'system:dept:index'
@@ -166,6 +167,7 @@ export type PermissionCode =
   | 'system:file:cleanup'
   | 'system:file:delete'
   | 'system:file:index'
+  | 'system:login-log:index'
   | 'system:menu:create'
   | 'system:menu:delete'
   | 'system:menu:index'
@@ -734,6 +736,33 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: [],
     errorCodes: [],
     tags: ['me'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/login-logs',
+    operationId: 'loginLogsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:login-log:index'],
+    errorCodes: [],
+    tags: ['logs'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/audit-logs',
+    operationId: 'auditLogsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:audit-log:index'],
+    errorCodes: [],
+    tags: ['logs'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/audit-logs/module-options',
+    operationId: 'auditLogsModuleOptions',
+    permissionKind: 'single',
+    permissionCodes: ['system:audit-log:index'],
+    errorCodes: [],
+    tags: ['logs'],
   },
   {
     method: 'GET',

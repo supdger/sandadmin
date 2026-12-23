@@ -99,6 +99,41 @@ describe('DictPage', () => {
     expect((await screen.findAllByText('回访渠道')).length).toBeGreaterThanOrEqual(2);
   });
 
+  it('creates explicit codes, shows them, and maps duplicate errors back to fields', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    await screen.findByText('客户来源');
+    await userEvent.click(screen.getByRole('button', { name: /添加选项组/ }));
+    await userEvent.type(await screen.findByPlaceholderText('例如：客户来源'), '回款渠道');
+    await userEvent.type(screen.getByPlaceholderText('例如：customer_source'), 'payment_channel');
+    await clickDialogButton('保存');
+
+    expect(await screen.findByText('组编码：payment_channel')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /添加选项组/ }));
+    await userEvent.type(await screen.findByPlaceholderText('例如：客户来源'), '另一个渠道组');
+    await userEvent.type(screen.getByPlaceholderText('例如：customer_source'), 'payment_channel');
+    await clickDialogButton('保存');
+    expect(await screen.findByText('这个编码已经用过了')).toBeInTheDocument();
+    await clickDialogButton('取消');
+
+    await userEvent.click(await screen.findByText('客户来源'));
+    await screen.findByText('电话咨询');
+    expect(screen.getByText('v_item-src-1')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '添加选项' }));
+    await userEvent.type(await screen.findByPlaceholderText('例如：展会'), '直播带货');
+    await userEvent.type(screen.getByPlaceholderText('例如：exhibition'), 'live_streaming');
+    await clickDialogButton('保存');
+    expect(await screen.findByText('live_streaming')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '添加选项' }));
+    await userEvent.type(await screen.findByPlaceholderText('例如：展会'), '直播别名');
+    await userEvent.type(screen.getByPlaceholderText('例如：exhibition'), 'live_streaming');
+    await clickDialogButton('保存');
+    expect(await screen.findByText('这个编码已经用过了')).toBeInTheDocument();
+  });
+
   it('warns before deleting an option that may be in use', async () => {
     setToken('mock-admin-token');
     renderPage();

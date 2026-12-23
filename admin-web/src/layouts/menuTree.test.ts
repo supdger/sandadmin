@@ -41,6 +41,7 @@ describe('filterMenuTree', () => {
     icon: null,
     path,
     url: null,
+    permission: `${key}:index`,
   });
 
   it('按查看权限隐藏 SandAI 菜单', () => {
@@ -116,6 +117,7 @@ describe('filterMenuTree', () => {
     icon: 'book',
     path: '/ai/knowledge',
     url: null,
+    permission: 'ai:knowledge:index',
   };
 
   it('keeps the knowledge menu only with ai:knowledge:index', () => {

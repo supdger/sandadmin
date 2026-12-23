@@ -7,8 +7,10 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Org;
 
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Db\SqlDialect;
 
@@ -42,14 +44,18 @@ final class RoleService
      */
     public function search(array $query): array
     {
-        $page = is_numeric($query['page'] ?? null) ? max(1, (int) $query['page']) : 1;
-        $pageSize = is_numeric($query['page_size'] ?? null) ? (int) $query['page_size'] : 20;
-        if ($pageSize < 1 || $pageSize > 100) {
-            throw OrgException::invalid(['page_size' => ['每页条数要在 1 到 100 之间']]);
-        }
+        $page = $this->positiveQueryInt($query['page'] ?? null, 'page', 1, 1000000);
+        $pageSize = $this->positiveQueryInt($query['page_size'] ?? null, 'page_size', 20, 100);
         $where = ['1=1'];
         $params = [];
-        $keyword = is_string($query['keyword'] ?? null) ? trim($query['keyword']) : '';
+        $rawKeyword = $query['keyword'] ?? null;
+        if ($rawKeyword !== null && !is_string($rawKeyword)) {
+            throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_invalid')]]);
+        }
+        $keyword = is_string($rawKeyword) ? trim($rawKeyword) : '';
+        if (mb_strlen($keyword) > 64) {
+            throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_max_64')]]);
+        }
         if ($keyword !== '') {
             $dialect = $this->dialect();
             $where[] = $dialect->likeInsensitive('name', ':kw');
@@ -135,6 +141,7 @@ final class RoleService
                 );
                 if ($statusChanged) {
                     $this->revokeHolderSessions($id);
+                    $this->refreshHolderAdminFlags($id);
                 }
                 $this->audit->record(
                     $actor,
@@ -200,6 +207,12 @@ final class RoleService
                     );
                 }
                 $replacement = $this->requireRow($replacementRoleId);
+                if (OrgSql::int($replacement['status'] ?? 1) !== 1) {
+                    throw OrgException::invalid(
+                        ['replacement_role_id' => [ErrorText::detail('role_replacement_disabled')]],
+                        ErrorText::detail('role_replacement_disabled'),
+                    );
+                }
                 $replacementName = OrgSql::str($replacement['name'] ?? null);
                 $this->connection->executeStatement(
                     'INSERT INTO sand_system_user_role (user_id, role_id)'
@@ -214,6 +227,7 @@ final class RoleService
                 $this->revokeHolderSessions($id);
             }
             $this->connection->executeStatement('DELETE FROM sand_system_role WHERE id = ?', [$id]);
+            $this->refreshAdminFlags($userIds);
             $detail = $replacementName === null ? '删除了角色' . $name : '删除了角色' . $name . '，' . $moved . '个人换成了' . $replacementName;
             $this->audit->record($actor, 'role', 'delete', $detail, 'role', (string) $id, $name, $requestId, $ip, $device);
         });
@@ -282,6 +296,7 @@ final class RoleService
             );
             if ($statusChanged) {
                 $this->revokeHolderSessions($id);
+                $this->refreshHolderAdminFlags($id);
             }
             $verb = $status === 2 ? '停用了角色' : '启用了角色';
             $this->audit->record($actor, 'role', 'update', $verb . $name, 'role', (string) $id, $name, $requestId, $ip, $device);
@@ -336,9 +351,18 @@ final class RoleService
         if (!in_array($scope, self::SCOPES, true)) {
             throw OrgException::scopeInvalid();
         }
-        $deptIds = OrgInput::idList($body, 'dept_ids', false);
-        if (($scope === 'custom' || $scope === 'dept') && $deptIds === [] && $scope === 'custom') {
+        $deptIds = array_values(array_unique(OrgInput::idList($body, 'dept_ids', false)));
+        if ($scope !== 'custom') {
+            $deptIds = [];
+        } elseif ($deptIds === []) {
             throw OrgException::deptRequired();
+        } else {
+            $foundDepts = OrgSql::int($this->connection->fetchOne(
+                'SELECT COUNT(*) FROM sand_system_dept WHERE id IN (' . implode(',', $deptIds) . ')',
+            ));
+            if ($foundDepts !== count($deptIds)) {
+                throw OrgException::invalid(['dept_ids' => [ErrorText::detail('role_scope_dept_missing')]]);
+            }
         }
         $codes = $this->codeList($body);
         $name = OrgSql::str($row['name'] ?? null);
@@ -386,6 +410,7 @@ final class RoleService
                 'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['scope' => $scope, 'id' => $id],
             );
+            $this->refreshHolderAdminFlags($id);
             $this->revokeHolderSessions($id);
             $affected = OrgSql::int($this->connection->fetchOne(
                 'SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = ?',
@@ -544,6 +569,25 @@ final class RoleService
         return array_values(array_unique($codes));
     }
 
+    private function positiveQueryInt(mixed $raw, string $field, int $default, int $max): int
+    {
+        if ($raw === null || $raw === '') {
+            return $default;
+        }
+        $value = null;
+        if (is_int($raw)) {
+            $value = $raw;
+        } elseif (is_string($raw) && preg_match('/^\d+$/', $raw) === 1) {
+            $value = (int) $raw;
+        }
+        if ($value === null || $value < 1 || $value > $max) {
+            $message = $field === 'page_size' ? '每页条数要在 1 到 100 之间' : ErrorText::detail('page_invalid');
+            throw OrgException::invalid([$field => [$message]]);
+        }
+
+        return $value;
+    }
+
     private function revokeHolderSessions(int $roleId): void
     {
         $this->connection->executeStatement(
@@ -555,6 +599,51 @@ final class RoleService
             'UPDATE sand_system_session SET revoked_time = CURRENT_TIMESTAMP, revoked_reason = \'kicked\''
             . ' WHERE revoked_time IS NULL AND user_id IN (SELECT user_id FROM sand_system_user_role WHERE role_id = :id)',
             ['id' => $roleId],
+        );
+    }
+
+    private function refreshHolderAdminFlags(int $roleId): void
+    {
+        $ids = [];
+        foreach ($this->connection->iterateColumn(
+            'SELECT user_id FROM sand_system_user_role WHERE role_id = ?',
+            [$roleId],
+        ) as $userId) {
+            if (is_numeric($userId)) {
+                $ids[] = (int) $userId;
+            }
+        }
+        $this->refreshAdminFlags($ids);
+    }
+
+    /**
+     * 角色权限或启停变化后重算持有人的管理员物化标记；否则 session 空闲分档
+     * 要到下次人工编辑用户才会跟上真实权限。
+     *
+     * @param list<int> $userIds
+     */
+    private function refreshAdminFlags(array $userIds): void
+    {
+        $userIds = array_values(array_unique(array_filter($userIds, static fn (int $id): bool => $id > 0)));
+        if ($userIds === []) {
+            return;
+        }
+        $adminCodes = implode(', ', array_map(static fn (string $code): string => "'" . $code . "'", PermissionRegistry::ADMIN_CODES));
+        $this->connection->executeStatement(
+            'UPDATE sand_system_user SET is_admin = CASE WHEN EXISTS ('
+            . 'SELECT 1 FROM sand_system_user_role ur'
+            . ' JOIN sand_system_role r ON r.id = ur.role_id AND r.status = 1'
+            . ' LEFT JOIN sand_system_role_permission rp ON rp.role_id = r.id'
+            . ' WHERE ur.user_id = sand_system_user.id'
+            . ' AND (r.is_super OR rp.permission_code IN (' . $adminCodes . '))'
+            . ') THEN :admin_true ELSE :admin_false END, update_time = CURRENT_TIMESTAMP'
+            . ' WHERE id IN (:ids)',
+            [
+                'admin_true' => (int) $this->dialect()->booleanValue(true),
+                'admin_false' => (int) $this->dialect()->booleanValue(false),
+                'ids' => $userIds,
+            ],
+            ['ids' => ArrayParameterType::INTEGER],
         );
     }
 

@@ -538,6 +538,18 @@ x-permission-tree:
       - {action: update, label: 编辑}
       - {action: delete, label: 删除}
       - {action: reset, label: 恢复默认}
+  - group_key: system
+    group_title: 系统
+    menu_key: system:login-log
+    title: 登录日志
+    actions:
+      - {action: index, label: 查看}
+  - group_key: system
+    group_title: 系统
+    menu_key: system:audit-log
+    title: 操作日志
+    actions:
+      - {action: index, label: 查看}
   # 说明：system:file/task/plugin/update 的码仍在注册表（路由与顶层 x-permissions
   # 声明），但按现状不进权限树——这些能力目前不可经角色配置授予。
   - group_key: data
@@ -622,6 +634,8 @@ x-sidebar-menus:
   - {key: system:dict,         title: 选项管理, icon: dict,    path: /data/dict}
   - {key: system:announcement, title: 公告管理, icon: notice,  path: /data/notice}
   - {key: system:menu,         title: 菜单管理, icon: menu,    path: /system/menu}
+  - {key: system:login-log,    title: 登录日志, icon: clock,   path: /system/logs/login}
+  - {key: system:audit-log,    title: 操作日志, icon: list,    path: /system/logs/audit}
   - {key: system:plugin,       title: 插件管理, icon: plugin,  path: /system/plugins}
   - {key: system:update,       title: 系统更新, icon: refresh, path: /system/update}
   - {key: ai:conversation,     title: AI 对话工作台, icon: mail,    path: /ai/workbench}
@@ -1314,11 +1328,56 @@ paths:
       x-permission: authenticated
       responses: {'200': {description: 契约信封}}
 
+  # ── 登录日志与操作审计日志：只读查询，无修改、删除与导出入口 ──
+  /api/admin/v1/login-logs:
+    get:
+      operationId: loginLogsIndex
+      summary: 登录日志列表
+      description: >-
+        查询登录日志。查询参数：keyword（string，可选，最多 64 字，按登录账号模糊匹配）、
+        result（string，可选，success/failed）、start_time/end_time（string，可选，
+        YYYY-MM-DD 或 ISO 8601 时间；日期分别按当天开始与结束，start_time 不得晚于 end_time）、
+        page（integer，默认 1，最小 1）、page_size（integer，默认 20，1-100）。
+        返回账号与 IP 已脱敏；本接口只读，不提供修改、删除或导出。
+      tags: [logs]
+      x-handler: 'Sandadmin\Http\LogController::loginLogs'
+      x-permission: system:login-log:index
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/audit-logs:
+    get:
+      operationId: auditLogsIndex
+      summary: 操作审计日志列表
+      description: >-
+        查询操作审计日志。查询参数：keyword（string，可选，最多 64 字，匹配操作人、说明、
+        对象名称与 request_id）、module（string，可选，最多 64 字，取 module-options 返回的 value）、
+        result（string，可选，success/failed）、start_time/end_time（string，可选，
+        YYYY-MM-DD 或 ISO 8601 时间；日期分别按当天开始与结束，start_time 不得晚于 end_time）、
+        page（integer，默认 1，最小 1）、page_size（integer，默认 20，1-100）。
+        返回 IP 已脱敏，变更内容按审计脱敏规则输出；本接口只读，不提供修改、删除或导出。
+      tags: [logs]
+      x-handler: 'Sandadmin\Http\LogController::auditLogs'
+      x-permission: system:audit-log:index
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/audit-logs/module-options:
+    get:
+      operationId: auditLogsModuleOptions
+      summary: 操作审计日志模块选项
+      description: >-
+        返回审计日志 module 筛选可用选项；宿主核心模块固定清单加当前已安装插件。
+        本接口无查询参数，返回内容只读。
+      tags: [logs]
+      x-handler: 'Sandadmin\Http\LogController::auditModuleOptions'
+      x-permission: system:audit-log:index
+      responses: {'200': {description: 契约信封}}
+
   # ── 菜单管理 ──
   /api/admin/v1/menus/tree:
     get:
       operationId: menusTree
       summary: 菜单树
+      description: >-
+        查询菜单树。查询参数：keyword（string，可选，最多 64 字，按菜单名称模糊匹配，
+        命中节点会保留上级路径）、source（system/plugin/custom，可选）。
       tags: [menus]
       x-handler: 'Sandadmin\Http\MenuController::tree'
       x-permission: system:menu:index
@@ -1374,6 +1433,7 @@ paths:
     post:
       operationId: menusMove
       summary: 移动菜单
+      description: index 是目标上级同级中的零起插入位置；服务端会先取出移动项再插入，并把同级排序重排为连续序号，超出末尾按追加处理。
       tags: [menus]
       x-handler: 'Sandadmin\Http\MenuController::move'
       x-permission: system:menu:update
@@ -1464,6 +1524,10 @@ paths:
     get:
       operationId: usersIndex
       summary: 用户列表
+      description: >-
+        分页查询用户。查询参数：keyword（string，可选，最多 64 字，按姓名、手机号或登录账号模糊匹配）、
+        status（enabled/disabled，可选）、dept_id/role_id/post_id（正整数 ID 字符串，可选；
+        dept_id 会包含下级部门）、page（integer，默认 1，最小 1）、page_size（integer，默认 20，1-100）。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersIndex'
       x-permission: system:user:index
@@ -1471,6 +1535,7 @@ paths:
     post:
       operationId: usersStore
       summary: 新建用户
+      description: 新建用户。dept_id/post_id/role_ids 必须指向启用项；停用的部门、岗位或角色不能新分配。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersStore'
       x-permission: system:user:create
@@ -1498,6 +1563,7 @@ paths:
     put:
       operationId: usersUpdate
       summary: 编辑用户
+      description: 编辑用户。dept_id/post_id/role_ids 中新分配的项必须启用；用户原来已经挂着的停用项允许保留。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersUpdate'
       x-permission: system:user:update
@@ -1554,6 +1620,7 @@ paths:
     put:
       operationId: usersRoles
       summary: 分配用户角色
+      description: 整体替换用户角色。新分配的角色必须启用；用户原来已经挂着的停用角色允许保留。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersRoles'
       x-permission: system:user:assign-role
@@ -1581,6 +1648,9 @@ paths:
     get:
       operationId: deptsTree
       summary: 部门树
+      description: >-
+        查询部门树。查询参数：keyword（string，可选，最多 64 字，按部门名称模糊匹配；
+        命中节点会保留上级路径）、status（enabled/disabled，可选）。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::deptsTree'
       x-permission: system:dept:index
@@ -1653,6 +1723,10 @@ paths:
     get:
       operationId: rolesIndex
       summary: 角色列表
+      description: >-
+        分页查询角色。查询参数：keyword（string，可选，最多 64 字，按角色名称模糊匹配）、
+        status（enabled/disabled，可选）、page（integer，默认 1，最小 1）、
+        page_size（integer，默认 20，1-100）。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesIndex'
       x-permission: system:role:index
@@ -1689,6 +1763,7 @@ paths:
     delete:
       operationId: rolesDestroy
       summary: 删除角色
+      description: 删除角色。仍有人持有时必须提供 replacement_role_id，且接替角色必须启用。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesDestroy'
       x-permission: system:role:delete
@@ -1732,6 +1807,7 @@ paths:
     put:
       operationId: rolesSavePermissions
       summary: 保存角色权限
+      description: 保存权限和数据范围。data_scope=custom 时 dept_ids 至少一个且必须全部存在；其他范围会忽略并清空 dept_ids。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesSavePermissions'
       x-permission: system:role:permission:update
@@ -1790,6 +1866,8 @@ paths:
     get:
       operationId: dictsIndex
       summary: 选项组列表
+      description: >-
+        查询选项组。查询参数：keyword（string，可选，最多 64 字，同时按组名称和组编码模糊匹配）。
       tags: [dicts]
       x-handler: 'Sandadmin\Http\DictController::index'
       x-permission: system:dict:index
@@ -1797,6 +1875,10 @@ paths:
     post:
       operationId: dictsStore
       summary: 新建选项组
+      description: >-
+        新建选项组。请求体：name（string，必填，最多 20 字，全局唯一）、code（string，可选，最多 64 位，
+        只能小写字母开头并跟字母、数字、下划线、点或短横线，全局唯一；不传自动生成）、remark（string，可选，最多 100 字）。
+        code 创建成功后不再修改。
       tags: [dicts]
       x-handler: 'Sandadmin\Http\DictController::store'
       x-permission: system:dict:create
@@ -1837,6 +1919,11 @@ paths:
     post:
       operationId: dictsStoreItem
       summary: 新建选项
+      description: >-
+        新建选项。请求体：label（string，必填，最多 20 字，同组唯一）、value（string，可选，最多 64 位，
+        只能用字母、数字、下划线、点或短横线，同组唯一；不传自动生成）、color（string，可选，必须是预设色）、
+        is_default（boolean，默认 false）、status（enabled/disabled，默认 enabled）、sort（integer，默认 0）。
+        value 创建成功后不再修改。
       tags: [dicts]
       x-handler: 'Sandadmin\Http\DictController::storeItem'
       x-permission: system:dict:create

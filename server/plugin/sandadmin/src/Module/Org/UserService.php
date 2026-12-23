@@ -49,7 +49,14 @@ final class UserService
     {
         $page = $this->page($query['page'] ?? null);
         $pageSize = $this->pageSize($query['page_size'] ?? null);
-        $keyword = is_string($query['keyword'] ?? null) ? trim((string) $query['keyword']) : '';
+        $rawKeyword = $query['keyword'] ?? null;
+        if ($rawKeyword !== null && !is_string($rawKeyword)) {
+            throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_invalid')]]);
+        }
+        $keyword = is_string($rawKeyword) ? trim($rawKeyword) : '';
+        if (mb_strlen($keyword) > 64) {
+            throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_max_64')]]);
+        }
         $status = $this->queryStatus($query['status'] ?? null);
         $deptId = $this->queryId($query['dept_id'] ?? null, 'dept_id');
         $roleId = $this->queryId($query['role_id'] ?? null, 'role_id');
@@ -123,7 +130,7 @@ final class UserService
     public function create(array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device, ?string $idempotencyKey = null): array
     {
         $draft = $this->draft($body, true);
-        $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
+        $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids'], null, null, []);
         $flags = $this->flagsForRoles($draft['role_ids']);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $flags, $actor, $requestId, $ip, $device): array {
@@ -159,12 +166,6 @@ final class UserService
         $before = $this->requireAlive($id);
         $draft = $this->draft($body, false);
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
-        $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
-        $flags = $this->flagsForRoles($draft['role_ids']);
-        $this->guardLastAdmin($id, $draft['status'] === 1 && $flags['is_super']);
-        if ($actor->userId === $id && $draft['status'] === 2) {
-            throw OrgException::invalid([], '不能停用你自己');
-        }
         $beforeRoleIds = [];
         foreach ($this->connection->fetchFirstColumn('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$id]) as $roleId) {
             if (is_numeric($roleId)) {
@@ -172,6 +173,19 @@ final class UserService
             }
         }
         $beforeRoleIds = array_values(array_unique($beforeRoleIds));
+        $this->assertRefs(
+            $draft['dept_id'],
+            $draft['post_id'],
+            $draft['role_ids'],
+            OrgSql::int($before['dept_id'] ?? null),
+            ($before['post_id'] ?? null) === null ? null : OrgSql::int($before['post_id']),
+            $beforeRoleIds,
+        );
+        $flags = $this->flagsForRoles($draft['role_ids']);
+        $this->guardLastAdmin($id, $draft['status'] === 1 && $flags['is_super']);
+        if ($actor->userId === $id && $draft['status'] === 2) {
+            throw OrgException::invalid([], '不能停用你自己');
+        }
         $nextRoleIds = array_values(array_unique($draft['role_ids']));
         sort($beforeRoleIds);
         sort($nextRoleIds);
@@ -522,7 +536,14 @@ final class UserService
             throw OrgException::invalid(['role_ids' => ['请至少选一个角色']]);
         }
         $row = $this->requireAlive($id);
-        $this->assertRefs(OrgSql::int($row['dept_id'] ?? null), null, $roleIds);
+        $keptRoleIds = [];
+        foreach ($this->connection->fetchFirstColumn('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$id]) as $roleId) {
+            if (is_numeric($roleId)) {
+                $keptRoleIds[] = (int) $roleId;
+            }
+        }
+        $deptId = OrgSql::int($row['dept_id'] ?? null);
+        $this->assertRefs($deptId, null, $roleIds, $deptId, null, array_values(array_unique($keptRoleIds)));
         $flags = $this->flagsForRoles($roleIds);
         $stillEnabled = OrgSql::int($row['status'] ?? 1) === 1;
         $this->guardLastAdmin($id, $stillEnabled && $flags['is_super']);
@@ -718,27 +739,50 @@ final class UserService
         ];
     }
 
-    /** @param list<int> $roleIds */
-    private function assertRefs(int $deptId, ?int $postId, array $roleIds): void
+    /**
+     * 校验组织引用。已经挂在用户身上的停用部门/岗位/角色允许保留，
+     * 但新分配必须指向启用项，避免接口绕过下拉限制继续扩大停用配置的使用面。
+     *
+     * @param list<int> $roleIds
+     * @param list<int> $keptRoleIds
+     */
+    private function assertRefs(int $deptId, ?int $postId, array $roleIds, ?int $keptDeptId, ?int $keptPostId, array $keptRoleIds): void
     {
-        $dept = OrgSql::int($this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_dept WHERE id = ?', [$deptId]));
-        if ($dept !== 1) {
+        $deptStatus = $this->connection->fetchOne('SELECT status FROM sand_system_dept WHERE id = ?', [$deptId]);
+        if ($deptStatus === false || $deptStatus === null) {
             throw OrgException::deptNotFound();
         }
+        if (OrgSql::int($deptStatus) !== 1 && $deptId !== $keptDeptId) {
+            throw OrgException::invalid(['dept_id' => [ErrorText::detail('org_dept_disabled_assign')]]);
+        }
         if ($postId !== null) {
-            $post = OrgSql::int($this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_post WHERE id = ?', [$postId]));
-            if ($post !== 1) {
+            $postStatus = $this->connection->fetchOne('SELECT status FROM sand_system_post WHERE id = ?', [$postId]);
+            if ($postStatus === false || $postStatus === null) {
                 throw OrgException::postNotFound();
+            }
+            if (OrgSql::int($postStatus) !== 1 && $postId !== $keptPostId) {
+                throw OrgException::invalid(['post_id' => [ErrorText::detail('org_post_disabled_assign')]]);
             }
         }
         if ($roleIds === []) {
             return;
         }
-        $found = OrgSql::int($this->connection->fetchOne(
-            'SELECT COUNT(*) FROM sand_system_role WHERE id IN (' . implode(',', $roleIds) . ')',
-        ));
-        if ($found !== count(array_unique($roleIds))) {
+        $uniqueRoleIds = array_values(array_unique($roleIds));
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT id, status FROM sand_system_role WHERE id IN (' . implode(',', $uniqueRoleIds) . ')',
+        );
+        if (count($rows) !== count($uniqueRoleIds)) {
             throw OrgException::roleNotFound();
+        }
+        $kept = [];
+        foreach ($keptRoleIds as $roleId) {
+            $kept[$roleId] = true;
+        }
+        foreach ($rows as $row) {
+            $roleId = OrgSql::int($row['id'] ?? null);
+            if (OrgSql::int($row['status'] ?? 1) !== 1 && !isset($kept[$roleId])) {
+                throw OrgException::invalid(['role_ids' => [ErrorText::detail('org_role_disabled_assign')]]);
+            }
         }
     }
 
@@ -754,11 +798,13 @@ final class UserService
         }
         $in = implode(',', $roleIds);
         $super = OrgSql::int($this->connection->fetchOne(
-            'SELECT COUNT(*) FROM sand_system_role WHERE is_super AND id IN (' . $in . ')',
+            'SELECT COUNT(*) FROM sand_system_role WHERE is_super AND status = 1 AND id IN (' . $in . ')',
         ));
         $admin = OrgSql::int($this->connection->fetchOne(
-            'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id IN (' . $in . ')'
-            . ' AND permission_code IN (\'' . implode('\',\'', self::ADMIN_CODES) . '\')',
+            'SELECT COUNT(*) FROM sand_system_role_permission rp'
+            . ' JOIN sand_system_role r ON r.id = rp.role_id AND r.status = 1'
+            . ' WHERE rp.role_id IN (' . $in . ')'
+            . ' AND rp.permission_code IN (\'' . implode('\',\'', self::ADMIN_CODES) . '\')',
         ));
 
         return ['is_super' => $super > 0, 'is_admin' => $super > 0 || $admin > 0];
@@ -965,7 +1011,9 @@ final class UserService
     {
         $rows = $this->connection->fetchFirstColumn(
             'SELECT DISTINCT rp.permission_code FROM sand_system_role_permission rp'
-            . ' JOIN sand_system_user_role ur ON ur.role_id = rp.role_id WHERE ur.user_id = ?',
+            . ' JOIN sand_system_user_role ur ON ur.role_id = rp.role_id'
+            . ' JOIN sand_system_role r ON r.id = ur.role_id AND r.status = 1'
+            . ' WHERE ur.user_id = ?',
             [$userId],
         );
         $codes = [];
@@ -1063,18 +1111,30 @@ final class UserService
 
     private function page(mixed $raw): int
     {
-        $page = is_numeric($raw) ? (int) $raw : 1;
-        if ($page < 1) {
-            throw OrgException::invalid(['page' => ['页码不正确']]);
+        if ($raw === null || $raw === '') {
+            return 1;
         }
-
-        return $page;
+        if (is_int($raw) && $raw > 0) {
+            return $raw;
+        }
+        if (is_string($raw) && preg_match('/^[1-9]\d*$/', $raw) === 1) {
+            return (int) $raw;
+        }
+        throw OrgException::invalid(['page' => ['页码不正确']]);
     }
 
     private function pageSize(mixed $raw): int
     {
-        $size = is_numeric($raw) ? (int) $raw : 20;
-        if ($size < 1 || $size > 100) {
+        if ($raw === null || $raw === '') {
+            return 20;
+        }
+        $size = null;
+        if (is_int($raw)) {
+            $size = $raw;
+        } elseif (is_string($raw) && preg_match('/^\d+$/', $raw) === 1) {
+            $size = (int) $raw;
+        }
+        if ($size === null || $size < 1 || $size > 100) {
             throw OrgException::invalid(['page_size' => ['每页条数要在 1 到 100 之间']]);
         }
 
@@ -1102,8 +1162,9 @@ final class UserService
         }
         if (is_int($raw) || (is_string($raw) && preg_match('/^\d+$/', $raw) === 1)) {
             $id = (int) $raw;
-
-            return $id > 0 ? $id : null;
+            if ($id > 0) {
+                return $id;
+            }
         }
         throw OrgException::invalid([$key => ['编号不正确']]);
     }

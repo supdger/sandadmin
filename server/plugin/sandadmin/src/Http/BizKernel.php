@@ -8,11 +8,13 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Audit\AuditModuleOptions;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Module\Audit\AuditLogQueryService;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Menu\MenuService;
 use Sandadmin\Module\Org\DeptDeletion;
@@ -41,6 +43,7 @@ final readonly class BizKernel
         public PostService $posts,
         public DictService $dicts,
         public MenuService $menus,
+        public AuditLogQueryService $auditLogs,
         public PrincipalProvider $principal,
         private ?ConnectionRegistry $registry = null,
         private ?PluginRegistry $plugins = null,
@@ -115,6 +118,7 @@ final readonly class BizKernel
             new PostService($connection, $audit, $keys),
             new DictService($connection, $audit, $keys),
             new MenuService($connection, $audit, $keys),
+            new AuditLogQueryService($connection, new AuditModuleOptions($connection)),
             self::principal($connection),
             $registry,
             $plugins,

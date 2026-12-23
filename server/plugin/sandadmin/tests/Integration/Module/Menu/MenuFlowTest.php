@@ -113,6 +113,46 @@ final class MenuFlowTest extends TestCase
         )));
     }
 
+    public function testMoveUsesInsertionIndexAndKeepsSiblingOrderUnique(): void
+    {
+        $group = self::$kernel->menus->createGroup(
+            ['title' => '测排序组'],
+            $this->actor,
+            'req-sort-group',
+            '127.0.0.1',
+            null,
+            null,
+        );
+        $keys = [];
+        foreach (['测排序甲', '测排序乙', '测排序丙'] as $index => $title) {
+            $link = self::$kernel->menus->createLink(
+                ['title' => $title, 'url' => 'https://example.com/' . $index, 'parent_key' => $group['key']],
+                $this->actor,
+                'req-sort-' . $index,
+                '127.0.0.1',
+                null,
+                null,
+            );
+            $keys[$title] = $link['key'];
+        }
+
+        self::$kernel->menus->moveNode(
+            $keys['测排序丙'],
+            ['parent_key' => $group['key'], 'index' => 0],
+            $this->actor,
+            'req-sort-move',
+            '127.0.0.1',
+            null,
+        );
+
+        $rows = self::$conn->fetchAllAssociative(
+            'SELECT title, sort FROM sand_system_menu_custom WHERE parent_key = ? ORDER BY sort, menu_key',
+            [$group['key']],
+        );
+        self::assertSame(['测排序丙', '测排序甲', '测排序乙'], array_map(static fn (array $row): string => OrgSql::str($row['title'] ?? null), $rows));
+        self::assertSame([1, 2, 3], array_map(static fn (array $row): int => OrgSql::int($row['sort'] ?? null), $rows));
+    }
+
     public function testRenameChecksBaseVersion(): void
     {
         $group = self::$kernel->menus->createGroup(
