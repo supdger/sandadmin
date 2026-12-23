@@ -360,6 +360,65 @@ final class MenuFlowTest extends TestCase
         $this->assertContains('用户管理', $titles);
     }
 
+    public function testMovedPageDisappearsWithHiddenCustomGroupInSidebar(): void
+    {
+        $group = self::$kernel->menus->createGroup(
+            ['title' => '测隐藏组'],
+            $this->actor,
+            'req-hidden-move-group',
+            '127.0.0.1',
+            null,
+            null,
+        );
+        self::$kernel->menus->moveNode(
+            'system:user',
+            ['parent_key' => $group['key'], 'index' => 0],
+            $this->actor,
+            'req-hidden-move-page',
+            '127.0.0.1',
+            null,
+        );
+        self::$kernel->menus->updateNode(
+            $group['key'],
+            ['visible' => false],
+            $this->actor,
+            'req-hidden-move-hide',
+            '127.0.0.1',
+            null,
+        );
+
+        $titles = self::sidebarTitles(self::$kernel->menus->mergeSidebar(self::sidebarItems()));
+        self::assertNotContains('用户管理', $titles);
+    }
+
+    public function testMovedPageRecreatesMissingRootGroupInSidebar(): void
+    {
+        self::$kernel->menus->moveNode(
+            'ai:conversation',
+            ['parent_key' => 'system', 'index' => 0],
+            $this->actor,
+            'req-missing-group-move',
+            '127.0.0.1',
+            null,
+        );
+        $items = [
+            self::sidebarPage('home', '工作台', '/'),
+            [
+                'key' => 'ai',
+                'type' => 'group',
+                'title' => 'SandAI',
+                'icon' => 'star',
+                'path' => null,
+                'url' => null,
+                'children' => [self::sidebarPage('ai:conversation', 'AI 对话工作台', '/ai/workbench')],
+            ],
+        ];
+
+        $merged = self::$kernel->menus->mergeSidebar($items);
+        self::assertSame('ai:conversation', self::firstChildKey($merged, 'system'));
+        self::assertSame('', self::firstChildKey($merged, 'ai'));
+    }
+
     /**
      * @param list<array<string, mixed>> $items
      *

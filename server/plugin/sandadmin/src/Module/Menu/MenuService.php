@@ -70,6 +70,7 @@ final class MenuService
     public function mergeSidebar(array $items): array
     {
         $merged = $this->attachCustom($this->applyOverrides($items), true);
+        $merged = $this->ensureRelocationTargets($merged);
         $merged = $this->relocateCatalogPages($merged);
 
         return $this->arrangeTree($this->pruneHidden($merged));
@@ -598,9 +599,6 @@ final class MenuService
         $roots = [];
         $nested = [];
         foreach ($this->customRows() as $row) {
-            if ($sidebar && !$this->isOn($row['visible'] ?? true)) {
-                continue;
-            }
             if ($this->textOrNull($row['parent_key'] ?? null) === null) {
                 $roots[] = $row;
             } else {
@@ -634,6 +632,71 @@ final class MenuService
                 $items[] = $node;
             }
         }
+
+        return $items;
+    }
+
+    /**
+     * 侧栏输入会按权限删掉没有默认子级的清单分组；如果已有页面被移进这种
+     * 分组，先把这个第一层分组补回来，重定位才有目标。只补第一层，嵌套
+     * 插件分组本来就不是合法落点。
+     *
+     * @param list<array<string, mixed>> $items
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function ensureRelocationTargets(array $items): array
+    {
+        $catalog = $this->applyOverrides($this->catalogItems());
+        foreach ($this->overrideRows() as $row) {
+            $key = OrgSql::str($row['menu_key'] ?? null);
+            $parentKey = $this->textOrNull($row['parent_key'] ?? null);
+            if ($key === '' || $parentKey === null) {
+                continue;
+            }
+            if ($this->findTreeRow($items, $key) === null || $this->findTreeRow($items, $parentKey) !== null) {
+                continue;
+            }
+            $target = $this->findTreeRow($catalog, $parentKey);
+            if ($target === null
+                || $target['parent_key'] !== null
+                || OrgSql::str($target['node']['type'] ?? null) !== 'group') {
+                continue;
+            }
+            $node = $target['node'];
+            $icon = $this->textOrNull($node['icon'] ?? null) ?? ($parentKey === 'ai' ? 'star' : 'setting');
+            $group = $this->sidebarGroup($parentKey, OrgSql::str($node['title'] ?? null), $icon);
+            if (array_key_exists('visible', $node)) {
+                $group['visible'] = $node['visible'];
+            }
+            $items = $this->insertRootNode($items, $group);
+        }
+
+        return $items;
+    }
+
+    /**
+     * @param list<array<string, mixed>> $items
+     * @param array<string, mixed> $node
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function insertRootNode(array $items, array $node): array
+    {
+        $orders = [];
+        foreach ($this->catalogItems() as $index => $item) {
+            $orders[OrgSql::str($item['key'] ?? null)] = $index;
+        }
+        $nodeOrder = $orders[OrgSql::str($node['key'] ?? null)] ?? PHP_INT_MAX;
+        foreach ($items as $index => $item) {
+            $itemOrder = $orders[OrgSql::str($item['key'] ?? null)] ?? PHP_INT_MAX;
+            if ($itemOrder > $nodeOrder) {
+                array_splice($items, $index, 0, [$node]);
+
+                return $items;
+            }
+        }
+        $items[] = $node;
 
         return $items;
     }
@@ -994,6 +1057,7 @@ final class MenuService
             'icon' => $this->textOrNull($row['icon'] ?? null),
             'path' => null,
             'url' => $this->textOrNull($row['url'] ?? null),
+            'visible' => $this->isOn($row['visible'] ?? true),
         ];
         if ($kind === 'group') {
             $node['children'] = [];
