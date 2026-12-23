@@ -193,6 +193,7 @@ final class AssemblyIntegrityGuardTest extends TestCase
 
     public function testCompiledBuildRejectsOtherAssemblyRoot(): void
     {
+        chmod($this->host->assemblyDir(), 0755);
         rename($this->host->assemblyDir(), $this->host->root . '/other-assembly');
 
         $this->assertRejected('只读装配根目录', new KernelPathOptions(
@@ -200,6 +201,28 @@ final class AssemblyIntegrityGuardTest extends TestCase
             assemblyEnabled: true,
             readEnvironment: false,
         ));
+    }
+
+    public function testCompiledBuildRejectsWritableAssemblyRoot(): void
+    {
+        chmod($this->host->assemblyDir(), 0755);
+
+        $this->assertRejected('必须整体只读');
+    }
+
+    public function testDevelopmentBuildAllowsWritableAssemblyRoot(): void
+    {
+        $this->host->writeJson('build-manifest.json', ['build_kind' => 'development']);
+        $manifestPath = 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID . '/assembly-manifest.json';
+        $manifest = [];
+        foreach ($this->host->readJson($manifestPath) as $key => $value) {
+            $manifest[(string) $key] = $value;
+        }
+        $manifest['build_kind'] = 'development';
+        $this->host->writeManifest($manifest);
+        $this->host->makeAssemblyWritable();
+
+        self::assertInstanceOf(AssemblySnapshot::class, $this->verify());
     }
 
     public function testCustomPluginDirFailsClosed(): void

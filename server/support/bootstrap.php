@@ -64,8 +64,9 @@ if (!class_exists(\Sandadmin\Bootstrap\KernelLocationGuard::class)) {
     throw new \RuntimeException('SandAdmin 内核缺失：未检测到可用内核源码或正式发包内核，拒绝启动。');
 }
 $kernelPaths = \Sandadmin\Bootstrap\KernelLocationGuard::assert(base_path());
-// 装配代次的签名与摘要校验先于一切配置与启动回调；此后各阶段只用这一份快照。
-$assemblySnapshot = \Sandadmin\Infra\AssemblyIntegrityGuard::verify($kernelPaths);
+// 主进程首次验证后代次被冻结在进程启动上下文；Worker fork 继承这份快照，不再重读激活指针。
+$assemblySnapshot = \Sandadmin\Infra\AssemblyConfig::snapshot()
+    ?? \Sandadmin\Infra\AssemblyIntegrityGuard::verify($kernelPaths);
 
 Config::clear();
 if ($assemblySnapshot !== null) {
@@ -95,6 +96,10 @@ if ($timezone = config('app.default_timezone')) {
 }
 
 foreach (config('autoload.files', []) as $file) {
+    if ($assemblySnapshot !== null) {
+        require_once \Sandadmin\Infra\AssemblyFileStream::uriFor($file);
+        continue;
+    }
     include_once $file;
 }
 foreach (config('plugin', []) as $firm => $projects) {
@@ -103,10 +108,18 @@ foreach (config('plugin', []) as $firm => $projects) {
             continue;
         }
         foreach ($project['autoload']['files'] ?? [] as $file) {
+            if ($assemblySnapshot !== null) {
+                require_once \Sandadmin\Infra\AssemblyFileStream::uriFor($file);
+                continue;
+            }
             include_once $file;
         }
     }
     foreach ($projects['autoload']['files'] ?? [] as $file) {
+        if ($assemblySnapshot !== null) {
+            require_once \Sandadmin\Infra\AssemblyFileStream::uriFor($file);
+            continue;
+        }
         include_once $file;
     }
 }
@@ -153,6 +166,7 @@ foreach (config('plugin', []) as $firm => $projects) {
             $className::start($worker);
         }
     }
+
     foreach ($projects['bootstrap'] ?? [] as $className) {
         /** @var string $className */
         if (!class_exists($className)) {
@@ -172,8 +186,7 @@ if ($assemblySnapshot !== null) {
     return;
 }
 
-// 插件路由入口不再扫目录，走契约构建期生成的 JSON 清单
-// （不用 require 变量路径——避免触碰 TypePHP 动态加载禁令）。
+// 插件路由入口走契约构建期 JSON 清单，不用 require 变量路径，避免触碰 TypePHP 动态加载禁令。
 $paths = [config_path()];
 $pluginRouteManifest = $kernelPaths->kernelConfigDir('plugin-routes.generated.json');
 if (is_file($pluginRouteManifest)) {

@@ -17,6 +17,7 @@ final readonly class AssemblySnapshot
 {
     /**
      * @param array<string, string> $files 宿主相对路径 => 绝对路径
+     * @param array<string, string> $fileContents 绝对路径 => 验证时读入的不可变字节
      * @param array<string, string|null> $configRoots 配置目录相对路径 => Webman 配置前缀
      * @param list<string> $routeFiles 路由文件绝对路径，按加载顺序
      */
@@ -24,6 +25,7 @@ final readonly class AssemblySnapshot
         public string $releaseId,
         public string $activeRoot,
         public array $files,
+        public array $fileContents,
         public array $configRoots,
         public array $routeFiles,
     ) {
@@ -31,9 +33,18 @@ final readonly class AssemblySnapshot
 
     public function hasFile(string $file): bool
     {
-        $resolved = realpath($file);
+        return in_array(self::normalizePath($file), $this->files, true);
+    }
 
-        return is_string($resolved) && in_array(str_replace('\\', '/', $resolved), $this->files, true);
+    /** 验证阶段读入并冻结的文件字节；未登记文件返回 null。 */
+    public function content(string $file): ?string
+    {
+        return $this->fileContents[self::normalizePath($file)] ?? null;
+    }
+
+    private static function normalizePath(string $path): string
+    {
+        return rtrim(str_replace('\\', '/', $path), '/');
     }
 
     /**

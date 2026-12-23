@@ -74,6 +74,83 @@ final class AssemblyStartTest extends TestCase
         self::assertSame(HostFixture::RELEASE_ID, $result['release']);
     }
 
+    public function testSnapshotExecutesFrozenBytesAfterVerifiedFilesChange(): void
+    {
+        $this->host->write('plugin/demo/config/route.generated.php', "<?php\ntrace('route:generated');\nWebman\\Route::get('/generated', static fn (): string => '');\n");
+        $this->host->write('plugin/demo/config/route.php', "<?php\ntrace('route:demo');\nWebman\\Route::get('/demo', static fn (): string => '');\nrequire __DIR__ . '/route.generated.php';\n");
+        $this->host->signAssembly(self::ROUTES, self::BOOT_FILES);
+
+        $result = $this->start('snapshot');
+
+        self::assertNull($result['error']);
+        self::assertSame(['config:app', 'config:demo', 'route:demo', 'route:generated', 'route:sandadmin'], $result['trace']);
+        self::assertSame(['/demo', '/generated', '/sandadmin'], $result['routes']);
+        self::assertSame('demo', $result['demo']);
+    }
+
+    public function testFullStartKeepsWorkerOnMasterVerifiedRelease(): void
+    {
+        $this->prepareFullRunHost();
+        $pipes = [];
+        $process = proc_open([
+            PHP_BINARY,
+            dirname(__DIR__, 2) . '/Support/assembly-run-child.php',
+            $this->host->root,
+            dirname(__DIR__, 5),
+            'start',
+        ], [['pipe', 'r'], ['pipe', 'w'], ['pipe', 'w']], $pipes);
+        self::assertNotFalse($process);
+        $workerOutput = '';
+        try {
+            self::assertTrue($this->waitForFile($this->host->root . '/master-release'), '主进程未完成首次装配');
+
+            $this->host->write('plugin/demo/config/app.php', "<?php\ntrace('config:demo');\nreturn ['enable' => true, 'title' => 'demo-new'];\n");
+            $this->host->write('plugin/demo/src/Boot.php', <<<'PHP'
+<?php
+namespace Demo;
+final class Boot {
+    public static function start(mixed $worker): void
+    {
+        file_put_contents(constant('BASE_PATH') . '/worker-release', 'rel-next|evil-boot');
+    }
+}
+PHP);
+            $this->host->signAssembly(self::ROUTES, self::BOOT_FILES, [], 'rel-next');
+            $this->host->write('switch-done', '1');
+
+            self::assertTrue($this->waitForFile($this->host->root . '/worker-release'), 'Worker 未完成启动');
+            self::assertSame(HostFixture::RELEASE_ID, trim((string) file_get_contents($this->host->root . '/master-release')));
+            self::assertSame(HostFixture::RELEASE_ID . '|demo-old', trim((string) file_get_contents($this->host->root . '/worker-release')));
+        } finally {
+            if (!is_file($this->host->root . '/switch-done')) {
+                file_put_contents($this->host->root . '/switch-done', '1');
+            }
+            proc_terminate($process);
+            $deadline = microtime(true) + 5;
+            while (microtime(true) < $deadline) {
+                $status = proc_get_status($process);
+                if (!$status['running']) {
+                    break;
+                }
+                usleep(20000);
+            }
+            if (proc_get_status($process)['running']) {
+                proc_terminate($process, 9);
+            }
+            foreach ($pipes as $index => $pipe) {
+                if (!is_resource($pipe)) {
+                    continue;
+                }
+                if ($index > 0) {
+                    $workerOutput .= stream_get_contents($pipe) ?: '';
+                }
+                fclose($pipe);
+            }
+            proc_close($process);
+        }
+        self::assertStringContainsString('Start success.', $workerOutput);
+    }
+
     public function testEntryWithoutVerificationIsRefusedAtFirstConfig(): void
     {
         $result = $this->start('direct');
@@ -140,6 +217,72 @@ final class AssemblyStartTest extends TestCase
         self::assertNull($result['error']);
         self::assertNull($result['release']);
         self::assertSame(['/sandadmin'], $result['routes']);
+    }
+
+    private function prepareFullRunHost(): void
+    {
+        $serverRoot = dirname(__DIR__, 5);
+        $this->host->write('support/bootstrap.php', "<?php\nrequire " . var_export($serverRoot . '/support/bootstrap.php', true) . ";\n");
+        $this->host->write('config/app.php', <<<'PHP'
+<?php
+\Sandadmin\Infra\AssemblyConfig::assertMounted(BASE_PATH);
+trace('config:app');
+return ['default_timezone' => 'Asia/Shanghai', 'error_reporting' => E_ALL];
+PHP);
+        $this->host->write('config/server.php', <<<'PHP'
+<?php
+return [
+    'event_loop' => '',
+    'pid_file' => runtime_path() . '/webman.pid',
+    'status_file' => runtime_path() . '/webman.status',
+    'stdout_file' => runtime_path() . '/stdout.log',
+    'log_file' => runtime_path() . '/workerman.log',
+    'max_package_size' => 1048576,
+];
+PHP);
+        $this->host->write('config/process.php', <<<'PHP'
+<?php
+return ['webman' => ['count' => 1, 'reloadable' => false]];
+PHP);
+        $this->host->write('config/zzfreeze.php', <<<'PHP'
+<?php
+if (!is_file(BASE_PATH . '/switch-done')) {
+    file_put_contents(BASE_PATH . '/master-release', \Sandadmin\Infra\AssemblyConfig::snapshot()?->releaseId);
+    $deadline = microtime(true) + 10;
+    while (!is_file(BASE_PATH . '/switch-done') && microtime(true) < $deadline) {
+        usleep(10000);
+    }
+}
+return [];
+PHP);
+        $this->host->write('plugin/demo/config/app.php', "<?php\ntrace('config:demo');\nreturn ['enable' => true, 'title' => 'demo-old'];\n");
+        $this->host->write('plugin/demo/src/Boot.php', <<<'PHP'
+<?php
+namespace Demo;
+final class Boot {
+    public static function start(mixed $worker): void
+    {
+        file_put_contents(
+            constant('BASE_PATH') . '/worker-release',
+            \Sandadmin\Infra\AssemblyConfig::snapshot()?->releaseId . '|' . config('plugin.demo.app.title'),
+        );
+    }
+}
+PHP);
+        $this->host->signAssembly(self::ROUTES, self::BOOT_FILES);
+    }
+
+    private function waitForFile(string $file): bool
+    {
+        $deadline = microtime(true) + 10;
+        while (microtime(true) < $deadline) {
+            if (is_file($file) && filesize($file) !== false && filesize($file) > 0) {
+                return true;
+            }
+            usleep(20000);
+        }
+
+        return false;
     }
 
     private function signFor(string $buildKind): void

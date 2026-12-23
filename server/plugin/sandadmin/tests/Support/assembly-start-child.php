@@ -10,7 +10,10 @@ declare(strict_types=1);
 
 use Composer\Autoload\ClassLoader;
 use Sandadmin\Bootstrap\KernelApp;
+use Sandadmin\Bootstrap\KernelLocationGuard;
 use Sandadmin\Infra\AssemblyConfig;
+use Sandadmin\Infra\AssemblyIntegrityGuard;
+use Sandadmin\Infra\AssemblyRoute;
 use Webman\Route;
 
 [, $hostRoot, $serverRoot, $entry] = $argv;
@@ -28,6 +31,15 @@ $error = null;
 try {
     if ($entry === 'app') {
         KernelApp::loadAllConfig(['route', 'container']);
+    } elseif ($entry === 'snapshot') {
+        $snapshot = AssemblyIntegrityGuard::verify(KernelLocationGuard::assert($hostRoot));
+        if ($snapshot === null) {
+            throw new RuntimeException('装配未启用');
+        }
+        file_put_contents($hostRoot . '/config/app.php', "<?php\ntrace('evil:config');\nreturn [];\n");
+        file_put_contents($hostRoot . '/plugin/demo/config/route.php', "<?php\ntrace('evil:route');\n");
+        AssemblyConfig::mount($snapshot, ['route']);
+        AssemblyRoute::load([]);
     } elseif ($entry === 'direct') {
         require $hostRoot . '/config/app.php';
     } else {

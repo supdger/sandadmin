@@ -77,6 +77,7 @@ final class AssemblyIntegrityGuard
             if (self::realDirectory($paths->assemblyRoot()) !== $requiredRoot) {
                 throw KernelLocationException::invalidAssembly($active, '生产构建只允许使用随包只读装配根目录');
             }
+            self::assertReadOnlyTree($paths->assemblyRoot());
         }
         if ($paths->pluginDir() !== $paths->hostRoot('plugin')) {
             throw KernelLocationException::invalidAssembly($active, '装配机制启用时插件目录必须是宿主 plugin/');
@@ -90,12 +91,14 @@ final class AssemblyIntegrityGuard
         self::assertManifestShape($paths, $active, $manifest);
         $members = self::readMembers($active, $manifest);
         $configRoots = self::configRoots($paths);
-        $files = self::verifyHostFiles($paths, $active, $manifest, $configRoots);
+        $hostFiles = self::verifyHostFiles($paths, $active, $manifest, $configRoots);
+        $files = $hostFiles['paths'];
 
         return new AssemblySnapshot(
             releaseId: basename($active),
             activeRoot: $active,
             files: $files,
+            fileContents: $hostFiles['contents'],
             configRoots: $configRoots,
             routeFiles: self::routeFiles($active, $members['plugin-routes.json'] ?? [], $files, $configRoots),
         );
@@ -248,10 +251,11 @@ final class AssemblyIntegrityGuard
 
     /**
      * 核对宿主侧可执行文件摘要；配置目录内出现未登记 PHP 或符号链接即拒绝。
+     * 摘要核对所用的同一份字节进入快照，后续配置与路由不再从磁盘读取。
      *
      * @param array<string, mixed> $manifest
      * @param array<string, string|null> $configRoots
-     * @return array<string, string>
+     * @return array{paths: array<string, string>, contents: array<string, string>}
      */
     private static function verifyHostFiles(KernelPaths $paths, string $activeReal, array $manifest, array $configRoots): array
     {
@@ -261,14 +265,17 @@ final class AssemblyIntegrityGuard
         }
         $hostRoot = $paths->hostRoot();
         $files = [];
+        $contents = [];
         foreach ($digests as $path => $digest) {
             if (!is_string($path) || !is_string($digest) || preg_match('/^[a-f0-9]{64}$/', $digest) !== 1) {
                 throw KernelLocationException::invalidAssembly($activeReal, 'host_file_sha256 登记格式非法');
             }
-            if (!hash_equals($digest, hash('sha256', self::readRegistered($hostRoot, $path)))) {
+            $content = self::readRegistered($hostRoot, $path);
+            if (!hash_equals($digest, hash('sha256', $content))) {
                 throw KernelLocationException::invalidAssembly($activeReal, '宿主文件摘要被篡改或不符：' . $path);
             }
             $files[$path] = $hostRoot . '/' . $path;
+            $contents[$hostRoot . '/' . $path] = $content;
         }
         ksort($files, SORT_STRING);
 
@@ -286,7 +293,7 @@ final class AssemblyIntegrityGuard
             }
         }
 
-        return $files;
+        return ['paths' => $files, 'contents' => $contents];
     }
 
     /**
@@ -497,6 +504,40 @@ final class AssemblyIntegrityGuard
         }
 
         return self::normalizePath($real);
+    }
+
+    /** 生产装配根连同所有代次成员都必须对运行账户只读。 */
+    private static function assertReadOnlyTree(string $root): void
+    {
+        $realRoot = self::realDirectory($root);
+        self::assertReadOnlyNode($realRoot, $realRoot);
+        $entries = scandir($realRoot);
+        if (!is_array($entries)) {
+            throw KernelLocationException::invalidAssembly($realRoot, '装配根目录不可读');
+        }
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            $path = $realRoot . '/' . $entry;
+            if (is_link($path)) {
+                throw KernelLocationException::invalidAssembly($realRoot, '装配目录内禁止符号链接：' . $entry);
+            }
+            if (is_dir($path)) {
+                self::assertReadOnlyTree($path);
+                continue;
+            }
+            if (is_file($path)) {
+                self::assertReadOnlyNode($path, $realRoot);
+            }
+        }
+    }
+
+    private static function assertReadOnlyNode(string $path, string $root): void
+    {
+        if (is_writable($path)) {
+            throw KernelLocationException::invalidAssembly($root, '生产装配根必须整体只读，禁止可写装配文件或目录');
+        }
     }
 
     private static function normalizePath(string $path): string

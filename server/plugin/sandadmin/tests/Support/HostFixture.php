@@ -35,12 +35,19 @@ final class HostFixture
 
     public function write(string $path, string $content): void
     {
+        $assembly = $this->insideAssembly($path);
+        if ($assembly) {
+            $this->makeAssemblyWritable();
+        }
         $file = $this->root . '/' . $path;
         if (!is_dir(dirname($file)) && !mkdir(dirname($file), 0755, true)) {
             throw new RuntimeException('无法创建目录：' . dirname($file));
         }
         if (file_put_contents($file, $content) === false) {
             throw new RuntimeException('无法写入文件：' . $file);
+        }
+        if ($assembly) {
+            $this->makeAssemblyReadOnly();
         }
     }
 
@@ -60,9 +67,26 @@ final class HostFixture
 
     public function link(string $target, string $path): void
     {
+        $assembly = $this->insideAssembly($path);
+        if ($assembly) {
+            $this->makeAssemblyWritable();
+        }
         if (!symlink($target, $this->root . '/' . $path)) {
             throw new RuntimeException('无法创建软链：' . $path);
         }
+        if ($assembly) {
+            $this->makeAssemblyReadOnly();
+        }
+    }
+
+    public function makeAssemblyWritable(): void
+    {
+        $this->chmodAssembly(0755, 0644);
+    }
+
+    public function makeAssemblyReadOnly(): void
+    {
+        $this->chmodAssembly(0555, 0444);
     }
 
     public function assemblyDir(): string
@@ -100,9 +124,9 @@ final class HostFixture
      * @param list<string> $extraFiles
      * @param list<string> $omit
      */
-    public function signAssembly(array $routes, array $extraFiles = [], array $omit = []): void
+    public function signAssembly(array $routes, array $extraFiles = [], array $omit = [], string $releaseId = self::RELEASE_ID): void
     {
-        $active = 'config/plugin/sandadmin/assembly/releases/' . self::RELEASE_ID;
+        $active = 'config/plugin/sandadmin/assembly/releases/' . $releaseId;
         $members = [
             'PluginHttpInvoker.php' => "<?php\n",
             'connection-budget.json' => '{}',
@@ -125,7 +149,7 @@ final class HostFixture
             $hostDigests[$path] = (string) hash_file('sha256', $this->root . '/' . $path);
         }
         $this->writeManifest([
-            'release_id' => self::RELEASE_ID,
+            'release_id' => $releaseId,
             'kernel_version' => '1.0.0',
             'kernel_api_version' => '1.0.0',
             'generator_version' => 'test-generator',
@@ -137,12 +161,13 @@ final class HostFixture
             'artifact_sha256' => $memberDigests,
             'host_file_sha256' => $hostDigests,
             'build_kind' => 'compiled',
-        ]);
-        $this->writeJson('config/plugin/sandadmin/assembly/current.json', ['release_id' => self::RELEASE_ID]);
+        ], $releaseId);
+        $this->writeJson('config/plugin/sandadmin/assembly/current.json', ['release_id' => $releaseId]);
+        $this->makeAssemblyReadOnly();
     }
 
     /** @param array<string, mixed> $manifest */
-    public function writeManifest(array $manifest): void
+    public function writeManifest(array $manifest, string $releaseId = self::RELEASE_ID): void
     {
         unset($manifest['signature']);
         $payload = json_encode(self::sortKeys($manifest), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
@@ -151,12 +176,49 @@ final class HostFixture
             'kid' => 'assembly-test',
             'sig' => base64_encode(sodium_crypto_sign_detached($payload, $this->secretKey)),
         ];
-        $this->writeJson('config/plugin/sandadmin/assembly/releases/' . self::RELEASE_ID . '/assembly-manifest.json', $manifest);
+        $this->writeJson('config/plugin/sandadmin/assembly/releases/' . $releaseId . '/assembly-manifest.json', $manifest);
     }
 
     public function remove(string $path = ''): void
     {
+        $assembly = $path !== '' && $this->insideAssembly($path);
+        if ($assembly) {
+            $this->makeAssemblyWritable();
+        }
         self::removeTree($path === '' ? $this->root : $this->root . '/' . $path);
+        if ($assembly) {
+            $this->makeAssemblyReadOnly();
+        }
+    }
+
+    private function insideAssembly(string $path): bool
+    {
+        return str_starts_with(str_replace('\\', '/', $path), 'config/plugin/sandadmin/assembly/');
+    }
+
+    private function chmodAssembly(int $dirMode, int $fileMode): void
+    {
+        $root = $this->assemblyDir();
+        if (!is_dir($root)) {
+            return;
+        }
+        self::chmodTree($root, $dirMode, $fileMode);
+    }
+
+    private static function chmodTree(string $path, int $dirMode, int $fileMode): void
+    {
+        if (is_link($path)) {
+            return;
+        }
+        if (is_file($path)) {
+            chmod($path, $fileMode);
+
+            return;
+        }
+        chmod($path, $dirMode);
+        foreach (array_diff((array) scandir($path), ['.', '..']) as $entry) {
+            self::chmodTree($path . '/' . $entry, $dirMode, $fileMode);
+        }
     }
 
     /** @return list<string> */

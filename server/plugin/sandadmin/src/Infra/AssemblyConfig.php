@@ -13,7 +13,7 @@ use Webman\Config;
 /**
  * 按装配快照逐个装载已登记配置文件，语义与 Webman\Config::load 一致但不扫描目录。
  *
- * 快照随配置树存放在 Webman 的进程级配置里，路由阶段直接取用同一实例。
+ * 验证后的快照冻结在当前进程启动上下文里，Worker fork 后仍使用同一实例。
  */
 final class AssemblyConfig extends Config
 {
@@ -42,6 +42,14 @@ final class AssemblyConfig extends Config
     /** @param list<string> $excludeNames 不装载的配置文件基名 */
     public static function mount(AssemblySnapshot $snapshot, array $excludeNames = []): void
     {
+        $mounted = self::snapshot();
+        if ($mounted !== null && $mounted !== $snapshot) {
+            throw KernelLocationException::invalidAssembly(
+                $snapshot->activeRoot,
+                '同一次启动禁止切换装配代次',
+            );
+        }
+        AssemblyFileStream::register();
         self::clear();
         self::$config = [self::SNAPSHOT_KEY => $snapshot];
         foreach ($snapshot->configRoots as $configRoot => $prefix) {
@@ -58,16 +66,16 @@ final class AssemblyConfig extends Config
         self::assertBootEntries($snapshot);
     }
 
-    /** 只执行这一个文件；返回值不是数组时得到 null。 */
+    /** 只执行快照内存中的这一个文件；返回值不是数组时得到原值。 */
     public static function readFile(string $file): mixed
     {
-        $name = basename($file, '.php');
-        if (!is_file($file) || str_contains($name, '.')) {
+        $snapshot = self::snapshot();
+        if ($snapshot === null || !$snapshot->hasFile($file) || $snapshot->content($file) === null) {
             throw KernelLocationException::invalidAssembly($file, '已登记文件不可加载');
         }
-        self::$configPath = dirname($file);
+        AssemblyFileStream::register();
 
-        return self::read($name);
+        return require AssemblyFileStream::uriFor($file);
     }
 
     /**
@@ -92,10 +100,7 @@ final class AssemblyConfig extends Config
                     continue;
                 }
             }
-            // Webman 的单文件读取只认数组，宿主容器配置返回的是对象。
-            $value = $configRoot === 'config' && $path === 'container'
-                ? require base_path() . '/config/container.php'
-                : self::readFile($file);
+            $value = self::readFile($file);
             if (!is_array($value) && !is_object($value)) {
                 throw KernelLocationException::invalidAssembly($file, '配置文件必须返回数组');
             }
@@ -120,6 +125,12 @@ final class AssemblyConfig extends Config
             $file = self::classFile($class);
             if ($file === null || !$snapshot->hasFile($file)) {
                 throw KernelLocationException::invalidAssembly($class, '启动回调类文件未登记进装配代次');
+            }
+            if (!class_exists($class, false)) {
+                self::readFile($file);
+            }
+            if (!class_exists($class, false)) {
+                throw KernelLocationException::invalidAssembly($class, '启动回调类文件未声明对应类');
             }
         }
     }
