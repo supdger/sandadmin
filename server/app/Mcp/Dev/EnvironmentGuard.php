@@ -23,12 +23,7 @@ final class EnvironmentGuard
     /** @throws ProductionEnvironmentException */
     public static function assertDevEnvironment(?string $appEnv, string $serverRoot): void
     {
-        if ($appEnv !== null && in_array(strtolower(trim($appEnv)), ['production', 'prod'], true)) {
-            throw new ProductionEnvironmentException(
-                self::CODE_PRODUCTION_ENV,
-                '开发 MCP 禁止在生产环境启动：APP_ENV=' . $appEnv,
-            );
-        }
+        self::assertNotProductionEnvironment($appEnv);
 
         $serverRoot = rtrim($serverRoot, DIRECTORY_SEPARATOR);
         if (is_file($serverRoot . '/.sand-production-release') || is_file($serverRoot . '/.sand-release')) {
@@ -59,7 +54,21 @@ final class EnvironmentGuard
     /** @throws ProductionEnvironmentException */
     public static function assertFromEnvironment(string $serverRoot): void
     {
-        $appEnv = DotEnvReader::value('APP_ENV', rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env');
-        self::assertDevEnvironment($appEnv, $serverRoot);
+        $envFile = rtrim($serverRoot, DIRECTORY_SEPARATOR) . '/.env';
+        $inheritedAppEnv = DotEnvReader::processValue('APP_ENV');
+        self::assertNotProductionEnvironment($inheritedAppEnv);
+        $fileAppEnv = DotEnvReader::fileValue('APP_ENV', $envFile);
+        self::assertDevEnvironment($fileAppEnv ?? $inheritedAppEnv, $serverRoot);
+    }
+
+    /** @throws ProductionEnvironmentException */
+    private static function assertNotProductionEnvironment(?string $appEnv): void
+    {
+        if ($appEnv !== null && in_array(strtolower(trim($appEnv)), ['production', 'prod'], true)) {
+            throw new ProductionEnvironmentException(
+                self::CODE_PRODUCTION_ENV,
+                '开发 MCP 禁止在生产环境启动：APP_ENV=' . $appEnv,
+            );
+        }
     }
 }

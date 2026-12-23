@@ -6,6 +6,8 @@ declare(strict_types=1);
 
 namespace App\Tests\Unit\Mcp\Dev;
 
+use App\Mcp\Dev\DotEnvReadException;
+use App\Mcp\Dev\DotEnvReader;
 use App\Mcp\Dev\EnvironmentGuard;
 use App\Mcp\Dev\ProductionEnvironmentException;
 use PHPUnit\Framework\TestCase;
@@ -56,6 +58,36 @@ final class EnvironmentGuardTest extends TestCase
             self::assertSame(EnvironmentGuard::CODE_PRODUCTION_ENV, $error->errorCode);
         } finally {
             $this->restoreAppEnv($backup);
+        }
+    }
+
+    public function testInheritedProductionEnvironmentCannotBeMaskedByDotEnv(): void
+    {
+        $root = $this->serverFixture();
+        file_put_contents($root . '/.env', "APP_ENV=dev\n");
+        $backup = $this->backupAppEnv();
+        $this->clearAppEnv();
+        putenv('APP_ENV=production');
+        try {
+            EnvironmentGuard::assertFromEnvironment($root);
+            self::fail('继承的生产环境不能被 .env 掩盖');
+        } catch (ProductionEnvironmentException $error) {
+            self::assertSame(EnvironmentGuard::CODE_PRODUCTION_ENV, $error->errorCode);
+        } finally {
+            $this->restoreAppEnv($backup);
+        }
+    }
+
+    public function testMalformedDotEnvErrorDoesNotExposeSecretContent(): void
+    {
+        $root = $this->serverFixture();
+        file_put_contents($root . '/.env', "DB_PASSWORD=\"abcsecret\n");
+        try {
+            DotEnvReader::value('DB_PASSWORD', $root . '/.env');
+            self::fail('畸形 .env 应报安全配置错误');
+        } catch (DotEnvReadException $error) {
+            self::assertStringNotContainsString('abcsecret', $error->getMessage());
+            self::assertStringContainsString('原始配置内容已隐藏', $error->getMessage());
         }
     }
 
@@ -132,12 +164,18 @@ final class EnvironmentGuardTest extends TestCase
     {
         if (is_string($backup['process'])) {
             putenv('APP_ENV=' . $backup['process']);
+        } else {
+            putenv('APP_ENV');
         }
         if ($backup['env_exists']) {
             $_ENV['APP_ENV'] = $backup['env_value'];
+        } else {
+            unset($_ENV['APP_ENV']);
         }
         if ($backup['server_exists']) {
             $_SERVER['APP_ENV'] = $backup['server_value'];
+        } else {
+            unset($_SERVER['APP_ENV']);
         }
     }
 

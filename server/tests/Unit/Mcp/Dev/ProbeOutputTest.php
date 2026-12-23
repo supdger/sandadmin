@@ -93,7 +93,7 @@ final class ProbeOutputTest extends TestCase
 
     public function testProjectProbeReadsDatabaseShapeFromDotEnvWithoutValues(): void
     {
-        $this->isolateEnvironment(['DB_TYPE', 'DB_URL', 'DB_READ_HOST', 'DB_MIGRATION_URL', 'DB_MIGRATION_USER']);
+        $this->isolateEnvironment(['DB_TYPE', 'DB_URL', 'DB_READ_HOST', 'DB_MIGRATION_URL', 'DB_MIGRATION_USER', 'DATABASE_KIND', 'DATABASE_URL']);
         $root = $this->temporaryDirectory();
         mkdir($root . '/server', 0775, true);
         file_put_contents($root . '/server/.env', "DB_TYPE = mysql\nDB_READ_HOST = replica.invalid\nDB_MIGRATION_USER = migration_user\n");
@@ -119,6 +119,11 @@ final class ProbeOutputTest extends TestCase
         $referencedUrlDatabase = $this->arrayAt((new ProjectInspector($root))->inspect(), 'database');
         self::assertSame('mysql', $referencedUrlDatabase['configured_type'] ?? null);
         self::assertSame('DB_URL', $referencedUrlDatabase['type_source'] ?? null);
+
+        putenv('DATABASE_KIND=mysql');
+        file_put_contents($root . '/server/.env', "DB_TYPE = \${DATABASE_KIND}\n");
+        $processReferencedDatabase = $this->arrayAt((new ProjectInspector($root))->inspect(), 'database');
+        self::assertSame('mysql', $processReferencedDatabase['configured_type'] ?? null);
     }
 
     public function testConventionProbeReturnsBoundaryRules(): void
@@ -157,12 +162,18 @@ final class ProbeOutputTest extends TestCase
         foreach ($this->environmentBackup as $key => $backup) {
             if (is_string($backup['process'])) {
                 putenv($key . '=' . $backup['process']);
+            } else {
+                putenv($key);
             }
             if ($backup['env_exists']) {
                 $_ENV[$key] = $backup['env_value'];
+            } else {
+                unset($_ENV[$key]);
             }
             if ($backup['server_exists']) {
                 $_SERVER[$key] = $backup['server_value'];
+            } else {
+                unset($_SERVER[$key]);
             }
         }
         $this->environmentBackup = [];
