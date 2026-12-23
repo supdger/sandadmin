@@ -350,6 +350,38 @@ YAML);
         $this->assertStringContainsString('CONNECTION_BUDGET_EXCEEDED', implode("\n", $built['conflicts']));
     }
 
+    public function testBuildConnectionLimitSurvivesWorkerCountChange(): void
+    {
+        self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        $built = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $this->workRoot . '/assembly',
+            new AssemblyConfig(
+                releaseId: 'rel_budget_embedded',
+                managedPlugins: ['sand-hello'],
+                maxConnections: 8,
+                workerProcesses: 1,
+            ),
+        );
+        $this->assertSame('ok', $built['result']);
+
+        $oneWorker = AssemblyManifest::verifyDirectory(
+            $built['candidate_dir'],
+            new AssemblyVerification(workerProcesses: 1),
+        );
+        $this->assertSame(8, $oneWorker['max_connections'] ?? null);
+
+        try {
+            AssemblyManifest::verifyDirectory(
+                $built['candidate_dir'],
+                new AssemblyVerification(workerProcesses: 2),
+            );
+            $this->fail('扩容到两个进程后仍必须按构建封入容量复核连接预算');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('多进程连接预算 14 超出数据库容量 8', $error->getMessage());
+        }
+    }
+
     public function testInvalidReleaseIdRejectedBeforeCandidateCreation(): void
     {
         $assemblyRoot = $this->workRoot . '/assembly';

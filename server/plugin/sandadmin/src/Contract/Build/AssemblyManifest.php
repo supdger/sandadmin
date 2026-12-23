@@ -14,7 +14,7 @@ use Sandadmin\Contract\SourceHash;
  * 不可变装配清单模型与共享验证器。构建、发布、回退和启动只走这一个入口，
  * 校验成员摘要、Ed25519 受信签名、宿主文件摘要、路由归属、插件集合和连接预算。
  *
- * @phpstan-type ManifestPayload array{contract_version: string, release_id: string, kernel_version: string, kernel_api_version: string, generator_version: string, host_contract_sha256: string, plugin_set_sha256: string, plugin_versions: array<string, string>, plugin_manifest_sha256: array<string, string>, source_hash: string, artifact_paths: list<string>, artifact_sha256: array<string, string>, host_file_sha256: array<string, string>, build_kind: string, signature?: array{alg: string, kid: string, sig: string}}
+ * @phpstan-type ManifestPayload array{contract_version: string, release_id: string, kernel_version: string, kernel_api_version: string, generator_version: string, host_contract_sha256: string, plugin_set_sha256: string, plugin_versions: array<string, string>, plugin_manifest_sha256: array<string, string>, source_hash: string, artifact_paths: list<string>, artifact_sha256: array<string, string>, host_file_sha256: array<string, string>, build_kind: string, max_connections?: int, signature?: array{alg: string, kid: string, sig: string}}
  */
 final class AssemblyManifest
 {
@@ -143,7 +143,7 @@ final class AssemblyManifest
         self::assertJsonMembers($releaseReal);
         self::assertInvokerMatchesRoutes($releaseReal);
         self::assertRouteOwnership($releaseReal, $manifest, $verification->serverRoot);
-        self::assertConnectionBudget($releaseReal, $verification);
+        self::assertConnectionBudget($releaseReal, $manifest, $verification);
         self::assertPluginSet($manifest, $verification->expectedPlugins);
         self::assertHostFiles($releaseReal, $manifest, $verification);
 
@@ -340,6 +340,10 @@ final class AssemblyManifest
                 throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: artifact_paths 含非法条目');
             }
         }
+        $maxConnections = $manifest['max_connections'] ?? null;
+        if ($maxConnections !== null && (!is_int($maxConnections) || $maxConnections < 1)) {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: max_connections 必须是正整数');
+        }
     }
 
     private static function validPluginApp(string $app): bool
@@ -492,8 +496,12 @@ final class AssemblyManifest
         }
     }
 
-    /** 连接预算同时核对每进程声明与多进程总容量。 */
-    private static function assertConnectionBudget(string $releaseDir, AssemblyVerification $verification): void
+    /**
+     * 连接预算同时核对每进程声明与多进程总容量。
+     * 启动环境没给容量时回落到构建期封入清单的容量，避免扩 worker 后检查静默消失。
+     * @param array<string, mixed> $manifest
+     */
+    private static function assertConnectionBudget(string $releaseDir, array $manifest, AssemblyVerification $verification): void
     {
         $raw = @file_get_contents($releaseDir . '/connection-budget.json');
         if (!is_string($raw)) {
@@ -525,7 +533,9 @@ final class AssemblyManifest
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 插件连接预算求和不一致');
         }
 
-        if ($verification->maxConnections === null) {
+        $manifestMax = $manifest['max_connections'] ?? null;
+        $maxConnections = $verification->maxConnections ?? (is_int($manifestMax) ? $manifestMax : null);
+        if ($maxConnections === null) {
             return;
         }
         $processes = $verification->workerProcesses ?? 1;
@@ -533,9 +543,9 @@ final class AssemblyManifest
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: Worker 进程数非法');
         }
         $required = $total * $processes;
-        if ($required > $verification->maxConnections) {
+        if ($required > $maxConnections) {
             throw new \RuntimeException(
-                "ASSEMBLY_INTEGRITY_FAILED: 多进程连接预算 {$required} 超出数据库容量 {$verification->maxConnections}",
+                "ASSEMBLY_INTEGRITY_FAILED: 多进程连接预算 {$required} 超出数据库容量 {$maxConnections}",
             );
         }
     }

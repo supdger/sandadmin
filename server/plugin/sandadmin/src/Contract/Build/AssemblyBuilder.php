@@ -228,6 +228,9 @@ final class AssemblyBuilder
                 'host_file_sha256' => $hostFileHashes,
                 'build_kind' => $config->buildKind,
             ];
+            if ($config->maxConnections !== null) {
+                $manifestPayload['max_connections'] = $config->maxConnections;
+            }
             if ($config->signingKey !== null && $config->signingKeyId !== null) {
                 $manifestPayload['signature'] = AssemblySignature::signPayload(
                     $manifestPayload,
