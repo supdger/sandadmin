@@ -16,6 +16,9 @@ parameters:
         - ../../../tools/strip-vendor-tests.php
         - ../../../tools/accept-kill9-selfheal.php
         - ../../../tools/check-error-i18n.php
+        - ../../../tools/sand-plugin-migration-contract.php
+        - ../../../tests/fixtures/probe-plugins/sand-probe/src/Service/ExampleService.php
+        - ../../../tests/fixtures/probe-plugins/sand-probe/src/Controller/ExampleController.php
         - ../../../tests/catalog/lib/JsonSchemaValidator.php
         - ../../../tests/catalog/lib/CatalogValidator.php
 
