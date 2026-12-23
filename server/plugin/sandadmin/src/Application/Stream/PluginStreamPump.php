@@ -31,7 +31,7 @@ final class PluginStreamPump
         }
         $pull = static function () use ($session, $operationKey, &$cursor): void {
             // 背压时不取数：游标不前进，恢复后从原位置继续，不丢事件。
-            if ($session->isClosed() || $session->isPaused()) {
+            if ($session->closeReason() !== null || $session->isPaused()) {
                 return;
             }
             try {
