@@ -198,11 +198,18 @@ if ($verifyTarget !== null) {
                 exit(2);
             }
             $keyRaw = file_get_contents($signingKeyFile);
-            if (!is_string($keyRaw) || trim($keyRaw) === '') {
+            if (!is_string($keyRaw) || $keyRaw === '') {
                 fwrite(STDERR, '签名私钥文件不可读或为空：' . $signingKeyFile . "\n");
                 exit(2);
             }
-            $signingKey = trim($keyRaw);
+            // 二进制私钥本身可以合法地以空白字节开头/结尾；只有文本 base64 才去掉包裹换行。
+            $isRawKey = strlen($keyRaw) === SODIUM_CRYPTO_SIGN_SECRETKEYBYTES
+                || strlen($keyRaw) === SODIUM_CRYPTO_SIGN_SEEDBYTES;
+            $signingKey = $isRawKey ? $keyRaw : trim($keyRaw);
+            if ($signingKey === '') {
+                fwrite(STDERR, '签名私钥文件不可读或为空：' . $signingKeyFile . "\n");
+                exit(2);
+            }
         }
         $defaultTrust = $repoRoot . '/server/plugin/sandadmin/config/package-trust-root.json';
         $effectiveTrust = $trustRoot ?? (($signingKey !== null || $buildKind === 'compiled') && is_file($defaultTrust) ? $defaultTrust : null);

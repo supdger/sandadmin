@@ -70,6 +70,43 @@ final class PackageTrustBuildTest extends TestCase
         self::assertSame(1, $revokedCode, implode("\n", $third));
     }
 
+    public function testContractBuildAcceptsRawSigningKeyWithBoundaryWhitespaceBytes(): void
+    {
+        $root = dirname(__DIR__, 6);
+        $seed = "\n" . str_repeat('s', 30) . "\n";
+        self::assertSame(SODIUM_CRYPTO_SIGN_SEEDBYTES, strlen($seed));
+        $pair = sodium_crypto_sign_seed_keypair($seed);
+        $secret = sodium_crypto_sign_secretkey($pair);
+        $public = sodium_crypto_sign_publickey($pair);
+        $keyFile = $this->dir . '/raw-signing.key';
+        file_put_contents($keyFile, $seed);
+        $trustFile = $this->dir . '/assembly-trust.json';
+        $trustJson = json_encode([
+            'version' => 1,
+            'keys' => [[
+                'kid' => 'raw-boundary-unit',
+                'alg' => 'Ed25519',
+                'public_key' => base64_encode($public),
+            ]],
+            'revoked_kids' => [],
+        ], JSON_UNESCAPED_SLASHES);
+        self::assertIsString($trustJson);
+        file_put_contents($trustFile, $trustJson);
+        self::assertSame(SODIUM_CRYPTO_SIGN_SECRETKEYBYTES, strlen($secret));
+
+        $assembly = $this->dir . '/assembly';
+        $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/tools/contract-build')
+            . ' --assembly ' . escapeshellarg($assembly)
+            . ' --release-id rel_raw_key'
+            . ' --signing-key-file ' . escapeshellarg($keyFile)
+            . ' --signing-key-id raw-boundary-unit'
+            . ' --trust-root ' . escapeshellarg($trustFile)
+            . ' 2>&1';
+        exec($command, $output, $code);
+        self::assertSame(0, $code, implode("\n", $output));
+        self::assertFileExists($assembly . '/candidates/rel_raw_key/assembly-manifest.json');
+    }
+
     /** @param list<string> $revokedKids */
     private function writeRoot(string $kid, array $revokedKids = []): string
     {
