@@ -375,10 +375,18 @@ final class AdminInitializer
     {
         foreach ($this->dictSeeds() as $type) {
             $typeId = $this->connection->fetchOne(
-                'SELECT id FROM sand_system_dict_type WHERE code = :code OR name = :name ORDER BY id ASC LIMIT 1',
-                ['code' => $type['code'], 'name' => $type['name']],
+                'SELECT id FROM sand_system_dict_type'
+                . ' WHERE code = :code AND is_system AND extension_key IS NULL ORDER BY id ASC LIMIT 1',
+                ['code' => $type['code']],
             );
             if (!is_numeric($typeId)) {
+                $occupied = $this->connection->fetchOne(
+                    'SELECT id FROM sand_system_dict_type WHERE code = :code OR name = :name ORDER BY id ASC LIMIT 1',
+                    ['code' => $type['code'], 'name' => $type['name']],
+                );
+                if (is_numeric($occupied)) {
+                    continue;
+                }
                 $typeId = $this->insertAndReturnId(
                     'INSERT INTO sand_system_dict_type (code, name, remark, is_system)'
                     . ' VALUES (:code, :name, :remark, :is_system)',
@@ -408,6 +416,16 @@ final class AdminInitializer
         if (is_numeric($exists) && (int) $exists > 0) {
             return;
         }
+        $isDefault = $item['is_default'];
+        if ($isDefault) {
+            $defaultExists = $this->connection->fetchOne(
+                'SELECT COUNT(*) FROM sand_system_dict_item WHERE type_id = :type_id AND is_default',
+                ['type_id' => $typeId],
+            );
+            if (is_numeric($defaultExists) && (int) $defaultExists > 0) {
+                $isDefault = false;
+            }
+        }
         $this->connection->executeStatement(
             'INSERT INTO sand_system_dict_item (type_id, label, value, color, is_default, is_system, status, sort)'
             . ' VALUES (:type_id, :label, :value, :color, :is_default, :is_system, 1, :sort)',
@@ -416,7 +434,7 @@ final class AdminInitializer
                 'label' => $item['label'],
                 'value' => $item['value'],
                 'color' => $item['color'],
-                'is_default' => $this->booleanValue($item['is_default']),
+                'is_default' => $this->booleanValue($isDefault),
                 'is_system' => $this->booleanValue(true),
                 'sort' => $item['sort'],
             ],
