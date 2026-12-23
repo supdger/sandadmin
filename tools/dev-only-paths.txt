@@ -41,7 +41,6 @@ rm server/plugin/sandadmin/config/mcp.php
 rm server/app/Mcp/Dev
 rm server/bin/sand-dev-mcp
 rm server/tests
-rm docs/mcp-dev-kit
 rm .mcp.json.example
 
 # ── 测试与开发期门禁/工具，发布包不携带 ───────────────────────
