@@ -29,6 +29,8 @@ return [
     'journal_registry_restore_failed' => '插件账本恢复失败 {{app}}：{{message}}',
     'journal_registry_restore_mismatch' => '快照写回后校验不一致',
     'journal_rollback_mark_failed' => 'journal 回滚标记更新失败，需人工核查：{{message}}',
+    'journal_not_closed' => 'journal 未能结案',
+    'journal_unreadable' => 'journal 不可读，步骤未记录：{{file}}',
     'executor_registry_restore_verify_failed' => '账本回写校验失败：{{app}}',
     'signature_missing' => '安装包未提供签名，按验签失败拒绝',
     'signature_unreadable' => '签名文件不存在或不可读',

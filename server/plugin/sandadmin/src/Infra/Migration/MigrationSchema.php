@@ -147,10 +147,10 @@ final class MigrationSchema
             $backfill = $entry['backfill'] ?? null;
             if ($file->hasBackfill()) {
                 if (!is_array($backfill)
-                    || ($backfill['name'] ?? null) !== 'backfill/legacy_plugin_state_to_enabled.sql'
+                    || ($backfill['name'] ?? null) !== $file->backfillName
                     || ($backfill['sha256'] ?? null) !== $file->backfillChecksum()) {
                     $problems[] = "结构清单 {$file->namespace}/{$file->version} 的回填文件摘要不符";
-                } elseif (!is_array($backfill['steps'] ?? null) || self::canonicalize($backfill['steps']) !== self::canonicalize(self::stepsForSql($file->backfillSql(), $file->version, 'up', $this->dialect, true))) {
+                } elseif (!is_array($backfill['steps'] ?? null) || self::canonicalize($backfill['steps']) !== self::canonicalize(self::stepsForSql($file->backfillSql(), $file->version, $file->backfillDirection ?? 'up', $this->dialect, true))) {
                     $problems[] = "结构清单 {$file->namespace}/{$file->version} 的回填步骤清单不符";
                 }
             } elseif ($backfill !== null) {
@@ -399,10 +399,9 @@ final class MigrationSchema
             return $direction === 'up' ? 'data_update_up' : 'data_update_down';
         }
         if ($allowPluginBackfill
-            && $version === '0081'
-            && $direction === 'up'
+            && $version === ($direction === 'up' ? '0081' : '0041')
             && preg_match('/^UPDATE\s+sand_system_plugin\b/i', $normalized) === 1) {
-            return 'data_update_up';
+            return $direction === 'up' ? 'data_update_up' : 'data_update_down';
         }
 
         throw new MigrationException('迁移 SQL 包含未编目或不支持的语句类型：' . substr($upper, 0, 48));

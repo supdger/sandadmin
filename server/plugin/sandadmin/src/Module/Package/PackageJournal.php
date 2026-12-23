@@ -15,8 +15,9 @@ use Sandadmin\Infra\File\SafeFs;
  * 进程中断后由 recoverPending 按已完成步骤反推回滚：
  * 清掉半成品目录、把 backup 挪回 plugin。卸载动作开始前的账本快照
  * 一并持久化在 journal 里；目录回滚结案时同步把账本恢复到动作前
- * 启停状态。账本已明确记完卸载（unregistered 已落盘）才把遗留 backup
- * 向前删完，不留「已装但文件没了」或「文件恢复但账本仍卸载」的中间态。
+ * 启停状态。卸载方向只认落盘的步骤：committed（契约收集已通过）且没有
+ * rollback 才把遗留 backup 向前删完；其余一律先持久化 rollback 再恢复，
+ * 不留「已装但文件没了」或「文件恢复但账本仍卸载」的中间态。
  */
 final class PackageJournal
 {
@@ -46,27 +47,30 @@ final class PackageJournal
         return $id;
     }
 
+    /** 步骤必须真落盘：journal 读不出时抛错，不许当作已记。 */
     public function mark(string $id, string $step): void
     {
         $data = $this->read($id);
         if ($data === null) {
-            return;
+            throw new \RuntimeException(PackageText::message('journal_unreadable', ['file' => $this->fileOf($id)]));
         }
         $data['steps'][] = $step;
         $this->write($id, $data);
     }
 
-    public function unmark(string $id, string $step): void
+    /** journal 文件还在即操作未结案。 */
+    public function isPending(string $id): bool
     {
-        $data = $this->read($id);
-        if ($data === null) {
-            return;
-        }
-        $data['steps'] = array_values(array_filter(
-            $data['steps'],
-            static fn (string $done): bool => $done !== $step,
-        ));
-        $this->write($id, $data);
+        return is_file($this->fileOf($id));
+    }
+
+    /** @return list<string> 仍未结案的 journal id */
+    public function pendingIds(): array
+    {
+        return array_map(
+            static fn (string $file): string => basename($file, '.json'),
+            glob($this->workDir . '/*.json') ?: [],
+        );
     }
 
     public function setPaths(string $id, ?string $staged = null, ?string $backup = null, ?string $plugin = null): void
@@ -120,16 +124,25 @@ final class PackageJournal
         }
         $canFinish = true;
         if ($data['kind'] === 'uninstall') {
+            $rollingBack = in_array('rollback', $data['steps'], true);
             if (in_array('purged', $data['steps'], true)) {
                 // 卸载已收尾，无文件遗留
-            } elseif (in_array('unregistered', $data['steps'], true)) {
-                // 账本已明确记完卸载，只能向前把遗留备份删完
+            } elseif (!$rollingBack && in_array('committed', $data['steps'], true)) {
+                // 提交决定已落盘，只能向前把遗留备份删完；删不掉就留到下次
                 if (is_string($backup) && is_dir($backup)) {
-                    $this->removeGuarded($backup, [$this->workDir], $notes, '清掉已卸载插件的遗留备份 ' . $backup);
+                    $canFinish = $this->removeGuarded($backup, [$this->workDir], $notes, '清掉已卸载插件的遗留备份 ' . $backup);
                 }
             } else {
-                // unregistered 没落盘时，账本是否已提交不可知：目录先回滚，
-                // 再按动作前快照幂等校准账本；快照相同则不写，失败保留下次恢复。
+                // 未提交一律回滚：方向先落盘，再恢复目录，最后按动作前快照幂等
+                // 校准账本；快照相同则不写，失败保留下次恢复。
+                if (!$rollingBack) {
+                    try {
+                        $this->mark($id, 'rollback');
+                    } catch (\Throwable $error) {
+                        return PackageText::message('journal_rollback_mark_failed', ['message' => $error->getMessage()])
+                            . '；' . PackageText::message('journal_retained', ['id' => $id]);
+                    }
+                }
                 $directoryReady = false;
                 if (is_string($backup) && is_dir($backup) && is_string($plugin)) {
                     if (is_dir($plugin)) {
@@ -304,13 +317,17 @@ final class PackageJournal
      * @param list<string> $notes
      * @param list<string> $roots
      */
-    private function removeGuarded(string $path, array $roots, array &$notes, string $doneNote): void
+    private function removeGuarded(string $path, array $roots, array &$notes, string $doneNote): bool
     {
         try {
             SafeFs::removeTreeGuarded($path, $roots);
             $notes[] = $doneNote;
+
+            return true;
         } catch (\Throwable $error) {
             $notes[] = '清理失败需人工核查 ' . $path . '：' . $error->getMessage();
+
+            return false;
         }
     }
 

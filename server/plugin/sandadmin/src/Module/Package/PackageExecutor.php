@@ -59,9 +59,9 @@ final class PackageExecutor
     }
 
     /**
-     * 动作前账本快照与 backup 路径先于 rename 写进 journal：进程死在挪文件、
-     * 写账本或写 unregistered 的任一间隙，recover 都按 journal 恢复目录并
-     * 幂等还原动作前启停状态；只有 unregistered 已落盘才按卸载完成向前收尾。
+     * 动作前账本快照与 backup 路径先于 rename 写进 journal：契约收集通过并
+     * 落盘 committed 之前，失败或进程中断一律回滚目录与动作前启停状态；
+     * committed 之后只向前清备份，未结案一律报失败。
      * dataPolicy 只影响结果报告：删数据要连库，留给迁移执行器另行执行。
      *
      * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
@@ -95,7 +95,7 @@ final class PackageExecutor
             return $this->fail($app, $current, 'journal', ['操作中断：' . $error->getMessage()], false);
         }
         $backup = $this->workDir . '/backup-' . $app . '-' . $id;
-        $unregistered = false;
+        $committed = false;
         $stage = 'remove';
         $pending = [];
         try {
@@ -104,17 +104,21 @@ final class PackageExecutor
             SafeFs::moveGuarded($pluginPath, $backup, [$this->pluginDir], [$this->workDir]);
             $journal->mark($id, 'removed');
             $this->registry->recordUninstall($app, false);
-            $unregistered = true;
-            $journal->mark($id, 'unregistered');
             $stage = 'collect';
             $report = ContractBuild::collectPlugins($this->repoRoot);
             if ($report['result'] !== 'ok') {
                 $pending = array_merge($report['problems'], $report['conflicts']);
                 throw new \RuntimeException('插件契约收集未通过');
             }
+            $stage = 'commit';
+            $journal->mark($id, 'committed');
+            $committed = true;
             SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             $journal->mark($id, 'purged');
             $journal->finish($id);
+            if ($journal->isPending($id)) {
+                throw new \RuntimeException(PackageText::message('journal_not_closed'));
+            }
 
             $problems = [];
             if ($dataPolicy !== 'keep') {
@@ -124,37 +128,27 @@ final class PackageExecutor
             return $this->report('ok', $app, $current, 'done', $problems, false, false, false);
         } catch (\Throwable $error) {
             $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
-            $restored = true;
-            if (is_dir($backup)) {
+            if (!$committed) {
                 try {
-                    SafeFs::moveGuarded($backup, $pluginPath, [$this->workDir], [$this->pluginDir]);
-                } catch (\Throwable) {
-                    $restored = false;
-                }
-            }
-            if (!$restored) {
-                $problems[] = '插件目录未能恢复，需人工核查 ' . $pluginPath;
-            }
-            $registryRestored = true;
-            if ($unregistered) {
-                $registryRestored = $this->revertRegistry($app, $snapshot, $problems);
-            }
-            if ($restored && $registryRestored) {
-                $journal->finish($id);
-            } else {
-                if ($unregistered) {
-                    try {
-                        // 回滚未结案时 unregistered 不再代表最终取向：撤掉该步，
-                        // 后续 recover 才能按快照恢复目录与账本，而不是向前删 backup。
-                        $journal->unmark($id, 'unregistered');
-                    } catch (\Throwable $journalError) {
-                        $problems[] = PackageText::message('journal_rollback_mark_failed', ['message' => $journalError->getMessage()]);
+                    // 回滚方向落盘后才许动目录和账本；写不进就原样留给 recover
+                    $journal->mark($id, 'rollback');
+                    $note = $journal->rollback($id);
+                    if ($journal->isPending($id) && $note !== null) {
+                        $problems[] = $note;
                     }
+                } catch (\Throwable $journalError) {
+                    $problems[] = PackageText::message('journal_rollback_mark_failed', ['message' => $journalError->getMessage()]);
                 }
+                // 收集通过后才失败的，生成物里已没有本插件，按恢复后的目录重收
+                if ($stage === 'commit') {
+                    ContractBuild::collectPlugins($this->repoRoot);
+                }
+            }
+            if ($journal->isPending($id)) {
                 $problems[] = PackageText::message('journal_retained', ['id' => $id]);
             }
 
-            return $this->fail($app, $current, $stage, $problems, false);
+            return $this->fail($app, $current, $stage, array_values(array_unique($problems)), false);
         }
     }
 
@@ -197,11 +191,14 @@ final class PackageExecutor
             }
         }
         $this->recoverOrphanBackups($notes);
-        $problems = [];
+        $problems = array_map(
+            static fn (string $id): string => PackageText::message('journal_retained', ['id' => $id]),
+            $this->journal()->pendingIds(),
+        );
         if (is_file($this->repoRoot . '/contract/openapi.yaml')) {
             $report = ContractBuild::collectPlugins($this->repoRoot);
             if ($report['result'] !== 'ok') {
-                $problems = array_merge($report['problems'], $report['conflicts']);
+                $problems = array_merge($problems, $report['problems'], $report['conflicts']);
             }
         }
 

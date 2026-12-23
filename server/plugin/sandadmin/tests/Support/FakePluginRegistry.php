@@ -18,6 +18,9 @@ final class FakePluginRegistry implements PluginRegistry
 
     private bool $restoreFails = false;
 
+    /** 账本记完卸载后立即回调，故障注入用。 */
+    public ?\Closure $onUninstall = null;
+
     public function installedVersion(string $app): ?string
     {
         $row = $this->rows[$app] ?? null;
@@ -85,6 +88,7 @@ final class FakePluginRegistry implements PluginRegistry
         if (isset($this->rows[$app])) {
             $this->rows[$app]['state'] = 'uninstalled';
         }
+        $this->onUninstall?->__invoke();
     }
 
     public function snapshot(string $app): ?PluginSnapshot

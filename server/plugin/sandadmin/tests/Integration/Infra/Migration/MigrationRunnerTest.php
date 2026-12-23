@@ -684,6 +684,51 @@ final class MigrationRunnerTest extends TestCase
         ), '真实卸载残留保持停用，不被回填成可执行');
     }
 
+    public function testLegacyPluginsSurviveDowngradeToTwoStateSchemaAndUpgradeAgain(): void
+    {
+        $this->resetSchema();
+        $this->installLegacyBaseline();
+        $this->insertLegacyPlugin('running', 'installed');
+        $this->insertLegacyPlugin('removed', 'uninstalled');
+        $runner = $this->runner();
+        $runner->adoptLegacyBaseline('integration-baseline-recovery', 'integration-baseline-evidence');
+        $runner->upgrade('0040');
+
+        $runner->upgrade();
+        $this->assertPluginRow('running', 'enabled', 'enabled', 2, 'running');
+
+        $runner->downgrade('host', '0040');
+        self::assertSame(
+            ['removed' => 'uninstalled', 'running' => 'installed'],
+            $this->conn()->fetchAllKeyValue('SELECT code, state FROM sand_system_plugin ORDER BY code'),
+        );
+
+        $runner->upgrade();
+        $this->assertPluginRow('running', 'enabled', 'enabled', 2, 'running');
+        $this->assertPluginRow('removed', 'uninstalled', 'disabled', 1, null);
+        self::assertSame([], $runner->status()['pending']);
+    }
+
+    public function testDowngradeRefusesUnrepresentablePluginStateBeforeAnyStep(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        (new DbalPluginRegistry($this->conn()))->recordInstall('stopped', 'stopped', '1.0.0', str_repeat('a', 64));
+
+        try {
+            $runner->downgrade('host', '0040');
+            self::fail('停用插件在两态结构里无法表示，必须整批拒绝');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('stopped', $exception->getMessage());
+        }
+
+        self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
+        self::assertSame(104, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND status = 'applied' AND direction = 'up'"
+        ));
+    }
+
     public function testPluginObjectIdentityRejectsTrailingSpaceAndHasRequestIndex(): void
     {
         $this->resetSchema();

@@ -1808,7 +1808,17 @@
                     }
                 },
                 "0041": {
-                    "backfill": null,
+                    "backfill": {
+                        "name": "backfill/legacy_plugin_state_to_installed.sql",
+                        "sha256": "2216fe4fd244aa6e0e5174c446c18b48bddf7a2c8bcea8f9586a2b75bd7ba81b",
+                        "steps": [
+                            {
+                                "kind": "data_update_down",
+                                "seq": 1,
+                                "sha256": "a6ea5b14c8a31cfe530bfed81b10d09f0a071e3284cd4ae53dc41f439d2c1a7f"
+                            }
+                        ]
+                    },
                     "down": {
                         "name": "0041_drop_plugin_state_check.down.sql",
                         "sha256": "2adc924c12e0a5bc59f0559585f691163b8d270dc2acfd2cfa1609de7eb502d3",
