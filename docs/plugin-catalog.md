@@ -15,7 +15,7 @@
 1. 插件独立仓库中已有不可变 release tag；
 2. zip 资产真实存在、可下载、字节数与 SHA-256 可复核；
 3. zip 外有真实分离签名，签名算法为 Ed25519，并带可审计的公钥标识；
-4. 下载地址只指向目录声明的可信 HTTPS 来源；
+4. 下载地址只指向契约锁定的规范 GitHub Release 来源；
 5. 条目已写明数据库支持范围、最低版本、内核 API 兼容范围、依赖与不兼容提示；
 6. 发行包符合 N00 的 `manifest.json`、非空 `composer.lock`、非空 CycloneDX SBOM
    与标准 zip 布局要求。
@@ -40,7 +40,7 @@
 | `contract.kernel_api_version` | 本目录对齐的内核 API 版本 |
 | `contract.manifest_contract_version` | 对齐的插件 `manifest.json` 契约版本 |
 | `contract.updated_time` / `revision` | 目录修订时间与单调递增修订号 |
-| `distribution.trusted_sources` | 可信发布源声明；当前只支持 `github_release` 型来源 |
+| `distribution.trusted_sources` | 首期固定且只能登记一条规范 GitHub Release 来源；该校验值由契约硬编码锁定，不作为可变信任输入 |
 | `distribution.signature` | 签名要求、算法、分离签名规则与可信公钥标识集合 |
 | `database_policy` | 支持的驱动全集与宿主最低版本：PostgreSQL 15+、MySQL 8.4+ |
 | `retirement_policy` | deprecated/retired 语义与数据保护承诺 |
@@ -81,10 +81,10 @@ MCP 工具前缀或错误码前缀。
 | `release_tag` | 不可变 release tag；不得复用 tag 发布不同资产 |
 | `release_time` | 真实发布时间 |
 | `artifact.file_name` | 精确 zip 资产文件名 |
-| `artifact.download_url` | 可信 HTTPS 下载地址；客户端不得改写成任意地址 |
+| `artifact.download_url` | 规范 GitHub Release 下载地址；客户端不得改写成任意地址 |
 | `artifact.sha256` | zip 的 64 位小写十六进制 SHA-256 |
 | `artifact.size_bytes` | zip 真实字节数 |
-| `artifact.signature` | 分离签名元数据，含算法、公钥标识、签名地址和签名文件摘要 |
+| `artifact.signature` | 分离签名元数据，含算法、公钥标识、`.sig` 或 `.asc` 签名地址和签名文件摘要 |
 | `artifact.sbom` | 可选但推荐的外部 SBOM 元数据；包内 SBOM 仍是必带物 |
 | `kernel_api.min` / `kernel_api.max` | 与 `manifest.json` 相同口径；同主版本向上兼容，不虚构 `1.9.9` 上限 |
 | `database_requirements` | 按 `pgsql`/`mysql` 分别声明最低版本和扩展要求 |
@@ -100,11 +100,17 @@ MCP 工具前缀或错误码前缀。
 供应链规则继承 N00：先验签再解包；验签失败、签名元数据缺失、来源不可信或摘要
 不一致时一律拒绝，不给“跳过验签”的界面入口。
 
-- 签名算法固定 Ed25519；签名文件与 zip 分离发布。
+- 签名算法固定 Ed25519；`.sig` 或 `.asc` 签名文件与 zip 分离发布。
 - `key_id` 只标识内核编译进信任根的公钥；公钥本身不通过市场目录下发。
 - 目录可登记多个可信 key id 以支持轮换；已吊销 key id 不得再用于新条目。
-- 可信来源当前是插件独立仓库的 GitHub Release。后续新增来源必须先扩展 schema、
-  测试与审计规则，再登记条目。
+- 可信来源当前固定为插件独立仓库的规范 GitHub Release：主机只能是 `github.com`，
+  使用 HTTPS 默认 443 端口（URL 不写显式端口），路径必须是
+  `/{owner}/{repo}/releases/download/{tag}/{file}`。zip、`.sig`/`.asc` 分离签名和
+  外部 SBOM 共用同一套可信源校验。后续新增来源必须先扩展 schema、测试与审计规则，
+  再登记条目。
+- `distribution.trusted_sources` 在首期只能登记上述规范 GitHub Release 模板；
+  它是供核验器比对的一致性强声明，不是可信主机白名单输入。核验器必须把可信主机、
+  端口和路径模板硬编码在校验逻辑中，绝不从待校验目录原文读取信任列表。
 - 所有 URL 必须是 HTTPS，不能带用户凭据、查询串或片段；不得使用短链接、跳转页、
   对象存储临时签名地址或客户端可控镜像地址。
 
@@ -181,7 +187,7 @@ N00 的数据库底线是 PostgreSQL 15+ 与 MySQL 8.4 LTS+。插件默认应尽
 每个新条目上架前逐项核对，证据随发行流程归档：
 
 - [ ] release 来自插件独立仓库的已提交修订与不可变 tag；
-- [ ] zip、签名、可选外部 SBOM 的下载地址全部是可信 HTTPS 来源；
+- [ ] zip、签名、可选外部 SBOM 的下载地址全部是规范 GitHub Release 地址；
 - [ ] 重新下载后的 zip SHA-256、字节数与目录一致；
 - [ ] 分离签名使用 Ed25519 验签通过，`key_id` 属于内核信任根且未吊销；
 - [ ] 包内 `manifest.json`、非空 `composer.lock`、非空 SBOM、LICENSE 与标准目录
@@ -189,7 +195,7 @@ N00 的数据库底线是 PostgreSQL 15+ 与 MySQL 8.4 LTS+。插件默认应尽
 - [ ] manifest 版本、slug、数据库声明、内核 API 范围、依赖与目录条目一致；
 - [ ] 数据库最低版本不低于 PostgreSQL 15 / MySQL 8.4，扩展要求真实；
 - [ ] 不支持的数据库有直接可展示的中文原因和建议；
-- [ ] 依赖插件在目录中可解析，无循环依赖、自身依赖或空前缀冲突；
+- [ ] 依赖插件在目录中可解析且版本范围有匹配条目，无循环依赖、自身依赖或表前缀包含冲突；
 - [ ] deprecated/retired 语义、用户提示与数据保护承诺完整；
 - [ ] 隔离宿主完成真实安装、核心业务、真实旧版本升级与卸载边界验收；目录证据
       只证明发行身份，不替代安装验收；
@@ -201,7 +207,8 @@ N00 的数据库底线是 PostgreSQL 15+ 与 MySQL 8.4 LTS+。插件默认应尽
 
 - 用 schema 和语义规则校验根目录正式 `catalog.json`；
 - 扫描正式目录中的占位符、示例域名、假摘要和 `TODO`；
-- 校验合法夹具：双库插件、仅 PostgreSQL 插件、依赖插件和已退役历史条目；
-- 精准拦截非法夹具：缺摘要/签名元数据、非 HTTPS 或不可信来源、非法数据库声明、
-  缺少不兼容提示、保留词 slug；
+- 校验合法夹具：双库插件、仅 PostgreSQL 插件、合法多跳依赖链和已退役历史条目；
+- 精准拦截非法夹具：缺摘要/签名元数据、非 HTTPS、目录自报新来源、非规范 GitHub
+  Release 端口或路径、不可信 zip/签名/SBOM 来源、非法数据库声明、缺少不兼容提示、
+  保留词 slug 或保留别名、规范化重名、表前缀包含冲突、无匹配依赖版本与多插件依赖环；
 - 不写临时文件，测试结束后无残留。

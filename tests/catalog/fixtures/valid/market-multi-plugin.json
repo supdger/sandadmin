@@ -125,7 +125,7 @@
             "signature": {
               "algorithm": "ed25519",
               "key_id": "sandadmin-release-2026",
-              "signature_url": "https://github.com/supdger/sand-ai/releases/download/v1.0.0/sand-ai-1.0.0.zip.sig",
+              "signature_url": "https://github.com/supdger/sand-ai/releases/download/v1.0.0/sand-ai-1.0.0.zip.asc",
               "signature_sha256": "8a5744bc4728ccf94970493b1d29a665691842b8d60d119bec4175c84de9ba3f"
             },
             "sbom": {
@@ -218,6 +218,9 @@
             }
           },
           "unsupported_database_notices": {},
+          "requires": {
+            "sand-ai": ">=1.0.0 <2.0.0"
+          },
           "notes": "双库工作流插件测试夹具。"
         }
       ]

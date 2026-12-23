@@ -62,6 +62,7 @@
         "trusted_sources": {
           "type": "array",
           "minItems": 1,
+          "maxItems": 1,
           "uniqueItems": true,
           "items": {
             "type": "object",
@@ -74,22 +75,16 @@
             ],
             "properties": {
               "id": {
-                "type": "string",
-                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+                "const": "github-release"
               },
               "type": {
                 "const": "github_release"
               },
               "host": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 253
+                "const": "github.com"
               },
               "download_url_template": {
-                "type": "string",
-                "pattern": "^https://[^\\s]+$",
-                "minLength": 12,
-                "maxLength": 500
+                "const": "https://github.com/{repository}/releases/download/{release_tag}/{file_name}"
               }
             }
           }
@@ -347,7 +342,7 @@
                     },
                     "download_url": {
                       "type": "string",
-                      "pattern": "^https://[^\\s]+$",
+                      "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/[A-Za-z0-9._~-]{1,128}/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}\\.zip$",
                       "maxLength": 1000
                     },
                     "sha256": {
@@ -377,7 +372,7 @@
                         },
                         "signature_url": {
                           "type": "string",
-                          "pattern": "^https://[^\\s]+$",
+                          "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/[A-Za-z0-9._~-]{1,128}/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}\\.(sig|asc)$",
                           "maxLength": 1000
                         },
                         "signature_sha256": {
@@ -401,7 +396,7 @@
                         },
                         "download_url": {
                           "type": "string",
-                          "pattern": "^https://[^\\s]+$",
+                          "pattern": "^https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/[A-Za-z0-9._~-]{1,128}/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}\\.cdx\\.json$",
                           "maxLength": 1000
                         },
                         "sha256": {

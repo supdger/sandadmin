@@ -10,10 +10,17 @@ require_once __DIR__ . '/JsonSchemaValidator.php';
 /** catalog.json 的 schema + N00 语义校验。 */
 final class CatalogValidator
 {
+    private const TRUSTED_RELEASE_HOST = 'github.com';
+    private const TRUSTED_RELEASE_URL_TEMPLATE = 'https://github.com/{repository}/releases/download/{release_tag}/{file_name}';
+
     private const RESERVED_IDENTIFIERS = [
         'system', 'host', 'sandadmin', 'sand-admin', 'core', 'kernel', 'plugin', 'plugins',
         'default', 'pgsql', 'mysql', 'public', 'admin', 'api', 'setup', 'health', 'auth',
         'mcp', 'security', 'lifecycle',
+    ];
+
+    private const RESERVED_TABLE_PREFIXES = [
+        'sand_system_', 'sand_host_', 'sand_core_', 'sand_kernel_',
     ];
 
     public function __construct(private readonly string $schemaFile)
@@ -76,11 +83,15 @@ final class CatalogValidator
     private function validateSemantics(array $catalog): array
     {
         $errors = [];
+        array_push($errors, ...$this->validateTrustedSourceDeclaration($catalog));
         if (!isset($catalog['plugins']) || !is_array($catalog['plugins'])) {
             return $errors;
         }
         $plugins = $catalog['plugins'];
         $slugs = [];
+        $pluginsBySlug = [];
+        $normalizedOwners = [];
+        $tablePrefixOwners = [];
         foreach ($plugins as $index => $plugin) {
             if (!is_array($plugin) || !isset($plugin['slug']) || !is_string($plugin['slug'])) {
                 continue;
@@ -90,6 +101,23 @@ final class CatalogValidator
                 $errors[] = 'plugins[' . $index . '].slug 插件 slug 重复：' . $slug;
             }
             $slugs[$slug] = true;
+            $pluginsBySlug[$slug] = $plugin;
+
+            $normalized = $this->normalizeIdentifier($slug);
+            if (isset($normalizedOwners[$normalized])) {
+                $errors[] = 'plugins[' . $index . '].slug 与 plugins[' . $normalizedOwners[$normalized] . '].slug 规范化命名冲突：' . $slug;
+            } else {
+                $normalizedOwners[$normalized] = $index;
+            }
+
+            $tablePrefix = str_replace('-', '_', $slug) . '_';
+            foreach ($tablePrefixOwners as $otherPrefix => $otherIndex) {
+                if ($tablePrefix === $otherPrefix || str_starts_with($tablePrefix, $otherPrefix) || str_starts_with($otherPrefix, $tablePrefix)) {
+                    $errors[] = 'plugins[' . $index . '].slug 与 plugins[' . $otherIndex . '].slug 表前缀存在包含冲突：' . $tablePrefix . ' 与 ' . $otherPrefix;
+                    break;
+                }
+            }
+            $tablePrefixOwners[$tablePrefix] = $index;
         }
 
         $trustedKeyIds = $catalog['distribution']['signature']['trusted_key_ids'] ?? [];
@@ -107,9 +135,8 @@ final class CatalogValidator
             }
             $path = 'plugins[' . $pluginIndex . ']';
             $slug = $plugin['slug'];
-            $stem = str_replace('-', '_', $slug);
-            if (in_array($slug, self::RESERVED_IDENTIFIERS, true) || in_array($stem, self::RESERVED_IDENTIFIERS, true)) {
-                $errors[] = $path . '.slug 命中保留字：' . $slug;
+            if ($this->isReservedSlug($slug)) {
+                $errors[] = $path . '.slug 命中保留字或保留别名：' . $slug;
             }
 
             $lifecycle = $plugin['lifecycle'];
@@ -147,9 +174,11 @@ final class CatalogValidator
                 }
                 $seenTags[$version['release_tag']] = true;
 
-                array_push($errors, ...$this->validateVersion($catalog, $plugin, $version, $versionPath, $trustedKeyLookup, $slugs));
+                array_push($errors, ...$this->validateVersion($catalog, $plugin, $version, $versionPath, $trustedKeyLookup, $pluginsBySlug));
             }
         }
+
+        array_push($errors, ...$this->validateDependencyCycles($this->collectDependencyGraph($plugins, $slugs)));
 
         return $errors;
     }
@@ -159,10 +188,10 @@ final class CatalogValidator
      * @param array<string,mixed> $plugin
      * @param array<string,mixed> $version
      * @param array<string,bool> $trustedKeyLookup
-     * @param array<string,bool> $knownSlugs
+     * @param array<string,array<string,mixed>> $pluginsBySlug
      * @return list<string>
      */
-    private function validateVersion(array $catalog, array $plugin, array $version, string $path, array $trustedKeyLookup, array $knownSlugs): array
+    private function validateVersion(array $catalog, array $plugin, array $version, string $path, array $trustedKeyLookup, array $pluginsBySlug): array
     {
         $errors = [];
 
@@ -225,25 +254,28 @@ final class CatalogValidator
                 if ($dependency === $plugin['slug']) {
                     $errors[] = $path . '.requires 插件不能依赖自身';
                 }
-                if (!isset($knownSlugs[$dependency])) {
+                if (!isset($pluginsBySlug[$dependency])) {
                     $errors[] = $path . '.requires 依赖目录中不存在的插件：' . $dependency;
+                    continue;
+                }
+                if (is_string($range) && !$this->hasMatchingDependencyVersion($pluginsBySlug[$dependency], $range)) {
+                    $errors[] = $path . '.requires 依赖版本范围无匹配：' . $dependency . ' ' . $range;
                 }
             }
         }
 
-        array_push($errors, ...$this->validateArtifact($catalog, $plugin, $version, $path . '.artifact', $trustedKeyLookup));
+        array_push($errors, ...$this->validateArtifact($plugin, $version, $path . '.artifact', $trustedKeyLookup));
 
         return $errors;
     }
 
     /**
-     * @param array<string,mixed> $catalog
      * @param array<string,mixed> $plugin
      * @param array<string,mixed> $version
      * @param array<string,bool> $trustedKeyLookup
      * @return list<string>
      */
-    private function validateArtifact(array $catalog, array $plugin, array $version, string $path, array $trustedKeyLookup): array
+    private function validateArtifact(array $plugin, array $version, string $path, array $trustedKeyLookup): array
     {
         $errors = [];
         $artifact = $version['artifact'];
@@ -254,7 +286,6 @@ final class CatalogValidator
         $tag = $version['release_tag'];
 
         $artifactError = $this->validateTrustedReleaseUrl(
-            $catalog,
             $artifact['download_url'],
             $repository,
             $tag,
@@ -275,11 +306,10 @@ final class CatalogValidator
             $errors[] = $path . '.signature.key_id 不在可信公钥标识集合内：' . $signature['key_id'];
         }
         $signatureFile = basename((string) parse_url($signature['signature_url'], PHP_URL_PATH));
-        if (!str_ends_with($signatureFile, '.sig')) {
-            $errors[] = $path . '.signature.signature_url 必须指向 .sig 分离签名文件';
+        if (!str_ends_with($signatureFile, '.sig') && !str_ends_with($signatureFile, '.asc')) {
+            $errors[] = $path . '.signature.signature_url 必须指向 .sig 或 .asc 分离签名文件';
         }
         $signatureError = $this->validateTrustedReleaseUrl(
-            $catalog,
             $signature['signature_url'],
             $repository,
             $tag,
@@ -292,7 +322,6 @@ final class CatalogValidator
         if (isset($artifact['sbom'])) {
             $sbom = $artifact['sbom'];
             $sbomError = $this->validateTrustedReleaseUrl(
-                $catalog,
                 $sbom['download_url'],
                 $repository,
                 $tag,
@@ -306,8 +335,7 @@ final class CatalogValidator
         return $errors;
     }
 
-    /** @param array<string,mixed> $catalog */
-    private function validateTrustedReleaseUrl(array $catalog, string $url, string $repository, string $tag, string $fileName): ?string
+    private function validateTrustedReleaseUrl(string $url, string $repository, string $tag, string $fileName): ?string
     {
         $parts = parse_url($url);
         if (!is_array($parts)) {
@@ -320,12 +348,11 @@ final class CatalogValidator
             return '不得携带凭据、查询串或片段';
         }
         $host = strtolower((string) ($parts['host'] ?? ''));
-        $trustedHosts = [];
-        foreach ($catalog['distribution']['trusted_sources'] as $source) {
-            $trustedHosts[] = strtolower($source['host']);
-        }
-        if (!in_array($host, $trustedHosts, true)) {
+        if ($host !== self::TRUSTED_RELEASE_HOST) {
             return '来源不在可信发布源内：' . $host;
+        }
+        if (isset($parts['port'])) {
+            return '必须省略端口并使用 HTTPS 默认 443 端口';
         }
 
         $path = (string) ($parts['path'] ?? '');
@@ -335,6 +362,230 @@ final class CatalogValidator
         }
 
         return null;
+    }
+
+    /** @param array<string,mixed> $catalog @return list<string> */
+    private function validateTrustedSourceDeclaration(array $catalog): array
+    {
+        $sources = $catalog['distribution']['trusted_sources'] ?? null;
+        if (!is_array($sources)) {
+            return [];
+        }
+        if (count($sources) !== 1 || !is_array($sources[0] ?? null)) {
+            return ['distribution.trusted_sources 首期必须且只能登记规范 GitHub Release 来源'];
+        }
+
+        $source = $sources[0];
+        $errors = [];
+        $expected = [
+            'id' => 'github-release',
+            'type' => 'github_release',
+            'host' => self::TRUSTED_RELEASE_HOST,
+            'download_url_template' => self::TRUSTED_RELEASE_URL_TEMPLATE,
+        ];
+        foreach ($expected as $field => $expectedValue) {
+            if (($source[$field] ?? null) !== $expectedValue) {
+                $errors[] = 'distribution.trusted_sources[0].' . $field . ' 必须硬编码锁定为 ' . $expectedValue;
+            }
+        }
+
+        return $errors;
+    }
+
+    private function normalizeIdentifier(string $value): string
+    {
+        return str_replace(['-', '_'], '', strtolower($value));
+    }
+
+    private function isReservedSlug(string $slug): bool
+    {
+        $normalizedSlug = $this->normalizeIdentifier($slug);
+        foreach (self::RESERVED_IDENTIFIERS as $reserved) {
+            if ($normalizedSlug === $this->normalizeIdentifier($reserved)) {
+                return true;
+            }
+        }
+        if ($this->isReservedIdentifierCombination($normalizedSlug)) {
+            return true;
+        }
+        foreach (explode('-', $slug) as $segment) {
+            if (in_array($segment, self::RESERVED_IDENTIFIERS, true)) {
+                return true;
+            }
+        }
+
+        $tablePrefix = str_replace('-', '_', $slug) . '_';
+        foreach (self::RESERVED_TABLE_PREFIXES as $reservedPrefix) {
+            if (str_starts_with($tablePrefix, $reservedPrefix)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** 判断去掉分隔符后的标识是否完全由保留字拼接而成。 */
+    private function isReservedIdentifierCombination(string $normalizedSlug): bool
+    {
+        $tokens = [];
+        foreach (self::RESERVED_IDENTIFIERS as $reserved) {
+            $tokens[$this->normalizeIdentifier($reserved)] = true;
+        }
+        $tokens = array_keys($tokens);
+        $length = strlen($normalizedSlug);
+        $reachable = array_fill(0, $length + 1, false);
+        $reachable[0] = true;
+        for ($position = 0; $position < $length; $position++) {
+            if (!$reachable[$position]) {
+                continue;
+            }
+            foreach ($tokens as $token) {
+                $tokenLength = strlen($token);
+                if (substr($normalizedSlug, $position, $tokenLength) === $token) {
+                    $reachable[$position + $tokenLength] = true;
+                }
+            }
+        }
+
+        return $reachable[$length];
+    }
+
+    /** @param array<string,mixed> $dependencyPlugin */
+    private function hasMatchingDependencyVersion(array $dependencyPlugin, string $range): bool
+    {
+        $versions = $dependencyPlugin['versions'] ?? [];
+        if (!is_array($versions)) {
+            return false;
+        }
+        foreach ($versions as $candidate) {
+            if (!is_array($candidate) || !isset($candidate['version']) || !is_string($candidate['version'])) {
+                continue;
+            }
+            if ($this->versionSatisfiesRange($candidate['version'], $range)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private function versionSatisfiesRange(string $version, string $range): bool
+    {
+        $pattern = '~^(?:(>=|>|<=|<|=)\s*)?((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*))(?:\s+<\s*((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)))?$~';
+        if (preg_match($pattern, trim($range), $matches) !== 1) {
+            return false;
+        }
+
+        $operator = ($matches[1] ?? '') !== '' ? $matches[1] : '=';
+        $comparison = $this->compareVersions($version, $matches[2]);
+        $lowerMatches = match ($operator) {
+            '>=' => $comparison >= 0,
+            '>' => $comparison > 0,
+            '<=' => $comparison <= 0,
+            '<' => $comparison < 0,
+            default => $comparison === 0,
+        };
+        if (!$lowerMatches) {
+            return false;
+        }
+
+        $upper = $matches[3] ?? '';
+        if ($upper !== '' && $this->compareVersions($version, $upper) >= 0) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * @param array<mixed> $plugins
+     * @param array<string,bool> $knownSlugs
+     * @return array<string,list<string>>
+     */
+    private function collectDependencyGraph(array $plugins, array $knownSlugs): array
+    {
+        $graph = [];
+        foreach ($plugins as $plugin) {
+            if (!is_array($plugin) || !isset($plugin['slug']) || !is_string($plugin['slug'])) {
+                continue;
+            }
+            $slug = $plugin['slug'];
+            $graph[$slug] ??= [];
+            if (!isset($plugin['versions']) || !is_array($plugin['versions'])) {
+                continue;
+            }
+            foreach ($plugin['versions'] as $version) {
+                if (!is_array($version) || !isset($version['requires']) || !is_array($version['requires'])) {
+                    continue;
+                }
+                foreach (array_keys($version['requires']) as $dependency) {
+                    $dependency = (string) $dependency;
+                    if ($dependency === $slug || !isset($knownSlugs[$dependency]) || in_array($dependency, $graph[$slug], true)) {
+                        continue;
+                    }
+                    $graph[$slug][] = $dependency;
+                }
+            }
+        }
+
+        return $graph;
+    }
+
+    /** @param array<string,list<string>> $graph @return list<string> */
+    private function validateDependencyCycles(array $graph): array
+    {
+        $errors = [];
+        $state = [];
+        $stack = [];
+        $seenCycles = [];
+        $visit = function (string $node) use (&$visit, &$state, &$stack, &$seenCycles, &$errors, $graph): void {
+            $state[$node] = 'visiting';
+            $stack[] = $node;
+            foreach ($graph[$node] ?? [] as $dependency) {
+                if (($state[$dependency] ?? null) === 'visiting') {
+                    $position = array_search($dependency, $stack, true);
+                    if ($position !== false) {
+                        $cycle = array_slice($stack, $position);
+                        $key = $this->canonicalCycleKey($cycle);
+                        if (!isset($seenCycles[$key])) {
+                            $seenCycles[$key] = true;
+                            $errors[] = '存在多插件依赖环：' . implode(' -> ', $cycle) . ' -> ' . $dependency;
+                        }
+                    }
+                    continue;
+                }
+                if (!isset($state[$dependency])) {
+                    $visit($dependency);
+                }
+            }
+            array_pop($stack);
+            $state[$node] = 'done';
+        };
+
+        foreach (array_keys($graph) as $node) {
+            if (!isset($state[$node])) {
+                $visit($node);
+            }
+        }
+
+        return $errors;
+    }
+
+    /** @param list<string> $cycle */
+    private function canonicalCycleKey(array $cycle): string
+    {
+        if ($cycle === []) {
+            return '';
+        }
+        $minPosition = 0;
+        foreach ($cycle as $position => $node) {
+            if ($node < $cycle[$minPosition]) {
+                $minPosition = $position;
+            }
+        }
+        $rotated = array_merge(array_slice($cycle, $minPosition), array_slice($cycle, 0, $minPosition));
+
+        return implode('->', $rotated);
     }
 
     /** 只比较点分数字版本，供最低版本与内核 API 边界使用。 */

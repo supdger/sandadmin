@@ -1,0 +1,299 @@
+{
+  "schema_version": "1.0.0",
+  "contract": {
+    "status": "frozen_n00",
+    "catalog_format": "sandadmin.plugin-catalog/1",
+    "kernel_api_version": "1.0.0",
+    "manifest_contract_version": "1.0.0",
+    "updated_time": "2026-12-21T00:00:00Z",
+    "revision": 7
+  },
+  "distribution": {
+    "trusted_sources": [
+      {
+        "id": "github-release",
+        "type": "github_release",
+        "host": "github.com",
+        "download_url_template": "https://github.com/{repository}/releases/download/{release_tag}/{file_name}"
+      },
+      {
+        "id": "mirror-release",
+        "type": "github_release",
+        "host": "downloads.example.org",
+        "download_url_template": "https://downloads.example.org/{repository}/releases/download/{release_tag}/{file_name}"
+      }
+    ],
+    "signature": {
+      "required": true,
+      "algorithm": "ed25519",
+      "detached": true,
+      "key_source": "kernel_compiled_keyring",
+      "trusted_key_ids": [
+        "sandadmin-release-2026"
+      ]
+    }
+  },
+  "database_policy": {
+    "supported_drivers": [
+      "pgsql",
+      "mysql"
+    ],
+    "minimum_versions": {
+      "pgsql": "15.0",
+      "mysql": "8.4"
+    }
+  },
+  "retirement_policy": {
+    "deprecated_marker": "deprecated 表示仍在目录中提供但不再推荐新装；已安装实例可继续使用并收到升级或替换建议。",
+    "retired_marker": "retired 表示停止对新安装开放，仅保留历史元数据用于已安装实例识别、升级决策和迁移指引。",
+    "installed_data_rule": "退役或下线不删除任何业务数据、迁移账本、权限授权历史或审计记录；清理只能走独立离线维护流程。",
+    "notice_required": "凡标记 deprecated 或 retired 的条目必须提供普通管理员可直接阅读的原因、影响和下一步建议，不得只给错误码。"
+  },
+  "plugins": [
+    {
+      "slug": "sand-iam",
+      "display_name": "SandIAM 身份与访问控制",
+      "summary": "统一管理组织、应用、身份与访问权限。",
+      "license": "MIT",
+      "publisher": {
+        "name": "supdger",
+        "repository": "supdger/sand-iam",
+        "homepage": "https://github.com/supdger/sand-iam"
+      },
+      "lifecycle": "active",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "release_tag": "v1.0.0",
+          "release_time": "2026-12-01T00:00:00Z",
+          "artifact": {
+            "file_name": "sand-iam-1.0.0.zip",
+            "download_url": "https://github.com/supdger/sand-iam/releases/download/v1.0.0/sand-iam-1.0.0.zip",
+            "sha256": "e7a26ffabc962ab08531abe768418e6fb5fad9c6a91812f844e71cc0a2f2b0b1",
+            "size_bytes": 1024000,
+            "signature": {
+              "algorithm": "ed25519",
+              "key_id": "sandadmin-release-2026",
+              "signature_url": "https://github.com/supdger/sand-iam/releases/download/v1.0.0/sand-iam-1.0.0.zip.sig",
+              "signature_sha256": "1d0b24fe2e2ce5d00a2ef8af32f3fbd961cfe5d178c549bdeab96d47f6ce2783"
+            },
+            "sbom": {
+              "file_name": "sand-iam-1.0.0.cdx.json",
+              "download_url": "https://github.com/supdger/sand-iam/releases/download/v1.0.0/sand-iam-1.0.0.cdx.json",
+              "sha256": "1c659d0e863721b46272b8eb9f83c4e3f6857214c7e81f9beb63ccc9c2fc4317"
+            }
+          },
+          "kernel_api": {
+            "min": "1.0.0"
+          },
+          "database_requirements": {
+            "pgsql": {
+              "min_version": "15.0",
+              "extensions": {
+                "required": [],
+                "optional": []
+              }
+            },
+            "mysql": {
+              "min_version": "8.4",
+              "extensions": {
+                "required": [],
+                "optional": []
+              }
+            }
+          },
+          "unsupported_database_notices": {},
+          "notes": "双库身份与访问控制插件测试夹具。"
+        }
+      ]
+    },
+    {
+      "slug": "sand-ai",
+      "display_name": "SandAI AI 能力底座",
+      "summary": "模型、文件解析、检索和受控 AI 任务能力。",
+      "license": "MIT",
+      "publisher": {
+        "name": "supdger",
+        "repository": "supdger/sand-ai",
+        "homepage": "https://github.com/supdger/sand-ai"
+      },
+      "lifecycle": "active",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "release_tag": "v1.0.0",
+          "release_time": "2026-12-05T00:00:00Z",
+          "artifact": {
+            "file_name": "sand-ai-1.0.0.zip",
+            "download_url": "https://github.com/supdger/sand-ai/releases/download/v1.0.0/sand-ai-1.0.0.zip",
+            "sha256": "2f68c0c965b36b14ce4239555ddb8b7f679f7e3f4a337e257991505fb7548fff",
+            "size_bytes": 2048000,
+            "signature": {
+              "algorithm": "ed25519",
+              "key_id": "sandadmin-release-2026",
+              "signature_url": "https://github.com/supdger/sand-ai/releases/download/v1.0.0/sand-ai-1.0.0.zip.asc",
+              "signature_sha256": "8a5744bc4728ccf94970493b1d29a665691842b8d60d119bec4175c84de9ba3f"
+            },
+            "sbom": {
+              "file_name": "sand-ai-1.0.0.cdx.json",
+              "download_url": "https://github.com/supdger/sand-ai/releases/download/v1.0.0/sand-ai-1.0.0.cdx.json",
+              "sha256": "ac57803343e353730eb50fe9a84bf35acd59d3c5c51f388c7d281005534687d7"
+            }
+          },
+          "kernel_api": {
+            "min": "1.0.0"
+          },
+          "database_requirements": {
+            "pgsql": {
+              "min_version": "15.0",
+              "extensions": {
+                "required": [
+                  "vector"
+                ],
+                "optional": []
+              }
+            }
+          },
+          "unsupported_database_notices": {
+            "mysql": "这个插件需要使用 PostgreSQL 15 或更高版本及 vector 扩展，当前 MySQL 环境不能安装。请先准备 PostgreSQL，或等待明确支持 MySQL 的版本。"
+          },
+          "requires": {
+            "sand-iam": ">=1.0.0 <2.0.0"
+          },
+          "notes": "仅 PostgreSQL 且带插件依赖的测试夹具。"
+        }
+      ]
+    },
+    {
+      "slug": "sandworkflow",
+      "display_name": "SandWorkflow 工作流",
+      "summary": "设计审批流程并处理待办、已办和抄送任务。",
+      "license": "MIT",
+      "publisher": {
+        "name": "supdger",
+        "repository": "supdger/sand-workflow",
+        "homepage": "https://github.com/supdger/sand-workflow"
+      },
+      "lifecycle": "deprecated",
+      "retirement": {
+        "since": "2026-12-10T00:00:00Z",
+        "reason": "旧工作流插件进入维护期，新版本将拆分审批设计器和运行引擎。",
+        "replacement": null,
+        "installed_user_notice": "已经安装的用户可以继续使用现有流程，业务数据不会删除；建议暂停新建流程，并等待迁移指南发布后按计划升级。",
+        "migration_path": "等待拆分版本发布后，先备份数据库，再在隔离环境验证流程定义和待办数据迁移。"
+      },
+      "versions": [
+        {
+          "version": "1.1.0",
+          "release_tag": "v1.1.0",
+          "release_time": "2026-12-06T00:00:00Z",
+          "artifact": {
+            "file_name": "sandworkflow-1.1.0.zip",
+            "download_url": "https://github.com/supdger/sand-workflow/releases/download/v1.1.0/sandworkflow-1.1.0.zip",
+            "sha256": "3fefa6997f8e4a30799c510ae019276c2a283cd9f8e68d0f3962d12e2b174cb4",
+            "size_bytes": 1536000,
+            "signature": {
+              "algorithm": "ed25519",
+              "key_id": "sandadmin-release-2026",
+              "signature_url": "https://github.com/supdger/sand-workflow/releases/download/v1.1.0/sandworkflow-1.1.0.zip.sig",
+              "signature_sha256": "87d885f19935e929bf64ba01890053771e9ab0ea536fa68a42d6fb1ecfb73f8b"
+            },
+            "sbom": {
+              "file_name": "sandworkflow-1.1.0.cdx.json",
+              "download_url": "https://github.com/supdger/sand-workflow/releases/download/v1.1.0/sandworkflow-1.1.0.cdx.json",
+              "sha256": "a39492ff18bbe8ed71883e09600cc4cf968430ab32651c369fcc383fd9f9f291"
+            }
+          },
+          "kernel_api": {
+            "min": "1.0.0"
+          },
+          "database_requirements": {
+            "pgsql": {
+              "min_version": "15.0",
+              "extensions": {
+                "required": [],
+                "optional": []
+              }
+            },
+            "mysql": {
+              "min_version": "8.4",
+              "extensions": {
+                "required": [],
+                "optional": []
+              }
+            }
+          },
+          "unsupported_database_notices": {},
+          "requires": {
+            "sand-ai": ">=1.0.0 <2.0.0"
+          },
+          "notes": "双库工作流插件测试夹具。"
+        }
+      ]
+    },
+    {
+      "slug": "sand-legacy-report",
+      "display_name": "历史报表插件",
+      "summary": "已退役的历史报表导出能力，仅保留识别与迁移元数据。",
+      "license": "MIT",
+      "publisher": {
+        "name": "supdger",
+        "repository": "supdger/sand-legacy-report",
+        "homepage": "https://github.com/supdger/sand-legacy-report"
+      },
+      "lifecycle": "retired",
+      "retirement": {
+        "since": "2026-11-30T00:00:00Z",
+        "reason": "报表能力改由宿主导出框架统一提供，旧插件不再对新安装开放。",
+        "replacement": null,
+        "installed_user_notice": "已经安装的数据和导出历史都会保留，不会被自动删除；请改用宿主导出功能，并在维护窗口按迁移指南停用旧插件。",
+        "migration_path": "先导出需要保留的报表，再在测试环境确认宿主导出结果一致后停用旧插件。"
+      },
+      "versions": [
+        {
+          "version": "0.9.0",
+          "release_tag": "v0.9.0",
+          "release_time": "2026-10-01T00:00:00Z",
+          "artifact": {
+            "file_name": "sand-legacy-report-0.9.0.zip",
+            "download_url": "https://github.com/supdger/sand-legacy-report/releases/download/v0.9.0/sand-legacy-report-0.9.0.zip",
+            "sha256": "aeb454ad922cbdce534f419516c1a670caa0a2e9ec2bb431e8658aee0ca72376",
+            "size_bytes": 768000,
+            "signature": {
+              "algorithm": "ed25519",
+              "key_id": "sandadmin-release-2026",
+              "signature_url": "https://github.com/supdger/sand-legacy-report/releases/download/v0.9.0/sand-legacy-report-0.9.0.zip.sig",
+              "signature_sha256": "7c8fdcfe8e37449a7d86f39e96a51389d111fba26934a6810b81d5c79b929ef2"
+            },
+            "sbom": {
+              "file_name": "sand-legacy-report-0.9.0.cdx.json",
+              "download_url": "https://github.com/supdger/sand-legacy-report/releases/download/v0.9.0/sand-legacy-report-0.9.0.cdx.json",
+              "sha256": "34c4e6f448916b03ad7324a6f0a5d12d52f122d6e2b914836df84be2cc98df83"
+            }
+          },
+          "kernel_api": {
+            "min": "1.0.0"
+          },
+          "database_requirements": {
+            "pgsql": {
+              "min_version": "15.0",
+              "extensions": {
+                "required": [],
+                "optional": []
+              }
+            },
+            "mysql": {
+              "min_version": "8.4",
+              "extensions": {
+                "required": [],
+                "optional": []
+              }
+            }
+          },
+          "unsupported_database_notices": {},
+          "notes": "已退役历史条目的兼容测试夹具。"
+        }
+      ]
+    }
+  ]
+}

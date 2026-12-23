@@ -108,6 +108,17 @@ $invalidExpectations = [
     'missing-trusted-key.json' => '必须登记至少一个可信公钥标识',
     'retired-missing-retirement.json' => '必须携带退役说明',
     'version-with-prerelease.json' => '.version 字符串格式不符合 pattern',
+    'self-declared-untrusted-source.json' => '必须硬编码锁定为 github.com',
+    'nonstandard-release-port.json' => '必须省略端口并使用 HTTPS 默认 443 端口',
+    'signature-untrusted-source.json' => '.signature.signature_url 来源不在可信发布源内',
+    'sbom-untrusted-source.json' => '.sbom.download_url 来源不在可信发布源内',
+    'extra-trusted-source.json' => '首期必须且只能登记规范 GitHub Release 来源',
+    'reserved-alias.json' => '命中保留字或保留别名',
+    'reserved-table-prefix-alias.json' => '命中保留字或保留别名',
+    'normalized-name-conflict.json' => '规范化命名冲突',
+    'table-prefix-containment.json' => '表前缀存在包含冲突',
+    'dependency-version-range-mismatch.json' => '依赖版本范围无匹配',
+    'dependency-cycle.json' => '存在多插件依赖环',
 ];
 foreach ($invalidExpectations as $file => $expected) {
     $assertInvalidCatalog('非法夹具 ' . $file, __DIR__ . '/fixtures/invalid/' . $file, $expected);
