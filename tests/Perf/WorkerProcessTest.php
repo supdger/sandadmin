@@ -34,6 +34,16 @@ final class WorkerProcessTest extends TestCase
         self::assertCount(1, $workers);
     }
 
+    public function testLocalhostSnapshotIncludesBothAddressFamilies(): void
+    {
+        $ps = implode("\n", [
+            ' 101 201 1000 WorkerMan: worker process  webman http://127.0.0.1:8791',
+            ' 102 202 1100 WorkerMan: worker process  webman http://[::1]:8791',
+        ]);
+
+        self::assertCount(2, WorkerProcess::parseSnapshotRows($ps, 8791, 'localhost'));
+    }
+
     public function testMultipleWorkerFamiliesAreRejectedForLocalDrills(): void
     {
         $this->expectException(\RuntimeException::class);

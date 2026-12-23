@@ -11,6 +11,7 @@ require_once __DIR__ . '/bootstrap.php';
 
 use PHPUnit\Framework\TestCase;
 use SandadminPerf\HttpClient;
+use SandadminPerf\IsolationGuard;
 use SandadminPerf\WorkerProcess;
 
 final class IsolationSafetyTest extends TestCase
@@ -309,6 +310,40 @@ final class IsolationSafetyTest extends TestCase
         }
     }
 
+    public function testLocalhostRequiresEveryAddressFamilyListenerToBelongToContainer(): void
+    {
+        $method = new \ReflectionMethod(IsolationGuard::class, 'containerHostPortOwned');
+        $pid = getmypid();
+        $line = static fn (string $address, string $users): string => "LISTEN 0 128 {$address}:6379 *:* {$users}\n";
+        $mine = 'users:(("redis",pid=' . $pid . ',fd=3))';
+        $other = 'users:(("redis",pid=999999999,fd=3))';
+        $owned = static fn (string $output, string $host): bool => $method->invoke(null, $output, $host, 6379, 'fake-container-id', $pid);
+        $v4 = $line('127.0.0.1', $mine);
+
+        self::assertTrue($owned($v4, '127.0.0.1'));
+        self::assertTrue($owned($v4 . $line('[::1]', $mine), 'localhost'));
+        foreach ([$line('[::1]', $other), $line('[::]', $other), $line('[::1]', '')] as $foreignV6) {
+            self::assertFalse($owned($v4 . $foreignV6, 'localhost'), $foreignV6);
+            self::assertFalse($owned($foreignV6 . $v4, 'localhost'), $foreignV6);
+        }
+    }
+
+    public function testInjectionSnapshotIsBoundToVerifiedMaster(): void
+    {
+        $fixture = $this->startIsolationFixture('ready', false);
+        try {
+            $masterPid = (int) proc_get_status($fixture['master'])['pid'];
+            $url = 'http://127.0.0.1:8791';
+            self::assertCount(1, IsolationGuard::boundWorkers($url, $fixture['server_root'], $masterPid));
+
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessage('不属于开场核验');
+            IsolationGuard::boundWorkers($url, $fixture['server_root'], $masterPid + 1);
+        } finally {
+            $this->stopIsolationFixture($fixture);
+        }
+    }
+
     /** @return list<string> */
     private function chaosCommand(array $fixture): array
     {
@@ -346,6 +381,11 @@ final class IsolationSafetyTest extends TestCase
     /** @return array<string,mixed> */
     private function startIsolationFixture(string $readyState, bool $startFails): array
     {
+        $occupied = @stream_socket_client('tcp://127.0.0.1:8791', $errno, $error, 0.4);
+        if (is_resource($occupied)) {
+            fclose($occupied);
+            self::fail('127.0.0.1:8791 已被其他实例占用，拒绝启动夹具以免请求打到它');
+        }
         $root = perfRepoRoot();
         $id = bin2hex(random_bytes(4));
         $base = sys_get_temp_dir() . '/sand-perf-isolation-test-' . $id;
@@ -490,6 +530,14 @@ BASH);
     /** @param array<string,mixed> $fixture */
     private function stopIsolationFixture(array $fixture): void
     {
+        // 只回收本夹具 master 的子进程，不能按进程标题误杀本机其他 8791 实例。
+        $masterPid = is_resource($fixture['master'] ?? null) ? (int) proc_get_status($fixture['master'])['pid'] : 0;
+        $workerPids = [];
+        foreach (WorkerProcess::snapshot(8791) as $worker) {
+            if ($worker['ppid'] === $masterPid) {
+                $workerPids[] = $worker['pid'];
+            }
+        }
         foreach (['master', 'http'] as $key) {
             $process = $fixture[$key] ?? null;
             if (is_resource($process)) {
@@ -498,13 +546,9 @@ BASH);
             }
         }
         usleep(100000);
-        $ps = (string) shell_exec('ps -axo pid=,args= 2>/dev/null');
-        foreach (explode("\n", $ps) as $line) {
-            if (str_contains($line, 'WorkerMan: worker process  webman http://127.0.0.1:8791')) {
-                $pid = (int) trim($line);
-                if ($pid > 0 && function_exists('posix_kill')) {
-                    @posix_kill($pid, SIGTERM);
-                }
+        foreach ($workerPids as $pid) {
+            if (function_exists('posix_kill')) {
+                @posix_kill($pid, SIGTERM);
             }
         }
         perfRemoveTree((string) $fixture['base']);

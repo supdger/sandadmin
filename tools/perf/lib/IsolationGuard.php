@@ -107,7 +107,7 @@ final class IsolationGuard
     }
 
     /**
-     * @return array{token:string,worker_count:int,server_root:string,containers:array<string,string>}
+     * @return array{token:string,worker_count:int,master_pid:int,server_root:string,containers:array<string,string>}
      */
     public static function verifyRun(
         string $baseUrl,
@@ -124,7 +124,7 @@ final class IsolationGuard
             throw new \RuntimeException('server-root 缺少 start.php，无法核验隔离实例');
         }
         self::assertServerTokenFile($root, $token);
-        $workerCount = self::assertWorkerInstance($baseUrl, $root);
+        $instance = self::assertWorkerInstance($baseUrl, $root);
         self::assertServerDatabaseLoopback($root);
         $containers = [];
         if ($dbUrl !== null) {
@@ -151,7 +151,8 @@ final class IsolationGuard
 
         return [
             'token' => $token,
-            'worker_count' => $workerCount,
+            'worker_count' => $instance['worker_count'],
+            'master_pid' => $instance['master_pid'],
             'server_root' => $root,
             'containers' => $containers,
         ];
@@ -176,7 +177,8 @@ final class IsolationGuard
         }
     }
 
-    private static function assertWorkerInstance(string $baseUrl, string $serverRoot): int
+    /** @return array{worker_count:int,master_pid:int} */
+    private static function assertWorkerInstance(string $baseUrl, string $serverRoot): array
     {
         $endpoint = self::endpoint($baseUrl);
         $workers = WorkerProcess::snapshot($endpoint['port'], WorkerProcess::hostFromUrl($baseUrl));
@@ -189,7 +191,28 @@ final class IsolationGuard
             throw new \RuntimeException('8791 Webman master 不属于传入 server-root 的隔离实例');
         }
 
-        return count($workers);
+        return ['worker_count' => count($workers), 'master_pid' => $ppid];
+    }
+
+    /**
+     * 故障注入期间重新取快照：任一 Worker 不属于开场核验的 master 即拒绝。快照可为空（拉起间隙），由调用方判断。
+     *
+     * @return list<array{pid:int,ppid:int,rss_kb:int}>
+     */
+    public static function boundWorkers(string $baseUrl, string $serverRoot, int $masterPid): array
+    {
+        $endpoint = self::endpoint($baseUrl);
+        $workers = WorkerProcess::snapshot($endpoint['port'], WorkerProcess::hostFromUrl($baseUrl));
+        foreach ($workers as $worker) {
+            if ($worker['ppid'] !== $masterPid) {
+                throw new \RuntimeException('8791 Worker 不属于开场核验的 Webman master，拒绝继续故障演练');
+            }
+        }
+        if (!self::masterMatchesServerRoot($masterPid, $serverRoot)) {
+            throw new \RuntimeException('开场核验的 Webman master 已不属于该隔离实例，拒绝继续故障演练');
+        }
+
+        return $workers;
     }
 
     private static function masterMatchesServerRoot(int $ppid, string $serverRoot): bool
@@ -379,27 +402,29 @@ final class IsolationGuard
 
     private static function containerHostPortOwned(string $ssOutput, string $endpointHost, int $endpointPort, string $containerId, int $containerPid): bool
     {
+        // localhost 可能解析到任一地址族，所有匹配到的监听者都必须属于该容器。
+        $owned = false;
         foreach (preg_split('/\r?\n/', trim($ssOutput)) ?: [] as $line) {
             $fields = preg_split('/\s+/', trim((string) $line), 6);
-            if (!is_array($fields) || count($fields) < 6) {
+            if (!is_array($fields) || count($fields) < 5) {
                 continue;
             }
             [$listenerHost, $listenerPort] = self::splitListenerAddress($fields[3]);
             if ($listenerPort !== $endpointPort || !self::listenerHostMatchesEndpoint($listenerHost, $endpointHost)) {
                 continue;
             }
-            if (preg_match_all('/pid=(\d+)/', $fields[5], $matches) === false) {
-                continue;
+            if (preg_match_all('/pid=(\d+)/', $fields[5] ?? '', $matches) < 1) {
+                return false;
             }
             foreach ($matches[1] as $pidRaw) {
-                $pid = (int) $pidRaw;
-                if ($pid > 0 && self::processBelongsToContainer($pid, $containerId, $containerPid)) {
-                    return true;
+                if (!self::processBelongsToContainer((int) $pidRaw, $containerId, $containerPid)) {
+                    return false;
                 }
             }
+            $owned = true;
         }
 
-        return false;
+        return $owned;
     }
 
     private static function processBelongsToContainer(int $pid, string $containerId, int $containerPid): bool

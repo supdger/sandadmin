@@ -107,6 +107,8 @@ final class WorkerProcess
             return [];
         }
 
-        return array_values(array_map([self::class, 'normalizeHost'], $addresses));
+        $addresses = array_values(array_map([self::class, 'normalizeHost'], $addresses));
+        // gethostbynamel 只返回 IPv4；localhost 还可能连到 ::1，该地址上的实例必须一并纳入单实例判定。
+        return $host === 'localhost' ? [...$addresses, '::1'] : $addresses;
     }
 }

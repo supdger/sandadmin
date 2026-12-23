@@ -75,6 +75,29 @@ final class LoadRunnerTest extends TestCase
         self::assertSame([], array_values(array_diff($after, $before)));
     }
 
+    public function testSignalQueuedWhileMaskedIsDispatchedOnResume(): void
+    {
+        if (!function_exists('pcntl_async_signals') || !function_exists('posix_kill')) {
+            self::markTestSkipped('需要 pcntl 与 posix');
+        }
+        $previousAsync = pcntl_async_signals();
+        $previousHandler = pcntl_signal_get_handler(SIGUSR1);
+        $received = 0;
+        pcntl_signal(SIGUSR1, static function () use (&$received): void {
+            $received++;
+        });
+        try {
+            pcntl_async_signals(false);
+            posix_kill(getmypid(), SIGUSR1);
+            (new \ReflectionMethod(LoadRunner::class, 'resumeSignals'))->invoke(null);
+            self::assertSame(1, $received);
+            self::assertTrue(pcntl_async_signals());
+        } finally {
+            pcntl_signal(SIGUSR1, $previousHandler);
+            pcntl_async_signals($previousAsync);
+        }
+    }
+
     public function testInterruptedParentReapsForkedChildrenBeforeExit(): void
     {
         $script = sys_get_temp_dir() . '/sand-perf-interrupt-' . bin2hex(random_bytes(4)) . '.php';

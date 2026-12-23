@@ -310,9 +310,9 @@ final class ReportGenerator
             'environment' => self::dryRunEnvironment(),
             'expected_drills' => ['database_restart', 'redis_degradation', 'worker_restart'],
             'drills' => [
-                'database_restart' => self::dryRunDrill(['recovery_ms' => 500, 'consecutive_successes' => 3, 'killed_connections' => 2]),
-                'redis_degradation' => self::dryRunDrill(['recovery_ms' => 600, 'degraded_ready_observed' => true]),
-                'worker_restart' => self::dryRunDrill(['recovery_ms' => 800, 'new_worker_pid' => 12345, 'state_consistent' => true]),
+                'database_restart' => self::dryRunDrill(['recovery_ms' => 500, 'consecutive_successes' => 3, 'server_errors' => 0, 'action' => 'terminate_client_connections', 'action_exit_code' => 0, 'killed_connections' => 2]),
+                'redis_degradation' => self::dryRunDrill(['recovery_ms' => 600, 'degraded_ready_observed' => true, 'live_during_fault' => true, 'controlled_5xx_only' => true, 'down_exit_code' => 0, 'up_exit_code' => 0]),
+                'worker_restart' => self::dryRunDrill(['recovery_ms' => 800, 'consecutive_successes' => 3, 'killed_worker_pid' => 12344, 'new_worker_pid' => 12345, 'state_consistent' => true]),
             ],
         ];
     }
@@ -328,7 +328,7 @@ final class ReportGenerator
             'error' => '',
         ];
 
-        return array_merge(['pass' => true, 'isolation_instance' => 'dry-run', 'before' => $probe('before_probe'), 'after' => [$probe('after_probe')]], $extra);
+        return array_merge(['pass' => true, 'isolation_instance' => 'dry-run', 'before' => $probe('before_probe'), 'after' => [$probe('after_probe_1'), $probe('after_probe_2'), $probe('after_probe_3')]], $extra);
     }
 
     /** @return array<string,mixed> */
@@ -477,6 +477,61 @@ final class ReportGenerator
             $failures[] = $label . '.isolation_instance: 隔离实例身份标记缺失';
         } elseif ($environmentInstance !== null && trim($instance) !== $environmentInstance) {
             $failures[] = $label . '.isolation_instance: 与汇总环境隔离实例身份不一致';
+        }
+        foreach (self::chaosScenarioFailures($name, $drill) as $failure) {
+            $failures[] = $label . '.' . $failure;
+        }
+
+        return $failures;
+    }
+
+    /** 不信任 pass 标记：按演练类型逐项复算通过条件。 @param array<string,mixed> $drill @return list<string> */
+    private static function chaosScenarioFailures(string $name, array $drill): array
+    {
+        $failures = [];
+        if (array_key_exists('errors', $drill) && $drill['errors'] !== []) {
+            $failures[] = 'errors: 演练记录了错误';
+        }
+        if (array_key_exists('recovery_marker_retained', $drill) && $drill['recovery_marker_retained'] !== false) {
+            $failures[] = 'recovery_marker_retained: 恢复标记未清除';
+        }
+        $expected = match ($name) {
+            'database_restart' => ['server_errors' => 0, 'action_exit_code' => 0],
+            'redis_degradation' => ['degraded_ready_observed' => true, 'live_during_fault' => true, 'controlled_5xx_only' => true, 'down_exit_code' => 0, 'up_exit_code' => 0],
+            'worker_restart' => ['state_consistent' => true],
+            default => [],
+        };
+        foreach ($expected as $key => $value) {
+            if (($drill[$key] ?? null) !== $value) {
+                $failures[] = $key . ': 证据缺失或不满足通过条件';
+            }
+        }
+        if ($name === 'database_restart') {
+            $killed = $drill['killed_connections'] ?? null;
+            $injected = match ($drill['action'] ?? null) {
+                'docker_restart' => true,
+                'terminate_client_connections' => is_int($killed) && $killed > 0,
+                default => false,
+            };
+            if (!$injected) {
+                $failures[] = 'action: 没有真实注入数据库故障的证据';
+            }
+        }
+        if ($name === 'worker_restart') {
+            $killedPid = $drill['killed_worker_pid'] ?? null;
+            $newPid = $drill['new_worker_pid'] ?? null;
+            if (!is_int($killedPid) || $killedPid < 1 || !is_int($newPid) || $newPid < 1 || $newPid === $killedPid) {
+                $failures[] = 'new_worker_pid: 没有新 worker 替换被杀进程的证据';
+            }
+        }
+        if ($name === 'database_restart' || $name === 'worker_restart') {
+            $successes = $drill['consecutive_successes'] ?? null;
+            $tail = is_array($drill['after'] ?? null) ? array_slice($drill['after'], -3) : [];
+            $healthy = array_filter($tail, static fn (mixed $probe): bool => is_array($probe) && ($probe['ok'] ?? null) === true
+                && is_int($probe['status'] ?? null) && $probe['status'] >= 200 && $probe['status'] < 300);
+            if (!is_int($successes) || $successes < 3 || count($healthy) < 3) {
+                $failures[] = 'consecutive_successes: 连续恢复成功不足 3 次';
+            }
         }
 
         return $failures;

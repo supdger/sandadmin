@@ -160,6 +160,48 @@ final class ReportGeneratorTest extends TestCase
         self::assertStringContainsString('恢复后最后一次探测未证明恢复成功', implode("\n", $report['gate']['failures']));
     }
 
+    /** @return iterable<string,array{string,string,mixed}> 第三项为 null 表示删除该字段。 */
+    public static function brokenChaosEvidence(): iterable
+    {
+        yield 'db zero successes' => ['database_restart', 'consecutive_successes', 0];
+        yield 'db two successes' => ['database_restart', 'consecutive_successes', 2];
+        yield 'db string successes' => ['database_restart', 'consecutive_successes', '3'];
+        yield 'db missing successes' => ['database_restart', 'consecutive_successes', null];
+        yield 'db server errors' => ['database_restart', 'server_errors', 1];
+        yield 'db nothing killed' => ['database_restart', 'killed_connections', 0];
+        yield 'db action failed' => ['database_restart', 'action_exit_code', 1];
+        yield 'db unknown action' => ['database_restart', 'action', 'not_injected'];
+        yield 'db too few probes' => ['database_restart', 'after', [['ok' => true, 'status' => 200]]];
+        yield 'redis not degraded' => ['redis_degradation', 'degraded_ready_observed', false];
+        yield 'redis missing degraded' => ['redis_degradation', 'degraded_ready_observed', null];
+        yield 'redis live lost' => ['redis_degradation', 'live_during_fault', false];
+        yield 'redis uncontrolled 5xx' => ['redis_degradation', 'controlled_5xx_only', false];
+        yield 'redis stop failed' => ['redis_degradation', 'down_exit_code', 1];
+        yield 'redis start failed' => ['redis_degradation', 'up_exit_code', 1];
+        yield 'worker no new pid' => ['worker_restart', 'new_worker_pid', null];
+        yield 'worker same pid' => ['worker_restart', 'new_worker_pid', 12344];
+        yield 'worker state differs' => ['worker_restart', 'state_consistent', false];
+        yield 'worker zero successes' => ['worker_restart', 'consecutive_successes', 0];
+        yield 'recorded errors' => ['worker_restart', 'errors', ['boom']];
+        yield 'marker retained' => ['redis_degradation', 'recovery_marker_retained', true];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('brokenChaosEvidence')]
+    public function testChaosEvidenceIsRecomputedDespitePassFlag(string $drill, string $key, mixed $value): void
+    {
+        $chaos = ReportGenerator::dryRunChaos();
+        self::assertTrue(ReportGenerator::build(null, $chaos, 'pgsql', true)['gate']['pass']);
+        if ($value === null) {
+            unset($chaos['drills'][$drill][$key]);
+        } else {
+            $chaos['drills'][$drill][$key] = $value;
+        }
+        $report = ReportGenerator::build(null, $chaos, 'pgsql', true);
+
+        self::assertFalse($report['gate']['pass']);
+        self::assertFalse($report['chaos']['drills'][$drill]['pass']);
+    }
+
     public function testSecretsAreRedactedFromReportAndMarkdown(): void
     {
         $benchmark = ReportGenerator::dryRunBenchmark();

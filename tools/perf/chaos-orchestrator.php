@@ -190,13 +190,13 @@ try {
     }
     $drills = [];
     if (in_array('database', $only, true)) {
-        $drills['database_restart'] = drillDatabase($baseUrl, $cookie, $options, $recoveryTimeout, $recoveryOutput, $isolation['token']);
+        $drills['database_restart'] = drillDatabase($baseUrl, $cookie, $options, $recoveryTimeout, $recoveryOutput, $isolation);
     }
     if (in_array('redis', $only, true)) {
         $drills['redis_degradation'] = drillRedis($baseUrl, $options, $recoveryTimeout, $holdMs, $recoveryOutput, $isolation['token']);
     }
     if (in_array('worker', $only, true)) {
-        $drills['worker_restart'] = drillWorker($baseUrl, $cookie, $port, $recoveryTimeout, $recoveryOutput, $isolation['token']);
+        $drills['worker_restart'] = drillWorker($baseUrl, $cookie, $recoveryTimeout, $recoveryOutput, $isolation);
     }
     $raw = [
         'kind' => 'chaos',
@@ -321,9 +321,10 @@ function assertChaosBaseline(string $baseUrl, string $cookie, bool $needsAuthent
     }
 }
 
-/** @param array<string,mixed> $options @return array<string,mixed> */
-function drillDatabase(string $baseUrl, string $cookie, array $options, int $recoveryTimeout, string $outputDir, string $isolationInstance): array
+/** @param array<string,mixed> $options @param array{token:string,master_pid:int,server_root:string} $isolation @return array<string,mixed> */
+function drillDatabase(string $baseUrl, string $cookie, array $options, int $recoveryTimeout, string $outputDir, array $isolation): array
 {
+    $isolationInstance = $isolation['token'];
     $headers = ['Cookie' => 'sandadmin_session=' . $cookie];
     $before = HttpClient::request('GET', $baseUrl . '/api/admin/v1/auth/me', $headers, null, 5.0);
     $beforeOk = HttpClient::envelopeOk($before);
@@ -352,6 +353,10 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
         if ($dbUrl === null) {
             throw new InvalidArgumentException('database 演练需要 SAND_PERF_DB_URL；或用 --db-container 指定测试容器');
         }
+        $workers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid']);
+        if ($workers === []) {
+            throw new RuntimeException('注入前找不到开场核验的 Webman worker，拒绝切断数据库连接');
+        }
         $action = 'terminate_client_connections';
         $actionPayload = ['type' => 'terminate_client_connections'];
     }
@@ -365,9 +370,6 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
             $errors[] = '数据库容器重启命令失败：' . implode(' ', array_slice($command['output'], -2));
         }
     } else {
-        $parts = parse_url($baseUrl);
-        $port = is_array($parts) && isset($parts['port']) ? (int) $parts['port'] : 8791;
-        $workers = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
         $workerPids = array_map(static fn (array $worker): int => (int) $worker['pid'], $workers);
         $killed = (new DbProbe((string) $dbUrl))->terminateClientConnections($workerPids);
         if ($killed === 0) {
@@ -537,13 +539,13 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
 }
 
 /** @return array<string,mixed> */
-function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTimeout, string $outputDir, string $isolationInstance): array
+function drillWorker(string $baseUrl, string $cookie, int $recoveryTimeout, string $outputDir, array $isolation): array
 {
-    $beforeWorkers = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
+    $isolationInstance = $isolation['token'];
+    $beforeWorkers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid']);
     if ($beforeWorkers === []) {
         throw new RuntimeException('找不到本机 Webman worker；worker 演练必须在运行服务的机器上执行');
     }
-    WorkerProcess::assertSingleWorkerFamily($beforeWorkers, 'worker 演练');
     $headers = ['Cookie' => 'sandadmin_session=' . $cookie];
     $before = HttpClient::request('GET', $baseUrl . '/api/admin/v1/auth/me', $headers, null, 5.0);
     $beforeOk = HttpClient::envelopeOk($before);
@@ -562,6 +564,11 @@ function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTi
         throw new RuntimeException('缺少 posix_kill，无法在固定白名单内执行 worker 故障注入');
     }
     $beforeState = responseStateFingerprint($before);
+    // 登录与基线请求耗时期间实例可能已更换，kill 前再取一次绑定快照。
+    $beforeWorkers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid']);
+    if ($beforeWorkers === []) {
+        throw new RuntimeException('注入前找不到开场核验的 Webman worker，拒绝 kill');
+    }
     $victim = (int) $beforeWorkers[0]['pid'];
     $registry = RecoveryRegistry::register($outputDir, 'worker_restart', ['type' => 'worker_sigkill', 'worker_pid' => $victim]);
     $registry->persist('fault_injection_started');
@@ -576,7 +583,7 @@ function drillWorker(string $baseUrl, string $cookie, int $port, int $recoveryTi
     $newPid = null;
     $afterWorkers = [];
     while (microtime(true) < $deadline) {
-        $afterWorkers = WorkerProcess::snapshot($port, WorkerProcess::hostFromUrl($baseUrl));
+        $afterWorkers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid']);
         $pids = array_map(static fn (array $worker): int => (int) $worker['pid'], $afterWorkers);
         if (!in_array($victim, $pids, true) && count($pids) >= count($beforeWorkers)) {
             foreach ($pids as $pid) {

@@ -83,13 +83,13 @@ final class LoadRunner
                 $pid = pcntl_fork();
                 if ($pid === -1) {
                     if ($asyncSignals) {
-                        pcntl_async_signals(true);
+                        self::resumeSignals();
                     }
                     throw new \RuntimeException('pcntl_fork 失败');
                 }
                 if ($pid === 0) {
                     if ($asyncSignals) {
-                        pcntl_async_signals(true);
+                        self::resumeSignals();
                     }
                     self::workerLoop($worker, $measureStart, $deadline, $warmupIterations, $iteration, $file, $throttleFile, $maxRate);
                     exit(0);
@@ -97,7 +97,7 @@ final class LoadRunner
                 $children[] = $pid;
                 $childrenSettled = false;
                 if ($asyncSignals) {
-                    pcntl_async_signals(true);
+                    self::resumeSignals();
                 }
             }
             foreach ($children as $pid) {
@@ -130,6 +130,13 @@ final class LoadRunner
                 }
             }
         }
+    }
+
+    /** 重新开启异步处理不会补派屏蔽窗口内已入队的信号，必须显式 dispatch。 */
+    private static function resumeSignals(): void
+    {
+        pcntl_async_signals(true);
+        pcntl_signal_dispatch();
     }
 
     /** @return array<int,mixed> */
