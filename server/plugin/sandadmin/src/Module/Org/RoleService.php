@@ -374,8 +374,17 @@ final class RoleService
         $this->guardSelfLockout($id, $codes, $actor);
         $affected = 0;
         $this->connection->transactional(function () use ($id, $scope, $deptIds, $codes, $actor, $name, $requestId, $ip, $device, &$affected): void {
+            $editable = $this->knownPermissionCodes();
+            // 不在当前可编辑树里的历史/插件授权不属于本次表单状态，保存时原样保留。
+            $preserved = [];
+            foreach ($this->connection->fetchFirstColumn('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$id]) as $code) {
+                if (is_string($code) && !isset($editable[$code]) && !in_array($code, $preserved, true)) {
+                    $preserved[] = $code;
+                }
+            }
+            $grants = array_values(array_unique(array_merge($codes, $preserved)));
             $this->connection->executeStatement('DELETE FROM sand_system_role_permission WHERE role_id = ?', [$id]);
-            foreach ($codes as $code) {
+            foreach ($grants as $code) {
                 $this->connection->insert('sand_system_role_permission', ['role_id' => $id, 'permission_code' => $code]);
             }
             $this->connection->executeStatement('DELETE FROM sand_system_role_dept WHERE role_id = ?', [$id]);
@@ -502,16 +511,9 @@ final class RoleService
         ];
     }
 
-    /**
-     * @param array<string, mixed> $body
-     *
-     * @return list<string>
-     */
-    private function codeList(array $body): array
+    /** @return array<string, true> */
+    private function knownPermissionCodes(): array
     {
-        if (!isset($body['permission_codes']) || !is_array($body['permission_codes'])) {
-            throw OrgException::invalid(['permission_codes' => ['权限清单不正确']]);
-        }
         $known = [];
         foreach ($this->permissionTree()['items'] as $group) {
             $menus = $group['menus'] ?? [];
@@ -533,6 +535,21 @@ final class RoleService
                 }
             }
         }
+
+        return $known;
+    }
+
+    /**
+     * @param array<string, mixed> $body
+     *
+     * @return list<string>
+     */
+    private function codeList(array $body): array
+    {
+        if (!isset($body['permission_codes']) || !is_array($body['permission_codes'])) {
+            throw OrgException::invalid(['permission_codes' => ['权限清单不正确']]);
+        }
+        $known = $this->knownPermissionCodes();
         $codes = [];
         foreach ($body['permission_codes'] as $code) {
             if (!is_string($code) || !isset($known[$code])) {
