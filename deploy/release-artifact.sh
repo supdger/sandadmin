@@ -110,17 +110,31 @@ extract_release() {
   tmp="$RELEASES/.incoming.$$"
   rm -rf "$tmp"
   mkdir -p "$tmp"
-  tar -xzf "$ARTIFACT" -C "$tmp"
+  if ! tar -xzf "$ARTIFACT" -C "$tmp"; then
+    rm -rf "$tmp"
+    echo "FAIL 制品解包失败，未发布半截目录" >&2
+    return 1
+  fi
   count=$(find "$tmp" -mindepth 1 -maxdepth 1 | wc -l)
   if [ "$count" != "1" ] || [ ! -d "$tmp/$top" ]; then
     rm -rf "$tmp"
     echo "FAIL 制品必须只含一个顶层目录" >&2
     exit 1
   fi
-  mv "$tmp/$top" "$target"
+  if ! validate_release "$tmp/$top" >&2; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  if ! prepare_release "$tmp/$top"; then
+    rm -rf "$tmp"
+    return 1
+  fi
+  if ! mv "$tmp/$top" "$target"; then
+    rm -rf "$tmp"
+    echo "FAIL 制品发布到 releases 失败" >&2
+    return 1
+  fi
   rm -rf "$tmp"
-  validate_release "$target" >&2 || return 1
-  prepare_release "$target" || return 1
   printf '%s\n' "$target"
 }
 

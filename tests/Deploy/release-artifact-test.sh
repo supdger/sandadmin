@@ -94,6 +94,23 @@ if bash deploy/release-artifact.sh install "$TMP/sandadmin-vbad.tar.gz" "$TMP/ba
 fi
 assert_file_contains '生产路由表残留' "$TMP/bad.out" '含开发路由制品拒绝原因'
 
+# 截断制品不得在 releases 留下半截目录；换成完整同版本制品后必须能重试。
+make_artifact vtrunc "$TMP/sandadmin-vtrunc-full.tar.gz"
+cp "$TMP/sandadmin-vtrunc-full.tar.gz" "$TMP/sandadmin-vtrunc.tar.gz"
+size=$(stat -c %s "$TMP/sandadmin-vtrunc.tar.gz")
+truncate -s $((size * 2 / 3)) "$TMP/sandadmin-vtrunc.tar.gz"
+if bash deploy/release-artifact.sh install "$TMP/sandadmin-vtrunc.tar.gz" "$TMP/trunc-root" >"$TMP/trunc.out" 2>&1; then
+  echo 'FAIL 截断制品未被拒绝' >&2
+  exit 1
+fi
+[ ! -e "$TMP/trunc-root/releases/sandadmin-vtrunc" ] || {
+  echo 'FAIL 截断制品留下半截 releases 目录' >&2
+  exit 1
+}
+cp "$TMP/sandadmin-vtrunc-full.tar.gz" "$TMP/sandadmin-vtrunc.tar.gz"
+bash deploy/release-artifact.sh install "$TMP/sandadmin-vtrunc.tar.gz" "$TMP/trunc-root" >"$TMP/trunc-retry.out" 2>&1
+assert_file_contains '生产制品已安装' "$TMP/trunc-retry.out" '截断失败后完整制品重试'
+
 # 第一次升级迁移失败：服务保持停止，不能出现 start。
 make_artifact v2 "$TMP/sandadmin-v2.tar.gz"
 export UPGRADE_TEST_LOG="$TMP/actions.log"
