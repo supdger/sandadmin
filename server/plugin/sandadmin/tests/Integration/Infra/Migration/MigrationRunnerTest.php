@@ -26,6 +26,7 @@ use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
+use Sandadmin\Infra\Migration\MigrationRetirement;
 
 /**
  * 迁移执行器真库验证：空库 → 0001…0014 → 回退到 0003 → 再升级到核心边界；D01 退役的 0015–0040 不再执行，
@@ -136,6 +137,33 @@ final class MigrationRunnerTest extends TestCase
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);
         }
+    }
+
+    public function testRetiredLedgerRowsBlockDowngradeAcrossRetirementWindow(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
+        $ledger = new MigrationLedger($this->conn());
+        foreach ($catalog->forNamespace('host') as $file) {
+            if (MigrationRetirement::isRetired($file)) {
+                $ledger->record($file, 'up', 'applied', $file->name, $file->checksum, 'phpunit', 0);
+            }
+        }
+
+        try {
+            $runner->downgrade('host', '0014');
+            self::fail('D01 退役区间不得执行 down');
+        } catch (MigrationException $exception) {
+            self::assertStringContainsString('D01 退役迁移', $exception->getMessage());
+        }
+        self::assertSame(26, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version BETWEEN '0015' AND '0040' AND status = 'applied'"
+        ));
+        self::assertSame(0, $this->countRows(
+            'SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'
+        ));
     }
 
     public function testReleasedIdNodeRowBlocksDown(): void

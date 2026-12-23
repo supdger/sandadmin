@@ -189,6 +189,9 @@ final class MigrationRunner
                 if (!$file instanceof MigrationFile || !$file->hasDown()) {
                     throw new MigrationException("迁移 {$namespace}/{$version} 没有回退文件，无法回退到 {$to}");
                 }
+                if (MigrationRetirement::isRetired($file)) {
+                    throw new MigrationException("D01 退役迁移 {$namespace}/{$version} 冻结不再执行 down；跨退役区间回退必须先由独立插件接管或从备份恢复");
+                }
                 $plan[] = $file;
             }
             if ($plan === []) {
