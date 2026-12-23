@@ -70,6 +70,17 @@ final class PackageTrustBuildTest extends TestCase
         self::assertSame(1, $revokedCode, implode("\n", $third));
     }
 
+    public function testContractBuildRejectsMissingExpectedPreviousValue(): void
+    {
+        $root = dirname(__DIR__, 6);
+        $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($root . '/tools/contract-build')
+            . ' --assembly ' . escapeshellarg($this->dir . '/assembly')
+            . ' --expected-previous 2>&1';
+        exec($command, $output, $code);
+        self::assertSame(2, $code, implode("\n", $output));
+        self::assertStringContainsString('--expected-previous 缺少代次标识', implode("\n", $output));
+    }
+
     public function testContractBuildAcceptsRawSigningKeyWithBoundaryWhitespaceBytes(): void
     {
         $root = dirname(__DIR__, 6);

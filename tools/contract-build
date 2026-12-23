@@ -112,6 +112,10 @@ for ($i = 0; $i < count($args); $i++) {
             break;
         case '--expected-previous':
             $expectedPrevious = $args[++$i] ?? null;
+            if ($expectedPrevious === null || str_starts_with($expectedPrevious, '--')) {
+                fwrite(STDERR, "--expected-previous 缺少代次标识（首次激活请显式传入空字符串）\n");
+                exit(2);
+            }
             break;
         case '--verify-assembly':
             $verifyTarget = $args[++$i] ?? null;
