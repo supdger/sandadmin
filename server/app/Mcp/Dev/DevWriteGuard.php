@@ -779,8 +779,8 @@ final class DevWriteGuard
         if (is_link($directory)) {
             throw new WriteGuardException('WRITE_PATH_INVALID', '目标父目录不能是符号链接', ['path' => $relativePath]);
         }
-        $real = realpath($directory);
-        if (!is_string($real) || ($real !== $root && !str_starts_with($real, $root . '/'))) {
+        $resolvedParent = realpath($directory);
+        if (!is_string($resolvedParent) || ($resolvedParent !== $root && !str_starts_with($resolvedParent, $root . '/'))) {
             throw new WriteGuardException('WRITE_PATH_INVALID', '目标父目录越过仓库根目录', ['path' => $relativePath]);
         }
         $stat = @lstat($directory);
@@ -790,7 +790,7 @@ final class DevWriteGuard
         $fields = $this->statFields($stat, $relativePath);
 
         return [
-            'realpath' => $real,
+            'realpath' => $resolvedParent,
             'device' => $fields['device'],
             'inode' => $fields['inode'],
         ];
