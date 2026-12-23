@@ -43,4 +43,21 @@ if SAND_HEALTH_READY_URL=http://127.0.0.1:18791/health/ready?state=http503 php d
   exit 1
 fi
 
+# 未显式覆盖探针地址时，必须跟随自定义后端端口；制品布局下也要能读 server/.env。
+SANDADMIN_SERVER_PORT=18791 php deploy/health-ready.php || {
+  echo 'FAIL 自定义端口环境变量未生效' >&2
+  exit 1
+}
+mkdir -p "$TMP/artifact/deploy" "$TMP/artifact/server"
+cp deploy/health-ready.php "$TMP/artifact/deploy/health-ready.php"
+printf 'SANDADMIN_SERVER_PORT=18791
+' > "$TMP/artifact/server/.env"
+(
+  cd "$TMP/artifact"
+  php deploy/health-ready.php
+) || {
+  echo 'FAIL server/.env 自定义端口未生效' >&2
+  exit 1
+}
+
 echo 'PASS /health/ready 探针按 HTTP 状态与 status=ready 双重判断'
