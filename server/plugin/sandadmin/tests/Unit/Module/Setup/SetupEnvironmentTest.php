@@ -28,6 +28,39 @@ final class SetupEnvironmentTest extends TestCase
         self::assertSame('/etc/db-ca.pem', $values['DB_TLS_CA'] ?? null);
     }
 
+    public function testDbalConnectionCarriesMysqlTlsPdoOptions(): void
+    {
+        if (!class_exists(\Pdo\Mysql::class)) {
+            self::markTestSkipped('需要 PHP 8.4 pdo_mysql 驱动类');
+        }
+        $ca = tempnam(sys_get_temp_dir(), 'sand-mysql-ca-');
+        if (!is_string($ca)) {
+            self::fail('无法创建临时 CA 文件');
+        }
+        file_put_contents($ca, 'test-ca');
+        try {
+            $connection = SetupEnvironment::connectDbal([
+                'APP_ENV' => 'production',
+                'DB_TYPE' => 'mysql',
+                'DB_HOST' => 'db.example.com',
+                'DB_PORT' => '3306',
+                'DB_NAME' => 'sandadmin',
+                'DB_USER' => 'sandadmin',
+                'DB_PASSWORD' => 'secret',
+                'DB_TLS_MODE' => 'verify-full',
+                'DB_TLS_CA' => $ca,
+            ]);
+            $params = $connection->getParams();
+            $driverOptions = $params['driverOptions'] ?? null;
+
+            self::assertIsArray($driverOptions);
+            self::assertSame($ca, $driverOptions[\Pdo\Mysql::ATTR_SSL_CA] ?? null);
+            self::assertTrue($driverOptions[\Pdo\Mysql::ATTR_SSL_VERIFY_SERVER_CERT] ?? false);
+        } finally {
+            unlink($ca);
+        }
+    }
+
     public function testExistingDeploymentKeysAndValidSecretsArePreserved(): void
     {
         $existingCrypto = 'v1=' . base64_encode(str_repeat('k', 32));

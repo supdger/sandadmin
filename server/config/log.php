@@ -28,12 +28,13 @@ return [
         ],
         'handlers' => [
             [
-                'class' => Monolog\Handler\RotatingFileHandler::class,
+                'class' => Sandadmin\Infra\Log\SizeRotatingFileHandler::class,
                 'constructor' => [
                     runtime_path() . '/logs/webman.log',
-                    // 滚动份数 = 留存天数 + 1 作兜底，真正的按天清理由 LogRetentionWorker 执行
+                    // 低输出时约等于留存天数 + 1 个按天文件；高输出时该份数同时是容量安全阀。
                     184, //$maxFiles
                     Monolog\Logger::DEBUG,
+                    2 * 1024 * 1024, //$maxBytes：单文件 2 MiB，普通通道总占用约 368 MiB 封顶
                 ],
                 // 单行 JSON（time/level/channel/message/context/request_id…），
                 // 供日志平台直接检索；契约见 docs/observability/。
@@ -53,11 +54,12 @@ return [
         ],
         'handlers' => [
             [
-                'class' => Monolog\Handler\RotatingFileHandler::class,
+                'class' => Sandadmin\Infra\Log\SizeRotatingFileHandler::class,
                 'constructor' => [
                     runtime_path() . '/logs/security.log',
                     185, //$maxFiles
                     Monolog\Logger::INFO,
+                    2 * 1024 * 1024, //$maxBytes：单文件 2 MiB，安全通道总占用约 370 MiB 封顶
                 ],
                 'formatter' => [
                     'class' => Sandadmin\Infra\Log\JsonLogFormatter::class,

@@ -91,7 +91,7 @@ ssl_cert=/etc/mysql/server.crt
 ssl_key=/etc/mysql/server.key
 ```
 
-**当前 1.x 已知安装边界**：初始管理员创建链路使用 Doctrine `pdo_mysql` DSN，TLS CA 没有传到底层 PDO；MySQL 服务端开启 `require_secure_transport=ON` 时，安装会在迁移完成后、创建管理员前失败。这不是证书或账号配置错误。该内核问题修复前，不要用 MySQL 做生产首装；可先选 PostgreSQL，或先单独修复内核后再启用 `mysql84` 首装。
+MySQL 生产首装与运行时都必须使用 `verify-full`。安装器会把 CA 作为 PDO TLS 选项传给 Doctrine `pdo_mysql` 连接；业务连接继续使用只授权 `sandadmin` 库的账号，不要为了安装改拿 root 跑应用，也不要为了绕过证书校验改成 `disable`。如果从空库首装失败，先核对 CA、证书主机名、账号和 `require_secure_transport=ON`，不要改用明文连接。
 
 #### MySQL binlog 防爆磁盘硬配置
 
@@ -149,7 +149,7 @@ sudo php webman sand:install \
   --admin-nickname=<管理员姓名>
 ```
 
-数据库要求客户端证书时，增加 `--db-tls-cert` 与 `--db-tls-key`。完整参数以 `php webman sand:install --help` 为准。MySQL 参数是 `--db-type=mysql`、`--db-port=3306`，但在第 3 节所述内核安装边界修复前，不要用它做生产首装。
+数据库要求客户端证书时，增加 `--db-tls-cert` 与 `--db-tls-key`。完整参数以 `php webman sand:install --help` 为准。MySQL 参数是 `--db-type=mysql`、`--db-port=3306`；CA 必须能验证 `mysql84`（或你的外部数据库主机名）对应的服务端证书。
 
 安装器会自动生成密钥、写入精简 `server/.env`、执行迁移并创建初始管理员。不要手工复制 `.env.example`，不要手搓密钥。
 
@@ -260,7 +260,9 @@ root /opt/sandadmin/current/server/public;
 proxy_pass http://127.0.0.1:8791;
 ```
 
-`proxy_pass` 末尾不能多写 `/`。检查并加载：
+`proxy_pass` 末尾不能多写 `/`。上传与私有附件只允许走 `/api/admin/v1/files/{file_id}/download` 的后端鉴权下载；不要新增 `/uploads/` 或任何指向 `server/runtime/files` 的公开 `alias`。确有公开静态资源时，把它们放到发行包 `server/public` 或独立的公开静态目录，绝不放在私有上传目录里。
+
+检查并加载：
 
 ```bash
 sudo nginx -t
@@ -281,7 +283,7 @@ sudo systemctl reload nginx
 - PostgreSQL 17、PostgreSQL 15、MySQL 8.4 是三个互斥 profile，只能选一个；
 - 内置数据库 profile 自动生成本部署专用 CA 和服务端证书，应用固定用 `verify-full` 连接；
 - 每个服务都强制 `json-file` 日志 `max-size: "50m"`、`max-file: "5"`；
-- MySQL 服务内置 `require_secure_transport=ON`、`binlog_expire_logs_seconds=604800` 与 `max_binlog_size=100M`；但受上一节已知安装边界影响，内核修复前不要把 `mysql84` 当作可完成首装的生产路径。
+- MySQL 服务内置 `require_secure_transport=ON`、`binlog_expire_logs_seconds=604800` 与 `max_binlog_size=100M`；首装与初始管理员创建链路固定使用 `verify-full` TLS。
 
 ### 6.1 准备变量和目录
 
@@ -292,6 +294,7 @@ SANDADMIN_RELEASE_DIR=/opt/sandadmin/current
 SANDADMIN_RUNTIME_DIR=/srv/sandadmin/runtime
 SANDADMIN_ENV_FILE=/srv/sandadmin/config/env
 SAND_DB_TLS_DIR=/srv/sandadmin/db-tls
+SAND_IDGEN_WITNESS_TLS_DIR=/srv/sandadmin/idgen-witness
 SAND_DB_TYPE=pgsql
 SAND_DB_HOST=postgres17
 SAND_DB_PORT=5432
@@ -325,6 +328,23 @@ sudo chown -R 33:33 /opt/sandadmin/current/ /srv/sandadmin/runtime
 ```
 
 这个 CA 必须能验证 `SAND_DB_HOST` 对应的服务端证书。内置 profile 则不用手工放证书，编排会生成只覆盖 `postgres17`、`postgres15`、`mysql84` 三个服务名的本地证书。
+
+独立发号见证的 mTLS 凭据也必须提前放到制品外，compose 会把它只读挂到容器内 `/run/idgen-witness`：
+
+```bash
+sudo install -d -m 0750 -o root -g 33 /srv/sandadmin/idgen-witness
+sudo install -m 0640 -o root -g 33 \
+  /path/to/witness-ca.crt \
+  /srv/sandadmin/idgen-witness/ca.crt
+sudo install -m 0640 -o root -g 33 \
+  /path/to/witness-client.crt \
+  /srv/sandadmin/idgen-witness/client.crt
+sudo install -m 0640 -o root -g 33 \
+  /path/to/witness-client.key \
+  /srv/sandadmin/idgen-witness/client.key
+```
+
+容器内应用只读这三个文件；宿主机私钥不向组外或其他用户开放。`SAND_IDGEN_WITNESS_TLS_DIR` 必须指向这个目录，不能指到制品内或临时目录。
 
 ### 6.2 选择一种数据库并启动
 
@@ -368,7 +388,15 @@ sudo chown -R root:root /opt/sandadmin/current/
 sudo chown -R 33:33 /srv/sandadmin/runtime
 ```
 
-编辑 `/srv/sandadmin/config/env`，按第 4.4 节改好生产值，再启动正式容器。**Docker 例外**：容器内不能把 `SANDADMIN_SERVER_LISTEN` 写成 `127.0.0.1`，否则宿主机端口转发进不来；删掉这一行使用默认 `0.0.0.0`，或明确写成 `http://0.0.0.0:8791`。
+编辑 `/srv/sandadmin/config/env`，按第 4.4 节改好生产值，再启动正式容器。Docker 编排里的发号见证文件路径固定是容器内路径：
+
+```dotenv
+SAND_IDGEN_WITNESS_CA=/run/idgen-witness/ca.crt
+SAND_IDGEN_WITNESS_CERT=/run/idgen-witness/client.crt
+SAND_IDGEN_WITNESS_KEY=/run/idgen-witness/client.key
+```
+
+**Docker 例外**：容器内不能把 `SANDADMIN_SERVER_LISTEN` 写成 `127.0.0.1`，否则宿主机端口转发进不来；删掉这一行使用默认 `0.0.0.0`，或明确写成 `http://0.0.0.0:8791`。
 
 ```bash
 docker compose --env-file .env.compose -f docker-compose.prod.yml --profile pgsql17 up -d sandadmin
@@ -390,22 +418,24 @@ logging:
 
 单个服务最多约保留 250 MiB 当前与压缩前滚动日志（实际磁盘占用还受 Docker 管理影响）。改派生编排时不能删除上限；如果改用 `local` 或其他 driver，也必须设置等价的大小与份数上限。
 
+容器 stdout 上限不是应用持久日志的替代品。当前默认配置同时给应用文件日志加硬容量阀：`webman.log` 与 `security.log` 每个滚动文件 2 MiB，滚动文件总数分别为 184/185 个（含活动文件），两路合计约 738 MiB 封顶；守护进程模式的 `stdout.log` 由应用内 `log_retention` 进程每秒修剪到 50 MiB 以内，`workerman.log` 由启动入口显式截断到约 10 MiB。异常洪峰下容量阀优先保护磁盘；要长期完整保留审计证据，必须同时接外置日志平台或独立日志卷监控。
+
 检查配置不启动容器：
 
 ```bash
 docker compose --env-file .env.compose -f docker-compose.prod.yml config --quiet
 ```
 
-## 7. 宿主机 logrotate 基线
+## 7. 宿主机日志容量基线
 
-应用内已经按 retention 清理 `webman.log`、`security.log` 及按日期滚动的应用日志；但 Workerman 的 `workerman.log` 与 `stdout.log` 仍可能在异常刷屏时快速增长。宿主机部署必须再加一层 logrotate。
+应用默认配置已经带两层保护：`webman.log` 与 `security.log` 使用有界大小滚动，`stdout.log` 由 `log_retention` 进程每秒修剪，`workerman.log` 由启动入口显式限制在约 10 MiB。宿主机部署仍必须保留 logrotate 作为独立兜底，防止应用进程异常退出后旧文件继续占盘或人为改动配置。
 
 复制 [deploy/logrotate-sandadmin.conf](deploy/logrotate-sandadmin.conf) 到 `/etc/logrotate.d/sandadmin`，改项目路径和运行用户。核心策略：
 
 - `daily` 且 `maxsize 50M`；
 - `rotate 5`；
 - `copytruncate`，不要求重启 Webman；
-- 不接管应用已按日期轮转和 retention 清理的 `webman-*.log`、`security-*.log`，避免双重轮转。
+- 不接管应用已按日期轮转、按大小分段和 retention 清理的 `webman-*.log`、`security-*.log`，避免双重轮转。
 
 手工验证语法：
 
@@ -464,10 +494,10 @@ sudo du -sh /srv/sandadmin/runtime/logs
 - [ ] `server/public/index.html` 存在，Nginx `root` 指向 `server/public`；
 - [ ] `/api/` 反代到 `127.0.0.1:8791`，`proxy_pass` 末尾没有 `/`；
 - [ ] `.env` 主文件是 `APP_ENV=production`、`APP_DEBUG=false`，端口 `8791`，站点源无尾斜杠；
-- [ ] 生产 `fixed` 或 `lease` 发号配置完整，未使用 standalone；
+- [ ] 生产 `fixed` 或 `lease` 发号配置完整，未使用 standalone；witness mTLS 三个文件在制品外并只读挂入应用容器；
 - [ ] 制品源码和插件目录对运行账号只读；只有 `/srv/sandadmin/runtime` 可写；
 - [ ] `.env`、上传文件和安装锁都在制品外，切换 `current` 不会丢状态；
-- [ ] Docker 每个服务都有 50m×5 日志上限，或宿主机 logrotate 已生效；
-- [ ] 上传目录不放在可执行 PHP 的 Web 根下；
+- [ ] Docker 每个服务都有 50m×5 stdout 日志上限，应用持久日志大小滚动保护未删除；宿主机 logrotate 已生效；
+- [ ] `server/runtime/files` 没有任何公开 Nginx alias，附件只经 `/api/` 鉴权下载；
 - [ ] 安装容器未常驻，网页安装入口未暴露，临时截图、日志、测试报告和 `output/` 已清理；
 - [ ] 普通用户视角全站验收完成。

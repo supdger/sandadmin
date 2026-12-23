@@ -6,6 +6,7 @@
 #   tools/pre-merge.sh                    # 同 --fast
 #   tools/pre-merge.sh --fast             # 快档：php -l + 模块测试目录检查
 #                                         #       + 契约一致性 + 路由权限门禁
+#                                         #       + 生产部署基线（附件鉴权/witness/日志容量）
 #                                         #       + 危险函数白名单扫描
 #                                         #       + 输入输出三条禁令扫描
 #                                         #       + 出站 HTTP 原语扫描
@@ -118,6 +119,10 @@ php tools/contract-build --check || fail "contract-build --check"
 # ---------- 4. 路由权限门禁 ----------
 step "路由权限门禁（x-permission 声明 + handler 判定 + dev 路由）"
 php tools/check-route-permission.php || fail "check-route-permission"
+
+# ---------- 4.1 生产部署基线 ----------
+step "生产部署基线（附件鉴权、witness 挂载、MySQL TLS、日志容量）"
+php tools/check-production-baseline.php || fail "check-production-baseline"
 
 # ---------- 5. 危险函数白名单扫描 ----------
 step "危险函数白名单扫描"

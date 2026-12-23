@@ -48,8 +48,8 @@ tail -n 80 runtime/logs/workerman.log
 | 刷新子页面 404 | 没配 SPA 回退 | `location / { try_files $uri $uri/ /index.html; }` |
 | `/assets/` 404 | `server/public` 不完整或路径指错 | 重新放置完整发行包，不要只拷贝 `index.html` |
 | 在生产包里找 `admin-web/dist` | 发行包已把前端产物并入 `server/public` 并移除 `admin-web/dist` | 改用 `server/public`；只有源码构建时才有临时的 `admin-web/dist` |
-| `/uploads/` 404 | 没启用可选 alias，或实际文件不在 `server/runtime/files` | 不需要直出就走 `/api/` 下载；需要直出再核对 alias 路径 |
-| 上传文件能访问 PHP 等脚本 | 上传目录暴露方式错误 | 立即删除直出或保留模板里的脚本扩展 `deny all`；上传目录必须在 Web 根之外 |
+| `/uploads/` 404 | 生产模板不再提供上传目录公开直出 | 这是预期行为；附件走 `/api/admin/v1/files/{file_id}/download`，由后端鉴权 |
+| 上传文件能绕过登录直接访问 | 错误把 `server/runtime/files` 做了公开 alias | 立即删除该 alias 并 reload Nginx；上传目录不能公开暴露 |
 
 ## SSE 流式输出
 

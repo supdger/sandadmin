@@ -60,7 +60,7 @@ final class FileHttpTest extends TestCase
 
     private const PNG = "\x89PNG\r\n\x1a\n\x00\x00\x00\x0DIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89";
 
-    private function seed(): int
+    private function seed(FileVisibility $visibility = FileVisibility::Public): int
     {
         $stream = FileKit::stream(self::PNG);
         $key = $this->storage->writeStream($stream);
@@ -73,7 +73,7 @@ final class FileHttpTest extends TestCase
             sizeBytes: 8,
             sha256: str_repeat('b', 64),
             storageKey: $key,
-            visibility: FileVisibility::Public,
+            visibility: $visibility,
             purpose: FilePurpose::Attachment,
             usageTracked: false,
             uploaderId: 7,
@@ -264,6 +264,34 @@ final class FileHttpTest extends TestCase
         $id = $this->seed();
         $outcome = FileHttp::download($this->service(), new FakeUsageAccess(), null, (string) $id, 'req-15');
         self::assertSame(401, $outcome['status']);
+    }
+
+    public function testPrivateDownloadDeniesAnonymousActor(): void
+    {
+        $id = $this->seed(FileVisibility::Private);
+        $outcome = FileHttp::download($this->service(), new FakeUsageAccess(), null, (string) $id, 'req-private-anonymous');
+
+        self::assertSame(401, $outcome['status']);
+    }
+
+    public function testPrivateDownloadDeniesUnrelatedActor(): void
+    {
+        $id = $this->seed(FileVisibility::Private);
+        $outcome = FileHttp::download($this->service(), new FakeUsageAccess(), new FileActor(2, []), (string) $id, 'req-private-denied');
+
+        self::assertSame(403, $outcome['status']);
+        $body = $outcome['body'] ?? null;
+        self::assertIsArray($body);
+        self::assertSame('PERMISSION_DENIED', $body['code'] ?? null);
+    }
+
+    public function testPrivateDownloadAllowsUploader(): void
+    {
+        $id = $this->seed(FileVisibility::Private);
+        $outcome = FileHttp::download($this->service(), new FakeUsageAccess(), new FileActor(7, []), (string) $id, 'req-private-uploader');
+
+        self::assertSame(200, $outcome['status']);
+        self::assertArrayHasKey('file', $outcome);
     }
 
     public function testCleanupRequiresPermissionAndReturnsTaskAccepted(): void

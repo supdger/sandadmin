@@ -7,10 +7,10 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Infra\Log;
 
-use Monolog\Handler\RotatingFileHandler;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Log\LogRetentionException;
 use Sandadmin\Infra\Log\LogRetentionPolicy;
+use Sandadmin\Infra\Log\SizeRotatingFileHandler;
 
 /** 日志留存策略：通道分类、下限校验与文件清理目标解析。 */
 final class LogRetentionPolicyTest extends TestCase
@@ -107,7 +107,7 @@ final class LogRetentionPolicyTest extends TestCase
         }
     }
 
-    public function testShippedConfigPassesAndMaxFilesMatchesDays(): void
+    public function testShippedConfigPassesAndHasBoundedRotation(): void
     {
         $logConfig = require dirname(__DIR__, 6) . '/config/log.php';
         self::assertIsArray($logConfig);
@@ -122,17 +122,18 @@ final class LogRetentionPolicyTest extends TestCase
             foreach ($handlers as $handler) {
                 self::assertIsArray($handler);
                 self::assertSame(
-                    RotatingFileHandler::class,
+                    SizeRotatingFileHandler::class,
                     $handler['class'] ?? null,
                 );
                 $constructor = $handler['constructor'] ?? null;
                 self::assertIsArray($constructor);
-                // maxFiles 取留存天数 + 1：天数份滚动文件加当天活动文件
+                // 低输出时 maxFiles 仍约等于留存天数 + 1；高输出时同一数值兼任容量安全阀。
                 self::assertSame(
                     $days + 1,
                     $constructor[1] ?? null,
                     $channel['name'] . ' 通道 maxFiles 应为天数 + 1',
                 );
+                self::assertSame(2 * 1024 * 1024, $constructor[3] ?? null);
             }
         }
     }

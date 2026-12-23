@@ -4,7 +4,7 @@
 
 - 静态页面：发行包 `server/public`
 - API：`/api/` → `http://127.0.0.1:8791`
-- 上传文件：默认走 `/api/` 下载；确需静态直出时再用 `/uploads/` 只读 alias
+- 上传文件：一律走 `/api/` 下载并由后端鉴权；禁止把 `server/runtime/files` 公开静态直出
 
 ## 通用 Nginx
 
@@ -39,7 +39,7 @@
 ## 宝塔面板
 
 1. 在宝塔创建 PHP 站点，域名填后台域名；不需要选择“一键部署”或另建运行目录。
-2. 项目放在 `/www/wwwroot/sandadmin` 时，直接复制 [baota-sandadmin.conf](baota-sandadmin.conf)；路径不同就改 `root` 和 `/uploads/` 的 `alias`。
+2. 项目放在 `/www/wwwroot/sandadmin` 时，直接复制 [baota-sandadmin.conf](baota-sandadmin.conf)；路径不同就改 `root`。
 3. 在宝塔「网站 → 设置 → 配置文件」里合并模板内容；若面板已经生成 443/server 块，就优先保留宝塔的 SSL 证书行，只合并本模板的 `root`、`client_max_body_size` 和各 `location` 块。
 4. 在宝塔申请/开启 HTTPS 后，把 `.env` 主文件的 `SAND_SITE_ORIGIN` 改成 `https://你的域名`；同机宝塔反代时 `SAND_TRUSTED_PROXIES` 填 `127.0.0.1/32`。
 5. 启动后端：
@@ -64,7 +64,7 @@
 | API 反代 | `proxy_pass http://127.0.0.1:8791;` | 末尾多写 `/` 会把 `/api/` 前缀吃掉，接口 404 |
 | SSE | `proxy_buffering off;` + `gzip off;` | 流式内容会卡住，最后一次性出现 |
 | 前端路径 | `root .../server/public` | 指到 `admin-web/` 源码目录会白屏或暴露源码；发行包里没有生产用的 `admin-web/dist` |
-| 上传直出 | `alias .../server/runtime/files/` | 指错路径会 404；放进可执行 PHP 的 Web 根会有安全风险 |
+| 上传下载 | 只走 `/api/admin/v1/files/{file_id}/download` | 把 `server/runtime/files` 做公开 alias 会绕过下载鉴权，私有附件可能被匿名读取 |
 | 转发头 | `Forwarded` 清空，`Host`、`X-Forwarded-For`、`X-Forwarded-Proto` 三行保留 | 客户端 IP、HTTPS、Origin 校验会异常；不清空 `Forwarded` 会让访客伪造 IP |
 
 排错看 [troubleshooting.md](troubleshooting.md)。
