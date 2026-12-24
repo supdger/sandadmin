@@ -325,7 +325,7 @@ final class MigrationCommand
         }
         $scheme = $driver === 'pdo_mysql' ? 'mysql' : 'pgsql';
 
-        return sprintf(
+        $url = sprintf(
             '%s://%s:%s@%s:%d/%s',
             $scheme,
             $user,
@@ -334,6 +334,65 @@ final class MigrationCommand
             (int) $port,
             $database,
         );
+        $query = self::tlsQueryParams($driver, $environment);
+
+        if ($query === []) {
+            return $url;
+        }
+        // Doctrine DsnParser 会先 rawurldecode 整个 query，parse_str 再解一次；
+        // 与 InstallEnvironment::databaseUrl 保持同一口径，先预编码一层保证路径 round-trip。
+        $encodedQuery = [];
+        foreach ($query as $name => $value) {
+            $encodedQuery[$name] = rawurlencode($value);
+        }
+
+        return $url . '?' . http_build_query($encodedQuery, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /**
+     * 结构化 DB_TLS_* 配置必须与常驻进程走同一连接语义；迁移 CLI 只接受 URL，
+     * 因此在拼 URL 时显式转成 DatabaseConfig 允许的查询选项。
+     *
+     * @param array<string, string|false>|null $environment
+     * @return array<string, string>
+     */
+    private static function tlsQueryParams(string $driver, ?array $environment): array
+    {
+        $mode = strtolower(trim(self::envValue($environment, 'DB_TLS_MODE') ?? ''));
+        $ca = trim(self::envValue($environment, 'DB_TLS_CA') ?? '');
+        $cert = trim(self::envValue($environment, 'DB_TLS_CERT') ?? '');
+        $key = trim(self::envValue($environment, 'DB_TLS_KEY') ?? '');
+        $query = [];
+        if ($driver === 'pdo_pgsql') {
+            if ($mode !== '') {
+                $query['sslmode'] = $mode;
+            }
+            if ($ca !== '') {
+                $query['sslrootcert'] = $ca;
+            }
+            if ($cert !== '') {
+                $query['sslcert'] = $cert;
+            }
+            if ($key !== '') {
+                $query['sslkey'] = $key;
+            }
+
+            return $query;
+        }
+        if ($mode !== '') {
+            $query['ssl_verify_server_cert'] = $mode === 'disable' ? 'false' : 'true';
+        }
+        if ($ca !== '') {
+            $query['ssl_ca'] = $ca;
+        }
+        if ($cert !== '') {
+            $query['ssl_cert'] = $cert;
+        }
+        if ($key !== '') {
+            $query['ssl_key'] = $key;
+        }
+
+        return $query;
     }
 
     /** @param array<string, string|false>|null $environment */

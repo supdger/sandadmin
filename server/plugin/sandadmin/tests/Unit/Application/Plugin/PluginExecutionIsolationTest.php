@@ -17,10 +17,12 @@ use Sandadmin\Domain\Plugin\PluginRuntimeSnapshot;
 use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
 use Sandadmin\Domain\Plugin\PluginStateStoreInterface;
 use Sandadmin\Http\BizKernel;
+use Sandadmin\Http\PrincipalProvider;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Module\Org\OrgActor;
 use Webman\Http\Request;
 use Webman\Http\Response;
 
@@ -144,6 +146,8 @@ final class PluginExecutionIsolationTest extends TestCase
             'path' => '/sand-ai/ping',
             'handler' => self::HANDLER_KEY,
             'plugin' => 'sand-ai',
+            'permission_kind' => 'single',
+            'permission_codes' => ['sand_ai:ping:read'],
             'invoker' => new class implements PluginHttpInvokerInterface {
                 public function invoke(
                     string $handlerKey,
@@ -157,7 +161,12 @@ final class PluginExecutionIsolationTest extends TestCase
             },
         ]]);
 
-        $kernel = BizKernel::fromRegistry($registry, $pluginLedger, $catalog);
+        $kernel = BizKernel::fromRegistry($registry, $pluginLedger, $catalog, new class implements PrincipalProvider {
+            public function resolve(object $request): OrgActor
+            {
+                return new OrgActor(1, 'tester', null, false, ['sand_ai:ping:read']);
+            }
+        });
         // 测试账本与生产事件表一样，必须把当前权威快照绑定到冻结装配代次。
         $current = $store->snapshot('sand-ai');
         if ($current instanceof PluginRuntimeSnapshot && $current->isExecutable()) {

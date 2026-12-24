@@ -43,6 +43,7 @@
         "ext-fileinfo": "*",
         "ext-mbstring": "*",
         "ext-pdo": "*",
+        "ext-sodium": "*",
         "mcp/sdk": "0.9.0"
     },
     "require-dev": {

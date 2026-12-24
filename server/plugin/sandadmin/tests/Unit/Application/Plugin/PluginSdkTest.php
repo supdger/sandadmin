@@ -28,6 +28,7 @@ use Sandadmin\Domain\Plugin\PluginRuntimeStatusInterface;
 use Sandadmin\Domain\Auth\AuthenticatedUser;
 use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Http\BizKernel;
+use Sandadmin\Http\PrincipalProvider;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
@@ -211,6 +212,8 @@ final class PluginSdkTest extends TestCase
             'path' => '/sand-ai/sdk-probe',
             'handler' => $handlerKey,
             'plugin' => 'sand-ai',
+            'permission_kind' => 'single',
+            'permission_codes' => ['sand_ai:sdk:read'],
             'invoker' => $invoker,
         ]]);
         // sqlite 测试库走正式单行指针发布：当前权威快照绑定本进程冻结装配代次。
@@ -218,7 +221,12 @@ final class PluginSdkTest extends TestCase
 
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
         $status = new PluginRuntimeStatusService(new DbalPluginStore($connection));
-        $kernel = BizKernel::fromRegistry($registry, new SdkPluginLedger($status), $catalog);
+        $kernel = BizKernel::fromRegistry($registry, new SdkPluginLedger($status), $catalog, new class implements PrincipalProvider {
+            public function resolve(object $request): OrgActor
+            {
+                return new OrgActor(10, 'sdk-tester', null, false, ['sand_ai:sdk:read']);
+            }
+        });
         $request = new Request("GET /api/admin/v1/plugin/sand-ai/sdk-probe HTTP/1.1\r\nHost: localhost\r\n\r\n");
         $contexts = new RequestContextStore();
         $anonymous = $contexts->ensure($request);

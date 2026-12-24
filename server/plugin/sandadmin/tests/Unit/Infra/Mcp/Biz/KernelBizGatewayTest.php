@@ -70,6 +70,15 @@ final class KernelBizGatewayTest extends TestCase
         self::assertSame([9, 'depts_tree', ['keyword' => '门店'], $context->requestId], $received);
     }
 
+    public function testAnyOfPermissionReachesDispatcher(): void
+    {
+        $dispatcher = static fn (): BizReply => BizReply::ok([]);
+        $gateway = $this->gateway($this->kernelFactory(), new FixedActorSource($this->actor(['system:user:delete'])), $dispatcher);
+        $reply = $gateway->call($this->identity(), 'users_disable_check', ['user_id' => '2'], $this->context());
+
+        self::assertTrue($reply->succeeded());
+    }
+
     public function testOrgExceptionMapsToContractReply(): void
     {
         $dispatcher = function (): BizReply {

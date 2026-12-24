@@ -1,0 +1,139 @@
+{
+  "module_id": "device_repair",
+  "schema_version": "1.0.0",
+  "name": "设备报修",
+  "permissions_prefix": "asset:device_repair",
+  "menu_path": "/asset/device-repair",
+  "tables": {
+    "postgresql": "sand_device_repair_order",
+    "mysql": "sand_device_repair_order"
+  },
+  "primary_key": {
+    "column": "id",
+    "strategy": "snowflake_bigint"
+  },
+  "fields": [
+    {
+      "field_id": "fld_device_repair_id",
+      "name": "id",
+      "type": "bigint",
+      "protection": "internal_only",
+      "required": true,
+      "comment": "雪花 bigint 主键，接口输出字符串。"
+    },
+    {
+      "field_id": "fld_device_repair_device_id",
+      "name": "device_id",
+      "type": "string",
+      "protection": "readable",
+      "required": true,
+      "comment": "设备台账对外编号。"
+    },
+    {
+      "field_id": "fld_device_repair_reporter_id",
+      "name": "reporter_id",
+      "type": "bigint",
+      "protection": "internal_only",
+      "required": true,
+      "comment": "报修人内部账号编号，是固定统计的保护主体。"
+    },
+    {
+      "field_id": "fld_device_repair_reporter_name",
+      "name": "reporter_name",
+      "type": "string",
+      "protection": "masked",
+      "required": true,
+      "comment": "报修人姓名，对外只返回脱敏值。"
+    },
+    {
+      "field_id": "fld_device_repair_reporter_phone",
+      "name": "reporter_phone",
+      "type": "string",
+      "protection": "masked",
+      "required": false,
+      "comment": "联系电话，对外只返回脱敏值。"
+    },
+    {
+      "field_id": "fld_device_repair_title",
+      "name": "title",
+      "type": "string",
+      "protection": "readable",
+      "required": true
+    },
+    {
+      "field_id": "fld_device_repair_detail",
+      "name": "detail",
+      "type": "text",
+      "protection": "readable",
+      "required": true
+    },
+    {
+      "field_id": "fld_device_repair_status",
+      "name": "status",
+      "type": "string",
+      "protection": "readable",
+      "required": true
+    },
+    {
+      "field_id": "fld_device_repair_priority",
+      "name": "priority",
+      "type": "string",
+      "protection": "readable",
+      "required": true
+    },
+    {
+      "field_id": "fld_device_repair_callback_token",
+      "name": "callback_token",
+      "type": "string",
+      "protection": "secret_never",
+      "required": false,
+      "semantic": "token",
+      "comment": "设备厂商回调令牌，任何 MCP 通道永久禁放。"
+    },
+    {
+      "field_id": "fld_device_repair_create_time",
+      "name": "create_time",
+      "type": "datetime",
+      "protection": "readable",
+      "required": true
+    },
+    {
+      "field_id": "fld_device_repair_update_time",
+      "name": "update_time",
+      "type": "datetime",
+      "protection": "readable",
+      "required": true
+    }
+  ],
+  "tombstones": [
+    {
+      "field_id": "fld_device_repair_legacy_contact",
+      "name": "legacy_contact",
+      "deleted_in": "0.9.0"
+    }
+  ],
+  "fixed_metrics": [
+    {
+      "metric_id": "met_open_repair_count",
+      "name": "未结报修数",
+      "subject": "repair_order",
+      "protection_subject": "reporter_id",
+      "contribution_limit": 1,
+      "complementary_suppression_fields": ["reporter_id", "device_id"],
+      "sensitive": true,
+      "free_slice_enabled": false
+    },
+    {
+      "metric_id": "met_completed_repair_count",
+      "name": "已结报修数",
+      "subject": "repair_order",
+      "protection_subject": "reporter_id",
+      "contribution_limit": 1,
+      "complementary_suppression_fields": ["reporter_id", "device_id"],
+      "sensitive": true,
+      "free_slice_enabled": false
+    }
+  ],
+  "write_tier": "draft_write",
+  "production_enabled": true
+}
