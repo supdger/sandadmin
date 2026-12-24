@@ -5,14 +5,14 @@ declare(strict_types=1);
 namespace {{NAMESPACE}}\Controller;
 
 use {{NAMESPACE}}\Service\ExampleService;
-use plugin\{{NAMESPACE_STEM}}\app\Permission;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 use Webman\Http\Request;
 use Webman\Http\Response;
 
 final class ExampleController
 {
-    #[Permission('示例记录', '{{PERMISSION}}')]
-    public function index(Request $request): Response
+    public function index(Request $request, PluginConnectionIdentity $identity, ConnectionRegistry $registry): Response
     {
         $summary = (new ExampleService())->summary();
         $incomingId = $request->header('x-request-id');

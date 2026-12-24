@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n/i18n';
 import { clearToken, setToken } from '@/lib/authToken';
@@ -43,6 +43,7 @@ function renderPage() {
 describe('WorkbenchPage', () => {
   afterEach(() => {
     clearToken();
+    vi.restoreAllMocks();
   });
 
   it('greets the admin and renders permission-filtered dashboard blocks', async () => {
@@ -52,11 +53,12 @@ describe('WorkbenchPage', () => {
     expect(await screen.findByText(/好，管理员/)).toBeInTheDocument();
     expect(screen.getByText(/这里是每天先看的地方/)).toBeInTheDocument();
 
-    // Admin sees host summary cards; uninstalled plugin cards do not appear.
+    // Host summary cards render; plugin-owned cards do not appear in the core workbench.
     expect(await screen.findByText('用户')).toBeInTheDocument();
     expect(screen.getByText('今天登录')).toBeInTheDocument();
     expect(screen.queryByText('本月 AI 使用')).not.toBeInTheDocument();
     expect(screen.queryByText('待处理流程')).not.toBeInTheDocument();
+    expect(screen.queryByText(/SandAI|AI 对话工作台|知识库管理|模型供应商/)).not.toBeInTheDocument();
 
     // Todos, shortcuts, charts and activities all render from the mocks.
     expect(await screen.findByText('待我处理')).toBeInTheDocument();
@@ -115,6 +117,70 @@ describe('WorkbenchPage', () => {
     expect(screen.getByText('还没有动态，有人操作后会显示在这里')).toBeInTheDocument();
     expect(screen.getByText('暂无快捷入口')).toBeInTheDocument();
     expect(screen.queryByText('这张卡没能加载出来')).not.toBeInTheDocument();
+  });
+
+  it('filters legacy plugin payloads instead of rendering them in the core workbench', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    server.use(
+      http.get('/api/admin/v1/dashboard/summary', () =>
+        HttpResponse.json({
+          code: 'OK',
+          data: {
+            cards: [
+              { key: 'users', value: 128, unit: '人', sub: null, link: '/system/user', error: null },
+              { key: 'ai_usage_month', value: 20, unit: '次', sub: null, link: '/ai/workbench', error: null },
+              { key: 'workflow_pending', value: 3, unit: '件', sub: null, link: '/plugin/workflow', error: null },
+            ],
+          },
+          request_id: 'legacy',
+        }),
+      ),
+      http.get('/api/admin/v1/dashboard/charts', () =>
+        HttpResponse.json({
+          code: 'OK',
+          data: {
+            charts: [
+              { key: 'login_trend', unit: '人', points: [{ day: '2026-01-01', value: 2 }] },
+              { key: 'ai_usage', unit: '次', points: [{ day: '2026-01-01', value: 8 }] },
+            ],
+          },
+          request_id: 'legacy',
+        }),
+      ),
+      http.get('/api/admin/v1/dashboard/onboarding', () =>
+        HttpResponse.json({
+          code: 'OK',
+          data: { done: false, steps: [{ key: 'connect_ai', done: false }, { key: 'add_user', done: false }] },
+          request_id: 'legacy',
+        }),
+      ),
+      http.get('/api/admin/v1/dashboard/notices', () =>
+        HttpResponse.json({
+          code: 'OK',
+          data: {
+            items: [
+              {
+                notice_key: 'legacy-ai',
+                level: 'warning',
+                text_key: 'aiProviderMissing',
+                params: null,
+                action: { label_key: 'goConnect', link: '/system/ai/providers' },
+              },
+            ],
+          },
+          request_id: 'legacy',
+        }),
+      ),
+    );
+    setToken('mock-admin-token');
+    renderPage();
+
+    expect(await screen.findByText('用户')).toBeInTheDocument();
+    expect(await screen.findByText('添加用户')).toBeInTheDocument();
+    expect(screen.getByText('最近登录人数')).toBeInTheDocument();
+    expect(screen.queryByText(/本月 AI 使用|AI 使用量|连接 AI 服务商|还没有连接 AI 服务商|待处理流程/)).not.toBeInTheDocument();
+    expect(consoleError).not.toHaveBeenCalled();
+    consoleError.mockRestore();
   });
 
   it('keeps a retryable offline notice inside each block', async () => {

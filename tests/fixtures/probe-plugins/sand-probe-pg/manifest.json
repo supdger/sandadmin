@@ -1,0 +1,59 @@
+{
+  "app": "sand-probe-pg",
+  "name": "PG 探针",
+  "version": "0.1.0",
+  "license": "MIT",
+  "kernel_api_min": "1.0.0",
+  "kernel_api_max": "1.9.9",
+  "databases": [
+    "pgsql"
+  ],
+  "supported_databases": [
+    "pgsql"
+  ],
+  "database_requirements": {
+    "pgsql": {
+      "min_version": "15",
+      "extensions": {
+        "required": [],
+        "optional": []
+      }
+    }
+  },
+  "permissions": [
+    "sand_probe_pg:record:read"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/sand-probe-pg/records",
+      "permission": "sand_probe_pg:record:read"
+    }
+  ],
+  "menus": [
+    {
+      "key": "home",
+      "path": "/plugin/sand-probe-pg",
+      "title": "PG 探针",
+      "icon": "apps",
+      "permission": "sand_probe_pg:record:read",
+      "sort": 100
+    }
+  ],
+  "x_n00_migration_fixture": {
+    "transitional": true,
+    "entry": "tests/fixtures/probe-plugins",
+    "release_payload": false
+  },
+  "table_prefix": "sand_probe_pg_",
+  "namespace": "plugin\\sandprobepg\\src",
+  "source_dir": "src",
+  "uninstall": {
+    "data_policy": "retain",
+    "purge_data_default": false
+  },
+  "frontend": {
+    "entry": "plugin-web/sand-probe-pg",
+    "route_prefix": "/plugin/sand-probe-pg"
+  }
+}

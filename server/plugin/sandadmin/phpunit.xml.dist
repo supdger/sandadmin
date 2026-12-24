@@ -9,6 +9,7 @@
     <testsuites>
         <testsuite name="unit">
             <directory>tests/Unit</directory>
+            <directory>../../tests/Unit/Mcp/Contract</directory>
             <directory>../../tests/Unit/Mcp/Dev</directory>
         </testsuite>
         <testsuite name="integration">

@@ -27,16 +27,17 @@ rm server/plugin/sandadmin/src/Infra/DevLoginGate.php
 rm server/plugin/sandadmin/src/Http/DevLoginController.php
 rm server/plugin/sandadmin/src/Http/DevPrincipal.php
 
-# ── 开发构建 MCP 端点与工具（R-6）；Infra/Mcp 下三个通用类当前唯一
-#    消费方是被剔除的 McpController，U-3 生产 MCP 落地时再按生产
-#    口径实现，不留死代码 ──────────────────────────────────────
+# ── 开发构建 CRUD MCP 整链（R-6/S13）：端点、协议层、业务目录、
+#    三档内核、开发工具与配置不进生产包；机器可读清单见
+#    server/plugin/sandadmin/config/mcp-prod-strip.json ─────────────
 rm server/plugin/sandadmin/src/Http/McpController.php
-rm server/plugin/sandadmin/src/Infra/Mcp/Dev
-rm server/plugin/sandadmin/src/Infra/Mcp/DevTokenVerifier.php
-rm server/plugin/sandadmin/src/Infra/Mcp/McpGate.php
-rm server/plugin/sandadmin/src/Infra/Mcp/WindowRateLimiter.php
-rm server/plugin/sandadmin/src/Infra/Mcp/LogAuditSink.php
+rm server/plugin/sandadmin/src/Application/Mcp
+rm server/plugin/sandadmin/src/Domain/Mcp
+rm server/plugin/sandadmin/src/Infra/Mcp
 rm server/plugin/sandadmin/config/mcp.php
+rm server/plugin/sandadmin/config/mcp-prod-strip.json
+# MCP 自举验证脚本只服务开发期，随 MCP 链一起从生产包剔除
+rm tools/mcp-selfhost-smoke.sh
 
 # ── 测试与开发期门禁/工具，发布包不携带 ───────────────────────
 rm server/plugin/sandadmin/tests

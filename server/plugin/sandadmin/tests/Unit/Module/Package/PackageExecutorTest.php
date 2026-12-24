@@ -8,7 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Package;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Module\Package\PackageArchive;
 use Sandadmin\Module\Package\PackageExecutor;
+use Sandadmin\Module\Package\PluginPackageManifest;
 use Sandadmin\Tests\Support\FakePluginRegistry;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
@@ -116,6 +118,45 @@ final class PackageExecutorTest extends TestCase
         $routes = file_get_contents($this->repoDir . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
         self::assertIsString($routes);
         self::assertStringContainsString('plugin/sand-hello/config/route.php', $routes);
+    }
+
+    public function testProbePackagesPassRealAdmissionAndDependencyGate(): void
+    {
+        foreach (['sand-probe', 'sand-probe-pg', 'sand-probe-dependent', 'sand-probe-conflict'] as $app) {
+            $raw = file_get_contents(PackageKit::repoRoot() . '/tests/fixtures/probe-plugins/' . $app . '/manifest.json');
+            self::assertIsString($raw);
+            $parsed = PluginPackageManifest::parse($raw);
+            self::assertSame([], $parsed['problems'], $app . ' 清单必须被主干真实解析器接受');
+            self::assertNotNull($parsed['manifest']);
+            $inspect = PackageArchive::inspect($this->probeZip($app), null);
+            self::assertSame([], $inspect['problems'], $app . ' 发行包必须通过主干真实准入检查');
+            self::assertNotNull($inspect['manifest']);
+        }
+
+        $missing = $this->executor()->install($this->probeZip('sand-probe-dependent'), null, allowUnsigned: true);
+        self::assertSame('failed', $missing['result']);
+        self::assertSame('gate', $missing['stage']);
+        self::assertStringContainsString('sand-probe', implode("\n", $missing['problems']));
+
+        $standard = $this->executor()->install($this->probeZip('sand-probe'), null, allowUnsigned: true);
+        self::assertSame('ok', $standard['result'], implode("\n", $standard['problems']));
+        $routes = file_get_contents($this->repoDir . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
+        self::assertIsString($routes);
+        $bindingArtifact = json_decode($routes, true);
+        self::assertIsArray($bindingArtifact);
+        $probeBindings = array_values(array_filter(
+            is_array($bindingArtifact['bindings'] ?? null) ? $bindingArtifact['bindings'] : [],
+            static fn (mixed $row): bool => is_array($row) && ($row['plugin'] ?? null) === 'sand-probe',
+        ));
+        self::assertNotSame([], $probeBindings);
+        self::assertSame('single', $probeBindings[0]['permission_kind'] ?? null);
+        self::assertSame(['sand_probe:record:read'], $probeBindings[0]['permission_codes'] ?? null);
+
+        $satisfied = $this->executor()->install($this->probeZip('sand-probe-dependent'), null, allowUnsigned: true);
+        self::assertSame('ok', $satisfied['result'], implode("\n", $satisfied['problems']));
+
+        $pgOnly = $this->executor()->install($this->probeZip('sand-probe-pg'), null, allowUnsigned: true);
+        self::assertSame('ok', $pgOnly['result'], implode("\n", $pgOnly['problems']));
     }
 
     public function testInstallRejectsSha256Mismatch(): void
@@ -852,6 +893,56 @@ final class PackageExecutorTest extends TestCase
     private function pluginPath(string $app): string
     {
         return $this->repoDir . '/server/plugin/' . $app;
+    }
+
+    private function probeZip(string $app): string
+    {
+        $source = PackageKit::repoRoot() . '/tests/fixtures/probe-plugins/' . $app;
+        $file = $this->dir . '/' . $app . '.zip';
+        $zip = new \ZipArchive();
+        if ($zip->open($file, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+            self::fail('无法创建探针发行包');
+        }
+        $checksums = [];
+        $addFile = static function (string $fullPath, string $zipName) use ($zip, &$checksums): void {
+            if (!$zip->addFile($fullPath, $zipName)) {
+                self::fail('无法写入探针发行包条目 ' . $zipName);
+            }
+            $hash = hash_file('sha256', $fullPath);
+            self::assertIsString($hash);
+            $checksums[$zipName] = $hash;
+        };
+        foreach (['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE'] as $rootFile) {
+            $addFile($source . '/' . $rootFile, $rootFile);
+        }
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($source, \FilesystemIterator::SKIP_DOTS),
+        );
+        $files = [];
+        foreach ($iterator as $item) {
+            if (!$item instanceof \SplFileInfo || !$item->isFile()) {
+                continue;
+            }
+            $relative = str_replace('\\', '/', substr($item->getPathname(), strlen($source) + 1));
+            if (str_starts_with($relative, 'database/migrations/')) {
+                continue;
+            }
+            $files[$relative] = $item->getPathname();
+        }
+        ksort($files);
+        foreach ($files as $relative => $fullPath) {
+            $addFile($fullPath, 'plugin/' . $app . '/' . $relative);
+        }
+        $checksumJson = json_encode([
+            'algorithm' => 'sha256',
+            'generated_by' => 'phpunit-probe-fixture',
+            'files' => $checksums,
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        self::assertIsString($checksumJson);
+        $zip->addFromString('checksums.json', $checksumJson . "\n");
+        $zip->close();
+
+        return $file;
     }
 
     /**

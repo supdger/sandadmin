@@ -52,9 +52,9 @@ describe('TasksPage', () => {
     renderPage();
 
     expect(await screen.findByText('任务中心')).toBeInTheDocument();
-    expect(await screen.findAllByText('user.export')).not.toHaveLength(0);
-    expect(screen.getByText('已完成')).toBeInTheDocument();
-    expect(screen.getByText('失败')).toBeInTheDocument();
+    expect(await screen.findAllByText('用户导出')).not.toHaveLength(0);
+    expect(screen.getAllByText('已完成').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('失败').length).toBeGreaterThan(0);
   });
 
   it('按状态筛选后只剩对应任务', async () => {
@@ -63,6 +63,34 @@ describe('TasksPage', () => {
 
     await waitFor(() => expect(screen.getAllByText('失败')).not.toHaveLength(0));
     expect(screen.queryByText('已完成')).not.toBeInTheDocument();
+  });
+
+  it('重置筛选会回到第一页并重新显示任务', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    renderPage('/system/tasks?type=user.export&state=failed&mine=true&page=2');
+
+    expect(await screen.findByText('还没有任务')).toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: '重置' })[0]);
+
+    expect((await screen.findAllByText('用户导出')).length).toBeGreaterThan(0);
+    expect(screen.getByPlaceholderText('输入类型名称，如 用户导出')).toHaveValue('');
+    expect(screen.getByRole('checkbox', { name: '只看我发起的' })).not.toBeChecked();
+    expect(screen.queryByRole('button', { name: '重置' })).not.toBeInTheDocument();
+  });
+
+  it('类型筛选可以直接输入中文名称', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    renderPage();
+
+    const input = await screen.findByPlaceholderText('输入类型名称，如 用户导出');
+    expect((await screen.findAllByText('后台任务')).length).toBeGreaterThan(0);
+    await user.type(input, '用户导出');
+
+    await waitFor(() => expect(screen.queryAllByText('后台任务')).toHaveLength(0));
+    await waitFor(() => expect(screen.getAllByText('用户导出').length).toBeGreaterThan(0));
+    expect(screen.queryAllByText('后台任务')).toHaveLength(0);
   });
 
   it('打开详情抽屉展示任务字段', async () => {
