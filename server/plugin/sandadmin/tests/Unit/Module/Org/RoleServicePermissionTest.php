@@ -1,0 +1,351 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Unit\Module\Org;
+
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Domain\Auth\AuthenticatedUser;
+use Sandadmin\Domain\Auth\Authenticator;
+use Sandadmin\Http\RequestContextStore;
+use Sandadmin\Http\SessionPrincipalProvider;
+use Sandadmin\Module\Org\OrgActor;
+use Sandadmin\Module\Org\OrgAudit;
+use Sandadmin\Module\Org\OrgException;
+use Sandadmin\Module\Org\OrgIdempotency;
+use Sandadmin\Module\Org\RoleService;
+use support\Request;
+
+final class CompetingSaveConnection extends Connection
+{
+    private ?\Closure $beforeTransactionHook = null;
+
+    /** @param \Closure(Connection): void $hook */
+    public function beforeNextTransaction(\Closure $hook): void
+    {
+        $this->beforeTransactionHook = $hook;
+    }
+
+    public function beginTransaction(): void
+    {
+        $hook = $this->beforeTransactionHook;
+        if ($hook !== null) {
+            $this->beforeTransactionHook = null;
+            $hook($this);
+        }
+        parent::beginTransaction();
+    }
+}
+
+/** 角色授权目录与兼容期存量权限：sqlite 内存库只验证服务逻辑，不替代双库集成测试。 */
+final class RoleServicePermissionTest extends TestCase
+{
+    private Connection $connection;
+
+    protected function setUp(): void
+    {
+        $this->connection = $this->newConnection(Connection::class);
+        $this->createSchema($this->connection);
+    }
+
+    /** @param class-string<Connection> $wrapperClass */
+    private function newConnection(string $wrapperClass): Connection
+    {
+        return DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true, 'wrapperClass' => $wrapperClass]);
+    }
+
+    private function createSchema(Connection $connection): void
+    {
+        $connection->executeStatement(
+            'CREATE TABLE sand_system_role ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
+            . ' name VARCHAR(20) NOT NULL,'
+            . ' remark VARCHAR(100) NULL,'
+            . ' is_system BOOLEAN NOT NULL DEFAULT 0,'
+            . ' is_super BOOLEAN NOT NULL DEFAULT 0,'
+            . ' status INTEGER NOT NULL DEFAULT 1,'
+            . ' data_scope VARCHAR(32) NOT NULL DEFAULT \'self\','
+            . ' authz_version INTEGER NOT NULL DEFAULT 1,'
+            . ' update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)',
+        );
+        $connection->executeStatement('CREATE TABLE sand_system_role_permission (role_id INTEGER NOT NULL, permission_code VARCHAR(128) NOT NULL)');
+        $connection->executeStatement('CREATE TABLE sand_system_role_dept (role_id INTEGER NOT NULL, dept_id INTEGER NOT NULL)');
+        $connection->executeStatement('CREATE TABLE sand_system_user_role (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL)');
+        $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, delete_time DATETIME NULL, authz_version INTEGER NOT NULL DEFAULT 1, update_time DATETIME NULL, nickname VARCHAR(20) NOT NULL DEFAULT \'\', dept_id INTEGER NULL, is_super BOOLEAN NOT NULL DEFAULT 0, must_change_password BOOLEAN NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 1)');
+        $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, revoked_time DATETIME NULL, revoked_reason VARCHAR(32) NULL)');
+        $connection->executeStatement(
+            'CREATE TABLE sand_system_audit_log ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
+            . ' actor_type VARCHAR(8) NOT NULL,'
+            . ' actor_id INTEGER NULL,'
+            . ' actor_name VARCHAR(20) NOT NULL,'
+            . ' module VARCHAR(64) NOT NULL,'
+            . ' action VARCHAR(96) NOT NULL,'
+            . ' action_text VARCHAR(255) NOT NULL,'
+            . ' target_type VARCHAR(64) NOT NULL,'
+            . ' target_id VARCHAR(64) NOT NULL,'
+            . ' target_label VARCHAR(128) NOT NULL,'
+            . ' succeeded BOOLEAN NOT NULL,'
+            . ' changes TEXT NULL,'
+            . ' ip VARCHAR(64) NULL,'
+            . ' location VARCHAR(64) NOT NULL,'
+            . ' device_label VARCHAR(64) NOT NULL,'
+            . ' request_id VARCHAR(64) NOT NULL,'
+            . ' create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)',
+        );
+    }
+
+    protected function tearDown(): void
+    {
+        $this->connection->close();
+    }
+
+    public function testPermissionTreeHasNoHostAiEntries(): void
+    {
+        foreach ($this->service()->permissionTree()['items'] as $group) {
+            self::assertNotSame('ai', $group['group_key']);
+            self::assertNotSame('SandAI', $group['group_title']);
+            $menus = $group['menus'] ?? null;
+            self::assertIsArray($menus);
+            foreach ($menus as $menu) {
+                self::assertIsArray($menu);
+                $menuKey = $menu['menu_key'] ?? null;
+                self::assertIsString($menuKey);
+                self::assertStringStartsNotWith('ai:', $menuKey);
+                $actions = $menu['actions'] ?? null;
+                self::assertIsArray($actions);
+                foreach ($actions as $action) {
+                    self::assertIsArray($action);
+                    $code = $action['code'] ?? null;
+                    self::assertIsString($code);
+                    self::assertStringStartsNotWith('ai:', $code);
+                }
+            }
+        }
+    }
+
+    public function testSavePermissionsKeepsLegacyPluginGrants(): void
+    {
+        $roleId = $this->addRole('兼容授权角色');
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'ai:provider:index']);
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'sand_old:page:read']);
+
+        $this->service()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_INDEX],
+            'base_version' => 1,
+        ], $this->actor(), 'req-save-legacy-permissions', '127.0.0.1', 'phpunit');
+
+        self::assertSame(
+            ['ai:provider:index', 'sand_old:page:read', PermissionRegistry::USER_INDEX],
+            $this->connection->fetchFirstColumn(
+                'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ? ORDER BY permission_code',
+                [$roleId],
+            ),
+        );
+    }
+
+    public function testSavePermissionsAcceptsAlreadyHeldLegacyGrantFromLegacyClient(): void
+    {
+        $roleId = $this->addRole('旧客户端角色');
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'sand_old:page:read']);
+
+        $this->service()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_INDEX, 'sand_old:page:read'],
+            'base_version' => 1,
+        ], $this->actor(), 'req-save-held-legacy', '127.0.0.1', 'phpunit');
+
+        self::assertSame(
+            ['sand_old:page:read', PermissionRegistry::USER_INDEX],
+            $this->connection->fetchFirstColumn(
+                'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ? ORDER BY permission_code',
+                [$roleId],
+            ),
+        );
+    }
+
+    public function testSavePermissionsRejectsUnknownLegacyGrantNotAlreadyHeld(): void
+    {
+        $roleId = $this->addRole('新增旧码角色');
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => ['sand_old:page:write'],
+                'base_version' => 1,
+            ], $this->actor(), 'req-save-unknown-legacy', '127.0.0.1', 'phpunit');
+            self::fail('权限树外且角色原本没有的旧权限不能新增');
+        } catch (OrgException $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('VALIDATION_FAILED', $error->errorCode);
+        }
+    }
+
+    public function testSavePermissionsValidatesUnknownGrantBeforeActorPermissionCheck(): void
+    {
+        $roleId = $this->addRole('未知授权角色');
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [PermissionRegistry::ROLE_PERMISSION_UPDATE]);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => ['sand_old:page:write'],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-unknown-before-authz', '127.0.0.1', 'phpunit');
+            self::fail('未知权限应先按输入错误拒绝');
+        } catch (OrgException $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('VALIDATION_FAILED', $error->errorCode);
+        }
+    }
+
+    public function testSavePermissionsRevokesHiddenHostGrantAndKeepsPluginGrant(): void
+    {
+        $roleId = $this->addRole('清理文件角色');
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => PermissionRegistry::FILE_CLEANUP]);
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'sand_old:page:read']);
+        $this->connection->insert('sand_system_user', ['id' => 7]);
+        $this->connection->insert('sand_system_user_role', ['user_id' => 7, 'role_id' => $roleId]);
+        $this->connection->insert('sand_system_session', ['user_id' => 7]);
+        self::assertTrue($this->login(7)->can(PermissionRegistry::FILE_CLEANUP));
+
+        $this->service()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [],
+            'base_version' => 1,
+        ], $this->actor(), 'req-revoke-hidden-host', '127.0.0.1', 'phpunit');
+
+        self::assertNotNull($this->connection->fetchOne('SELECT revoked_time FROM sand_system_session WHERE user_id = 7'));
+        self::assertEquals(2, $this->connection->fetchOne('SELECT authz_version FROM sand_system_user WHERE id = 7'));
+        $actor = $this->login(7);
+        self::assertFalse($actor->can(PermissionRegistry::FILE_CLEANUP));
+        self::assertTrue($actor->can('sand_old:page:read'));
+    }
+
+    public function testSavePermissionsRejectsExplicitHiddenHostGrantOutsideActorPermissions(): void
+    {
+        $roleId = $this->addRole('隐藏授权角色');
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => PermissionRegistry::FILE_CLEANUP]);
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [PermissionRegistry::ROLE_PERMISSION_UPDATE]);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::FILE_CLEANUP],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-hidden-denied', '127.0.0.1', 'phpunit');
+            self::fail('操作人没有的树外宿主权限不能靠显式提交保留');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+
+        $audit = $this->connection->fetchAssociative(
+            'SELECT action_text FROM sand_system_audit_log WHERE request_id = ?',
+            ['req-save-hidden-denied'],
+        );
+        self::assertIsArray($audit);
+        self::assertSame('拒绝了角色隐藏授权角色的越级权限保存', $audit['action_text']);
+    }
+
+    public function testSavePermissionsAuditsOverreachBeforeStaleConflict(): void
+    {
+        $roleId = $this->addRole('过期授权角色');
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => PermissionRegistry::FILE_CLEANUP]);
+        $this->connection->executeStatement('UPDATE sand_system_role SET authz_version = 2 WHERE id = ?', [$roleId]);
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [PermissionRegistry::ROLE_PERMISSION_UPDATE]);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::FILE_CLEANUP],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-stale-denied', '127.0.0.1', 'phpunit');
+            self::fail('越级权限即使版本过期也必须先按越级拒绝');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+
+        $audit = $this->connection->fetchAssociative(
+            'SELECT action_text FROM sand_system_audit_log WHERE request_id = ?',
+            ['req-save-stale-denied'],
+        );
+        self::assertIsArray($audit);
+        self::assertSame('拒绝了角色过期授权角色的越级权限保存', $audit['action_text']);
+        self::assertEquals(2, $this->connection->fetchOne('SELECT authz_version FROM sand_system_role WHERE id = ?', [$roleId]));
+    }
+
+    public function testSavePermissionsRejectsConcurrentOverwriteWithoutRestoringRevokedLegacyGrant(): void
+    {
+        $this->connection->close();
+        $connection = $this->newConnection(CompetingSaveConnection::class);
+        self::assertInstanceOf(CompetingSaveConnection::class, $connection);
+        $this->connection = $connection;
+        $this->createSchema($connection);
+        $roleId = $this->addRole('并发授权角色');
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'sand_old:page:read']);
+        $connection->beforeNextTransaction(static function (Connection $writer) use ($roleId): void {
+            $writer->executeStatement('UPDATE sand_system_role SET authz_version = authz_version + 1 WHERE id = ?', [$roleId]);
+            $writer->executeStatement('DELETE FROM sand_system_role_permission WHERE role_id = ?', [$roleId]);
+        });
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::USER_INDEX],
+                'base_version' => 1,
+            ], $this->actor(), 'req-save-concurrent-stale', '127.0.0.1', 'phpunit');
+            self::fail('并发撤销后的旧版本保存必须拒绝');
+        } catch (OrgException $error) {
+            self::assertSame(409, $error->status);
+            self::assertSame('STALE_VERSION', $error->errorCode);
+        }
+
+        self::assertSame(
+            [],
+            $this->connection->fetchFirstColumn('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$roleId]),
+        );
+        self::assertEquals(2, $this->connection->fetchOne('SELECT authz_version FROM sand_system_role WHERE id = ?', [$roleId]));
+    }
+
+    private function login(int $userId): OrgActor
+    {
+        $authenticator = $this->createStub(Authenticator::class);
+        $authenticator->method('authenticate')->willReturn(new AuthenticatedUser((string) $userId, 1));
+        $actor = (new SessionPrincipalProvider($this->connection, $authenticator))->resolve(
+            new Request("GET /api/admin/v1/users HTTP/1.1\r\nHost: example.test\r\nCookie: sandadmin_session=test-token\r\n\r\n"),
+        );
+        (new RequestContextStore())->clear();
+        self::assertNotNull($actor);
+
+        return $actor;
+    }
+
+    private function service(): RoleService
+    {
+        return new RoleService($this->connection, new OrgAudit($this->connection), new OrgIdempotency(null));
+    }
+
+    private function actor(): OrgActor
+    {
+        return new OrgActor(0, '测试账号', null, true, ['*']);
+    }
+
+    private function addRole(string $name): int
+    {
+        $this->connection->insert('sand_system_role', [
+            'name' => $name,
+            'data_scope' => 'self',
+        ]);
+
+        return (int) $this->connection->lastInsertId();
+    }
+}

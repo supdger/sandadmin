@@ -38,6 +38,9 @@ export function TransferConfirmModal({ state, onClose, onConfirm }: TransferConf
   const action = state.kind === 'disable' ? t('users.danger.actionDisable') : t('users.danger.actionDelete');
 
   const handleConfirm = async () => {
+    if (saving) {
+      return;
+    }
     setSaving(true);
     try {
       const ok = await onConfirm(transferTo);
