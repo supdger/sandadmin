@@ -129,11 +129,14 @@ jobs:
       - name: PHPUnit unit + contract
         run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite unit,contract
 
+      # MCP 契约测试已并入 unit 套件；这里用 testdox 单独点名执行，CI 日志可直接核对两个测试类。
+      - name: PHPUnit MCP contract tests（明示执行）
+        run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite unit --filter 'Mcp\\Contract\\' --testdox --colors=never
+
       # 压测与故障演练套件门禁随 phpunit 必过 check 阻断：防误指目标、故障恢复和报告 fail-closed 回归。
       - name: PHPUnit perf tools
         working-directory: ${{ github.workspace }}
         run: server/vendor/bin/phpunit tests/Perf --colors=never
-
   phpstan:
     name: phpstan
     runs-on: ubuntu-latest

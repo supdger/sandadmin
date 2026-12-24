@@ -61,13 +61,26 @@ export function DictPage() {
 
   const keywordParam = searchParams.get('kw') ?? '';
   const [keywordInput, setKeywordInput] = useState(keywordParam);
+  // 浏览器前进/后退改了地址栏时，输入框跟着 URL 走。
+  const [prevKeywordParam, setPrevKeywordParam] = useState(keywordParam);
+  if (prevKeywordParam !== keywordParam) {
+    setPrevKeywordParam(keywordParam);
+    setKeywordInput(keywordParam);
+  }
   const debouncedKeyword = useDebouncedValue(keywordInput);
   const selectedTypeId = searchParams.get('type');
 
-  // 输入防抖后写回 URL，刷新/分享后筛选仍在。
+  // 输入防抖后写回 URL，刷新/分享后筛选仍在。防抖值还没追上输入框时
+  // 不写回，否则「清空搜索」会把旧关键词重新塞进地址栏。
   useEffect(() => {
+    if (debouncedKeyword !== keywordInput) {
+      return;
+    }
     setSearchParams(
       (prev) => {
+        if ((prev.get('kw') ?? '') === debouncedKeyword) {
+          return prev;
+        }
         const next = new URLSearchParams(prev);
         if (debouncedKeyword) next.set('kw', debouncedKeyword);
         else next.delete('kw');
@@ -75,7 +88,7 @@ export function DictPage() {
       },
       { replace: true },
     );
-  }, [debouncedKeyword, setSearchParams]);
+  }, [debouncedKeyword, keywordInput, setSearchParams]);
 
   const types = useQuery({
     queryKey: [...DICT_QUERY_KEY, 'types', debouncedKeyword],
@@ -395,9 +408,9 @@ export function DictPage() {
     <div className="flex flex-col gap-4">
       <PageHeader title={t('title')} subtitle={t('subtitle')} />
 
-      <div className="flex gap-4">
+      <div className="flex flex-col gap-4 min-[1280px]:flex-row">
         {/* 左栏：选项组 */}
-        <div className="flex w-[240px] shrink-0 flex-col gap-2 min-[1440px]:w-[260px] min-[1920px]:w-[280px]">
+        <div className="flex w-full shrink-0 flex-col gap-2 min-[1280px]:w-[240px] min-[1440px]:w-[260px] min-[1920px]:w-[280px]">
           <Input
             prefix={<IconSearch />}
             placeholder={t('group.searchPlaceholder')}
