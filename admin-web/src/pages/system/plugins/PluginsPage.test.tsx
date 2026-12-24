@@ -14,6 +14,7 @@ import { clearToken, setToken } from '@/lib/authToken';
 import { server } from '@/mocks/server';
 import { resetLifecycleMock } from '@/mocks/handlers/lifecycle';
 import { resetV1Mock } from '@/mocks/handlers/_v1data';
+import { SudoPromptModal } from '@/components/layout/SudoPromptModal';
 import { PluginsPage } from './PluginsPage';
 
 const v1 = `${env.apiBaseUrl}/admin/v1`;
@@ -131,6 +132,7 @@ function renderPage() {
     <QueryClientProvider client={queryClient}>
       <MemoryRouter>
         <PluginsPage />
+        <SudoPromptModal />
       </MemoryRouter>
     </QueryClientProvider>,
   );
@@ -242,6 +244,46 @@ describe('PluginsPage', () => {
     expect(await screen.findByText(/已升级 1 个插件/)).toBeInTheDocument();
   });
 
+  it('批量升级遇到二次验证时也走全局密码确认', async () => {
+    mockPluginApi([
+      plugin({
+        code: 'flow', name: '流程审批', state: 'enabled', installed: true,
+        version: '1.0.0', latest_version: '1.1.0', upgrade_available: true,
+      }),
+    ]);
+    const password = crypto.randomUUID();
+    let upgradeCalls = 0;
+    server.use(
+      http.post(`${v1}/plugins/upgrade-all`, () => {
+        upgradeCalls += 1;
+        if (upgradeCalls === 1) {
+          return fail(403, 'SUDO_REQUIRED', '这项高危操作需要先完成二次验证');
+        }
+        return ok({ request_id: 'req-batch-sudo', state: 'queued' });
+      }),
+      http.post(`${v1}/sudo/confirm`, async ({ request }) => {
+        expect(await request.json()).toEqual({ password });
+        return ok({ sudo_until_time: '2026-12-21T00:10:00+08:00', expires_in: 600 });
+      }),
+    );
+    mockLifecycle({
+      request_id: 'req-batch-sudo',
+      kind: 'plugin_upgrade_batch',
+      target_code: '*',
+      to_version: null,
+      items: [{ code: 'flow', from_version: '1.0.0', to_version: '1.1.0', state: 'queued' }],
+    });
+    renderPage();
+
+    await screen.findByText('流程审批');
+    await userEvent.click(screen.getByRole('button', { name: '全部升级（1）' }));
+    await userEvent.type(await screen.findByPlaceholderText('当前密码'), password);
+    await userEvent.click(within(screen.getByRole('dialog', { name: '再确认一次身份' })).getByLabelText('confirm'));
+
+    await waitFor(() => expect(upgradeCalls).toBe(2));
+    expect(await screen.findByText(/已升级 1 个插件/)).toBeInTheDocument();
+  });
+
   it('安装执行失败时展示失败原因和恢复引导', async () => {
     mockPluginApi([plugin({ code: 'stats', name: '数据看板' })]);
     server.use(
@@ -264,22 +306,19 @@ describe('PluginsPage', () => {
     expect(screen.getByText(/离线恢复流程/)).toBeInTheDocument();
   });
 
-  it('停用遇到二次验证时完成密码验证并带一次性凭据重试', async () => {
+  it('停用遇到二次验证时输入当前密码并自动重试', async () => {
     mockPluginApi([
       plugin({ code: 'flow', name: '流程审批', state: 'enabled', installed: true }),
     ]);
-    const sudoToken = `sudo-${crypto.randomUUID()}`;
     const password = `  ${crypto.randomUUID()}  `;
     let disableCalls = 0;
-    let sawSudoHeader = false;
-    let challengeBody: Record<string, unknown> | null = null;
+    let confirmBody: Record<string, unknown> | null = null;
     server.use(
-      http.post(`${v1}/plugins/flow/disable`, ({ request }) => {
+      http.post(`${v1}/plugins/flow/disable`, () => {
         disableCalls += 1;
         if (disableCalls === 1) {
           return fail(403, 'SUDO_REQUIRED', '这项高危操作需要先完成二次验证');
         }
-        sawSudoHeader = request.headers.get('x-sudo-token') === sudoToken;
         return ok({
           request_id: 'req-disable', request_hash: HASH, plugin_code: 'flow', kind: 'disable',
           status: 'queued', stage_key: 'queued', actor_type: 'user', actor_ref: 'u-admin',
@@ -287,18 +326,9 @@ describe('PluginsPage', () => {
           update_time: '2026-12-21T00:00:00+08:00',
         });
       }),
-      http.post(`${v1}/security/sudo/challenges`, async ({ request }) => {
-        challengeBody = await request.json() as Record<string, unknown>;
-        return ok({ challenge_id: 'challenge-1', methods: ['password'], expires_at: '2026-12-21T00:05:00+08:00' });
-      }),
-      http.post(`${v1}/security/sudo/verify`, async ({ request }) => {
-        const body = await request.json() as Record<string, unknown>;
-        expect(body).toMatchObject({ challenge_id: 'challenge-1', method: 'password', credential: password });
-        return ok({
-          approval_id: 'approval-1', sudo_token: sudoToken, user_id: 'u-admin', session_id: 's-1',
-          authz_version: 3, operation: 'plugin_disable', plugin_code: 'flow', request_hash: HASH,
-          expires_at: '2026-12-21T00:05:00+08:00', consumed_at: null,
-        });
+      http.post(`${v1}/sudo/confirm`, async ({ request }) => {
+        confirmBody = await request.json() as Record<string, unknown>;
+        return ok({ sudo_until_time: '2026-12-21T00:10:00+08:00', expires_in: 600 });
       }),
     );
     mockLifecycle({ kind: 'plugin_disable', target_code: 'flow' });
@@ -308,11 +338,10 @@ describe('PluginsPage', () => {
     await userEvent.click(await within(cardOf('flow')).findByRole('button', { name: '停用' }));
     const passwordInput = await screen.findByPlaceholderText('当前密码');
     await userEvent.type(passwordInput, password);
-    await userEvent.click(within(screen.getByRole('dialog', { name: '再次确认身份' })).getByLabelText('confirm'));
+    await userEvent.click(within(screen.getByRole('dialog', { name: '再确认一次身份' })).getByLabelText('confirm'));
 
     await waitFor(() => expect(disableCalls).toBe(2));
-    expect(sawSudoHeader).toBe(true);
-    expect(challengeBody).toMatchObject({ operation: 'plugin_disable', plugin_code: 'flow' });
+    expect(confirmBody).toEqual({ password });
     expect(await screen.findByText(/已停用「流程审批」/)).toBeInTheDocument();
   });
 

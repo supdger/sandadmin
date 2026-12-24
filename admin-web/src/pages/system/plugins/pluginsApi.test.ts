@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  canonicalJson,
   normalizePluginOperation,
   type PluginMarketItem,
   type PluginsOverview,
@@ -31,10 +30,6 @@ function marketItem(patch: Partial<PluginMarketItem>): PluginMarketItem {
 }
 
 describe('plugins API contract helpers', () => {
-  it('canonicalJson 对对象键排序，同一请求体得到稳定摘要输入', () => {
-    expect(canonicalJson({ b: 1, a: { d: true, c: 'x' } })).toBe('{"a":{"c":"x","d":true},"b":1}');
-  });
-
   it('normalizePluginOperation 识别 N00 LifecycleRequestRecord', () => {
     const operation = normalizePluginOperation({
       request_id: 'req-1',

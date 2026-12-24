@@ -207,9 +207,46 @@ function dispatchAdminError(error: AdminApiError): void {
   if (error.httpStatus === 401 || SESSION_EXPIRED_CODES.has(error.code)) {
     eventBus.emit('session:expired', { message: error.message });
   }
+}
+
+/**
+ * SUDO_REQUIRED 不是最终失败：全局弹窗认领后等待用户重输密码，
+ * 成功就用同一份请求体重试并把结果交还原调用方；取消或没人认领才按原错误失败。
+ */
+function waitForSudoRetry<T>(error: AdminApiError, retry: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let accepted = false;
+    eventBus.emit('sudo:required', {
+      error,
+      accept: () => {
+        accepted = true;
+      },
+      retry: async () => {
+        try {
+          const result = await retry();
+          resolve(result);
+          return result;
+        } catch (retryError) {
+          reject(retryError);
+          throw retryError;
+        }
+      },
+      cancel: () => {
+        reject(error);
+      },
+    });
+    if (!accepted) {
+      reject(error);
+    }
+  });
+}
+
+async function failOrRetryAfterSudo<T>(error: AdminApiError, retry: () => Promise<T>): Promise<T> {
   if (error.code === 'SUDO_REQUIRED') {
-    eventBus.emit('sudo:required', { error });
+    return waitForSudoRetry(error, retry);
   }
+  dispatchAdminError(error);
+  throw error;
 }
 
 interface SuccessEnvelope {
@@ -306,8 +343,7 @@ async function request<T>(
         system: false,
         retryAfterMs,
       });
-      dispatchAdminError(error);
-      throw error;
+      return failOrRetryAfterSudo(error, () => request(method, path, body, options));
     }
 
     // 成功信封唯一合法形态：{code:'OK', message, data, request_id}；
@@ -397,8 +433,7 @@ async function requestDownload(
         system: status >= 500,
         retryAfterMs,
       });
-      dispatchAdminError(error);
-      throw error;
+      return failOrRetryAfterSudo(error, () => requestDownload(path, options));
     }
 
     const disposition = res.headers.get('content-disposition') ?? '';
@@ -514,8 +549,7 @@ export async function adminUpload<T>(
         system: false,
         retryAfterMs,
       });
-      dispatchAdminError(error);
-      throw error;
+      return failOrRetryAfterSudo(error, () => adminUpload(path, form, options));
     }
 
     if (

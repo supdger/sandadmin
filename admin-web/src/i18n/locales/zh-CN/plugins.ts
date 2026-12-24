@@ -117,22 +117,6 @@ export default {
     blockedOk: '知道了',
   },
 
-  sudo: {
-    title: '再次确认身份',
-    description: '「{{name}}」的{{action}}属于高危操作，请输入当前账号的密码或动态验证码。通过后系统会立即继续本次操作。',
-    password: '当前密码',
-    totp: '动态验证码',
-    method: '验证方式',
-    usePassword: '密码',
-    useTotp: '动态验证码',
-    confirm: '确认并继续',
-    cancel: '取消',
-    preparing: '正在准备验证',
-    expired: '验证已过期，请重新输入',
-    failed: '身份确认没有通过，请检查后再试',
-    unavailable: '二次验证接口还没有就绪，暂时不能提交这项高危操作',
-  },
-
   progress: {
     doing: '正在{{action}}「{{name}}」',
     separator: '，',
