@@ -171,16 +171,16 @@ x-connections:
 本节至第 15 节对应施工包 N00 冻结的 1.x 插件全生命周期与核心剥离全局契约
 （依据 D01–D05 拍板）。
 
-- **现有运行态**：`contract/openapi.yaml` 的 `paths` 段当前仍保留既有 129 条运行
-  路由（含内置 SandAI 路由），以确保在独立插件候选与历史接管工具就绪前不中断主干
-  运行与门禁；最终摘除内置 AI 契约并切换至纯核心由集成阶段 `N10/N11` 统一完成。
+- **现有运行态**：`contract/openapi.yaml` 的 `paths` 段已切换为纯核心宿主路由，
+  不再保留内置 SandAI 管理或对话端点；历史 AI 数据、权限映射与接管路径仍由
+  `x-migration-bridge-contract` 冻结，独立 sand-ai 插件声明自己的契约片段。
 - **目标冻结态**：新增端点（`/api/admin/v1/plugins/runtime`、`/{plugin_code}/enable`、
   `/{plugin_code}/disable`、`/api/admin/v1/security/sudo/challenges`、`verify`）
   已在 `contract/openapi.yaml` 的 `x-target-paths`、`x-plugin-lifecycle`、
   `x-plugin-manifest-contract`、`x-plugin-naming-rules`、`x-assembly-contract`、
   `x-migration-bridge-contract` 与 `components.schemas` 冻结；对应错误码已进入
   `x-error-catalog`。`N08/N09` 落地控制器方法后，由 `N11` 正式将 `x-target-paths`
-  迁入 `paths` 并删除内置 AI 路由。
+  迁入 `paths`。
 
 ## 9. 插件全生命周期状态机、锁顺序与错误码
 

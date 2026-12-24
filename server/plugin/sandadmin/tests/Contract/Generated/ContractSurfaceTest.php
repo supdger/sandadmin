@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:886eaf0521cd21e21fc2c58c0fc03a111f996a5e6401c56a9a6f18bc2773ee48
+// 源哈希: sha256:03da9ec1593c8686c43a0a2e34fd2e87d130babb6277e0c2451c1e9312708be4
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -33,21 +33,6 @@ final class ContractSurfaceTest extends TestCase
     public function testRouteTableComplete(): void
     {
         $expected = [
-            'GET /api/admin/v1/ai/providers',
-            'POST /api/admin/v1/ai/providers',
-            'GET /api/admin/v1/ai/providers/enabled',
-            'PUT /api/admin/v1/ai/providers/{provider_id}',
-            'DELETE /api/admin/v1/ai/providers/{provider_id}',
-            'POST /api/admin/v1/ai/providers/{provider_id}/test',
-            'GET /api/admin/v1/ai/agents',
-            'GET /api/admin/v1/ai/knowledge/collections',
-            'POST /api/admin/v1/ai/knowledge/search',
-            'GET /api/admin/v1/ai/conversations',
-            'POST /api/admin/v1/ai/conversations',
-            'POST /api/admin/v1/ai/conversations/stream',
-            'PUT /api/admin/v1/ai/conversations/{conversation_id}',
-            'DELETE /api/admin/v1/ai/conversations/{conversation_id}',
-            'GET /api/admin/v1/ai/conversations/{conversation_id}/messages',
             'GET /health/live',
             'GET /health/ready',
             'GET /health/release',
