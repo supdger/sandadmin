@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Http;
 use Sandadmin\Http\FileController;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Http\PluginStreamController;
 use Sandadmin\Http\TaskController;
 use Sandadmin\Module\Org\OrgException;
 use support\Response;
@@ -31,6 +32,17 @@ final class OrgDenialMappingTest extends TestCase
     public function testTaskControllerMapsPasswordChangeDenialToForbidden(): void
     {
         $response = $this->exceptionResponse(new TaskController(), OrgException::passwordChangeRequired());
+
+        self::assertSame(403, $response->getStatusCode());
+        $body = json_decode($response->rawBody(), true);
+        self::assertIsArray($body);
+        self::assertSame(ErrorCodeRegistry::PERMISSION_DENIED, $body['code'] ?? null);
+        self::assertSame('请先修改密码，再继续使用其他功能', $body['message'] ?? null);
+    }
+
+    public function testPluginStreamControllerMapsPasswordChangeDenialToForbidden(): void
+    {
+        $response = $this->exceptionResponse(new PluginStreamController(), OrgException::passwordChangeRequired());
 
         self::assertSame(403, $response->getStatusCode());
         $body = json_decode($response->rawBody(), true);

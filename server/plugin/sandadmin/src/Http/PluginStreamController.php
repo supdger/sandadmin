@@ -19,6 +19,7 @@ use Sandadmin\Domain\Stream\StreamTicker;
 use Sandadmin\Domain\Tenancy\SingleOrgContext;
 use Sandadmin\Infra\Stream\SseStreamWriter;
 use Sandadmin\Infra\Stream\WorkermanTicker;
+use Sandadmin\Module\Org\OrgException;
 use support\Request;
 use support\Response;
 use Workerman\Connection\TcpConnection;
@@ -80,10 +81,18 @@ final class PluginStreamController
         } catch (StreamLimitException $error) {
             return $this->send(ApiOutcome::fail($error->httpStatus(), $error->errorCode(), $error->getMessage(), [], $requestId));
         } catch (\Throwable $error) {
-            error_log('PluginStreamController 异常 ' . $error::class . ': ' . $error->getMessage());
-
-            return $this->send(ApiOutcome::unexpected($error, $requestId));
+            return $this->unexpected($error, $requestId);
         }
+    }
+
+    private function unexpected(\Throwable $error, string $requestId): Response
+    {
+        if ($error instanceof OrgException) {
+            return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+        }
+        error_log('PluginStreamController 异常 ' . $error::class . ': ' . $error->getMessage());
+
+        return $this->send(ApiOutcome::unexpected($error, $requestId));
     }
 
     private function fail(int $status, string $code, string $requestId): Response
