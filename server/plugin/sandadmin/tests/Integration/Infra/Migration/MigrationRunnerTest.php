@@ -443,15 +443,11 @@ final class MigrationRunnerTest extends TestCase
     {
         $this->resetSchema();
         $this->runner()->upgrade('0001');
-        $this->conn()->insert('sand_system_role', [
-            'name' => '只读审计员',
-            'code' => 'audit_readonly',
-            'remark' => '存量实例',
-            'data_scope' => 'all',
-            'is_system' => true,
-            'is_super' => false,
-            'status' => 1,
-        ]);
+        $this->conn()->executeStatement(
+            'INSERT INTO sand_system_role (name, code, remark, data_scope, is_system, is_super, status)'
+            . ' VALUES (?, ?, ?, ?, TRUE, FALSE, ?)',
+            ['只读审计员', 'audit_readonly', '存量实例', 'all', 1],
+        );
         $roleId = $this->conn()->fetchOne("SELECT id FROM sand_system_role WHERE code = 'audit_readonly'");
         self::assertIsNumeric($roleId);
         $this->conn()->insert('sand_system_role_permission', [
