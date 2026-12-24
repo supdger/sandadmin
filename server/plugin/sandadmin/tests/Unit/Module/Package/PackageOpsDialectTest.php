@@ -26,6 +26,7 @@ use Sandadmin\Module\Lifecycle\SudoVerifier;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Tests\Support\FakeNodeCommand;
+use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 use Sandadmin\Tests\Support\IdTestFactory;
 
@@ -216,25 +217,50 @@ final class PackageOpsDialectTest extends TestCase
             ['code' => 'sand-ai', 'version' => '1.0.0', 'state' => 'enabled'],
         ]);
 
-        $ops = new PackageOps($connection, sys_get_temp_dir(), $this->devManifest);
-        $res = $ops->runtimeManifest(4, 'req-rt');
+        $repoRoot = FileKit::scratchRoot();
+        try {
+            $pluginDir = $repoRoot . '/server/plugin/sand-ai';
+            self::assertTrue(mkdir($pluginDir, 0755, true));
+            file_put_contents($pluginDir . '/manifest.json', json_encode([
+                'frontend' => ['entry' => 'plugin-web/sand-ai', 'route_prefix' => '/plugin/sand-ai'],
+                'menus' => [[
+                    'key' => 'home',
+                    'path' => '/plugin/sand-ai',
+                    'title' => '智能',
+                    'permission' => 'sand_ai:page:read',
+                ]],
+                'workbench_cards' => [[
+                    'key' => 'main',
+                    'title' => '智能卡片',
+                    'component' => 'MainCard',
+                ]],
+            ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
 
-        self::assertSame(200, $res['status']);
-        $data = $res['body']['data'] ?? null;
-        self::assertIsArray($data);
-        self::assertSame(5, $data['state_version']);
-        self::assertSame(4, $data['authz_version']);
-        $assemblySha = $data['assembly_sha256'] ?? null;
-        self::assertIsString($assemblySha);
-        self::assertMatchesRegularExpression('/\A[a-f0-9]{64}\z/', $assemblySha);
-        $plugins = $data['plugins'] ?? null;
-        self::assertIsArray($plugins);
-        self::assertCount(1, $plugins);
-        $first = $plugins[0] ?? null;
-        self::assertIsArray($first);
-        self::assertSame('sand-ai', $first['app'] ?? null);
-        self::assertSame('/api/admin/v1/plugin/sand-ai/', $first['route_prefix'] ?? null);
-        self::assertSame('/plugin/sand-ai/', $first['frontend_route_prefix'] ?? null);
+            $ops = new PackageOps($connection, $repoRoot, $this->devManifest);
+            $res = $ops->runtimeManifest(4, 'req-rt');
+
+            self::assertSame(200, $res['status']);
+            $data = $res['body']['data'] ?? null;
+            self::assertIsArray($data);
+            self::assertSame(5, $data['state_version']);
+            self::assertSame(4, $data['authz_version']);
+            $assemblySha = $data['assembly_sha256'] ?? null;
+            self::assertIsString($assemblySha);
+            self::assertMatchesRegularExpression('/\A[a-f0-9]{64}\z/', $assemblySha);
+            $plugins = $data['plugins'] ?? null;
+            self::assertIsArray($plugins);
+            self::assertCount(1, $plugins);
+            $first = $plugins[0] ?? null;
+            self::assertIsArray($first);
+            self::assertSame('sand-ai', $first['app'] ?? null);
+            self::assertSame('/api/admin/v1/plugin/sand-ai/', $first['route_prefix'] ?? null);
+            self::assertSame('/plugin/sand-ai/', $first['frontend_route_prefix'] ?? null);
+            self::assertSame('sand-ai', $first['frontend_entry'] ?? null);
+            self::assertSame(['plugin:sand-ai', 'plugin:sand-ai:home'], $first['menu_keys'] ?? null);
+            self::assertSame(['sand_ai.workbench_card'], $first['extension_slots'] ?? null);
+        } finally {
+            FileKit::removeTree($repoRoot);
+        }
     }
 
     public function testUpdateStatusHasNoFakeVersion(): void

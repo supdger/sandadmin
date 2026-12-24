@@ -9,7 +9,9 @@ namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\Plugin\PluginManifestLoader;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Domain\Plugin\PluginMenuEntry;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Infra\Db\SqlDialect;
@@ -138,6 +140,7 @@ final class PackageOps
             . ' WHERE state IN (\'enabled\', \'installed\')'
             . ' ORDER BY code ASC',
         );
+        $manifests = new PluginManifestLoader($this->repoRoot . '/server/plugin');
         $plugins = [];
         foreach ($rows as $row) {
             $app = is_string($row['code'] ?? null) ? $row['code'] : '';
@@ -145,6 +148,7 @@ final class PackageOps
             if ($app === '' || $version === '') {
                 continue;
             }
+            $manifest = $manifests->load($app);
             $plugins[] = [
                 'app' => $app,
                 'version' => $version,
@@ -153,9 +157,9 @@ final class PackageOps
                 'state_version' => $assembly['state_version'],
                 'route_prefix' => '/api/admin/v1/plugin/' . $app . '/',
                 'frontend_route_prefix' => '/plugin/' . $app . '/',
-                'frontend_entry' => null,
-                'menu_keys' => [],
-                'extension_slots' => [],
+                'frontend_entry' => $manifest->frontendEntry,
+                'menu_keys' => self::runtimeMenuKeys($app, $manifest->menus),
+                'extension_slots' => $manifest->extensionSlots,
                 'active_release_id' => $assembly['release_id'],
             ];
         }
@@ -168,6 +172,34 @@ final class PackageOps
             'generated_time' => (new \DateTimeImmutable('now', new \DateTimeZone('UTC')))->format(DATE_ATOM),
             'plugins' => $plugins,
         ], $requestId);
+    }
+
+    /**
+     * @param list<PluginMenuEntry> $entries
+     *
+     * @return list<string>
+     */
+    private static function runtimeMenuKeys(string $app, array $entries): array
+    {
+        $keys = ['plugin:' . $app];
+        self::appendRuntimeMenuKeys($entries, 'plugin:' . $app, $keys);
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * @param list<PluginMenuEntry> $entries
+     * @param list<string> $keys
+     */
+    private static function appendRuntimeMenuKeys(array $entries, string $parent, array &$keys): void
+    {
+        foreach ($entries as $entry) {
+            $key = $parent . ':' . $entry->key;
+            $keys[] = $key;
+            if ($entry->children !== []) {
+                self::appendRuntimeMenuKeys($entry->children, $key, $keys);
+            }
+        }
     }
 
     /** @return array{status: int, body: array<string, mixed>} */

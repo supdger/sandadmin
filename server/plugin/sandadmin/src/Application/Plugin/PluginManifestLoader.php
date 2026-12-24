@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\Plugin;
 
+use Sandadmin\Domain\Plugin\ExtensionManifest;
 use Sandadmin\Domain\Plugin\InvalidExtensionException;
 use Sandadmin\Domain\Plugin\PluginLocaleSpec;
 use Sandadmin\Domain\Plugin\PluginManifest;
@@ -78,11 +79,19 @@ final class PluginManifestLoader
             $this->notice($code, 'manifest.json 不是合法 JSON');
             return PluginManifest::empty($code);
         }
+        $manifest = [];
+        foreach ($decoded as $key => $value) {
+            if (is_string($key)) {
+                $manifest[$key] = $value;
+            }
+        }
         try {
             return new PluginManifest(
                 $code,
-                self::menus($decoded['menus'] ?? null, $code),
-                self::locales($decoded['locales'] ?? null),
+                self::menus($manifest['menus'] ?? null, $code),
+                self::locales($manifest['locales'] ?? null),
+                self::frontendEntry($manifest['frontend'] ?? null, $code),
+                self::extensionSlots($manifest, $code),
             );
         } catch (InvalidExtensionException $error) {
             $this->notice($code, 'manifest.json 声明不合法：' . $error->getMessage());
@@ -158,6 +167,49 @@ final class PluginManifestLoader
             $sort,
             $children,
         );
+    }
+
+    private static function frontendEntry(mixed $raw, string $code): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $object = self::object($raw, 'frontend');
+        self::only($object, ['entry', 'route_prefix'], 'frontend');
+        $entry = self::requireString($object, 'entry', 'frontend');
+        $routePrefix = self::requireString($object, 'route_prefix', 'frontend');
+        if ($entry !== 'plugin-web/' . $code) {
+            throw new InvalidExtensionException('frontend.entry must be plugin-web/<app>', ['frontend.entry' => 'pattern']);
+        }
+        if ($routePrefix !== '/plugin/' . $code) {
+            throw new InvalidExtensionException('frontend.route_prefix must be /plugin/<app>', ['frontend.route_prefix' => 'pattern']);
+        }
+
+        return $code;
+    }
+
+    /**
+     * @param array<string, mixed> $manifest
+     *
+     * @return list<string>
+     */
+    private static function extensionSlots(array $manifest, string $code): array
+    {
+        $stem = str_starts_with($code, 'sand-') ? substr($code, 5) : $code;
+        $stem = str_replace('-', '_', $stem);
+        $kinds = [];
+        foreach (ExtensionManifest::drafts($manifest) as $draft) {
+            if ($draft->enabled) {
+                $kinds[$draft->kind->value] = true;
+            }
+        }
+        ksort($kinds);
+        $slots = [];
+        foreach (array_keys($kinds) as $kind) {
+            $slots[] = 'sand_' . $stem . '.' . $kind;
+        }
+
+        return $slots;
     }
 
     private static function locales(mixed $raw): ?PluginLocaleSpec
