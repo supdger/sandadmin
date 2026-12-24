@@ -176,4 +176,10 @@ upgraded_max_connections="$(php -r '$d = json_decode((string) file_get_contents(
 [ "$(stat -c '%a' "$SERVER/assembly/.publish")" = "755" ] \
     || fail "实例升级后的 .publish 租约目录不是 0755"
 echo "PASS 实例插件装配升级：外部签名、验签、原子激活与租约权限通过"
+
+# 实例装配也必须能在还没有安装账本的首装形态启动；升级计算容量用的 .env
+# 只是构建期输入，启动前移除，防止把测试误跑成“已有配置但数据库缺失”的另一场景。
+rm -f "$SERVER/.env"
+boot_and_check "实例插件首装启动" "${NO_DB[@]}"
+boot_and_check "实例插件首装重启" "${NO_DB[@]}"
 echo "OK 发布制品装配端到端通过"
