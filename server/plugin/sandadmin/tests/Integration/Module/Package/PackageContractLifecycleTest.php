@@ -126,10 +126,11 @@ final class PackageContractLifecycleTest extends TestCase
                     'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
                     [$requestId],
                 ));
-                $this->assertSame('enabled', self::$conn->fetchOne(
+                $this->assertSame('disabled', self::$conn->fetchOne(
                     "SELECT state FROM sand_system_plugin WHERE code = 'flow'",
                 ));
                 $registry = new DbalPluginRegistry(self::$conn);
+                $registry->recordEnable('flow');
                 $this->assertTrue($registry->isExecutable('flow'));
                 $registry->recordDisable('flow');
                 $this->finishUpgrade($ops, $owner, 'plugin_upgrade');
@@ -149,7 +150,7 @@ final class PackageContractLifecycleTest extends TestCase
         }
     }
 
-    public function testReinstallAfterKeepUninstallReachesEnabled(): void
+    public function testReinstallAfterKeepUninstallStaysDisabledUntilEnable(): void
     {
         $repo = $this->makeRepo();
         try {
@@ -174,8 +175,13 @@ final class PackageContractLifecycleTest extends TestCase
 
                 $row = self::$conn->fetchNumeric("SELECT state, desired_state FROM sand_system_plugin WHERE code = 'flow'");
                 $this->assertIsArray($row);
+                $this->assertSame(['disabled', 'disabled'], $row);
+                $registry = new DbalPluginRegistry(self::$conn);
+                $registry->recordEnable('flow');
+                $this->assertTrue($registry->isExecutable('flow'));
+                $row = self::$conn->fetchNumeric("SELECT state, desired_state FROM sand_system_plugin WHERE code = 'flow'");
+                $this->assertIsArray($row);
                 $this->assertSame(['enabled', 'enabled'], $row);
-                $this->assertTrue((new DbalPluginRegistry(self::$conn))->isExecutable('flow'));
             });
         } finally {
             self::removeTree($repo);

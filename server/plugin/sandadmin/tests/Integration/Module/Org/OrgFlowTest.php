@@ -18,6 +18,7 @@ use Sandadmin\Module\Dict\DictException;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Task\StoredExportResolver;
 use Sandadmin\Task\TaskRun;
@@ -731,7 +732,7 @@ final class OrgFlowTest extends TestCase
                 for ($step = 0; $step < 4; $step++) {
                     $ops->advance($requestId);
                 }
-                $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow' AND state = 'enabled'"));
+                $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow' AND state = 'disabled'"));
                 $this->assertSame('1.0.0', self::$conn->fetchOne("SELECT version FROM sand_system_plugin WHERE code = 'flow'"));
                 $started = $ops->startUpdate($owner, 'req-up');
                 $this->assertSame(200, $started['status']);
@@ -783,7 +784,7 @@ final class OrgFlowTest extends TestCase
             $requestId = $data['request_id'] ?? '';
             $this->assertIsString($requestId);
             $this->finishPackageRequest($ops, $requestId);
-            $pluginId = self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow' AND state = 'enabled'");
+            $pluginId = self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow'");
             $this->assertNotFalse($pluginId);
             self::$conn->executeStatement(
                 "INSERT INTO sand_system_plugin_extension (plugin_code, kind, extension_key, enabled, sort)"
@@ -804,14 +805,14 @@ final class OrgFlowTest extends TestCase
             $backId = $back['request_id'] ?? '';
             $this->assertIsString($backId);
             $this->finishPackageRequest($ops, $backId);
-            $this->assertSame($pluginId, self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow' AND state = 'enabled'"));
+            $this->assertSame($pluginId, self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow'"));
             $this->assertSame(1, $this->rowsMatching(
                 "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND extension_key = 'flow.pending' AND enabled = false AND sort = 3",
             ));
         });
     }
 
-    public function testUninstallWithoutPurgeSuspendsResidueAndReinstallResumes(): void
+    public function testUninstallWithoutPurgeSuspendsResidueAndEnableResumes(): void
     {
         $this->withPackageOpsEnabled(function (): void {
             $owner = $this->ownerActor('13700009072', 'pkgsusp', '甲测停用人');
@@ -851,6 +852,10 @@ final class OrgFlowTest extends TestCase
             $backId = $back['request_id'] ?? '';
             $this->assertIsString($backId);
             $this->finishPackageRequest($ops, $backId);
+            $this->assertSame(1, $this->rowsMatching(
+                "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND suspend_time IS NOT NULL",
+            ));
+            (new DbalPluginRegistry(self::$conn))->recordEnable('flow');
             $this->assertSame(1, $this->rowsMatching(
                 "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND suspend_time IS NULL",
             ));
