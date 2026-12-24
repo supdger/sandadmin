@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\Plugin;
 
+use Sandadmin\Contract\AssemblyRuntime;
+
 /**
  * 宿主登记的插件执行主体与受信任处理器绑定表。
  * HTTP 绑定来自契约构建产物；任务与文件绑定由宿主装配时显式注入。
@@ -93,6 +95,19 @@ final readonly class PluginExecutionCatalog
         if (!is_array($decoded)) {
             throw new \RuntimeException('plugin route binding artifact is missing or is not valid JSON');
         }
+
+        return self::fromGeneratedDocument(self::stringKeyedArray($decoded), $taskBindings, $fileUsageBindings);
+    }
+
+    /**
+     * 从已经验证过的装配成员内容构造执行绑定表。
+     *
+     * @param array<string, mixed> $decoded
+     * @param array<string, string> $taskBindings
+     * @param array<array-key, mixed> $fileUsageBindings
+     */
+    public static function fromGeneratedDocument(array $decoded, array $taskBindings = [], array $fileUsageBindings = []): self
+    {
         $rows = $decoded['bindings'] ?? [];
         if (!is_array($rows) || !array_is_list($rows)) {
             throw new \RuntimeException('plugin route binding artifact bindings must be a list');
@@ -123,7 +138,31 @@ final readonly class PluginExecutionCatalog
      */
     public static function fromDefaultFile(array $fileUsageBindings = []): self
     {
+        $assembly = AssemblyRuntime::current();
+        if ($assembly !== null) {
+            return self::fromGeneratedDocument($assembly->pluginRouteDocument(), [], $fileUsageBindings);
+        }
+
         return self::fromGeneratedFile(dirname(__DIR__, 3) . '/config/plugin-routes.generated.json', [], $fileUsageBindings);
+    }
+
+    /**
+     * JSON 对象解码后的键必须是字符串；数字键或 list 不是绑定表文档。
+     *
+     * @param array<array-key, mixed> $decoded
+     * @return array<string, mixed>
+     */
+    private static function stringKeyedArray(array $decoded): array
+    {
+        $normalized = [];
+        foreach ($decoded as $key => $value) {
+            if (!is_string($key)) {
+                throw new \RuntimeException('plugin route binding artifact must be a JSON object');
+            }
+            $normalized[$key] = $value;
+        }
+
+        return $normalized;
     }
 
     /**

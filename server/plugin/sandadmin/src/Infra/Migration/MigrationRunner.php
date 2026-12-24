@@ -944,7 +944,8 @@ final class MigrationRunner
             } else {
                 $count = $this->conn->fetchOne(
                     'SELECT COUNT(*) FROM pg_stat_activity'
-                    . ' WHERE pid <> pg_backend_pid() AND datname = current_database()',
+                    . ' WHERE pid <> pg_backend_pid() AND datname = current_database()'
+                    . " AND backend_type = 'client backend'",
                 );
             }
             if (!is_int($count) && !(is_string($count) && ctype_digit($count))) {

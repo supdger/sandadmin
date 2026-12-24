@@ -21,6 +21,7 @@ final class ExecutionAssemblyGuard implements Bootstrap
         if (!$container instanceof ContainerInterface) {
             throw new \RuntimeException('宿主容器实例类型非法');
         }
+        ContractIntegrityGuard::mountAssembly();
         $registry = $container->get(ConnectionRegistry::class);
         if (!$registry instanceof ConnectionRegistry) {
             throw new \RuntimeException('连接注册表容器实例类型非法');

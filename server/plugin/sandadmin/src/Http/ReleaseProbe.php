@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Contract\AssemblyRuntime;
+
 use support\Response;
 
 /**
@@ -24,6 +26,10 @@ final class ReleaseProbe
         ];
         if ($draining) {
             $headers['Retry-After'] = '1';
+        }
+        $releaseId = AssemblyRuntime::current()?->releaseId();
+        if (is_string($releaseId) && $releaseId !== '') {
+            $headers['X-Assembly-Release'] = $releaseId;
         }
 
         return new Response(

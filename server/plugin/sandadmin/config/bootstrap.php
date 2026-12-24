@@ -16,11 +16,12 @@ declare(strict_types=1);
  */
 
 return [
-    // 先冻结数据库执行装配：缺失或预绑证据一律拒启。
+    // 先冻结数据库执行装配：ExecutionAssemblyGuard 内部先验签并挂载装配代次，
+    // 再把同一代次的执行目录冻进连接注册表；缺失或预绑证据一律拒启。
     Sandadmin\Bootstrap\ExecutionAssemblyGuard::class,
     // 冻结后立刻执行：生产环境开启 debug 时拒绝启动（安全 P0-F4）。
     Sandadmin\Bootstrap\ProductionDebugGuard::class,
-    // 契约生成物与源一致性守卫：不一致 fail-closed 拒启。
+    // 契约生成物与源一致性守卫：不一致 fail-closed 拒启；装配挂载同代次幂等复核。
     Sandadmin\Bootstrap\ContractIntegrityGuard::class,
     // 弱密码命中表：进程启动载入一次 + 生产缺失拒启自检（C-18）。
     Sandadmin\Bootstrap\WeakPasswordGuard::class,

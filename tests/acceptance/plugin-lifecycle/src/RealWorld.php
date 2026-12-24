@@ -282,9 +282,9 @@ final class RealWorld implements WorldInterface
         if ($server === '') {
             throw new \RuntimeException('未配置 SERVER_ROOT');
         }
-        $file = $server . '/config/plugin/sandadmin/assembly/assembly-manifest.json';
+        $file = $server . '/assembly/assembly-manifest.json';
         if (!is_file($file)) {
-            $matches = glob($server . '/config/plugin/sandadmin/assembly/*/assembly-manifest.json') ?: [];
+            $matches = glob($server . '/assembly/*/assembly-manifest.json') ?: [];
             $file = $matches[0] ?? '';
         }
         if ($file === '' || !is_file($file)) {

@@ -14,18 +14,20 @@ namespace Sandadmin\Infra;
  */
 final class BuildKind
 {
+    public const MANIFEST_FILE = 'build-manifest.json';
+
     private function __construct()
     {
     }
 
     public static function compiled(): bool
     {
-        return self::compiledForFile(dirname(__DIR__, 4) . '/build-manifest.json');
+        return self::compiledForFile(dirname(__DIR__, 4) . '/' . self::MANIFEST_FILE);
     }
 
     public static function isDevelopment(): bool
     {
-        return self::isDevelopmentForFile(dirname(__DIR__, 4) . '/build-manifest.json');
+        return self::isDevelopmentForFile(dirname(__DIR__, 4) . '/' . self::MANIFEST_FILE);
     }
 
     public static function isDevelopmentForFile(string $file): bool

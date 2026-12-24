@@ -6,7 +6,7 @@ declare(strict_types=1);
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
 // 源: server/plugin/sand-hello/contract/openapi.yaml
-// 源哈希: sha256:c9bcacd3e31e2b0fba8e8fdeda7f46fd8d97cc7a872ff47704df0012f331c57c
+// 源哈希: sha256:48c7b638d8bdca8af9c28a243cf6ac268a281908db288749d284afe183fe7bfc
 // 生成器: contract-build v1
 
 use Webman\Route;

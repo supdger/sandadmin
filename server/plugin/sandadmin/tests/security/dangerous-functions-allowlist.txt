@@ -5,3 +5,6 @@ app/process/Monitor.php
 # MCP 开发工具固定 argv 子进程（proc_open 数组形式不过 shell，参数无调用方原文，
 # 仅在 .sand-dev-build 开发构建 + 本机回环 + 令牌三道门槛后可达）：
 plugin/sandadmin/src/Infra/Mcp/Dev/Subprocess.php
+# 装配外部签名接口：argv 数组形式不过 shell，只向部署方登记的签名程序传
+# 待签载荷文件与 kid；CLI 运维入口，非 HTTP 请求路径：
+plugin/sandadmin/src/Contract/Build/AssemblyExternalSigner.php

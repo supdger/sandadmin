@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Contract\AssemblyRuntime;
+
 use Sandadmin\Infra\Health\ReadinessReport;
 use support\Response;
 
@@ -28,15 +30,24 @@ final class ReadinessProbe
             $headers['Retry-After'] = '1';
         }
 
+        $releaseId = AssemblyRuntime::current()?->releaseId();
+        if (is_string($releaseId) && $releaseId !== '') {
+            $headers['X-Assembly-Release'] = $releaseId;
+        }
+        $payload = [
+            'status' => $ready ? 'ready' : 'not_ready',
+            'message' => $message,
+            'checks' => $report->checks(),
+        ];
+        if (is_string($releaseId) && $releaseId !== '') {
+            $payload['release_id'] = $releaseId;
+        }
+
         return new Response(
             $ready ? 200 : 503,
             $headers,
             json_encode(
-                [
-                    'status' => $ready ? 'ready' : 'not_ready',
-                    'message' => $message,
-                    'checks' => $report->checks(),
-                ],
+                $payload,
                 JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR,
             ),
         );

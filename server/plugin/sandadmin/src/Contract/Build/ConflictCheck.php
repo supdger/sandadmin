@@ -8,15 +8,18 @@ declare(strict_types=1);
 namespace Sandadmin\Contract\Build;
 
 /**
- * 跨文件冲突检查。收集期把宿主与插件片段合并后跑这七条，
+ * 跨文件冲突检查。收集期把宿主与插件片段合并后跑全部规则，
  * 任一命中都记为冲突并中止构建：
  *   1. path + method 撞；
  *   2. operationId 撞；
  *   3. 权限码域违规（插件只许 sand_<词干>: 域）；
  *   4. MCP 工具名撞（插件工具必须 sand_<词干>_ 前缀）；
- *   5. 错误码重复声明（插件只许声明本域新增码）；
+ *   5. 错误码重复声明与插件域前缀违规（插件只许声明 SAND_<词干>_ 新增码）；
  *   6. x-error-codes 引用未登记的错误码；
- *   7. public/authenticated 接口挂 write/high_risk 档 MCP 工具。
+ *   7. public/authenticated 接口挂 write/high_risk 档 MCP 工具；
+ *   8. 插件路由前缀越界（只许 /api/admin/v1/plugin/<app>/）；
+ *   9. 命名连接重名或命中保留名（default/pgsql/mysql）；
+ *  10. 插件词干命中系统保留词或跨插件词干冲突。
  *
  * @phpstan-import-type Operation from ContractDoc
  * @phpstan-import-type McpSpec from ContractDoc
@@ -25,6 +28,14 @@ namespace Sandadmin\Contract\Build;
  */
 final class ConflictCheck
 {
+    private const RESERVED_STEMS = [
+        'system', 'host', 'sandadmin', 'sand_admin', 'core', 'kernel',
+        'plugin', 'plugins', 'default', 'pgsql', 'mysql', 'public',
+        'admin', 'api', 'setup', 'health', 'auth', 'mcp', 'security', 'lifecycle',
+    ];
+
+    private const RESERVED_CONNECTIONS = ['default', 'pgsql', 'mysql'];
+
     /**
      * @param array<string, ParsedDoc> $docs 来源标签 => 解析结果
      * @param array<string, string> $pluginStems 插件 app => 词干（sand-foo => foo）
@@ -38,16 +49,45 @@ final class ConflictCheck
         $operationOwners = [];
         $toolOwners = [];
         $errorOwners = [];
+        $connOwners = [];
+        /** @var list<array{0: string, 1: string}> $seenStems */
+        $seenStems = [];
         /** @var array<string, ErrorEntry> $catalog */
         $catalog = [];
         /** @var list<array{0: string, 1: string}> $refs */
         $refs = [];
 
+        foreach ($pluginStems as $app => $stem) {
+            if ($stem === '' || in_array($stem, self::RESERVED_STEMS, true)) {
+                $conflicts[] = "插件 {$app} 词干 {$stem} 命中系统保留词";
+                continue;
+            }
+            $tablePrefix = 'sand_' . $stem . '_';
+            foreach ($seenStems as [$seenApp, $seenStem]) {
+                $seenPrefix = 'sand_' . $seenStem . '_';
+                if ($seenStem === $stem) {
+                    $conflicts[] = "插件词干 {$stem} 冲突：{$seenApp} 与 {$app} 归一后重名";
+                    continue;
+                }
+                if (str_starts_with($tablePrefix, $seenPrefix) || str_starts_with($seenPrefix, $tablePrefix)) {
+                    $firstPrefix = $seenPrefix < $tablePrefix ? $seenPrefix : $tablePrefix;
+                    $secondPrefix = $seenPrefix < $tablePrefix ? $tablePrefix : $seenPrefix;
+                    $conflicts[] = "插件表前缀 {$firstPrefix} 与 {$secondPrefix} 存在包含关系：{$seenApp} 与 {$app} 禁止共存";
+                }
+            }
+            $seenStems[] = [$app, $stem];
+        }
+
         foreach ($docs as $source => $doc) {
             $stem = $pluginStems[$source] ?? null;
+            $expectedPrefix = $stem !== null ? "/api/admin/v1/plugin/{$source}/" : null;
+            $errorPrefix = $stem !== null ? 'SAND_' . strtoupper($stem) . '_' : null;
 
             foreach ($doc['operations'] as $op) {
                 $routeKey = $op['method'] . ' ' . $op['path'];
+                if ($expectedPrefix !== null && !str_starts_with($op['path'], $expectedPrefix)) {
+                    $conflicts[] = "路由前缀越界：插件 {$source} 的 {$op['path']} 必须以 {$expectedPrefix} 开头";
+                }
                 if (isset($routeOwners[$routeKey])) {
                     $conflicts[] = "路由 {$routeKey} 冲突：{$routeOwners[$routeKey]} 与 {$source} 声明重复";
                 } else {
@@ -82,6 +122,17 @@ final class ConflictCheck
                     if (!str_starts_with($code, "sand_{$stem}:")) {
                         $conflicts[] = "权限码 {$code} 冲突：插件 {$source} 只许声明 sand_{$stem}: 域";
                     }
+                }
+            }
+
+            foreach ($doc['connections'] as $conn) {
+                $connName = $conn['name'];
+                if (in_array($connName, self::RESERVED_CONNECTIONS, true)) {
+                    $conflicts[] = "命名连接 {$connName} 违规：{$source} 不得使用系统保留连接名";
+                } elseif (isset($connOwners[$connName])) {
+                    $conflicts[] = "命名连接 {$connName} 冲突：{$connOwners[$connName]} 与 {$source} 声明重复";
+                } else {
+                    $connOwners[$connName] = $source;
                 }
             }
 
@@ -121,6 +172,9 @@ final class ConflictCheck
                 } else {
                     $errorOwners[$code] = $source;
                     $catalog[$code] = $entry;
+                }
+                if ($errorPrefix !== null && !str_starts_with($code, $errorPrefix)) {
+                    $conflicts[] = "错误码 {$code} 冲突：插件 {$source} 新增错误码必须以 {$errorPrefix} 开头";
                 }
             }
         }
