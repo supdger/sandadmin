@@ -456,7 +456,7 @@ final class AssemblyBuilder
      * @param list<Operation> $hostOps
      * @param array<string, list<Operation>> $pluginOps
      * @param list<string> $routeEntries
-     * @param list<array{plugin: string, method: string, path: string, handler: string}> $routeBindings
+     * @param list<array{plugin: string, method: string, path: string, handler: string, permission_kind: string, permission_codes: list<string>}> $routeBindings
      * @param array<string, string> $permissions
      * @param list<TreeNode> $tree
      * @param list<string> $adminCodes

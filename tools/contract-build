@@ -193,7 +193,7 @@ if ($managedFromLedger) {
         }
     }
     try {
-        $managedPlugins = AssemblyPluginSetProvider::installedPluginsFromServerRoot($serverRootForEnv);
+        $managedPlugins = AssemblyPluginSetProvider::installedPluginsForServer($serverRootForEnv);
     } catch (\RuntimeException $error) {
         fwrite(STDERR, 'FAIL ' . $error->getMessage() . "\n");
         exit(1);

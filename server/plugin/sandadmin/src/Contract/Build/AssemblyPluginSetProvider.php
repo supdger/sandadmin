@@ -33,7 +33,7 @@ final class AssemblyPluginSetProvider
      *
      * @return list<string>
      */
-    public static function installedPluginsFromServerRoot(string $serverRoot): array
+    public static function installedPluginsForServer(string $serverRoot): array
     {
         $configDir = rtrim($serverRoot, '/') . '/config';
         if (!is_dir($configDir) || is_link($configDir)) {
