@@ -100,7 +100,8 @@ final class ContractIntegrityGuard implements Bootstrap
     /**
      * 权威受管插件集合。首装前还没有任何配置/账本时，已签名制品声明的实例插件
      * 集合就是唯一权威；返回 null 表示不按外部账本另做集合比对。安装中断但
-     * 账本已有插件时仍按账本防错配；落安装锁后账本必须与装配逐项一致。
+     * 账本已有可读插件时仍按账本防错配；数据库暂不可达不反噬首装。落安装锁后
+     * 账本必须与装配逐项一致。
      *
      * @return list<string>|null
      */
@@ -111,7 +112,12 @@ final class ContractIntegrityGuard implements Bootstrap
             if (!$setup->hasExistingConfig()) {
                 return null;
             }
-            $plugins = AssemblyPluginSetProvider::installedPlugins(ledgerOptional: true);
+            try {
+                $plugins = AssemblyPluginSetProvider::installedPlugins(ledgerOptional: true);
+            } catch (\Throwable) {
+                // 未落安装锁时账本还不是完成态权威；数据库暂不可达不能反噬首装启动。
+                return null;
+            }
 
             return $plugins === [] ? null : $plugins;
         }

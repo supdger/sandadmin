@@ -694,6 +694,9 @@ YAML);
         $method = new \ReflectionMethod(\Sandadmin\Bootstrap\ContractIntegrityGuard::class, 'expectedPlugins');
 
         $this->assertNull($method->invoke(null, $this->workRoot . '/server'));
+
+        file_put_contents($this->workRoot . '/server/.env', "DB_HOST=127.0.0.1\nDB_PORT=1\n");
+        $this->assertNull($method->invoke(null, $this->workRoot . '/server'));
     }
 
     public function testHostBaselineRequiresInstanceRebuildForInstalledPlugins(): void
