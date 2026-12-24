@@ -33,6 +33,22 @@ if grep -q 'valid admin password' <<<"$blank_output"; then
   exit 1
 fi
 
+if ! grep -Fq 'timeout --kill-after=5 115 php /usr/local/bin/setup-db-wait.php' docker/prod/setup-install.sh; then
+  echo "FAIL setup-install.sh 缺少数据库就绪等待的外部硬超时" >&2
+  exit 1
+fi
+
+# 用同等 timeout 参数形态验证卡死的 PHP 探测会被外部计时器终止；
+# 静态 grep 负责绑定生产脚本，行为冒烟负责防止把硬超时写成无效形式。
+set +e
+timeout --kill-after=1 1 php -r 'while (true) { usleep(100000); }' >/dev/null 2>&1
+timeout_code=$?
+set -e
+if [ "$timeout_code" -ne 124 ]; then
+  echo "FAIL timeout 硬超时无法终止卡死的 PHP 探测（退出码 $timeout_code）" >&2
+  exit 1
+fi
+
 if ! command -v docker >/dev/null 2>&1 || ! docker compose version >/dev/null 2>&1; then
   echo "FAIL 需要 docker compose 渲染生产模板" >&2
   exit 1
@@ -70,4 +86,4 @@ grep -Fq 'MYSQL_PWD="$${MYSQL_PASSWORD}"' <<<"$rendered"
 grep -q 'binlog_expire_logs_seconds=604800' <<<"$rendered"
 grep -q 'SAND_INSTALL_ADMIN_PASSWORD' <<<"$rendered"
 
-echo "PASS 生产 Compose 模板：语法、空白口令拒收、渲染、MySQL 就绪闭环齐备"
+echo "PASS 生产 Compose 模板：语法、空白口令拒收、硬超时、渲染、MySQL 就绪闭环齐备"

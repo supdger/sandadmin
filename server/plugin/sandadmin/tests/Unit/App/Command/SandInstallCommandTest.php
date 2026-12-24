@@ -11,6 +11,8 @@ use PHPUnit\Framework\TestCase;
 use plugin\sandadmin\app\command\SandInstallCommand;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Module\Setup\SetupEnvironment;
+use Symfony\Component\Console\Helper\HelperSet;
+use Symfony\Component\Console\Helper\QuestionHelper;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\NullOutput;
 
@@ -20,16 +22,23 @@ final class SandInstallCommandTest extends TestCase
     /** @var array<string, string|false> */
     private array $originalEnv = [];
 
+    private bool $originalQuestionStty = true;
+
     protected function setUp(): void
     {
         foreach (['SAND_INSTALL_ADMIN_PASSWORD', 'SAND_INSTALL_DB_PASSWORD'] as $key) {
             $this->originalEnv[$key] = getenv($key);
             putenv($key);
         }
+        $questionStty = new \ReflectionProperty(QuestionHelper::class, 'stty');
+        $this->originalQuestionStty = (bool) $questionStty->getValue();
+        $questionStty->setValue(null, false);
     }
 
     protected function tearDown(): void
     {
+        $questionStty = new \ReflectionProperty(QuestionHelper::class, 'stty');
+        $questionStty->setValue(null, $this->originalQuestionStty);
         foreach ($this->originalEnv as $key => $value) {
             if ($value === false) {
                 putenv($key);
@@ -58,6 +67,51 @@ final class SandInstallCommandTest extends TestCase
         $value = $this->invokePrivate('passwordValue', [$this->input(), new NullOutput()]);
 
         self::assertSame($password, $value);
+    }
+
+    public function testInteractiveHiddenPasswordKeepsSurroundingSpaces(): void
+    {
+        $password = '  ValidPassword42  ';
+
+        $answer = $this->invokePrivate('hiddenAnswer', [
+            $this->interactiveInput($password . "\n"),
+            new NullOutput(),
+            '密码: ',
+        ]);
+
+        self::assertSame($password, $answer);
+    }
+
+    public function testInteractiveHiddenPasswordRejectsEmptyInput(): void
+    {
+        try {
+            $this->invokePrivate('hiddenAnswer', [
+                $this->interactiveInput("\n\n\n"),
+                new NullOutput(),
+                '密码: ',
+            ]);
+            self::fail('空密码必须拒绝');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('不能为空或纯空白', $error->getMessage());
+        }
+    }
+
+    public function testEffectiveDatabaseEnvUsesPasswordFromDatabaseUrl(): void
+    {
+        $method = new \ReflectionMethod(SandInstallCommand::class, 'effectiveDatabaseEnv');
+        $values = $method->invoke(null, [
+            'DB_URL' => 'pgsql://dbuser:urlpass@db.example:5544/appdb',
+        ]);
+
+        self::assertIsArray($values);
+        self::assertSame('urlpass', $values['DB_PASSWORD'] ?? null);
+    }
+
+    public function testInstallerNormalizesDatabaseUrlBeforePasswordCheck(): void
+    {
+        $source = file_get_contents(dirname(__DIR__, 4) . '/app/command/SandInstallCommand.php');
+        self::assertIsString($source);
+        self::assertStringContainsString('$env = self::effectiveDatabaseEnv($env);', $source);
     }
 
     public function testDatabasePasswordRoundTripsThroughMigrationAndDbalUrlsByteForByte(): void
@@ -140,6 +194,7 @@ final class SandInstallCommandTest extends TestCase
     {
         $reflection = new \ReflectionMethod(SandInstallCommand::class, $method);
         $command = new SandInstallCommand();
+        $command->setHelperSet(new HelperSet([new QuestionHelper()]));
         foreach ($arguments as $argument) {
             if ($argument instanceof ArrayInput) {
                 $argument->bind($command->getDefinition());
@@ -153,6 +208,21 @@ final class SandInstallCommandTest extends TestCase
     {
         $input = new ArrayInput([]);
         $input->setInteractive(false);
+
+        return $input;
+    }
+
+    private function interactiveInput(string $contents): ArrayInput
+    {
+        $stream = fopen('php://memory', 'r+');
+        if (!is_resource($stream)) {
+            self::fail('无法创建内存输入流');
+        }
+        fwrite($stream, $contents);
+        rewind($stream);
+        $input = new ArrayInput([]);
+        $input->setStream($stream);
+        $input->setInteractive(true);
 
         return $input;
     }

@@ -100,6 +100,7 @@ final class SandInstallCommand extends Command
             $output->writeln('PASS 已自动生成并写入缺失的本机密钥（不回显明文）');
         }
 
+        $env = self::effectiveDatabaseEnv($env);
         try {
             self::assertUsablePassword($env['DB_PASSWORD'] ?? '', 'DB_PASSWORD');
         } catch (\RuntimeException $error) {
@@ -360,11 +361,16 @@ final class SandInstallCommand extends Command
         $question = new Question($label);
         $question->setHidden(true);
         $question->setHiddenFallback(false);
+        $question->setTrimmable(false);
         $question->setMaxAttempts(3);
         $question->setValidator(static function (mixed $answer): string {
+            if ($answer === null) {
+                $answer = '';
+            }
             if (!is_string($answer)) {
                 throw new \RuntimeException('密码输入不可用');
             }
+            $answer = self::removeTerminalLineEnding($answer);
             self::assertUsablePassword($answer, '密码');
 
             return $answer;
@@ -372,6 +378,29 @@ final class SandInstallCommand extends Command
         $answer = $helper->ask($input, $output, $question);
         if (!is_string($answer)) {
             throw new \RuntimeException('密码输入不可用');
+        }
+
+        return $answer;
+    }
+
+    /**
+     * 既有部署常只写 DB_URL；口令校验、脱敏、迁移环境都用同一份归一化结果。
+     *
+     * @param array<string, string> $values
+     * @return array<string, string>
+     */
+    private static function effectiveDatabaseEnv(#[\SensitiveParameter] array $values): array
+    {
+        return InstallEnvironment::databaseValues($values);
+    }
+
+    private static function removeTerminalLineEnding(string $answer): string
+    {
+        if (str_ends_with($answer, "\r\n")) {
+            return substr($answer, 0, -2);
+        }
+        if (str_ends_with($answer, "\n")) {
+            return substr($answer, 0, -1);
         }
 
         return $answer;

@@ -29,7 +29,7 @@ $values = [
     'DB_TLS_CA' => '/run/db-tls/ca.crt',
 ];
 
-$deadline = microtime(true) + 120.0;
+$deadline = microtime(true) + 110.0;
 $lastError = '';
 do {
     try {
@@ -50,5 +50,5 @@ do {
     usleep(500000);
 } while (microtime(true) < $deadline);
 
-fwrite(STDERR, "database was not ready within 120 seconds; install refused to start. last error: " . $lastError . "\n");
+fwrite(STDERR, "database was not ready within 110 seconds; install refused to start. last error: " . $lastError . "\n");
 exit(2);

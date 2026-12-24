@@ -147,6 +147,10 @@ $check(
     str_contains($setupScript, "tr -d '[:space:]'") && str_contains($setupScript, 'setup-db-wait.php'),
     'setup-install.sh 缺少纯空白口令拒收或数据库就绪等待',
 );
+$check(
+    str_contains($setupScript, 'timeout --kill-after=5 115 php /usr/local/bin/setup-db-wait.php'),
+    'setup-install.sh 缺少数据库就绪等待的外部硬超时',
+);
 $setupWait = $read('docker/prod/setup-db-wait.php');
 $check(
     str_contains($setupWait, 'str_replace($dbPassword') && !str_contains($setupWait, 'print_r'),

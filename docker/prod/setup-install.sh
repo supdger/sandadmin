@@ -35,7 +35,18 @@ fi
 
 # 数据库容器健康检查只代表进程活着；首装前必须用同一账号和 verify-full TLS
 # 完成一次真实 SELECT 1，避免数据库初始化窗口里让安装器半截失败。
-php /usr/local/bin/setup-db-wait.php
+# PHP 探测自身 110 秒退出；外层 timeout 是防止驱动卡死的硬保险：
+# 115 秒先发 TERM，最多再留 5 秒收尾后 KILL，总耗时不超过文档承诺的 120 秒。
+set +e
+timeout --kill-after=5 115 php /usr/local/bin/setup-db-wait.php
+probe_code=$?
+set -e
+if [ "$probe_code" -ne 0 ]; then
+    if [ "$probe_code" -eq 124 ]; then
+        echo "database readiness probe exceeded its 120-second hard limit; install refused to start" >&2
+    fi
+    exit "$probe_code"
+fi
 
 exec php webman sand:install \
     --db-type="$SAND_DB_TYPE" \

@@ -223,6 +223,29 @@ PHP;
         self::assertStringContainsString('first-after-rotation', $currentText);
     }
 
+    public function testFreshHandlerReservesRetentionSlotBeforeCreatingTodaysFile(): void
+    {
+        $handler = new SizeRotatingFileHandler($this->dir . '/app.log', 2, Logger::DEBUG, 65536);
+        $logger = new Logger('test');
+        $logger->pushHandler($handler);
+        $current = $handler->getUrl();
+        self::assertIsString($current);
+        $older = $this->dir . '/app-2020-01-01.log';
+        $newer = $this->dir . '/app-2020-01-02.log';
+        file_put_contents($older, "older\n");
+        file_put_contents($newer, "newer\n");
+        touch($older, time() - 200);
+        touch($newer, time() - 100);
+
+        $logger->info('fresh-current-file');
+        $handler->close();
+
+        self::assertFileDoesNotExist($older);
+        self::assertFileExists($newer);
+        self::assertFileExists($current);
+        self::assertCount(2, glob($this->dir . '/app-*.log') ?: []);
+    }
+
     public function testConcurrentProcessesKeepFileCountAndTotalBytesBounded(): void
     {
         $autoload = dirname(__DIR__, 6) . '/vendor/autoload.php';
