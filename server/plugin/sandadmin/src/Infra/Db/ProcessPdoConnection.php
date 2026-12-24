@@ -141,7 +141,7 @@ final class ProcessPdoConnection implements ConnectionInterface
 
     public function getNativeConnection(): \PDO
     {
-        return $this->database->pdo();
+        return $this->database->nativePdo();
     }
 
     public function getServerVersion(): string

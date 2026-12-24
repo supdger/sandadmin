@@ -13,6 +13,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\ConnectionBudget;
 use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Db\ProcessNativePdo;
 use Sandadmin\Infra\Observability\MetricsRegistry;
 
 /** 语句或结果仍被外部持有时回滚失败：旧对象必须失效，新执行单元换新会话，预算按真实释放时点归还。 */
@@ -82,6 +83,52 @@ final class ProcessDatabaseLeaseTest extends TestCase
         self::assertSame(1, self::numericOne($result->fetchOne()));
         $database->close();
         self::assertSame(0, $budget->active(), '无残留事务的正常收尾同样只释放一次预算');
+    }
+
+    public function testNativeFacadeDoesNotPinPhysicalSession(): void
+    {
+        $budget = new ConnectionBudget(1);
+        $database = $this->database($budget);
+        $database->pdo();
+        $native = $database->dbal()->getNativeConnection();
+        self::assertInstanceOf(ProcessNativePdo::class, $native);
+        self::assertSame($native, $database->dbal()->getNativeConnection(), '同一代会话必须复用同一个原生门面');
+        self::assertNotSame($this->sessions[0] ?? null, $native, '原生门面不得就是底层 PDO 本体');
+        $prepared = $native->prepare('SELECT 1');
+        self::assertNotFalse($prepared);
+        self::assertTrue($prepared->execute());
+        self::assertSame(1, self::numericOne($prepared->fetchColumn()));
+        $queried = $native->query('SELECT 1');
+        self::assertNotFalse($queried);
+        self::assertSame(1, self::numericOne($queried->fetchColumn()));
+
+        $database->pdo()->beginTransaction();
+        $database->close();
+
+        try {
+            $native->query('SELECT 1');
+            self::fail('作废后的原生门面不允许再查询');
+        } catch (\PDOException) {
+        }
+        try {
+            $prepared->execute();
+            self::fail('作废后的原生预编译语句不允许再执行');
+        } catch (\PDOException) {
+        }
+        try {
+            $queried->fetchColumn();
+            self::fail('作废后的原生查询结果不允许再读取');
+        } catch (\PDOException) {
+        }
+        self::assertSame(0, $budget->active(), '外部持有原生门面与语句也不得阻止预算释放');
+
+        $database->beginUse();
+        $reopenedNative = $database->dbal()->getNativeConnection();
+        self::assertInstanceOf(ProcessNativePdo::class, $reopenedNative);
+        self::assertNotSame($native, $reopenedNative, '重连后必须换新一代原生门面');
+        $fresh = $reopenedNative->query('SELECT 1');
+        self::assertNotFalse($fresh);
+        self::assertSame(1, self::numericOne($fresh->fetchColumn()));
     }
 
     /** @var list<PDO> */

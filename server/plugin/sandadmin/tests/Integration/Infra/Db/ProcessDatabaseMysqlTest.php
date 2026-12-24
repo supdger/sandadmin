@@ -23,9 +23,11 @@ use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use Sandadmin\Infra\Observability\MetricsRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Db\ProcessNativePdo;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
 use Sandadmin\Infra\Runtime\WorkerDrain;
 use Sandadmin\Module\Setup\SetupCoordinator;
+use Sandadmin\Tests\Integration\Support\RollbackFailureProbePdo;
 use Sandadmin\Tests\Support\ManualTicker;
 use Webman\Http\Request;
 use Webman\Http\Response;
@@ -52,7 +54,11 @@ final class ProcessDatabaseMysqlTest extends TestCase
         self::assertSame('mysql', $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME));
         self::assertInstanceOf(AbstractMySQLPlatform::class, $dbal->getDatabasePlatform());
         self::assertSame(1, self::one($dbal->fetchOne('SELECT 1')));
-        self::assertSame($pdo, $dbal->getNativeConnection());
+        $native = $dbal->getNativeConnection();
+        self::assertInstanceOf(ProcessNativePdo::class, $native);
+        self::assertNotSame($pdo, $native, 'DBAL 原生门面不得泄出底层 PDO 本体');
+        self::assertSame($native, $dbal->getNativeConnection(), '同一代物理会话必须复用同一个原生门面');
+        self::assertSame(self::connectionId($pdo), self::connectionId($native), '原生门面必须落在当前同一服务端会话');
 
         $database->beginUse();
         self::assertSame($pdo, $database->pdo(), '健康连接在下一执行单元仍应复用');
@@ -181,6 +187,71 @@ final class ProcessDatabaseMysqlTest extends TestCase
         self::assertStringContainsString('sandadmin_db_transaction_cleanup_failures_total', $metrics->render());
         $database->beginUse();
         self::assertSame(1, self::one($database->dbal()->fetchOne('SELECT 1')), '隔离后下一执行单元必须能重建新物理连接');
+    }
+
+    public function testRollbackFailureReleasesServerSessionWithHeldStatementAndResult(): void
+    {
+        $control = self::rawPdo();
+        $table = 'sand_connection_release_probe';
+        $control->exec('DROP TABLE IF EXISTS ' . $table);
+        $control->exec('CREATE TABLE ' . $table . ' (id bigint primary key)');
+        $database = self::rollbackFailureDatabase();
+        try {
+            $database->beginUse();
+            $connection = $database->dbal();
+            $connectionId = self::connectionId($database->pdo());
+            $heldStatement = $connection->prepare('SELECT 1');
+            $heldResult = $heldStatement->executeQuery();
+            self::assertSame(1, self::one($heldResult->fetchOne()));
+            $heldNative = $connection->getNativeConnection();
+            self::assertInstanceOf(\PDO::class, $heldNative);
+            $heldNativeStatement = $heldNative->prepare('SELECT 1');
+            self::assertNotFalse($heldNativeStatement);
+            self::assertTrue($heldNativeStatement->execute());
+
+            try {
+                $connection->transactional(static function () use ($connection, $control, $table, $connectionId): void {
+                    $connection->executeStatement('INSERT INTO ' . $table . ' (id) VALUES (1)');
+                    self::assertGreaterThan(0, self::lockCount($control, $connectionId), '回滚失败注入前必须先看到真实事务锁');
+                    if ($connectionId > 0) {
+                        RollbackFailureProbePdo::failNextRollback();
+                        throw new \RuntimeException('force injected rollback failure');
+                    }
+                });
+                self::fail('事务内异常必须向外抛出');
+            } catch (\RuntimeException $error) {
+                self::assertSame('force injected rollback failure', $error->getMessage());
+            }
+
+            self::assertTrue($database->isBroken(), '注入回滚失败后物理连接必须隔离');
+            self::waitConnectionAndLocksGone($control, $connectionId);
+            try {
+                $heldStatement->executeQuery();
+                self::fail('外部保留的 Statement 在物理会话释放后必须失效');
+            } catch (\Doctrine\DBAL\Exception) {
+            }
+            try {
+                $heldResult->fetchOne();
+                self::fail('外部保留的 Result 在物理会话释放后必须失效');
+            } catch (\Doctrine\DBAL\Exception) {
+            }
+            try {
+                $heldNative->query('SELECT 1');
+                self::fail('外部保留的原生连接门面在物理会话释放后必须失效');
+            } catch (\PDOException) {
+            }
+            try {
+                $heldNativeStatement->execute();
+                self::fail('外部保留的原生 Statement 在物理会话释放后必须失效');
+            } catch (\PDOException) {
+            }
+
+            $database->beginUse();
+            self::assertNotSame($connectionId, self::connectionId($database->pdo()), '下一执行单元必须换用新的服务端会话');
+            self::assertSame(1, self::one($database->dbal()->fetchOne('SELECT 1')));
+        } finally {
+            $control->exec('DROP TABLE IF EXISTS ' . $table);
+        }
     }
 
     public function testRuntimeGuardRejectsRequestThatLeavesTransactionOpen(): void
@@ -334,6 +405,54 @@ final class ProcessDatabaseMysqlTest extends TestCase
             usleep(100000);
         }
         self::fail('数据库连接终止没有生效，无法验证回滚清理失败');
+    }
+
+    private static function lockCount(\PDO $control, int $connectionId): int
+    {
+        $statement = $control->prepare(
+            'SELECT COUNT(*) FROM performance_schema.data_locks dl '
+            . 'JOIN performance_schema.threads t ON dl.THREAD_ID = t.THREAD_ID '
+            . 'WHERE t.PROCESSLIST_ID = :id'
+        );
+        self::assertNotFalse($statement);
+        $statement->execute(['id' => $connectionId]);
+        $count = $statement->fetchColumn();
+
+        return is_numeric($count) ? (int) $count : 0;
+    }
+
+    private static function waitConnectionAndLocksGone(\PDO $control, int $connectionId): void
+    {
+        $sessionStatement = $control->prepare('SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID = :id');
+        self::assertNotFalse($sessionStatement);
+        for ($attempt = 0; $attempt < 30; $attempt++) {
+            $sessionStatement->execute(['id' => $connectionId]);
+            $sessions = $sessionStatement->fetchColumn();
+            $locks = self::lockCount($control, $connectionId);
+            if (is_numeric($sessions) && (int) $sessions === 0 && $locks === 0) {
+                return;
+            }
+            usleep(100000);
+        }
+        self::fail('外部语句与结果仍持有时，旧服务端会话或事务锁没有彻底释放');
+    }
+
+    private static function rollbackFailureDatabase(): ProcessDatabase
+    {
+        return new ProcessDatabase(
+            self::config(),
+            DatabaseSession::PURPOSE_RUNTIME,
+            connector: static function (array $databaseConfig): \PDO {
+                $config = DatabaseConfig::normalize($databaseConfig);
+
+                return new RollbackFailureProbePdo(
+                    DatabaseConfig::buildPdoDsn($config),
+                    $config['user'],
+                    $config['password'],
+                    [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION],
+                );
+            },
+        );
     }
 
     private static function database(): ProcessDatabase

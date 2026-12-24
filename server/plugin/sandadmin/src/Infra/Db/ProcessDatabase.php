@@ -51,6 +51,10 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
 
     private ?Connection $dbal = null;
 
+    private ?ProcessNativePdo $nativeFacade = null;
+
+    private int $nativeFacadeGeneration = -1;
+
     private bool $broken = false;
 
     private bool $verified = false;
@@ -271,6 +275,22 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         }
 
         return $this->pdo;
+    }
+
+    /**
+     * 原生 PDO 接缝按物理代次缓存同一门面：门面只转发、不持有底层 PDO，
+     * DBAL 逻辑连接关闭重建代理时也不改变同一代健康会话的原生身份。
+     */
+    public function nativePdo(): \PDO
+    {
+        $this->pdo();
+        $generation = $this->generation();
+        if (!$this->nativeFacade instanceof ProcessNativePdo || $this->nativeFacadeGeneration !== $generation) {
+            $this->nativeFacade = new ProcessNativePdo($this, $generation);
+            $this->nativeFacadeGeneration = $generation;
+        }
+
+        return $this->nativeFacade;
     }
 
     /** DBAL 包装是稳定对象；底层原生连接由 ProcessPdoConnection 每次代理到当前 PDO。 */
