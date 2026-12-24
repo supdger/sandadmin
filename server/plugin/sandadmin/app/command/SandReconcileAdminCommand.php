@@ -25,18 +25,17 @@ final class SandReconcileAdminCommand extends Command
 
     protected function execute(InputInterface $input, OutputInterface $output): int
     {
-        $connection = $this->connection;
-        if (!$connection instanceof Connection) {
-            $registry = ConnectionRegistry::fromWebman();
-            if (!$registry instanceof ConnectionRegistry) {
-                $output->writeln('<error>数据库配置不可用，请先检查 server/.env。</error>');
-
-                return Command::FAILURE;
-            }
-            $connection = $registry->host();
-        }
-
         try {
+            $connection = $this->connection;
+            if (!$connection instanceof Connection) {
+                $registry = ConnectionRegistry::fromWebman();
+                if (!$registry instanceof ConnectionRegistry) {
+                    $output->writeln('<error>数据库配置不可用，请先检查 server/.env。</error>');
+
+                    return Command::FAILURE;
+                }
+                $connection = $registry->host();
+            }
             (new AdminInitializer($connection))->reconcileAuditorPermissions();
         } catch (\Throwable $error) {
             $output->writeln('<error>内置管理角色权限对账失败：' . $error->getMessage() . '</error>');
