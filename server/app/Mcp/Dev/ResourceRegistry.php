@@ -58,17 +58,45 @@ final class ResourceRegistry
                 'mimeType' => 'text/markdown',
                 'text' => $this->boundaryText(),
             ],
-            default => throw new \InvalidArgumentException('未知资源：' . $uri),
+            default => throw new \InvalidArgumentException('未知资源'),
         };
     }
 
     /** @return array{uri: string, mimeType: string, text: string} */
     private function fileResource(string $uri, string $relativePath, string $mimeType): array
     {
-        $file = rtrim($this->repoRoot, '/') . '/' . $relativePath;
-        $content = is_file($file) ? file_get_contents($file, false, null, 0, self::MAX_TEXT_BYTES + 1) : false;
-        if (!is_string($content)) {
+        $root = $this->resourceRoot($relativePath);
+        $file = $root . '/' . $relativePath;
+        $before = $this->pathSnapshot($root, $relativePath);
+        $handle = @fopen($file, 'rb');
+        if ($handle === false) {
             throw new \InvalidArgumentException('资源文件不可读：' . $relativePath);
+        }
+        try {
+            $opened = fstat($handle);
+            if ($opened === false) {
+                throw new \InvalidArgumentException('资源文件不可读：' . $relativePath);
+            }
+            $identity = $this->statIdentity($opened);
+            if ($identity !== $before[$file]) {
+                throw new \InvalidArgumentException('资源文件不可读：' . $relativePath);
+            }
+            $digest = hash_init('sha256');
+            $expectedBytes = min($identity['size'], self::MAX_TEXT_BYTES + 1);
+            $digestedBytes = hash_update_stream($digest, $handle, self::MAX_TEXT_BYTES + 1);
+            $expectedHash = hash_final($digest);
+            if ($digestedBytes !== $expectedBytes || !rewind($handle)) {
+                throw new \InvalidArgumentException('资源文件不可读：' . $relativePath);
+            }
+            $content = @stream_get_contents($handle, self::MAX_TEXT_BYTES + 1);
+            $after = fstat($handle);
+            if (!is_string($content) || strlen($content) !== $expectedBytes || !hash_equals($expectedHash, hash('sha256', $content))
+                || $after === false || $this->statIdentity($after) !== $identity
+                || $this->resourceRoot($relativePath) !== $root || $this->pathSnapshot($root, $relativePath) !== $before) {
+                throw new \InvalidArgumentException('资源文件不可读：' . $relativePath);
+            }
+        } finally {
+            fclose($handle);
         }
         $truncated = strlen($content) > self::MAX_TEXT_BYTES;
         if ($truncated) {
@@ -76,6 +104,62 @@ final class ResourceRegistry
         }
 
         return ['uri' => $uri, 'mimeType' => $mimeType, 'text' => $content];
+    }
+
+    private function resourceRoot(string $relativePath): string
+    {
+        clearstatcache(true);
+        $root = realpath($this->repoRoot);
+        if ($root === false || is_link(rtrim($this->repoRoot, '/'))) {
+            throw new \InvalidArgumentException('资源文件不可读：' . $relativePath);
+        }
+
+        return $root;
+    }
+
+    /** @return array<string, array<string, int>> */
+    private function pathSnapshot(string $root, string $relativePath): array
+    {
+        $snapshots = [];
+        $path = $root;
+        $parts = explode('/', $relativePath);
+        array_unshift($parts, '');
+        foreach ($parts as $index => $part) {
+            if ($index > 0) {
+                $path .= '/' . $part;
+            }
+            clearstatcache(true, $path);
+            $stat = @lstat($path);
+            $expectedType = $index === count($parts) - 1 ? 0100000 : 0040000;
+            if ($stat === false || ($stat['mode'] & 0170000) !== $expectedType
+                || ($expectedType === 0100000 && $stat['nlink'] !== 1)) {
+                throw new \InvalidArgumentException('资源文件不可读：' . $relativePath);
+            }
+            $snapshots[$path] = $this->statIdentity($stat);
+        }
+
+        return $snapshots;
+    }
+
+    /**
+     * @param array<int|string, int> $stat
+     * @return array<string, int>
+     */
+    private function statIdentity(array $stat): array
+    {
+        // 读取本身可能改变 atime；其余身份与修改信息必须保持一致。
+        return [
+            'dev' => $stat['dev'],
+            'ino' => $stat['ino'],
+            'mode' => $stat['mode'],
+            'nlink' => $stat['nlink'],
+            'uid' => $stat['uid'],
+            'gid' => $stat['gid'],
+            'rdev' => $stat['rdev'],
+            'size' => $stat['size'],
+            'mtime' => $stat['mtime'],
+            'ctime' => $stat['ctime'],
+        ];
     }
 
     private function boundaryText(): string

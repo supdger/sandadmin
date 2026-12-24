@@ -439,6 +439,335 @@ final class DevWriteGuardTest extends TestCase
         self::assertFileDoesNotExist($outside . '/SymlinkGuarded.php');
     }
 
+    public function testTrackedFileCanBeUpdatedWithShorterAndEmptyContent(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $path = 'server/plugin/sandadmin/src/Contract/Generated/Updated.php';
+        foreach (["<?php\n// long generated content\n", "<?php\n", ''] as $index => $content) {
+            $registration = $guard->registerExecution('bp-update-' . $index, [$path], 'tester');
+            $result = $guard->writeFile($registration['execution_id'], $path, $content);
+            self::assertSame(strlen($content), $result['bytes']);
+            self::assertSame($content, file_get_contents($root . '/' . $path));
+        }
+    }
+
+    public function testHumanSaveAfterCommitReviewIsNotOverwritten(): void
+    {
+        foreach (['save', 'replace'] as $action) {
+            [$root, $state, $path, $executionId] = $this->registeredUpdate();
+            $result = $this->runInterleavedWrite($root, $state, $path, $executionId, $action);
+            self::assertSame('WRITE_MANUAL_MODIFICATION_DETECTED', $result);
+            self::assertSame('human saved content', file_get_contents($root . '/' . $path));
+            $this->assertOriginalLedger($state, $path);
+        }
+    }
+
+    public function testHumanDeletionAfterCommitReviewDoesNotRecreateTarget(): void
+    {
+        [$root, $state, $path, $executionId] = $this->registeredUpdate();
+        self::assertSame(
+            'WRITE_MANUAL_MODIFICATION_DETECTED',
+            $this->runInterleavedWrite($root, $state, $path, $executionId, 'delete'),
+        );
+        self::assertFileDoesNotExist($root . '/' . $path);
+        $this->assertOriginalLedger($state, $path);
+    }
+
+    public function testParentReplacementAfterCommitReviewDoesNotWriteEitherDirectory(): void
+    {
+        [$root, $state, $path, $executionId] = $this->registeredUpdate();
+        self::assertSame(
+            'WRITE_PATH_BOUNDARY_CHANGED',
+            $this->runInterleavedWrite($root, $state, $path, $executionId, 'parent'),
+        );
+        self::assertSame('human saved content', file_get_contents($root . '/' . $path));
+        self::assertSame('original generated content', file_get_contents(dirname($root . '/' . $path) . '-moved/' . basename($path)));
+        $this->assertOriginalLedger($state, $path);
+    }
+
+    public function testHardLinkedExistingTargetIsNeverModified(): void
+    {
+        [$root, $state, $path, $executionId] = $this->registeredUpdate();
+        self::assertTrue(link($root . '/' . $path, $root . '/human-owned-copy.php'));
+        $guard = new DevWriteGuard($root, $state);
+        try {
+            $guard->writeFile($executionId, $path, 'candidate content');
+            self::fail('硬链接目标不得原地修改');
+        } catch (WriteGuardException $error) {
+            self::assertSame('WRITE_TARGET_UNWRITABLE', $error->errorCode);
+        }
+        self::assertSame('original generated content', file_get_contents($root . '/human-owned-copy.php'));
+        $this->assertOriginalLedger($state, $path);
+    }
+
+    public function testShortWriteRestoresOriginalContentWithoutUpdatingLedger(): void
+    {
+        [$root, $state, $path, $executionId] = $this->registeredUpdate();
+        self::assertSame(
+            'WRITE_TARGET_UNWRITABLE',
+            $this->runInterleavedWrite($root, $state, $path, $executionId, 'short-write'),
+        );
+        self::assertSame('original generated content', file_get_contents($root . '/' . $path));
+        $this->assertOriginalLedger($state, $path);
+    }
+
+    public function testExclusiveCreationNeverFallsBackToRename(): void
+    {
+        foreach (['link-failure', 'new-conflict'] as $action) {
+            [$root, $state] = $this->fixture();
+            $path = 'server/plugin/sandadmin/src/Contract/Generated/New.php';
+            $guard = new DevWriteGuard($root, $state);
+            $registration = $guard->registerExecution('bp-exclusive-' . $action, [$path], 'tester');
+            self::assertSame(
+                $action === 'new-conflict' ? 'WRITE_UNTRACKED_EXISTING_FILE' : 'WRITE_TARGET_UNWRITABLE',
+                $this->runInterleavedWrite($root, $state, $path, $registration['execution_id'], $action),
+            );
+            if ($action === 'new-conflict') {
+                self::assertSame('human saved content', file_get_contents($root . '/' . $path));
+            } else {
+                self::assertFileDoesNotExist($root . '/' . $path);
+            }
+            self::assertFileDoesNotExist($state . '/write-ledger.json');
+            self::assertSame([], glob(dirname($root . '/' . $path) . '/.sand-dev-write-*'));
+        }
+    }
+
+    public function testTemporaryCollisionOrReplacementIsNeverWrittenOrCleanedAsOwned(): void
+    {
+        foreach (['temporary-collision', 'temporary-replaced'] as $action) {
+            [$root, $state] = $this->fixture();
+            $path = 'server/plugin/sandadmin/src/Contract/Generated/New.php';
+            $guard = new DevWriteGuard($root, $state);
+            $registration = $guard->registerExecution('bp-temporary-' . $action, [$path], 'tester');
+            self::assertSame(
+                'WRITE_TARGET_UNWRITABLE',
+                $this->runInterleavedWrite($root, $state, $path, $registration['execution_id'], $action),
+            );
+            self::assertFileDoesNotExist($root . '/' . $path);
+            self::assertFileDoesNotExist($state . '/write-ledger.json');
+            $foreignFiles = glob(dirname($root . '/' . $path) . '/.sand-dev-write-*.tmp');
+            self::assertIsArray($foreignFiles);
+            self::assertCount(1, $foreignFiles);
+            self::assertSame('human temporary content', file_get_contents($foreignFiles[0]));
+            if ($action === 'temporary-replaced') {
+                self::assertSame('', file_get_contents($foreignFiles[0] . '.moved'));
+            }
+        }
+    }
+
+    public function testParentReplacementImmediatelyBeforeLinkDoesNotPublishInEitherDirectory(): void
+    {
+        foreach (['parent-link', 'symlink-link'] as $action) {
+            [$root, $state] = $this->fixture();
+            $path = 'server/plugin/sandadmin/src/Contract/Generated/New.php';
+            $guard = new DevWriteGuard($root, $state);
+            $registration = $guard->registerExecution('bp-link-parent-' . $action, [$path], 'tester');
+            self::assertSame(
+                $action === 'parent-link' ? 'WRITE_PATH_BOUNDARY_CHANGED' : 'WRITE_PATH_INVALID',
+                $this->runInterleavedWrite($root, $state, $path, $registration['execution_id'], $action),
+            );
+            self::assertFileDoesNotExist($root . '/' . $path);
+            $movedParent = dirname($root . '/' . $path) . '-moved';
+            self::assertFileDoesNotExist($movedParent . '/' . basename($path));
+            self::assertFileDoesNotExist($state . '/write-ledger.json');
+            $retained = glob($movedParent . '/.sand-dev-write-*');
+            self::assertIsArray($retained);
+            self::assertCount(1, $retained);
+            self::assertSame('candidate content', file_get_contents($retained[0]));
+        }
+    }
+
+    public function testBracketedRepositoryPathStillAllowsOnlyOneMigrationVersion(): void
+    {
+        [$fixture] = $this->fixture();
+        $root = $fixture . '/repo[one]';
+        mkdir($root);
+        $state = $root . '/.sand-dev-mcp';
+        $guard = new DevWriteGuard($root, $state);
+        $writes = [];
+        foreach (['alpha', 'beta'] as $name) {
+            $path = 'server/plugin/sandadmin/database/migrations/0001_create_' . $name . '.sql';
+            $registration = $guard->registerExecution('bp-brackets-' . $name, [$path], 'tester');
+            $writes[] = ['execution_id' => $registration['execution_id'], 'path' => $path, 'content' => '-- ' . $name];
+        }
+        $results = $this->runConcurrentWrites($root, $state, $writes);
+        self::assertSame(1, count(array_filter($results, static fn (array $result): bool => $result['ok'])));
+        foreach ($results as $result) {
+            if (!$result['ok']) {
+                self::assertSame('WRITE_MIGRATION_VERSION_CONFLICT', $result['code']);
+            }
+        }
+        $entries = scandir($root . '/server/plugin/sandadmin/database/migrations');
+        self::assertIsArray($entries);
+        $migrations = array_values(array_filter($entries, static fn (string $entry): bool => str_ends_with($entry, '.sql')));
+        self::assertCount(1, $migrations);
+        foreach ($writes as $index => $write) {
+            if ($results[$index]['ok']) {
+                self::assertSame($write['content'], file_get_contents($root . '/' . $write['path']));
+            } else {
+                self::assertFileDoesNotExist($root . '/' . $write['path']);
+            }
+        }
+    }
+
+    public function testMigrationEnumerationFailureRefusesWrite(): void
+    {
+        [$root, $state] = $this->fixture();
+        $path = 'server/plugin/sandadmin/database/migrations/0001_create_example.sql';
+        mkdir(dirname($root . '/' . $path), 0775, true);
+        $guard = new DevWriteGuard($root, $state);
+        $registration = $guard->registerExecution('bp-scan-failure', [$path], 'tester');
+        self::assertSame(
+            'WRITE_TARGET_UNREADABLE',
+            $this->runInterleavedWrite($root, $state, $path, $registration['execution_id'], 'scan-failure'),
+        );
+        self::assertFileDoesNotExist($root . '/' . $path);
+    }
+
+    /** @return array{string, string, string, string} */
+    private function registeredUpdate(): array
+    {
+        [$root, $state] = $this->fixture();
+        $path = 'server/plugin/sandadmin/src/Contract/Generated/Interleaved.php';
+        $guard = new DevWriteGuard($root, $state);
+        $first = $guard->registerExecution('bp-original', [$path], 'tester');
+        $guard->writeFile($first['execution_id'], $path, 'original generated content');
+        $update = $guard->registerExecution('bp-update', [$path], 'tester');
+
+        return [$root, $state, $path, $update['execution_id']];
+    }
+
+    private function assertOriginalLedger(string $state, string $path): void
+    {
+        $ledger = json_decode((string) file_get_contents($state . '/write-ledger.json'), true);
+        self::assertIsArray($ledger);
+        $files = $ledger['files'] ?? null;
+        self::assertIsArray($files);
+        $entry = $files[$path] ?? null;
+        self::assertIsArray($entry);
+        self::assertSame(hash('sha256', 'original generated content'), $entry['sha256'] ?? null);
+    }
+
+    private function runInterleavedWrite(string $root, string $state, string $path, string $executionId, string $action): string
+    {
+        // 子进程内覆盖原生函数边界，不给生产类增加测试回调或绕过入口。
+        $worker = $root . '/.interleaved-worker.php';
+        $script = <<<'PHP'
+<?php
+declare(strict_types=1);
+namespace App\Mcp\Dev;
+
+function fopen(string $file, string $mode)
+{
+    $action = $GLOBALS['argv'][6];
+    if ($mode === 'x+b' && $action === 'temporary-collision') {
+        file_put_contents($file, 'human temporary content');
+        return false;
+    }
+    $handle = \fopen($file, $mode);
+    if ($mode === 'x+b' && $action === 'temporary-replaced' && is_resource($handle)) {
+        rename($file, $file . '.moved');
+        file_put_contents($file, 'human temporary content');
+    }
+    return $handle;
+}
+
+function flock($handle, int $operation): bool
+{
+    $locked = \flock($handle, $operation);
+    $arguments = $GLOBALS['argv'];
+    if (!$locked || ($operation & LOCK_EX) === 0 || stream_get_meta_data($handle)['uri'] !== $arguments[2] . '/' . $arguments[5]) {
+        return $locked;
+    }
+    // 此处在 commitFile 的复核之后、原文件句柄锁取得之时。
+    $target = $arguments[2] . '/' . $arguments[5];
+    switch ($arguments[6]) {
+        case 'save':
+            file_put_contents($target, 'human saved content');
+            break;
+        case 'replace':
+            file_put_contents($target . '.human', 'human saved content');
+            rename($target . '.human', $target);
+            break;
+        case 'delete':
+            unlink($target);
+            break;
+        case 'parent':
+            rename(dirname($target), dirname($target) . '-moved');
+            mkdir(dirname($target));
+            file_put_contents($target, 'human saved content');
+            break;
+    }
+    return $locked;
+}
+
+function fwrite($handle, string $data): int|false
+{
+    $arguments = $GLOBALS['argv'];
+    if ($arguments[6] === 'short-write' && $data === 'candidate content' && stream_get_meta_data($handle)['uri'] === $arguments[2] . '/' . $arguments[5]) {
+        return \fwrite($handle, substr($data, 0, 3));
+    }
+    return \fwrite($handle, $data);
+}
+
+function link(string $from, string $to): bool
+{
+    $arguments = $GLOBALS['argv'];
+    if ($arguments[6] === 'parent-link' || $arguments[6] === 'symlink-link') {
+        $parent = dirname($to);
+        rename($parent, $parent . '-moved');
+        if ($arguments[6] === 'symlink-link') {
+            mkdir($arguments[2] . '/outside-generated');
+            symlink($arguments[2] . '/outside-generated', $parent);
+        } else {
+            mkdir($parent);
+        }
+    }
+    if ($arguments[6] === 'new-conflict') {
+        file_put_contents($to, 'human saved content');
+        return false;
+    }
+    if ($arguments[6] === 'link-failure') {
+        return false;
+    }
+    return \link($from, $to);
+}
+
+function scandir(string $directory): array|false
+{
+    return $GLOBALS['argv'][6] === 'scan-failure' ? false : \scandir($directory);
+}
+
+require $argv[1];
+try {
+    (new DevWriteGuard($argv[2], $argv[3]))->writeFile($argv[4], $argv[5], 'candidate content');
+    echo 'ok';
+} catch (WriteGuardException $error) {
+    echo $error->errorCode;
+}
+PHP;
+        file_put_contents($worker, $script);
+        $pipes = [];
+        $process = proc_open(
+            [PHP_BINARY, $worker, dirname(__DIR__, 4) . '/vendor/autoload.php', $root, $state, $executionId, $path, $action],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        if (!is_resource($process) || !isset($pipes[1], $pipes[2])) {
+            self::fail('无法启动确定性交错写入子进程');
+        }
+        $stdout = stream_get_contents($pipes[1]);
+        $stderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        self::assertSame(0, proc_close($process), is_string($stderr) ? $stderr : '');
+        self::assertSame('', $stderr);
+        self::assertIsString($stdout);
+
+        return $stdout;
+    }
+
     /**
      * @param list<array{execution_id: string, path: string, content: string}> $writes
      *

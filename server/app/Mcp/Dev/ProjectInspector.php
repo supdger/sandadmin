@@ -86,7 +86,7 @@ final class ProjectInspector
             return 'pgsql';
         }
 
-        return $normalized;
+        return 'unknown';
     }
 
     /** @return array<string, list<string>> */

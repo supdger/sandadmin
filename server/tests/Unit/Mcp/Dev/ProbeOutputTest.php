@@ -202,6 +202,30 @@ SQL);
         self::assertStringContainsString('严禁手改生成区', $hardRule);
     }
 
+    public function testDatabaseTypeOnlyReturnsFixedEnumsWithoutCredentials(): void
+    {
+        $this->isolateEnvironment(['DB_TYPE', 'DB_URL', 'DB_PASSWORD', 'DB_READ_HOST', 'DB_MIGRATION_URL', 'DB_MIGRATION_USER']);
+        $root = $this->temporaryDirectory();
+        mkdir($root . '/server', 0775, true);
+        $credential = 'fake-db-password-for-no-leak-assertion';
+        $cases = [
+            'DB_TYPE = ' . $credential => 'unknown',
+            'DB_TYPE = mysql://user:' . $credential . '@db.invalid/example' => 'unknown',
+            "DB_PASSWORD = {$credential}\nDB_TYPE = \${DB_PASSWORD}" => 'unknown',
+            'DB_URL = ' . $credential . '://user:password@db.invalid/example' => 'unknown',
+            'DB_TYPE = PDO-MYSQL' => 'mysql',
+            'DB_TYPE = PostgreSQL' => 'pgsql',
+            '' => 'pgsql',
+        ];
+        foreach ($cases as $environment => $expected) {
+            file_put_contents($root . '/server/.env', $environment . "\n");
+            $result = (new ProjectInspector($root))->inspect();
+            $database = $this->arrayAt($result, 'database');
+            self::assertSame($expected, $database['configured_type'] ?? null);
+            self::assertStringNotContainsString($credential, json_encode($result, JSON_THROW_ON_ERROR));
+        }
+    }
+
     /** @param list<string> $keys */
     private function isolateEnvironment(array $keys): void
     {
