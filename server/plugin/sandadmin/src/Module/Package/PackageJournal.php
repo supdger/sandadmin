@@ -13,19 +13,22 @@ use Sandadmin\Infra\File\SafeFs;
  * 插件操作的失败恢复 journal：工作目录下一操作一 JSON，
  * 记 kind、app、已完成步骤与 staged/backup/plugin 三个路径。
  * 进程中断后由 recoverPending 按已完成步骤反推回滚：
- * 清掉半成品目录、把 backup 挪回 plugin。账本状态 journal 管不着，
- * 所以卸载只恢复文件：账本未记卸载就把目录挪回去，
- * 账本已记卸载就把遗留 backup 向前删完，不留「已装但文件没了」的中间态。
+ * 清掉半成品目录、把 backup 挪回 plugin。卸载动作开始前的账本快照
+ * 一并持久化在 journal 里；目录回滚结案时同步把账本恢复到动作前
+ * 启停状态。卸载方向只认落盘的步骤：committed（契约收集已通过）且没有
+ * rollback 才把遗留 backup 向前删完；其余一律先持久化 rollback 再恢复，
+ * 不留「已装但文件没了」或「文件恢复但账本仍卸载」的中间态。
  */
 final class PackageJournal
 {
     public function __construct(
         private readonly string $workDir,
         private readonly ?string $pluginDir = null,
+        private readonly ?PluginRegistry $registry = null,
     ) {
     }
 
-    public function begin(string $kind, string $app, string $dataPolicy, string $plugin): string
+    public function begin(string $kind, string $app, string $dataPolicy, string $plugin, ?PluginSnapshot $registrySnapshot = null): string
     {
         // 工作目录即登记根：创建/解析失败（含被同名文件占位）在这里抛出
         SafeFs::open($this->workDir);
@@ -38,19 +41,60 @@ final class PackageJournal
             'staged' => null,
             'backup' => null,
             'plugin' => $plugin,
+            'registry_snapshot' => self::encodeSnapshot($registrySnapshot),
+            'operation_id' => $id,
+            'directory_fingerprint' => self::directoryFingerprint($plugin),
         ]);
 
         return $id;
     }
 
+    /** 步骤必须真落盘：journal 读不出时抛错，不许当作已记。 */
     public function mark(string $id, string $step): void
     {
         $data = $this->read($id);
         if ($data === null) {
-            return;
+            throw new \RuntimeException(PackageText::message('journal_unreadable', ['file' => $this->fileOf($id)]));
         }
         $data['steps'][] = $step;
         $this->write($id, $data);
+    }
+
+    /** journal 文件还在即操作未结案。 */
+    public function isPending(string $id): bool
+    {
+        return is_file($this->fileOf($id));
+    }
+
+    /** @return list<string> 仍未结案的 journal id */
+    public function pendingIds(): array
+    {
+        return array_map(
+            static fn (string $file): string => basename($file, '.json'),
+            glob($this->workDir . '/*.json') ?: [],
+        );
+    }
+
+    /** 只收敛同名操作；读不出的日志不能证明属于别的插件，一并阻止后续写入。
+     * @return list<string> 仍未结案的日志
+     */
+    public function settleApp(string $app): array
+    {
+        $pending = [];
+        foreach ($this->pendingIds() as $id) {
+            $data = $this->read($id);
+            if ($data !== null && $data['app'] !== $app) {
+                continue;
+            }
+            if ($data !== null && $data['kind'] === 'uninstall') {
+                $this->rollback($id);
+            }
+            if ($this->isPending($id)) {
+                $pending[] = $id;
+            }
+        }
+
+        return $pending;
     }
 
     public function setPaths(string $id, ?string $staged = null, ?string $backup = null, ?string $plugin = null): void
@@ -99,24 +143,86 @@ final class PackageJournal
         $staged = $data['staged'];
         $backup = $data['backup'];
         $plugin = $data['plugin'];
+        if ($data['kind'] === 'uninstall'
+            && !$this->uninstallIdentityMatches($id, $data, $notes)) {
+            $notes[] = PackageText::message('journal_retained', ['id' => $id]);
+
+            return implode('；', $notes);
+        }
         if (is_string($staged) && is_dir($staged)) {
             $this->removeGuarded($staged, [$this->workDir], $notes, '清掉暂存目录 ' . $staged);
         }
+        $canFinish = true;
         if ($data['kind'] === 'uninstall') {
+            $rollingBack = in_array('rollback', $data['steps'], true);
+            $forwardCommitted = in_array('committed', $data['steps'], true);
+            $legacyCanClose = $this->legacyLedgerMatches($data, true);
+            if (!$forwardCommitted && !$rollingBack
+                && in_array('unregistered', $data['steps'], true)
+                && $this->authoritativeUninstalled($data['app'])) {
+                // 旧版 journal 的 unregistered 表示账本卸载已落盘；账本现态确认后
+                // 只能向前收口，不能把目录恢复成“已卸载但文件存在”的分裂态。
+                $forwardCommitted = true;
+            }
             if (in_array('purged', $data['steps'], true)) {
                 // 卸载已收尾，无文件遗留
-            } elseif (in_array('unregistered', $data['steps'], true)) {
-                // 账本已记卸载，只能向前把遗留备份删完
-                if (is_string($backup) && is_dir($backup)) {
-                    $this->removeGuarded($backup, [$this->workDir], $notes, '清掉已卸载插件的遗留备份 ' . $backup);
+            } elseif (!$rollingBack && $forwardCommitted) {
+                // 提交决定已落盘，只能向前收口：插件运行目录与备份都必须清完；
+                // 旧版误恢复留下的目录不能再和 uninstalled 账本分裂共存。
+                if (is_string($plugin) && is_dir($plugin)) {
+                    $canFinish = $this->removeGuarded(
+                        $plugin,
+                        $this->pluginRoots($plugin),
+                        $notes,
+                        PackageText::message('journal_uninstalled_dir_purged', ['path' => $plugin]),
+                    );
                 }
-            } elseif (is_string($backup) && is_dir($backup) && is_string($plugin)) {
-                // 账本还没记卸载，目录挪回去
-                $restored = !is_dir($plugin) && self::ensureParent($plugin) && $this->moveGuarded($backup, $plugin, $notes);
-                if ($restored) {
-                    $notes[] = '恢复插件目录 ' . $plugin;
+                if ($canFinish && is_string($backup) && is_dir($backup)) {
+                    $canFinish = $this->removeGuarded($backup, [$this->workDir], $notes, '清掉已卸载插件的遗留备份 ' . $backup);
+                }
+            } else {
+                // 未提交一律回滚：方向先落盘，再恢复目录，最后按动作前快照幂等
+                // 校准账本；快照相同则不写，失败保留下次恢复。
+                if (!$rollingBack) {
+                    try {
+                        $this->mark($id, 'rollback');
+                    } catch (\Throwable $error) {
+                        return PackageText::message('journal_rollback_mark_failed', ['message' => $error->getMessage()])
+                            . '；' . PackageText::message('journal_retained', ['id' => $id]);
+                    }
+                }
+                $directoryReady = false;
+                if (is_string($backup) && is_dir($backup) && is_string($plugin)) {
+                    if (is_dir($plugin)) {
+                        $directoryReady = true;
+                    } else {
+                        $directoryReady = self::ensureParent($plugin) && $this->moveGuarded($backup, $plugin, $notes);
+                        if ($directoryReady) {
+                            $notes[] = '恢复插件目录 ' . $plugin;
+                        } else {
+                            $notes[] = '无法恢复插件目录 ' . $plugin;
+                        }
+                    }
+                } elseif (is_string($plugin) && is_dir($plugin)) {
+                    $directoryReady = true;
+                }
+                $snapshot = self::decodeSnapshot($data['registry_snapshot'] ?? null);
+                if ($directoryReady) {
+                    if ($snapshot === null) {
+                        if ($legacyCanClose) {
+                            $notes[] = PackageText::message('journal_registry_authoritative_installed', ['app' => $data['app']]);
+                        } else {
+                            $notes[] = PackageText::message('journal_registry_snapshot_missing');
+                            $canFinish = false;
+                        }
+                    } elseif (!$this->restoreRegistrySnapshot($data['app'], $snapshot, $notes)) {
+                        $canFinish = false;
+                    }
                 } else {
-                    $notes[] = '无法恢复插件目录 ' . $plugin;
+                    if ($snapshot !== null) {
+                        $notes[] = PackageText::message('journal_registry_restore_deferred');
+                    }
+                    $canFinish = false;
                 }
             }
         } else {
@@ -131,7 +237,11 @@ final class PackageJournal
                 }
             }
         }
-        $this->finish($id);
+        if ($canFinish) {
+            $this->finish($id);
+        } else {
+            $notes[] = PackageText::message('journal_retained', ['id' => $id]);
+        }
 
         return $notes === [] ? 'journal ' . $id . ' 无文件遗留' : implode('；', $notes);
     }
@@ -162,6 +272,263 @@ final class PackageJournal
         return $notes;
     }
 
+    /** @return array{name: string, version: string, manifest_sha256: string, state: string, desired_state: string, uninstall_time: string|null, state_version: ?int}|null */
+    private static function encodeSnapshot(?PluginSnapshot $snapshot): ?array
+    {
+        if ($snapshot === null) {
+            return null;
+        }
+
+        return [
+            'name' => $snapshot->name,
+            'version' => $snapshot->version,
+            'manifest_sha256' => $snapshot->manifestSha256,
+            'state' => $snapshot->state,
+            'desired_state' => $snapshot->desiredState,
+            'uninstall_time' => $snapshot->uninstallTime,
+            'state_version' => $snapshot->stateVersion,
+        ];
+    }
+
+    private static function decodeSnapshot(mixed $data): ?PluginSnapshot
+    {
+        if (!is_array($data)) {
+            return null;
+        }
+        foreach (['name', 'version', 'manifest_sha256', 'state', 'desired_state'] as $key) {
+            if (!is_string($data[$key] ?? null)) {
+                return null;
+            }
+        }
+        $uninstallTime = $data['uninstall_time'] ?? null;
+        if ($uninstallTime !== null && !is_string($uninstallTime)) {
+            return null;
+        }
+
+        return new PluginSnapshot(
+            $data['name'],
+            $data['version'],
+            $data['manifest_sha256'],
+            $data['state'],
+            $data['desired_state'],
+            $uninstallTime,
+            is_int($data['state_version'] ?? null) ? $data['state_version'] : null,
+        );
+    }
+
+    /** @return ?array{device: int, inode: int, manifest_sha256: ?string} */
+    private static function directoryFingerprint(string $path): ?array
+    {
+        clearstatcache(true, $path);
+        if (!is_dir($path) || is_link($path)) {
+            return null;
+        }
+        $stat = lstat($path);
+        if ($stat === false || ($stat['mode'] & 0170000) !== 0040000) {
+            return null;
+        }
+        $manifest = $path . '/manifest.json';
+        $digest = is_file($manifest) && !is_link($manifest) ? hash_file('sha256', $manifest) : false;
+
+        return ['device' => $stat['dev'], 'inode' => $stat['ino'], 'manifest_sha256' => is_string($digest) ? $digest : null];
+    }
+
+    /**
+     * 路径与包版本都不是安装代次：同一个包可以重新安装到同一路径。
+     * 账本代次与原目录身份必须同时匹配，才允许旧操作碰运行目录或账本。
+     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} $data
+     * @param list<string> $notes
+     */
+    private function uninstallIdentityMatches(string $id, array $data, array &$notes): bool
+    {
+        $fingerprint = self::decodeFingerprint($data['directory_fingerprint']);
+        $snapshot = self::decodeSnapshot($data['registry_snapshot']);
+        $read = $this->readRegistrySnapshot($data['app']);
+        $current = $read['snapshot'];
+        $rollingBack = in_array('rollback', $data['steps'], true);
+        $committed = in_array('committed', $data['steps'], true) && !$rollingBack;
+        $bound = $data['operation_id'] === $id && $fingerprint !== null;
+        if (!$bound && ($data['operation_id'] !== null || $data['directory_fingerprint'] !== null)) {
+            $notes[] = PackageText::message('journal_uninstall_identity_invalid');
+
+            return false;
+        }
+        if ($bound) {
+            foreach (['plugin', 'backup'] as $key) {
+                $path = $data[$key];
+                $actual = is_string($path) ? self::directoryFingerprint($path) : null;
+                $partiallyPurgedBackup = $key === 'backup' && is_array($actual)
+                    && $committed && $path === $this->workDir . '/backup-' . $data['app'] . '-' . $id
+                    && $actual['device'] === $fingerprint['device'] && $actual['inode'] === $fingerprint['inode']
+                    && $actual['manifest_sha256'] === null;
+                if (is_string($path) && (is_dir($path) || is_link($path))
+                    && $actual !== $fingerprint && !$partiallyPurgedBackup) {
+                    $notes[] = PackageText::message('journal_uninstall_dir_generation_mismatch');
+
+                    return false;
+                }
+            }
+            if ($this->registry === null) {
+                return true;
+            }
+            if ($read['known'] && $snapshot !== null && $current !== null
+                && $snapshot->stateVersion !== null && $current->stateVersion !== null
+                && $current->version === $snapshot->version && $current->manifestSha256 === $snapshot->manifestSha256) {
+                // 卸载落账是恰好一次状态变更；提交决定不能覆盖仍已安装的账本。
+                if ($current->stateVersion === $snapshot->stateVersion + 1 && $current->state === 'uninstalled') {
+                    return true;
+                }
+                if (!$committed && self::sameSnapshot($current, $snapshot)) {
+                    if ($current->stateVersion === $snapshot->stateVersion) {
+                        return true;
+                    }
+                    // 上轮已恢复账本却尚未删日志，只校验原目录后幂等结案，不写旧快照。
+                    if ($rollingBack && is_string($data['plugin'])
+                        && self::directoryFingerprint($data['plugin']) === $fingerprint) {
+                        return true;
+                    }
+                }
+            }
+        } elseif ($this->registry === null) {
+            // 无账本的旧调用可恢复缺失目录，不能凭旧 committed 删除现有目录。
+            if (!$committed || (!is_dir($data['plugin'] ?? '') && !is_link($data['plugin'] ?? ''))) {
+                return true;
+            }
+        } elseif ($this->legacyLedgerMatches($data, true)) {
+            // 老版本死在挪走目录之后、卸载落账之前：账本仍是稳定已装态，
+            // 备份与缺失目标能对上时按旧语义恢复目录并结案。
+            return true;
+        } elseif ($read['known'] && $current !== null && $current->state === 'uninstalled'
+            && !is_dir($data['plugin'] ?? '') && !is_link($data['plugin'] ?? '')
+            && !$rollingBack && ($committed || in_array('unregistered', $data['steps'], true))) {
+            // 无身份的旧版已提交日志只可清隔离备份，不能删除现有运行目录。
+            return true;
+        }
+        $notes[] = PackageText::message('journal_uninstall_generation_unverified');
+
+        return false;
+    }
+
+    /**
+     * 旧版无代次日志只有一个可安全识别的断面：备份还在、目标目录缺失、
+     * 账本仍停在稳定已装态，且日志尚未走到 unregistered/committed/rollback。$requireMovedBackup
+     * 恢复前核对现场；恢复过程中 backup 已被挪走，不能再按目录现状重算。
+     *
+     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} $data
+     */
+    private function legacyLedgerMatches(array $data, bool $requireMovedBackup): bool
+    {
+        if ($this->registry === null || $data['operation_id'] !== null || $data['directory_fingerprint'] !== null) {
+            return false;
+        }
+        if (in_array('committed', $data['steps'], true) || in_array('rollback', $data['steps'], true)
+            || in_array('unregistered', $data['steps'], true)) {
+            return false;
+        }
+        $backup = $data['backup'];
+        $plugin = $data['plugin'];
+        if (!is_string($backup) || !is_string($plugin)) {
+            return false;
+        }
+        if ($requireMovedBackup && (!is_dir($backup) || is_dir($plugin) || is_link($plugin))) {
+            return false;
+        }
+        $read = $this->readRegistrySnapshot($data['app']);
+        $current = $read['snapshot'];
+
+        return $read['known'] && $current !== null
+            && in_array($current->state, ['installed', 'disabled', 'enabled'], true);
+    }
+
+    /** @return ?array{device: int, inode: int, manifest_sha256: ?string} */
+    private static function decodeFingerprint(mixed $data): ?array
+    {
+        if (!is_array($data) || !is_int($data['device'] ?? null) || !is_int($data['inode'] ?? null)) {
+            return null;
+        }
+        $digest = $data['manifest_sha256'] ?? null;
+        if ($digest !== null && !is_string($digest)) {
+            return null;
+        }
+
+        return ['device' => $data['device'], 'inode' => $data['inode'], 'manifest_sha256' => $digest];
+    }
+
+    /** 当前账本明确处于已卸载或无登记行时，旧版 unregistered 才允许向前收口。 */
+    private function authoritativeUninstalled(string $app): bool
+    {
+        $read = $this->readRegistrySnapshot($app);
+
+        return $read['known'] && ($read['snapshot'] === null || $read['snapshot']->state === 'uninstalled');
+    }
+
+    /** @return array{known: bool, snapshot: ?PluginSnapshot} */
+    private function readRegistrySnapshot(string $app): array
+    {
+        if ($this->registry === null) {
+            return ['known' => false, 'snapshot' => null];
+        }
+        try {
+            return ['known' => true, 'snapshot' => $this->registry->snapshot($app)];
+        } catch (\Throwable) {
+            return ['known' => false, 'snapshot' => null];
+        }
+    }
+
+    /** @param list<string> $notes */
+    private function restoreRegistrySnapshot(string $app, PluginSnapshot $snapshot, array &$notes): bool
+    {
+        if ($this->registry === null) {
+            $notes[] = PackageText::message('journal_registry_restore_missing', ['app' => $app]);
+
+            return false;
+        }
+        try {
+            $current = $this->registry->snapshot($app);
+            if ($current === null) {
+                $notes[] = PackageText::message('journal_registry_row_missing', ['app' => $app]);
+
+                return false;
+            }
+            if (!self::sameSnapshot($current, $snapshot)) {
+                if ($snapshot->stateVersion === null || $current->stateVersion !== $snapshot->stateVersion + 1
+                    || $current->state !== 'uninstalled' || $current->version !== $snapshot->version
+                    || $current->manifestSha256 !== $snapshot->manifestSha256) {
+                    $notes[] = PackageText::message('journal_registry_generation_mismatch');
+
+                    return false;
+                }
+                $this->registry->restore($app, $snapshot, $snapshot->stateVersion + 1);
+                $restored = $this->registry->snapshot($app);
+                if ($restored === null || !self::sameSnapshot($restored, $snapshot)) {
+                    $notes[] = PackageText::message('journal_registry_restore_failed', [
+                        'app' => $app,
+                        'message' => PackageText::message('journal_registry_restore_mismatch'),
+                    ]);
+
+                    return false;
+                }
+                $notes[] = PackageText::message('journal_registry_restored', ['app' => $app]);
+            }
+
+            return true;
+        } catch (\Throwable $error) {
+            $notes[] = PackageText::message('journal_registry_restore_failed', ['app' => $app, 'message' => $error->getMessage()]);
+
+            return false;
+        }
+    }
+
+    private static function sameSnapshot(PluginSnapshot $left, PluginSnapshot $right): bool
+    {
+        return $left->name === $right->name
+            && $left->version === $right->version
+            && $left->manifestSha256 === $right->manifestSha256
+            && $left->state === $right->state
+            && $left->desiredState === $right->desiredState
+            && $left->uninstallTime === $right->uninstallTime;
+    }
+
     /**
      * 删除一律经 SafeFs 收口：lstat 不跟随符号链接，目标必须落在登记根内；
      * 清理失败记进恢复笔记上报，不吞掉。
@@ -169,13 +536,17 @@ final class PackageJournal
      * @param list<string> $notes
      * @param list<string> $roots
      */
-    private function removeGuarded(string $path, array $roots, array &$notes, string $doneNote): void
+    private function removeGuarded(string $path, array $roots, array &$notes, string $doneNote): bool
     {
         try {
             SafeFs::removeTreeGuarded($path, $roots);
             $notes[] = $doneNote;
+
+            return true;
         } catch (\Throwable $error) {
             $notes[] = '清理失败需人工核查 ' . $path . '：' . $error->getMessage();
+
+            return false;
         }
     }
 
@@ -228,7 +599,7 @@ final class PackageJournal
         return $this->workDir . '/' . $id . '.json';
     }
 
-    /** @return ?array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string} */
+    /** @return ?array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} */
     private function read(string $id): ?array
     {
         $file = $this->fileOf($id);
@@ -255,10 +626,13 @@ final class PackageJournal
             'staged' => is_string($data['staged'] ?? null) ? $data['staged'] : null,
             'backup' => is_string($data['backup'] ?? null) ? $data['backup'] : null,
             'plugin' => is_string($data['plugin'] ?? null) ? $data['plugin'] : null,
+            'registry_snapshot' => $data['registry_snapshot'] ?? null,
+            'operation_id' => $data['operation_id'] ?? null,
+            'directory_fingerprint' => $data['directory_fingerprint'] ?? null,
         ];
     }
 
-    /** @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string} $data */
+    /** @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} $data */
     private function write(string $id, array $data): void
     {
         $json = json_encode($data, JSON_UNESCAPED_SLASHES);

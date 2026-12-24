@@ -679,6 +679,9 @@ final class MigrationRunner
                     $this->onTableLocked->__invoke($file->version, $protectedTable);
                 }
             }
+            if ($file->backfillDirection === $direction) {
+                $this->execNative($file->backfillSql());
+            }
             $this->execNative($sql);
             $this->ledger->ensureTable();
             $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->version);
@@ -746,22 +749,14 @@ final class MigrationRunner
                         $this->onTableLocked->__invoke($file->version, $protectedTable);
                     }
                 }
+                if ($file->backfillDirection === $direction) {
+                    foreach (SqlStatementSplitter::split($file->backfillSql()) as $backfillStatement) {
+                        $this->executeMysqlBackfillStatement($backfillStatement, $attempt, $completed);
+                    }
+                }
                 foreach (SqlStatementSplitter::split($sql) as $statement) {
                     if ($this->isMysqlDataStatement($statement)) {
-                        $this->conn->beginTransaction();
-                        try {
-                            $this->execNative($statement);
-                            $this->assertMysqlNoWarnings();
-                            ++$completed;
-                            $this->journal->confirmStep($attempt, $completed);
-                            $this->assertProtectedSession();
-                            $this->conn->commit();
-                        } catch (\Throwable $error) {
-                            if ($this->conn->isTransactionActive()) {
-                                $this->conn->rollBack();
-                            }
-                            throw $error;
-                        }
+                        $this->executeMysqlBackfillStatement($statement, $attempt, $completed);
                     } else {
                         $this->execNative($statement);
                         $this->assertMysqlNoWarnings();
@@ -844,6 +839,9 @@ final class MigrationRunner
         }
         $sql = $direction === 'up' ? $file->sql() : $file->downSql();
         $count = count(SqlStatementSplitter::split($sql));
+        if ($file->backfillDirection === $direction) {
+            $count += count(SqlStatementSplitter::split($file->backfillSql()));
+        }
         $isBaseline = $file->namespace === 'host' && $file->version === '0001';
         if ($isBaseline || !$this->ledger->exists()) {
             ++$count;
@@ -852,9 +850,27 @@ final class MigrationRunner
         return max(1, $count);
     }
 
+    private function executeMysqlBackfillStatement(string $statement, MigrationAttempt $attempt, int &$completed): void
+    {
+        $this->conn->beginTransaction();
+        try {
+            $this->execNative($statement);
+            $this->assertMysqlNoWarnings();
+            ++$completed;
+            $this->journal->confirmStep($attempt, $completed);
+            $this->assertProtectedSession();
+            $this->conn->commit();
+        } catch (\Throwable $error) {
+            if ($this->conn->isTransactionActive()) {
+                $this->conn->rollBack();
+            }
+            throw $error;
+        }
+    }
+
     private function isMysqlDataStatement(string $statement): bool
     {
-        return preg_match('/^\s*UPDATE\s+sand_system_metric_sample\b/i', $statement) === 1;
+        return preg_match('/^\s*UPDATE\s+sand_system_(metric_sample|plugin)\b/i', $statement) === 1;
     }
 
     private function assertMysqlNoWarnings(): void
@@ -895,11 +911,38 @@ final class MigrationRunner
                     throw new MigrationConsistencyException('0004 down 预检失败：存在长度大于 8 的 announcement.level');
                 }
             }
+            if ($file->namespace === 'host' && $file->version === '0041') {
+                $this->assertPluginStatesReversible($plan);
+            }
             $protectedTable = $this->protectedDownTable($file, 'down');
             if ($protectedTable !== null && $this->tableExists($protectedTable)) {
                 $this->assertTableConsumersAbsent($file->version, $protectedTable);
                 $this->assertTableZeroRows($file->version, $protectedTable);
             }
+        }
+    }
+
+    /**
+     * 越过 0041 就回到旧两态结构：只有 installed、uninstalled 和期望启用的 enabled
+     * 能逆向表示。desired_state 列只在本批要撤销 0044 时一定存在。
+     *
+     * @param list<MigrationFile> $plan
+     */
+    private function assertPluginStatesReversible(array $plan): void
+    {
+        $condition = "state NOT IN ('installed', 'enabled', 'uninstalled')";
+        foreach ($plan as $file) {
+            if ($file->version === '0044') {
+                $condition .= " OR (state = 'enabled' AND desired_state <> 'enabled')"
+                    . " OR (state = 'uninstalled' AND desired_state <> 'disabled')";
+            }
+        }
+        $codes = $this->conn->fetchFirstColumn("SELECT code FROM sand_system_plugin WHERE {$condition} ORDER BY code");
+        if ($codes !== []) {
+            throw new MigrationConsistencyException(
+                '0041 down 预检失败：旧结构无法表示这些插件的状态（先启用或卸载）：'
+                . implode(',', array_filter($codes, 'is_string'))
+            );
         }
     }
 
@@ -1437,13 +1480,17 @@ final class MigrationRunner
     {
         $items = [];
         foreach ($files as $file) {
-            $items[] = [
+            $item = [
                 'namespace' => $file->namespace,
                 'version' => $file->version,
                 'direction' => $direction,
                 'up_sha256' => $file->checksum,
                 'down_sha256' => $file->hasDown() ? $file->downChecksum() : null,
             ];
+            if ($file->hasBackfill()) {
+                $item['backfill_sha256'] = $file->backfillChecksum();
+            }
+            $items[] = $item;
         }
 
         return self::hashCanonical([

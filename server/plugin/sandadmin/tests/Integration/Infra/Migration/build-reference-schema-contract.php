@@ -116,6 +116,11 @@ try {
                 'sha256' => $file->downChecksum(),
                 'steps' => MigrationSchema::stepsForSql($file->downSql(), $file->version, 'down', $dialect),
             ] : null,
+            'backfill' => $file->hasBackfill() ? [
+                'name' => $file->backfillName,
+                'sha256' => $file->backfillChecksum(),
+                'steps' => MigrationSchema::stepsForSql($file->backfillSql(), $file->version, $file->backfillDirection ?? 'up', $dialect, true),
+            ] : null,
         ];
     }
 

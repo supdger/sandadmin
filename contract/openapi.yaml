@@ -131,7 +131,7 @@ x-plugin-lifecycle:
       - uninstalled
       - broken
     legacy_alias:
-      installed: "历史字段值；N01 迁移后按既有启用关系映射为 enabled 或 disabled，禁止新代码再写入 installed"
+      installed: "历史字段值；N01 迁移后按旧两态执行语义一律映射为 enabled，禁止新代码再写入 installed"
     derived_runtime:
       - ready
       - draining
@@ -156,7 +156,7 @@ x-plugin-lifecycle:
     - purge_offline
   transitions:
     - {from: null, to: installing, action: install, note: 首次安装登记}
-    - {from: installing, to: disabled, action: install, note: 安装、迁移与装配全部成功}
+    - {from: installing, to: disabled, action: install, note: 首装与重装完成后保持停用，经独立启用入口放行}
     - {from: installing, to: broken, action: install, note: 已产生无法确认的数据库或文件副作用}
     - {from: installing, to: null, action: recover, note: 确认完全无副作用后回退清理}
     - {from: disabled, to: enabled, action: enable, note: 兼容性、依赖、连接预算、前端资源与二次验证全部通过}
@@ -182,6 +182,7 @@ x-plugin-lifecycle:
     get_read_only: "GET /api/admin/v1/lifecycle-requests/{request_id} 严禁调用 advance() 或产生任何写副作用"
     purge_data_policy: "D03：卸载永远保留业务数据；1.0 网页通道提交 purge_data=true 一律返回 422 PLUGIN_PURGE_FORBIDDEN"
     disable_consistency: "停用事务提交后新进入的插件 HTTP 读写请求、任务认领、新 SSE 建连立即返回 403 PLUGIN_DISABLED，严禁依赖 5 秒 TTL 放行"
+    install_activation: "首装与重装成功后落账本 disabled；离线 CLI tools/package-ops enable <app> 校验本代文件、兼容性与契约后调用 recordEnable，失败保持 disabled 可重试；HTTP enable 仍为 N09 目标入口"
     system_update_demo: "1.0 退役演示性质的在线系统升级写入口，仅保留真实当前版本查询与离线发布说明"
 
 x-target-paths:

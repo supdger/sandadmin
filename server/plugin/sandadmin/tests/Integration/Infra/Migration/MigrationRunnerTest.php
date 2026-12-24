@@ -9,6 +9,8 @@ namespace Sandadmin\Tests\Integration\Infra\Migration;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Exception\DriverException;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
@@ -26,9 +28,13 @@ use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
+use Sandadmin\Infra\Migration\SqlStatementSplitter;
+use Sandadmin\Infra\Plugin\PluginResidue;
+use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Tests\Support\UserFixture;
 
 /**
- * 迁移执行器真库验证：空库 → 0001…0040 → 回退到 0003 → 再升级到 0040，
+ * 迁移执行器真库验证：空库 → 0001…0104 → 回退到 0003 → 再升级到 0104，
  * 外加失败记账/半成品库拒绝与会话锁冲突拒绝。
  * 需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的独立空 PostgreSQL 或 MySQL 8.4，方言由 URL scheme 决定；
  * MySQL 走 migrations/mysql/ 对等迁移目录。测试另建 <库名>_migrunner 临时库
@@ -101,7 +107,7 @@ final class MigrationRunnerTest extends TestCase
         $runner = $this->runner();
 
         $report = $runner->upgrade();
-        self::assertCount(40, $report['executed']);
+        self::assertCount(104, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
         self::assertTrue($this->tableExists('sand_ai_message'));
         self::assertTrue($this->tableExists('sand_ai_knowledge_chunk'));
@@ -113,7 +119,7 @@ final class MigrationRunnerTest extends TestCase
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
-            self::versionsDown(40, 4),
+            self::versionsDown(104, 4),
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));
@@ -128,14 +134,14 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame('8', $this->varcharLength('sand_system_announcement', 'level'));
 
         $report = $runner->upgrade();
-        self::assertCount(37, $report['executed']);
+        self::assertCount(101, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
         self::assertTrue($this->tableExists('sand_system_id_node'));
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
-        self::assertCount(40, $status['rows']);
+        self::assertCount(104, $status['rows']);
         foreach ($status['rows'] as $row) {
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);
@@ -265,7 +271,7 @@ final class MigrationRunnerTest extends TestCase
         ));
 
         $report = $runner->upgrade();
-        self::assertCount(39, $report['executed']);
+        self::assertCount(103, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
     }
 
@@ -550,10 +556,10 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
         $runner->upgrade();
-        // 先正常回退 0040–0009 让 0008 成为最新 applied，再把 0008 down 单独暴露给消费者阻断场景
+        // 先正常回退 0104–0009 让 0008 成为最新 applied，再把 0008 down 单独暴露给消费者阻断场景
         $rollback = $runner->downgrade('host', '0008');
         self::assertSame(
-            self::versionsDown(40, 9),
+            self::versionsDown(104, 9),
             array_map(static fn (array $item): string => $item['version'], $rollback['executed']),
         );
         $consumer = DriverManager::getConnection(self::dbParams(self::scratchName()));
@@ -576,6 +582,208 @@ final class MigrationRunnerTest extends TestCase
         self::assertFalse($this->tableExists('sand_system_id_node'));
     }
 
+
+
+    public function testLegacyBaselinePluginStatesBackfillAcrossInterruption(): void
+    {
+        $this->resetSchema();
+        $this->installLegacyBaseline();
+        $userId = UserFixture::ensureUser($this->conn(), '13900002081', '旧版管理员', '旧版部门');
+
+        // 以下全部写在 1.0.0 基线的原始约束下，扩容后不再补任何启停样本
+        $this->insertLegacyPlugin('running', 'installed');
+        $this->insertLegacyRequest('running', 'plugin_install', $userId);
+        $this->insertLegacySchedule('running', 'tick', true);
+        $this->insertLegacyPlugin('no-evidence', 'installed');
+        $this->insertLegacyPlugin('menu-hidden', 'installed');
+        $this->hideLegacyMenu('menu-hidden');
+        $this->insertLegacyPlugin('tasks-off', 'installed');
+        $this->insertLegacySchedule('tasks-off', 'tick', false);
+        $this->insertLegacyPlugin('partly-off', 'installed');
+        $this->hideLegacyMenu('partly-off');
+        $this->insertLegacySchedule('partly-off', 'tick', false);
+        $this->insertLegacySchedule('partly-off', 'sync', true);
+        $this->insertLegacyPlugin('stopped', 'installed');
+        $this->insertLegacyRequest('stopped', 'plugin_install', $userId);
+        $this->hideLegacyMenu('stopped');
+        $this->insertLegacySchedule('stopped', 'tick', false);
+        $this->insertLegacyPlugin('removed', 'uninstalled');
+        $this->insertLegacyRequest('removed', 'plugin_uninstall', $userId);
+        $this->insertLegacyPlugin('half-removed', 'installed');
+        $this->insertLegacyRequest('half-removed', 'plugin_uninstall', $userId);
+        $this->insertLegacySchedule('half-removed', 'tick', true);
+        $this->assertCheckViolation(
+            fn () => $this->insertLegacyRequest('stopped', 'plugin_disable', $userId),
+            'ck_sand_system_lifecycle_request_kind',
+        );
+
+        $runner = $this->runner();
+        $runner->adoptLegacyBaseline('integration-baseline-recovery', 'integration-baseline-evidence');
+        // 0040 是扩容前最后一版结构。half-removed 按旧版真实卸载流程在同一事务里
+        // 写入 uninstalled 与残留 suspend_time；不拿 suspend() 单独伪造成 installed 停用样本。
+        $runner->upgrade('0040');
+        $this->uninstallLegacyPlugin('half-removed');
+        $runner->upgrade('0080');
+        self::assertSame(6, $this->countRows("SELECT COUNT(*) FROM sand_system_plugin WHERE state = 'installed'"));
+
+        // 另一连接的未结束读事务挡住 0081 的加约束，让迁移在回填之后真实中断
+        $reader = DriverManager::getConnection(self::dbParams(self::scratchName()));
+        $reader->beginTransaction();
+        $reader->fetchOne('SELECT COUNT(*) FROM sand_system_plugin');
+        $interrupted = null;
+        try {
+            $runner->upgrade();
+        } catch (MigrationFailedException $exception) {
+            $interrupted = $exception;
+        } finally {
+            $reader->rollBack();
+            $reader->close();
+        }
+        self::assertInstanceOf(MigrationFailedException::class, $interrupted, '0081 必须在加约束时中断');
+        // PostgreSQL 整体回滚；MySQL 回填已逐条提交，只差约束
+        self::assertSame(
+            self::dialect() === MigrationDialect::Mysql ? 0 : 6,
+            $this->countRows("SELECT COUNT(*) FROM sand_system_plugin WHERE state = 'installed'"),
+        );
+
+        $isReplayRefused = false;
+        try {
+            $runner->upgrade();
+        } catch (MigrationConsistencyException) {
+            $isReplayRefused = true;
+        }
+        self::assertTrue($isReplayRefused, '中断意图结案前不得重放');
+        $attempt = $this->conn()->fetchAssociative(
+            'SELECT id, version FROM sand_system_migration_attempt WHERE open_slot = 1'
+        );
+        self::assertIsArray($attempt);
+        self::assertSame('0081', $attempt['version']);
+        self::assertIsString($attempt['id']);
+        $runner->reconcile($attempt['id'], 'abort', 'integration-backfill-abort');
+
+        $runner->upgrade();
+        self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
+        $this->assertBackfilledStates();
+
+        foreach (SqlStatementSplitter::split(
+            (string) file_get_contents(self::migrationsDir() . '/backfill/legacy_plugin_state_to_enabled.sql')
+        ) as $statement) {
+            self::assertSame(0, (int) $this->conn()->executeStatement($statement), '重跑回填不得再改任何行');
+        }
+        $this->assertBackfilledStates();
+
+        $registry = new DbalPluginRegistry($this->conn());
+        self::assertTrue($registry->isExecutable('running'));
+        self::assertTrue($registry->isExecutable('menu-hidden'), '旧版只隐藏菜单不等于整插件停用');
+        self::assertTrue($registry->isExecutable('tasks-off'), '旧版只关闭定时任务不等于整插件停用');
+        self::assertTrue($registry->isExecutable('stopped'), '旧版隐藏菜单兼关任务也不作停用证据');
+        self::assertFalse($registry->isExecutable('half-removed'));
+        self::assertNull($registry->installedVersion('removed'));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schedule WHERE plugin_code = 'half-removed' AND suspend_time IS NOT NULL"
+        ), '真实卸载残留保持停用，不被回填成可执行');
+    }
+
+    public function testLegacyPluginsSurviveDowngradeToTwoStateSchemaAndUpgradeAgain(): void
+    {
+        $this->resetSchema();
+        $this->installLegacyBaseline();
+        $this->insertLegacyPlugin('running', 'installed');
+        $this->insertLegacyPlugin('removed', 'uninstalled');
+        $runner = $this->runner();
+        $runner->adoptLegacyBaseline('integration-baseline-recovery', 'integration-baseline-evidence');
+        $runner->upgrade('0040');
+
+        $runner->upgrade();
+        $this->assertPluginRow('running', 'enabled', 'enabled', 2, 'running');
+
+        $runner->downgrade('host', '0040');
+        self::assertSame(
+            ['removed' => 'uninstalled', 'running' => 'installed'],
+            $this->conn()->fetchAllKeyValue('SELECT code, state FROM sand_system_plugin ORDER BY code'),
+        );
+
+        $runner->upgrade();
+        $this->assertPluginRow('running', 'enabled', 'enabled', 2, 'running');
+        $this->assertPluginRow('removed', 'uninstalled', 'disabled', 1, null);
+        self::assertSame([], $runner->status()['pending']);
+    }
+
+    public function testDowngradeRefusesUnrepresentablePluginStateBeforeAnyStep(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade();
+        $plugins = new DbalPluginRegistry($this->conn());
+        $plugins->recordInstall('stopped', 'stopped', '1.0.0', str_repeat('a', 64));
+        $plugins->recordDisable('stopped');
+
+        try {
+            $runner->downgrade('host', '0040');
+            self::fail('停用插件在两态结构里无法表示，必须整批拒绝');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('stopped', $exception->getMessage());
+        }
+
+        self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
+        self::assertSame(104, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND status = 'applied' AND direction = 'up'"
+        ));
+    }
+
+    public function testPluginObjectIdentityRejectsTrailingSpaceAndHasRequestIndex(): void
+    {
+        $this->resetSchema();
+        $this->runner()->upgrade();
+        if (self::dialect() === MigrationDialect::Mysql) {
+            $indexCount = $this->countRows(
+                'SELECT COUNT(*) FROM information_schema.statistics'
+                . ' WHERE table_schema = DATABASE() AND table_name = :table AND index_name = :index',
+                ['table' => 'sand_system_plugin_object', 'index' => 'ix_sand_system_plugin_object_request'],
+            );
+        } else {
+            $indexCount = $this->countRows(
+                'SELECT COUNT(*) FROM pg_class WHERE relname = :index AND relkind = :kind',
+                ['index' => 'ix_sand_system_plugin_object_request', 'kind' => 'i'],
+            );
+        }
+        self::assertSame(1, $indexCount);
+
+        $this->insertPluginObject('sand_demo_item');
+        $this->insertPluginObject('SAND_DEMO_ITEM');
+        $duplicate = $this->captureRejection(fn () => $this->insertPluginObject('sand_demo_item'));
+        self::assertInstanceOf(UniqueConstraintViolationException::class, $duplicate);
+        self::assertStringContainsString('uk_sand_system_plugin_object_identity', $duplicate->getMessage());
+        // CHECK 统一拒绝尾空格，不依赖两库 collation 差异
+        $this->assertCheckViolation(
+            fn () => $this->insertPluginObject('sand_demo_trailing '),
+            'ck_sand_system_plugin_object_identity_trim',
+        );
+        self::assertSame(2, $this->countRows('SELECT COUNT(*) FROM sand_system_plugin_object'));
+    }
+
+    /** @param \Closure(): void $write */
+    private function captureRejection(\Closure $write): DriverException
+    {
+        try {
+            $write();
+        } catch (DriverException $exception) {
+            return $exception;
+        }
+        self::fail('数据库接受了本应拒绝的写入');
+    }
+
+    /** @param \Closure(): void $write */
+    private function assertCheckViolation(\Closure $write, string $constraint): void
+    {
+        $exception = $this->captureRejection($write);
+        if (self::dialect() === MigrationDialect::Mysql) {
+            self::assertSame(3819, $exception->getCode());
+        } else {
+            self::assertSame('23514', $exception->getSQLState());
+        }
+        self::assertStringContainsString($constraint, $exception->getMessage());
+    }
 
     public function testOuterTransactionIsRejectedBeforeLockOrIntent(): void
     {
@@ -640,7 +848,7 @@ final class MigrationRunnerTest extends TestCase
         $status = $this->runner()->status();
         $after = MigrationSchema::probeObjects($this->conn(), self::dialect());
 
-        self::assertCount(40, $status['pending']);
+        self::assertCount(104, $status['pending']);
         self::assertSame([], $status['open_attempts']);
         self::assertSame($before, $after);
         self::assertFalse($this->tableExists('sand_system_migration_attempt'));
@@ -822,6 +1030,10 @@ final class MigrationRunnerTest extends TestCase
                 copy($source . '/' . $name, $copy . '/' . $name);
             }
         }
+        mkdir($copy . '/backfill', 0700, true);
+        foreach (glob($source . '/backfill/*.sql') ?: [] as $backfillFile) {
+            copy($backfillFile, $copy . '/backfill/' . basename($backfillFile));
+        }
         foreach (glob($copy . '/*.down.sql') ?: [] as $downFile) {
             file_put_contents($downFile, (string) file_get_contents($downFile) . "\n-- tampered\n");
             break;
@@ -929,6 +1141,119 @@ final class MigrationRunnerTest extends TestCase
         return $attempt->id;
     }
 
+
+    private function insertLegacyPlugin(string $code, string $state): void
+    {
+        $this->conn()->executeStatement(
+            'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state, uninstall_time)'
+            . ' VALUES (:code, :name, :version, :host, :sha, :state, :uninstall_time)',
+            [
+                'code' => $code,
+                'name' => $code,
+                'version' => '1.0.0',
+                'host' => '^1.0',
+                'sha' => str_repeat('a', 64),
+                'state' => $state,
+                'uninstall_time' => $state === 'uninstalled' ? '2026-01-01 00:00:00' : null,
+            ],
+        );
+    }
+
+    private function insertLegacyRequest(string $code, string $kind, int $userId): void
+    {
+        $this->conn()->executeStatement(
+            'INSERT INTO sand_system_lifecycle_request (kind, target_code, source, state, requested_by, request_id, finish_time)'
+            . ' VALUES (:kind, :target, :source, :state, :requested_by, :request_id, CURRENT_TIMESTAMP)',
+            [
+                'kind' => $kind,
+                'target' => $code,
+                'source' => 'official',
+                'state' => 'succeeded',
+                'requested_by' => $userId,
+                'request_id' => 'it-' . $code . '-' . $kind,
+            ],
+        );
+    }
+
+    private function insertLegacySchedule(string $code, string $task, bool $isEnabled): void
+    {
+        $this->conn()->executeStatement(
+            'INSERT INTO sand_system_schedule (code, plugin_code, enabled) VALUES (:schedule, :code, '
+            . ($isEnabled ? 'TRUE' : 'FALSE') . ')',
+            ['schedule' => $code . '.' . $task, 'code' => $code],
+        );
+    }
+
+    /** 旧版卸载的真实收尾形状：账本行与残留停用写在同一事务里。 */
+    private function uninstallLegacyPlugin(string $code): void
+    {
+        $this->conn()->transactional(function (Connection $connection) use ($code): void {
+            $connection->executeStatement(
+                'UPDATE sand_system_plugin SET state = \'uninstalled\', uninstall_time = CURRENT_TIMESTAMP WHERE code = ?',
+                [$code],
+            );
+            (new PluginResidue($connection))->suspend($code, new \DateTimeImmutable('2026-01-01 00:00:00'));
+        });
+    }
+
+    private function hideLegacyMenu(string $code): void
+    {
+        $this->conn()->executeStatement(
+            'INSERT INTO sand_system_menu_override (menu_key, visible) VALUES (:menu_key, FALSE)',
+            ['menu_key' => 'plugin:' . $code],
+        );
+    }
+
+    private function assertBackfilledStates(): void
+    {
+        foreach ([
+            'running' => 'enabled',
+            'no-evidence' => 'enabled',
+            'menu-hidden' => 'enabled',
+            'tasks-off' => 'enabled',
+            'partly-off' => 'enabled',
+            'stopped' => 'enabled',
+        ] as $code => $state) {
+            $this->assertPluginRow($code, $state, $state, 2, $code);
+        }
+        $this->assertPluginRow('removed', 'uninstalled', 'disabled', 1, null);
+        $this->assertPluginRow('half-removed', 'uninstalled', 'disabled', 1, null);
+    }
+
+    private function assertPluginRow(string $code, string $state, string $desiredState, int $version, ?string $namespace): void
+    {
+        $row = $this->conn()->fetchAssociative(
+            'SELECT state, desired_state, state_version, migration_namespace FROM sand_system_plugin WHERE code = ?',
+            [$code],
+        );
+        self::assertIsArray($row);
+        self::assertSame($state, $row['state'], $code);
+        self::assertSame($desiredState, $row['desired_state'], $code);
+        self::assertEquals($version, $row['state_version'], $code);
+        self::assertSame($namespace, $row['migration_namespace'], $code);
+    }
+
+    private function insertPluginObject(string $objectName): void
+    {
+        $this->conn()->executeStatement(
+            'INSERT INTO sand_system_plugin_object'
+            . ' (plugin_code, connection_name, database_identity, schema_name, object_type, object_name,'
+            . ' migration_namespace, migration_version, definition_hash)'
+            . ' VALUES (:plugin, :connection, :database, :schema, :type, :name, :namespace, :version, :hash)',
+            [
+                'plugin' => 'acme',
+                'connection' => 'default',
+                'database' => 'physical-db',
+                'schema' => self::dialect() === MigrationDialect::Mysql ? 'mysql' : 'public',
+                'type' => 'table',
+                'name' => $objectName,
+                'namespace' => 'acme',
+                'version' => '0001',
+                'hash' => str_repeat('b', 64),
+            ],
+        );
+    }
+
     private function runner(): MigrationRunner
     {
         return new MigrationRunner(
@@ -1026,7 +1351,7 @@ final class MigrationRunnerTest extends TestCase
 
             return;
         }
-        foreach (\Sandadmin\Infra\Migration\SqlStatementSplitter::split($baseline->sql()) as $statement) {
+        foreach (SqlStatementSplitter::split($baseline->sql()) as $statement) {
             $native->exec($statement);
         }
     }

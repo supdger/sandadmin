@@ -23,15 +23,19 @@ final class DbSchemaGateTest extends TestCase
         mkdir($this->dir . '/pg', 0o700, true);
         mkdir($this->dir . '/mysql', 0o700, true);
         foreach (glob($root . '/server/plugin/sandadmin/database/migrations/*.sql') ?: [] as $file) {
-            if (preg_match('/^000[1-7]_/', basename($file)) === 1) {
+            if (preg_match('/^00(0[1-7]|09|[1-3]\d|40)_/', basename($file)) === 1) {
                 copy($file, $this->dir . '/pg/' . basename($file));
             }
         }
         foreach (glob($root . '/server/plugin/sandadmin/database/migrations/mysql/*.sql') ?: [] as $file) {
-            if (preg_match('/^000[1-7]_/', basename($file)) === 1) {
+            if (preg_match('/^00(0[1-7]|09|[1-3]\d|40)_/', basename($file)) === 1) {
                 copy($file, $this->dir . '/mysql/' . basename($file));
             }
         }
+        copy(
+            $root . '/server/plugin/sandadmin/database/migrations/retired-host-migrations.json',
+            $this->dir . '/pg/retired-host-migrations.json',
+        );
     }
 
     protected function tearDown(): void
@@ -606,4 +610,111 @@ final class DbSchemaGateTest extends TestCase
         ]));
     }
 
+    public function testMissingRetiredMigrationFileFailsClosed(): void
+    {
+        unlink($this->dir . '/pg/0015_create_ai_usage.sql');
+        self::assertContains('FROZEN_FILE_MISSING', $this->reasons());
+    }
+
+    public function testMissingRetiredManifestFailsClosed(): void
+    {
+        unlink($this->dir . '/pg/retired-host-migrations.json');
+        self::assertContains('RETIRED_MANIFEST_MISSING', $this->reasons());
+    }
+
+    public function testCorruptRetiredManifestFailsClosed(): void
+    {
+        file_put_contents($this->dir . '/pg/retired-host-migrations.json', '{broken json');
+        self::assertContains('RETIRED_MANIFEST_INVALID', $this->reasons());
+    }
+
+    public function testIncompleteRetiredManifestFailsClosed(): void
+    {
+        $raw = file_get_contents(dirname(__DIR__, 6) . '/server/plugin/sandadmin/database/migrations/retired-host-migrations.json');
+        self::assertIsString($raw);
+        $decoded = json_decode($raw, true);
+        self::assertIsArray($decoded);
+        $frozenFiles = $decoded['frozen_files'] ?? null;
+        self::assertIsArray($frozenFiles);
+        $pgFiles = $frozenFiles['pgsql'] ?? null;
+        self::assertIsArray($pgFiles);
+        array_shift($pgFiles);
+        $frozenFiles['pgsql'] = $pgFiles;
+        $decoded['frozen_files'] = $frozenFiles;
+        file_put_contents(
+            $this->dir . '/pg/retired-host-migrations.json',
+            json_encode($decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+        );
+        self::assertContains('RETIRED_FILES_MISMATCH', $this->reasons());
+    }
+
+    public function testShrunkManifestScopeFailsEvenWhenFilesShrinkTogether(): void
+    {
+        $path = $this->dir . '/pg/retired-host-migrations.json';
+        $decoded = json_decode((string) file_get_contents($path), true);
+        self::assertIsArray($decoded);
+        $frozenFiles = $decoded['frozen_files'] ?? null;
+        self::assertIsArray($frozenFiles);
+        // 范围、续编号、两库条目一起缩到 0015–0038，清单自身完全自洽
+        $decoded['retired_ranges'] = [['from' => '0015', 'to' => '0038', 'next_host_version' => '0039']];
+        $removed = [];
+        foreach (['pgsql', 'mysql'] as $dialect) {
+            $entries = $frozenFiles[$dialect] ?? null;
+            self::assertIsArray($entries);
+            foreach (array_keys($entries) as $name) {
+                if (preg_match('/^00(39|40)_/', (string) $name) === 1) {
+                    unset($entries[$name]);
+                    $removed[(string) $name] = true;
+                }
+            }
+            self::assertCount(48, $entries);
+            $frozenFiles[$dialect] = $entries;
+        }
+        $decoded['frozen_files'] = $frozenFiles;
+        file_put_contents($path, json_encode($decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+
+        $reasons = $this->reasons();
+        self::assertContains('RETIRED_RANGE_MISMATCH', $reasons);
+        self::assertContains('RETIRED_FILES_MISMATCH', $reasons);
+
+        self::assertCount(4, $removed);
+        foreach (array_keys($removed) as $name) {
+            unlink($this->dir . '/pg/' . $name);
+            unlink($this->dir . '/mysql/' . $name);
+        }
+        self::assertContains('FROZEN_FILE_MISSING', $this->reasons());
+    }
+
+    public function testManifestDigestChangedWithFileFailsClosed(): void
+    {
+        $name = '0040_add_ai_knowledge_chunk_org_collection_index.sql';
+        file_put_contents($this->dir . '/mysql/' . $name, "\n-- changed\n", FILE_APPEND);
+        $path = $this->dir . '/pg/retired-host-migrations.json';
+        $manifest = (string) file_get_contents($path);
+        file_put_contents($path, str_replace(
+            DBGATE_RETIRED_HASHES['mysql'][$name],
+            (string) hash_file('sha256', $this->dir . '/mysql/' . $name),
+            $manifest,
+        ));
+
+        $reasons = $this->reasons();
+        self::assertContains('RETIRED_FILES_MISMATCH', $reasons);
+        self::assertContains('FROZEN_BYTES_CHANGED', $reasons);
+    }
+
+    public function testRetiredAnchorCoversWholeDualDatabaseRange(): void
+    {
+        self::assertSame(['0015', '0040', '0041'], [DBGATE_RETIRED_FROM, DBGATE_RETIRED_TO, DBGATE_RETIRED_NEXT]);
+        foreach (['pgsql', 'mysql'] as $dialect) {
+            $names = array_keys(DBGATE_RETIRED_HASHES[$dialect]);
+            self::assertCount(52, $names);
+            for ($version = 15; $version <= 40; $version++) {
+                self::assertCount(2, preg_grep('/^' . sprintf('%04d', $version) . '_/', $names) ?: []);
+            }
+        }
+        self::assertSame([], array_values(array_filter(
+            $this->reasons(),
+            static fn (string $reason): bool => str_starts_with($reason, 'RETIRED_') || str_starts_with($reason, 'FROZEN_'),
+        )));
+    }
 }

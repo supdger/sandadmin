@@ -243,6 +243,7 @@ final class ConnectionRegistryTest extends TestCase
             $plugins = new MemoryPluginRegistry();
             if ($installed) {
                 $plugins->recordInstall('sand-probe', 'sand-probe', '0.1.0', str_repeat('a', 64));
+                $plugins->recordEnable('sand-probe');
             }
             $catalog = new PluginExecutionCatalog([[
                 'method' => 'GET',
@@ -663,6 +664,7 @@ final class ConnectionRegistryTest extends TestCase
         // 攻击者伪造调用栈用另一份账本换绑执行域：命中已冻结，当场拒绝。
         $evilPlugins = new MemoryPluginRegistry();
         $evilPlugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $evilPlugins->recordEnable('inventory');
         $spoofedScopeBind = \Closure::bind(
             static fn (): mixed => $registry->resolvePluginScope($evilPlugins),
             null,
@@ -713,6 +715,7 @@ final class ConnectionRegistryTest extends TestCase
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
         $evilPlugins = new MemoryPluginRegistry();
         $evilPlugins->recordInstall('evil-plugin', 'evil-plugin', '1.0.0', str_repeat('a', 64));
+        $evilPlugins->recordEnable('evil-plugin');
         $spoofedScopeBind = \Closure::bind(
             static fn (): mixed => $registry->resolvePluginScope($evilPlugins),
             null,
@@ -897,6 +900,7 @@ final class ConnectionRegistryTest extends TestCase
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $plugins->recordEnable('inventory');
         $trustedHandler = static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => $identity;
         $catalog = new PluginExecutionCatalog(
             [],
@@ -952,6 +956,7 @@ final class ConnectionRegistryTest extends TestCase
     {
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $plugins->recordEnable('inventory');
 
         self::assertFalse((new \ReflectionClass(PluginExecutionScope::class))->isInstantiable());
         $assemblyRegistry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
@@ -1363,6 +1368,7 @@ final class ConnectionRegistryTest extends TestCase
     ): BizKernel {
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall($code, $code, '1.0.0', str_repeat('a', 64));
+        $plugins->recordEnable($code);
 
         $catalog = new PluginExecutionCatalog(
             [[

@@ -33,7 +33,8 @@ final class MysqlMigrationPairingTest extends TestCase
     public function testMysqlDirCoversAllReleasedVersions(): void
     {
         $mysqlNames = $this->sqlNames(self::DIR . '/mysql');
-        foreach (['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009', '0010', '0011', '0012', '0013', '0014', '0015', '0016', '0017', '0018', '0019', '0020', '0021', '0022', '0023', '0024', '0025', '0026', '0027', '0028', '0029', '0030', '0031', '0032', '0033', '0034', '0035', '0036', '0037', '0038', '0039', '0040'] as $version) {
+        for ($i = 1; $i <= 79; ++$i) {
+            $version = sprintf('%04d', $i);
             $found = array_filter(
                 $mysqlNames,
                 static fn (string $name): bool => str_starts_with($name, $version . '_')
@@ -46,7 +47,7 @@ final class MysqlMigrationPairingTest extends TestCase
     public function testMysqlDirLoadsAsCatalog(): void
     {
         $catalog = MigrationCatalog::load(['host' => self::DIR . '/mysql']);
-        self::assertCount(40, $catalog->all());
+        self::assertCount(104, $catalog->all());
     }
 
     public function testMysqlBaselineIntegerColumnsMirrorPostgresWidthAndAutoIncrement(): void

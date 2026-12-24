@@ -12,7 +12,7 @@ use Sandadmin\Domain\Audit\AuditModuleOption;
 
 /**
  * GET /audit-logs/module-options 的功能选项汇总：宿主核心功能固定清单 +
- * sand_system_plugin 里 state='installed' 的插件，对应 /audit-logs 的
+ * sand_system_plugin 里 未卸载插件（enabled/disabled 等实体仍存在状态），对应 /audit-logs 的
  * module 筛选参数。宿主模块键取自 openapi 中 x-audit:true 写操作的归属
  * 资源（与 audit_log.module 写者口径一致）；name 为中文名，插件取
  * sand_system_plugin.name。输出去重：宿主在前固定顺序，插件按 code 升序；
@@ -63,7 +63,7 @@ final readonly class AuditModuleOptions
         $rows = $this->connection->createQueryBuilder()
             ->select('code', 'name')
             ->from(self::PLUGIN_TABLE)
-            ->where("state = 'installed'")
+            ->where("state <> 'uninstalled'")
             ->orderBy('code', 'ASC')
             ->executeQuery()
             ->fetchAllAssociative();

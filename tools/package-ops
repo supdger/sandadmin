@@ -10,6 +10,7 @@ declare(strict_types=1);
 //   php tools/package-ops check <zip> [--sha256 X]           只校验不解包
 //   php tools/package-ops install <zip> [--sha256 X]
 //   php tools/package-ops upgrade <zip> [--sha256 X]
+//   php tools/package-ops enable <app>
 //   php tools/package-ops uninstall <app> [--data keep|export-delete|delete]
 //   php tools/package-ops trust-add <kid> <pubkey-file>
 //   php tools/package-ops trust-list
@@ -21,9 +22,9 @@ declare(strict_types=1);
 //       编译版闸在前，此口子进不了生产）。
 // 可选项：--db pgsql|mysql（默认按 SAND_DB_URL 协议推断，缺省 pgsql）
 //         --repo-root/--plugin-dir/--work-dir/--trust-dir 覆盖默认路径
-// 账本：install/upgrade/uninstall 默认要连库，从 SAND_DB_URL 建 DBAL 连接；
+// 账本：install/upgrade/enable/uninstall/recover 默认要连库，从 SAND_DB_URL 建 DBAL 连接；
 //       未配置如实报错退出，不假造内存账本——除非显式 --registry memory
-//       （仅供本地无库演练，进程退出账本即丢）。trust-add 必须写审计，
+//       （仅供本地无库演练，账本落 work-dir 下 registry.state）。trust-add 必须写审计，
 //       不接受 memory 账本，也没有无库绕过口。
 
 require __DIR__ . '/../server/vendor/autoload.php';
@@ -162,7 +163,7 @@ for ($i = 0; $i < count($args); $i++) {
 
 $usage = PackageText::message('cli_usage');
 
-if ($command === null || !in_array($command, ['check', 'install', 'upgrade', 'uninstall', 'recover', 'trust-add', 'trust-list'], true)) {
+if ($command === null || !in_array($command, ['check', 'install', 'upgrade', 'enable', 'uninstall', 'recover', 'trust-add', 'trust-list'], true)) {
     fwrite(STDERR, $usage);
     exit(2);
 }
@@ -271,14 +272,11 @@ if ($command === 'check') {
     exit(0);
 }
 
-// recover 不碰账本，装/升/卸才需要登记口
-$registry = null;
-if ($command === 'recover') {
-    $registry = new MemoryPluginRegistry();
-} elseif ($options['registry'] === 'memory') {
+// recover 也要按 journal 快照校准账本；显式 memory 只供本地无库演练
+if ($options['registry'] === 'memory') {
     // 仅供本地无库演练：账本落 work-dir 下 registry.state（刻意不叫
     // .json，免得被 recoverPending 当成 journal 扫描），跨命令进程的
-    // 装/升/卸才读到同一状态；不产生真实登记
+    // 装/升/卸/恢复读到同一状态；不产生真实登记
     try {
         $registry = new MemoryPluginRegistry($workDir . '/registry.state');
     } catch (\RuntimeException $error) {
@@ -319,7 +317,15 @@ if ($command === 'recover') {
     exit($result['result'] === 'ok' ? 0 : 1);
 }
 
-if ($command === 'uninstall') {
+if ($command === 'enable') {
+    $app = $operands[0] ?? null;
+    if (!is_string($app)) {
+        fwrite(STDERR, $usage);
+        exit(2);
+    }
+    echo '检查插件文件、兼容性与契约，准备启用 ' . $app . "\n";
+    $result = $executor->enable($app);
+} elseif ($command === 'uninstall') {
     $app = $operands[0] ?? null;
     if (!is_string($app)) {
         fwrite(STDERR, $usage);
@@ -349,6 +355,9 @@ if ($result['result'] === 'ok') {
     echo 'PASS ' . $command . ' ' . (string) $result['app']
         . ($result['version'] !== null ? ' ' . $result['version'] : '')
         . $signatureNote . "\n";
+    if ($command === 'install') {
+        echo '插件已安装并保持停用；运行 php tools/package-ops enable ' . (string) $result['app'] . ' 启用（沿用本次账本和路径选项）' . "\n";
+    }
     exit(0);
 }
 fwrite(STDERR, PackageText::message('cli_stage_failed', ['command' => $command, 'stage' => $result['stage']]) . "\n");

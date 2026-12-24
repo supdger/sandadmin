@@ -545,7 +545,8 @@ final class PackageOps
                 $this->connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$code]);
             } else {
                 $this->connection->executeStatement(
-                    'UPDATE sand_system_plugin SET state = \'uninstalled\', uninstall_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP WHERE code = ?',
+                    'UPDATE sand_system_plugin SET state = \'uninstalled\', desired_state = \'disabled\', state_version = state_version + 1,'
+                    . ' uninstall_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP WHERE code = ?',
                     [$code],
                 );
                 (new PluginResidue($this->connection))->suspend($code, new \DateTimeImmutable());
@@ -557,10 +558,7 @@ final class PackageOps
             foreach (self::CATALOG as $entry) {
                 $current = $this->installedVersion($entry['code']);
                 if ($current !== null && $current !== $entry['latest_version']) {
-                    $this->connection->executeStatement(
-                        'UPDATE sand_system_plugin SET version = :version, update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                        ['version' => $entry['latest_version'], 'code' => $entry['code']],
-                    );
+                    $this->recordVersion($entry['code'], $entry['name'], $entry['latest_version']);
                 }
             }
 
@@ -571,31 +569,14 @@ final class PackageOps
             return;
         }
         $version = is_string($row['to_version'] ?? null) ? $row['to_version'] : $entry['version'];
-        $sha = hash('sha256', $code . '-' . $version);
-        // 不删数据的卸载只把 state 改成 uninstalled，行还在。再装必须更新这行，
-        // 否则唯一约束会挡住插入，扩展位覆盖也会被级联删掉。
-        $kept = $this->connection->fetchOne('SELECT id FROM sand_system_plugin WHERE code = ?', [$code]);
-        if ($kept === false && $kind === 'plugin_install') {
-            $this->connection->executeStatement(
-                'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
-                . ' VALUES (:code, :name, :version, :host, :sha, \'installed\')',
-                [
-                    'code' => $code,
-                    'name' => $entry['name'],
-                    'version' => $version,
-                    'host' => '^1.1',
-                    'sha' => $sha,
-                ],
-            );
-        } else {
-            $this->connection->executeStatement(
-                'UPDATE sand_system_plugin SET version = :version, state = \'installed\', uninstall_time = NULL, update_time = CURRENT_TIMESTAMP WHERE code = :code',
-                ['version' => $version, 'code' => $code],
-            );
-        }
-        if ($kind === 'plugin_install') {
-            (new PluginResidue($this->connection))->resume($code, new \DateTimeImmutable());
-        }
+        $this->recordVersion($code, $entry['name'], $version);
+    }
+
+    /** 启停口径只在账本里定一份：首装与重装保持 disabled，独立启用后放行；升级不改启停。 */
+    private function recordVersion(string $code, string $name, string $version): void
+    {
+        (new DbalPluginRegistry($this->connection))
+            ->recordInstall($code, $name, $version, hash('sha256', $code . '-' . $version));
     }
 
     /** @return array{done: bool, stage: string, stage_key: string|null, progress: int} */
@@ -768,7 +749,7 @@ final class PackageOps
     private function installedVersion(string $code): ?string
     {
         $version = $this->connection->fetchOne(
-            'SELECT version FROM sand_system_plugin WHERE code = ? AND state = \'installed\'',
+            'SELECT version FROM sand_system_plugin WHERE code = ? AND state <> \'uninstalled\'',
             [$code],
         );
 

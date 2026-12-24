@@ -13,7 +13,7 @@ use Sandadmin\Module\Package\PluginRegistry;
  * 内核在插件执行入口注入的连接身份。
  * 外部调用方无法直接构造或签发，只能由 PluginExecutionScope 的类型化入口（HTTP/文件/任务）
  * 在「签发-调用登记处理器-吊销」原子序列内签发并自动吊销；
- * 注册表每次取用都复核身份归属本注册表绑定的执行域、当前执行有效且插件仍处于内核 installed 状态。
+ * 注册表每次取用都复核身份归属本注册表绑定的执行域、当前执行有效且插件仍处于 enabled 执行状态。
  */
 final class PluginConnectionIdentity
 {
@@ -52,6 +52,11 @@ final class PluginConnectionIdentity
     public function isInstalled(): bool
     {
         return $this->registry->installedVersion($this->code) !== null;
+    }
+
+    public function isExecutable(): bool
+    {
+        return $this->registry->isExecutable($this->code);
     }
 
     public function belongsTo(PluginExecutionScope $scope): bool
