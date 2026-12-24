@@ -1,0 +1,72 @@
+{
+  "app": "sand-dependent-probe",
+  "name": "依赖探针",
+  "version": "0.1.0",
+  "license": "MIT",
+  "kernel_api_min": "1.0.0",
+  "kernel_api_max": "1.9.9",
+  "databases": [
+    "pgsql",
+    "mysql"
+  ],
+  "supported_databases": [
+    "pgsql",
+    "mysql"
+  ],
+  "database_requirements": {
+    "pgsql": {
+      "min_version": "15",
+      "extensions": {
+        "required": [],
+        "optional": []
+      }
+    },
+    "mysql": {
+      "min_version": "8.4",
+      "extensions": {
+        "required": [],
+        "optional": []
+      }
+    }
+  },
+  "permissions": [
+    "sand_dependent_probe:record:read"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/sand-dependent-probe/records",
+      "permission": "sand_dependent_probe:record:read"
+    }
+  ],
+  "menus": [
+    {
+      "key": "home",
+      "path": "/plugin/sand-dependent-probe",
+      "title": "依赖探针",
+      "icon": "apps",
+      "permission": "sand_dependent_probe:record:read",
+      "sort": 100
+    }
+  ],
+  "x_n00_migration_fixture": {
+    "transitional": true,
+    "entry": "tests/fixtures/probe-plugins",
+    "release_payload": false
+  },
+  "table_prefix": "sand_dependent_probe_",
+  "namespace": "plugin\\sanddependentprobe\\src",
+  "source_dir": "src",
+  "uninstall": {
+    "data_policy": "retain",
+    "purge_data_default": false
+  },
+  "frontend": {
+    "entry": "plugin-web/sand-dependent-probe",
+    "route_prefix": "/plugin/sand-dependent-probe"
+  },
+  "requires": {
+    "sand-probe": "0.1.0,0.9.9"
+  },
+  "description": "显式依赖 sand-probe 的生命周期探针插件，用于验证依赖缺失阻断、反向依赖阻断卸载与联动启停。"
+}

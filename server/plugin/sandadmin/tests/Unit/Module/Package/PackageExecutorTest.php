@@ -122,7 +122,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testProbePackagesPassRealAdmissionAndDependencyGate(): void
     {
-        foreach (['sand-probe', 'sand-pgprobe', 'sand-depprobe', 'sand-probe-conflict'] as $app) {
+        foreach (['sand-probe', 'sand-pg-probe', 'sand-dependent-probe', 'sand-probe-conflict'] as $app) {
             $raw = file_get_contents(PackageKit::repoRoot() . '/tests/fixtures/probe-plugins/' . $app . '/manifest.json');
             self::assertIsString($raw);
             $parsed = PluginPackageManifest::parse($raw);
@@ -133,7 +133,7 @@ final class PackageExecutorTest extends TestCase
             self::assertNotNull($inspect['manifest']);
         }
 
-        $missing = $this->executor()->install($this->probeZip('sand-depprobe'), null, allowUnsigned: true);
+        $missing = $this->executor()->install($this->probeZip('sand-dependent-probe'), null, allowUnsigned: true);
         self::assertSame('failed', $missing['result']);
         self::assertSame('gate', $missing['stage']);
         self::assertStringContainsString('sand-probe', implode("\n", $missing['problems']));
@@ -152,10 +152,10 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('single', $probeBindings[0]['permission_kind'] ?? null);
         self::assertSame(['sand_probe:record:read'], $probeBindings[0]['permission_codes'] ?? null);
 
-        $satisfied = $this->executor()->install($this->probeZip('sand-depprobe'), null, allowUnsigned: true);
+        $satisfied = $this->executor()->install($this->probeZip('sand-dependent-probe'), null, allowUnsigned: true);
         self::assertSame('ok', $satisfied['result'], implode("\n", $satisfied['problems']));
 
-        $pgOnly = $this->executor()->install($this->probeZip('sand-pgprobe'), null, allowUnsigned: true);
+        $pgOnly = $this->executor()->install($this->probeZip('sand-pg-probe'), null, allowUnsigned: true);
         self::assertSame('ok', $pgOnly['result'], implode("\n", $pgOnly['problems']));
     }
 

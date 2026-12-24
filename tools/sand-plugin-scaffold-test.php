@@ -298,18 +298,18 @@ try {
     $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($badChecksumZip), $lines);
     sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_CHECKSUM'), '校验清单越界路径被拦截', implode("\n", $lines), $pass, $fail);
 
-    foreach (['sand-probe', 'sand-pgprobe', 'sand-depprobe'] as $probe) {
+    foreach (['sand-probe', 'sand-pg-probe', 'sand-dependent-probe'] as $probe) {
         $lines = [];
         $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($probeRoot . '/' . $probe), $lines);
         $probeCheck = sstJsonOutput($lines);
         sstAssert($status === 0 && is_array($probeCheck) && ($probeCheck['ok'] ?? false) === true, '探针插件 PASS ' . $probe, implode("\n", $lines), $pass, $fail);
     }
     $probeManifest = sstJsonFile($probeRoot . '/sand-probe/manifest.json');
-    $pgManifest = sstJsonFile($probeRoot . '/sand-pgprobe/manifest.json');
-    $dependentManifest = sstJsonFile($probeRoot . '/sand-depprobe/manifest.json');
+    $pgManifest = sstJsonFile($probeRoot . '/sand-pg-probe/manifest.json');
+    $dependentManifest = sstJsonFile($probeRoot . '/sand-dependent-probe/manifest.json');
     sstAssert(is_array($probeManifest) && isset($probeManifest['frontend'], $probeManifest['menus']) && is_file($probeRoot . '/sand-probe/plugin-web/sand-probe/index.tsx') && is_file($probeRoot . '/sand-probe/plugin-web/sand-probe/routes.ts'), 'sand-probe 含最小前端、菜单与路由', 'sand-probe 前端声明缺失', $pass, $fail);
-    sstAssert(is_array($pgManifest) && ($pgManifest['databases'] ?? null) === ['pgsql'], 'sand-pgprobe 仅声明 PostgreSQL', 'databases 声明不符', $pass, $fail);
-    sstAssert(is_array($dependentManifest) && is_string($dependentManifest['requires']['sand-probe'] ?? null), 'sand-depprobe 显式依赖 sand-probe', 'requires.sand-probe 缺失', $pass, $fail);
+    sstAssert(is_array($pgManifest) && ($pgManifest['databases'] ?? null) === ['pgsql'], 'sand-pg-probe 仅声明 PostgreSQL', 'databases 声明不符', $pass, $fail);
+    sstAssert(is_array($dependentManifest) && is_string($dependentManifest['requires']['sand-probe'] ?? null), 'sand-dependent-probe 显式依赖 sand-probe', 'requires.sand-probe 缺失', $pass, $fail);
 
     $lines = [];
     $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($probeRoot . '/sand-probe-conflict'), $lines);
