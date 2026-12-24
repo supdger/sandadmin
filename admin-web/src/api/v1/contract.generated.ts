@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:e6f5d3f07556da5f8be3bb400f84fefd107cc8ea17c05c360a86daa87f953591
+// 源哈希: sha256:e64274b0edac4ad2c82ecd03ef8ed3a8f65fb099289b824b603474f72631601e
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -139,6 +139,7 @@ export type PermissionCode =
   | 'system:announcement:publish'
   | 'system:announcement:revoke'
   | 'system:announcement:update'
+  | 'system:audit:global-read'
   | 'system:dept:create'
   | 'system:dept:delete'
   | 'system:dept:index'
@@ -197,6 +198,15 @@ export interface ContractOperation {
 
 /** 契约 operation 全集（方法+路径即路由表事实） */
 export const OPERATIONS: readonly ContractOperation[] = [
+  {
+    method: 'GET',
+    path: '/api/admin/v1/plugins/{plugin_code}/streams/{stream_key}',
+    operationId: 'pluginsStream',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['NOT_FOUND', 'PLUGIN_DISABLED', 'STREAM_LIMIT_REACHED', 'DEPENDENCY_UNAVAILABLE'],
+    tags: ['plugins'],
+  },
   {
     method: 'GET',
     path: '/health/live',

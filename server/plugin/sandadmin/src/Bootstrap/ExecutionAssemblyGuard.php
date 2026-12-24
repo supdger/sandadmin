@@ -7,12 +7,13 @@ declare(strict_types=1);
 
 namespace Sandadmin\Bootstrap;
 
-use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Psr\Container\ContainerInterface;
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use support\Container;
 use Webman\Bootstrap;
 
-/** 启动期冻结宿主数据库执行装配；缺失或预绑证据一律拒启。 */
+/** 启动期冻结宿主数据库执行装配并校验执行面完整性；缺失或预绑证据一律拒启。 */
 final class ExecutionAssemblyGuard implements Bootstrap
 {
     public static function start(mixed $worker): void
@@ -25,6 +26,17 @@ final class ExecutionAssemblyGuard implements Bootstrap
         if (!$registry instanceof ConnectionRegistry) {
             throw new \RuntimeException('连接注册表容器实例类型非法');
         }
+        self::freezeAndVerify($registry);
+    }
+
+    public static function freezeAndVerify(ConnectionRegistry $registry): void
+    {
         $registry->freezeHostExecutionAssembly();
+        if (!$registry->hasPluginScope()) {
+            throw new \RuntimeException('宿主插件执行域未在启动期完成冻结');
+        }
+        if (!$registry->executionCatalog() instanceof PluginExecutionCatalog) {
+            throw new \RuntimeException('宿主插件执行登记表未在启动期完成冻结');
+        }
     }
 }

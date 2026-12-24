@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace plugin\sandadmin\app\command;
 
+use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Module\Auth\AdminInitializer;
 use Sandadmin\Module\Setup\SetupLock;
@@ -145,6 +146,7 @@ final class SandInstallCommand extends Command
                 'DB_USER' => $env['DB_USER'] ?? '',
                 'DB_PASSWORD' => $env['DB_PASSWORD'] ?? '',
             ],
+            afterUpgrade: PluginAssemblyInitializer::afterUpgrade(),
         );
         if ($migrationCode !== 0) {
             $output->writeln('<error>FAIL 数据库迁移未完成，退出码 ' . $migrationCode . '。不要重复乱试；先按上面的迁移错误修好。</error>');

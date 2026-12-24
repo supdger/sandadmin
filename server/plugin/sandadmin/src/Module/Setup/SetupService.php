@@ -10,6 +10,7 @@ namespace Sandadmin\Module\Setup;
 use Closure;
 use PDO;
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
 use Sandadmin\Application\Security\CsrfConfig;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Auth\WeakPasswordList;
@@ -84,6 +85,7 @@ final class SetupService
                 'DB_USER' => $env['DB_USER'] ?? '',
                 'DB_PASSWORD' => $env['DB_PASSWORD'] ?? '',
             ],
+            afterUpgrade: PluginAssemblyInitializer::afterUpgrade(),
         );
     }
 

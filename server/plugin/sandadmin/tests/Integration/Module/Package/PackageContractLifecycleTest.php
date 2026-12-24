@@ -9,9 +9,10 @@ namespace Sandadmin\Tests\Integration\Module\Package;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
 use Sandadmin\Http\BizKernel;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Package\PackageOps;
@@ -132,6 +133,16 @@ final class PackageContractLifecycleTest extends TestCase
                 $this->assertIsString($list);
                 $this->assertStringContainsString('plugin/sand-hello/config/route.php', $list);
                 $this->assertFileExists($repo . '/server/plugin/sand-hello/config/route.generated.php');
+                $activeRelease = self::$conn->fetchOne(
+                    'SELECT assembly_release_id FROM sand_system_plugin_runtime_state WHERE id = 1',
+                );
+                $this->assertIsString($activeRelease);
+                $this->assertMatchesRegularExpression('/\A[0-9a-f]{64}\z/', $activeRelease);
+                $this->assertSame(
+                    PluginAssemblyInitializer::executionCatalog($repo . '/server/plugin/sandadmin')->releaseId(),
+                    $activeRelease,
+                    '包操作发布的活动代次必须与当前完整装配一致',
+                );
             });
         } finally {
             self::removeTree($repo);

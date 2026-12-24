@@ -137,7 +137,7 @@ final class ConnectionRegistryTest extends TestCase
         ]]);
         $kernel = BizKernel::fromRegistry(
             $registry,
-            new MemoryPluginRegistry(),
+            new \Sandadmin\Tests\Support\AuthoritativePluginLedger(),
             $catalog,
             new FixedPrincipalProvider(new OrgActor(1, 'tester', null, false, ['sand_inventory:ping:read'])),
         );
@@ -240,10 +240,7 @@ final class ConnectionRegistryTest extends TestCase
 
         $kernelFor = static function (?OrgActor $actor, bool $installed) use ($operation, $handler): BizKernel {
             $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-            $plugins = new MemoryPluginRegistry();
-            if ($installed) {
-                $plugins->recordInstall('sand-probe', 'sand-probe', '0.1.0', str_repeat('a', 64));
-            }
+            $plugins = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
             $catalog = new PluginExecutionCatalog([[
                 'method' => 'GET',
                 'path' => '/api/admin/v1/plugin/sand-probe/records',
@@ -253,6 +250,9 @@ final class ConnectionRegistryTest extends TestCase
                 'permission_codes' => $operation['permission_codes'],
                 'invoker' => ProbeHttpInvoker::instance(),
             ]]);
+            if ($installed) {
+                $plugins->enable('sand-probe', '0.1.0', $catalog->releaseId());
+            }
 
             return BizKernel::fromRegistry($registry, $plugins, $catalog, new FixedPrincipalProvider($actor));
         };
@@ -776,6 +776,17 @@ final class ConnectionRegistryTest extends TestCase
         }
     }
 
+    public function testWorkerFreezeNeverPublishesItsOwnAssemblyFingerprint(): void
+    {
+        $source = file_get_contents(dirname(__DIR__, 5) . '/src/Infra/Db/Connection/ConnectionRegistry.php');
+        self::assertIsString($source);
+        self::assertStringNotContainsString(
+            'publishAssemblyRelease',
+            $source,
+            'Worker 启动冻结不得把本进程目录指纹写回权威活动装配代次',
+        );
+    }
+
     /**
      * 时序契约：loadAllConfig 会 include 插件 config（可执行 PHP），插件 autoload files
      * 与 plugin bootstrap 更在其后，它们全部是冻结前的潜在执行点。安全不依赖这些执行点
@@ -789,9 +800,19 @@ final class ConnectionRegistryTest extends TestCase
         $pluginBoot = require dirname(__DIR__, 5) . '/config/bootstrap.php';
         self::assertIsArray($pluginBoot);
         self::assertSame(
-            \Sandadmin\Bootstrap\ExecutionAssemblyGuard::class,
+            \Sandadmin\Bootstrap\ProductionDebugGuard::class,
             $pluginBoot[0] ?? null,
-            'sandadmin 插件启动链必须先冻结宿主数据库执行装配',
+            '生产 debug 守卫保持最先执行',
+        );
+        self::assertSame(
+            \Sandadmin\Bootstrap\ContractIntegrityGuard::class,
+            $pluginBoot[1] ?? null,
+            'sandadmin 插件启动链必须先验证契约活动装配',
+        );
+        self::assertSame(
+            \Sandadmin\Bootstrap\ExecutionAssemblyGuard::class,
+            $pluginBoot[2] ?? null,
+            '已验证装配之后必须立即冻结宿主数据库执行装配',
         );
 
         $hostSource = file_get_contents(dirname(__DIR__, 7) . '/support/bootstrap.php');
@@ -870,6 +891,161 @@ final class ConnectionRegistryTest extends TestCase
         }
     }
 
+    public function testNonAuthoritativeLedgerCannotIssueConnectionIdentity(): void
+    {
+        // fail-closed 收口：只实现登记接口、不具备权威运行状态判定的旧账本，
+        // 哪怕里面写着已安装，也绝不能作为签发依据。
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $legacy = new MemoryPluginRegistry();
+        $legacy->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $catalog = new PluginExecutionCatalog(
+            [[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => self::INVENTORY_HANDLER,
+                'plugin' => 'inventory',
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:ping:read'],
+                'invoker' => InventoryHttpInvoker::instance(),
+            ]],
+        );
+        $kernel = BizKernel::fromRegistry($registry, $legacy, $catalog, new FixedPrincipalProvider(
+            new OrgActor(1, 'tester', null, false, ['sand_inventory:ping:read']),
+        ));
+
+        try {
+            $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+            self::fail('不具备权威运行状态判定的账本必须 fail-closed');
+        } catch (ConnectionAccessException $error) {
+            self::assertStringContainsString('权威运行状态', $error->getMessage());
+            self::assertFalse(InventoryOrderController::$entered, 'fail-closed 不得进入插件执行域');
+        }
+    }
+
+    public function testAssemblyGenerationMismatchIsRejectedAsPluginDisabled(): void
+    {
+        // 代次闸：权威快照本身 enabled，但绑定的装配代次与本进程冻结代次不一致——
+        // 这是旧 Worker 或错位发布，必须按停用拒绝（可恢复），而不是永久判死。
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $catalog = new PluginExecutionCatalog(
+            [[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => self::INVENTORY_HANDLER,
+                'plugin' => 'inventory',
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:ping:read'],
+                'invoker' => InventoryHttpInvoker::instance(),
+            ]],
+        );
+        $ledger = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+        $ledger->enable('inventory', '1.0.0', 'stale-release-from-older-worker');
+        $kernel = BizKernel::fromRegistry($registry, $ledger, $catalog, new FixedPrincipalProvider(
+            new OrgActor(1, 'tester', null, false, ['sand_inventory:ping:read']),
+        ));
+
+        try {
+            $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+            self::fail('装配代次不一致必须拒绝签发');
+        } catch (\Sandadmin\Domain\Plugin\PluginDisabledException) {
+            self::assertFalse(InventoryOrderController::$entered, '代次不一致不得进入插件执行域');
+        }
+    }
+
+    public function testAssemblyGenerationMatchAfterRepublishRecoversExecution(): void
+    {
+        // 与上一用例对照：权威账本重新发布到本进程代次后执行资格恢复，
+        // 证明代次闸是可恢复拦截而非终态判死。
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $catalog = new PluginExecutionCatalog(
+            [[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => self::INVENTORY_HANDLER,
+                'plugin' => 'inventory',
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:ping:read'],
+                'invoker' => InventoryHttpInvoker::instance(),
+            ]],
+        );
+        $ledger = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+        $ledger->enable('inventory', '1.0.0', $catalog->releaseId());
+        $kernel = BizKernel::fromRegistry($registry, $ledger, $catalog, new FixedPrincipalProvider(
+            new OrgActor(1, 'tester', null, false, ['sand_inventory:ping:read']),
+        ));
+
+        $response = $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+        self::assertSame('plugin_orders', $response->rawBody());
+    }
+
+    public function testInPlaceCallbackUpgradeRejectsOldWebAssemblyAndRunsNewCallback(): void
+    {
+        $file = sys_get_temp_dir() . '/sand-web-upgrade-' . bin2hex(random_bytes(6)) . '.php';
+        $ledger = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+        $assemble = static function (\Closure $callback) use ($ledger): array {
+            $invoker = new class($callback) implements PluginHttpInvokerInterface {
+                public int $calls = 0;
+
+                /** @param \Closure(): string $callback */
+                public function __construct(private readonly \Closure $callback)
+                {
+                }
+
+                public function invoke(
+                    string $handlerKey,
+                    Request $request,
+                    PluginConnectionIdentity $identity,
+                    ConnectionRegistry $registry,
+                    array $routeParams = [],
+                ): Response {
+                    $this->calls++;
+
+                    return new Response(200, [], ($this->callback)());
+                }
+            };
+            $catalog = new PluginExecutionCatalog([[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => self::INVENTORY_HANDLER,
+                'plugin' => 'inventory',
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:ping:read'],
+                'invoker' => $invoker,
+            ]], [], ['inventory.files' => ['plugin' => 'inventory', 'handler' => $callback]]);
+            $kernel = BizKernel::fromRegistry(
+                ConnectionRegistry::fromDatabaseConfig(self::databaseConfig()),
+                $ledger,
+                $catalog,
+                new FixedPrincipalProvider(new OrgActor(1, 'tester', null, false, ['sand_inventory:ping:read'])),
+            );
+
+            return [$catalog, $kernel, $invoker];
+        };
+        try {
+            file_put_contents($file, "<?php return static fn (): string => 'old';\n");
+            $oldCallback = require $file;
+            self::assertInstanceOf(\Closure::class, $oldCallback);
+            [$oldCatalog, $oldKernel, $oldInvoker] = $assemble($oldCallback);
+            $ledger->enable('inventory', '1.0.0', $oldCatalog->releaseId());
+            self::assertSame('old', $oldKernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request())->rawBody());
+
+            file_put_contents($file, "<?php return static fn (): string => 'new';\n");
+            $newCallback = require $file;
+            self::assertInstanceOf(\Closure::class, $newCallback);
+            [$newCatalog, $newKernel] = $assemble($newCallback);
+            $ledger->enable('inventory', '1.0.0', $newCatalog->releaseId());
+            try {
+                $oldKernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+                self::fail('原地升级后旧 Web 装配必须按代次拒绝');
+            } catch (\Sandadmin\Domain\Plugin\PluginDisabledException) {
+                self::assertSame(1, $oldInvoker->calls, '旧回调不得在新代次发布后再次执行');
+            }
+            self::assertSame('new', $newKernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request())->rawBody());
+        } finally {
+            @unlink($file);
+        }
+    }
+
     public function testHttpControllerReturningNonResponseIsRejectedAndIdentityRevoked(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
@@ -895,14 +1071,14 @@ final class ConnectionRegistryTest extends TestCase
     public function testRegisteredFileUsageWithMismatchedCallbackIsRejectedBeforeExecution(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $plugins = new MemoryPluginRegistry();
-        $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
         $trustedHandler = static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => $identity;
         $catalog = new PluginExecutionCatalog(
             [],
             [],
             ['inventory.files' => ['plugin' => 'inventory', 'handler' => $trustedHandler]],
         );
+        $plugins = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+        $plugins->enable('inventory', '1.0.0', $catalog->releaseId());
         $root = sys_get_temp_dir() . '/sand-file-binding-' . bin2hex(random_bytes(6));
         mkdir($root, 0o700, true);
 
@@ -1361,9 +1537,6 @@ final class ConnectionRegistryTest extends TestCase
         string $handler = self::INVENTORY_HANDLER,
         ?PrincipalProvider $principal = null,
     ): BizKernel {
-        $plugins = new MemoryPluginRegistry();
-        $plugins->recordInstall($code, $code, '1.0.0', str_repeat('a', 64));
-
         $catalog = new PluginExecutionCatalog(
             [[
                 'method' => 'GET',
@@ -1375,6 +1548,9 @@ final class ConnectionRegistryTest extends TestCase
                 'invoker' => InventoryHttpInvoker::instance(),
             ]],
         );
+        // 与生产事件表同一口径：权威快照必须绑定本进程冻结装配代次才具备签发资格。
+        $plugins = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+        $plugins->enable($code, '1.0.0', $catalog->releaseId());
 
         return BizKernel::fromRegistry($registry, $plugins, $catalog, $principal ?? new FixedPrincipalProvider(new OrgActor(1, 'tester', null, true, ['sand_inventory:ping:read'])));
     }

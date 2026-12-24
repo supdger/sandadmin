@@ -26,8 +26,40 @@ final class PdoTaskStore implements TaskStore
 
     private readonly SqlDialect $dialect;
 
-    public function __construct(private readonly \PDO $pdo)
+    /** @var array<string, string> */
+    private readonly array $pluginBindings;
+
+    /** @var list<string> */
+    private readonly array $hostTypes;
+
+    /**
+     * 认领只放行有归属的类型：宿主类型直接放行，插件类型要求插件可执行，其余一律不认领。
+     * 传入冻结装配代次后，插件类型认领还要求权威活动代次与本进程代次一致：
+     * 旧代次 Worker 在认领 SQL 里就领不到插件任务，任务行一行不动。
+     *
+     * @param array<array-key, mixed> $pluginBindings 插件任务类型 => 宿主登记插件主体
+     * @param list<string>|null $hostTypes 宿主任务类型；不传取宿主内置清单
+     * @param string|null $assemblyReleaseId 本进程冻结装配代次；null 表示未走宿主装配（测试/旧式拼装），不加代次闸
+     */
+    public function __construct(
+        private readonly \PDO $pdo,
+        array $pluginBindings = [],
+        ?array $hostTypes = null,
+        private readonly ?string $assemblyReleaseId = null,
+    )
     {
+        $normalizedBindings = [];
+        foreach ($pluginBindings as $type => $pluginCode) {
+            if (!is_string($type) || !is_string($pluginCode) || $type === '' || $pluginCode === '') {
+                throw new InvalidTaskException('invalid plugin task owner binding shape');
+            }
+            $normalizedBindings[$type] = $pluginCode;
+        }
+        $this->pluginBindings = $normalizedBindings;
+        $this->hostTypes = array_values(array_diff(
+            $hostTypes ?? array_keys(TaskHandlerCatalog::host()),
+            array_keys($normalizedBindings),
+        ));
         $this->pdo->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
         $this->dialect = SqlDialect::fromPdo($pdo);
     }
@@ -120,22 +152,28 @@ final class PdoTaskStore implements TaskStore
 
     private function claimInTransaction(string $workerId, \DateTimeImmutable $now, TaskClaimPolicy $policy): ?TaskRun
     {
+        $selectParams = ['now' => $this->time($now)];
         $select = $this->prepare(
-            'SELECT public_id, type, state, attempt FROM ' . self::TABLE . '
-             WHERE state = \'queued\'
-                OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now)
+            'SELECT public_id, type, state, attempt FROM ' . self::TABLE . ' t
+             WHERE (state = \'queued\'
+                OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now))'
+                . $this->ownershipSelectGuard($selectParams) . '
              ORDER BY create_time, id
              LIMIT 10
              ' . $this->dialect->forUpdateSkipLocked()
         );
-        $select->execute(['now' => $this->time($now)]);
+        $select->execute($selectParams);
         $candidates = $this->rows($select);
         if ($candidates === []) {
             return null;
         }
 
-        $exhausted = [];
         $types = [];
+        foreach ($candidates as $candidate) {
+            $types[self::readString($candidate['type'])] = true;
+        }
+
+        $exhausted = [];
         foreach ($candidates as $candidate) {
             $publicId = self::readString($candidate['public_id']);
             if (self::integer($candidate['attempt']) + 1 > $policy->maxAttempts) {
@@ -143,7 +181,6 @@ final class PdoTaskStore implements TaskStore
                 $exhausted[$publicId] = true;
                 continue;
             }
-            $types[self::readString($candidate['type'])] = true;
         }
 
         $runningCounts = $this->runningCountsByType(array_keys($types), $now);
@@ -170,20 +207,28 @@ final class PdoTaskStore implements TaskStore
                  WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
                    AND (state = \'queued\'
                         OR (state = \'running\' AND lease_expire_time IS NOT NULL AND lease_expire_time <= :now3))'
+                    . $this->pluginEnabledSqlGuard($type)
             );
             try {
                 $leaseUntil = $now->modify(sprintf('+%d seconds', $policy->leaseSeconds));
             } catch (\DateMalformedStringException) {
                 $leaseUntil = $now;
             }
-            $update->execute([
+            $claimParams = [
                 'worker' => $workerId,
                 'lease' => $this->time($leaseUntil),
                 'now' => $this->time($now),
                 'now2' => $this->time($now),
                 'public_id' => $publicId,
                 'now3' => $this->time($now),
-            ]);
+            ];
+            if (isset($this->pluginBindings[$type])) {
+                $claimParams['plugin_owner'] = $this->pluginBindings[$type];
+                if ($this->assemblyReleaseId !== null) {
+                    $claimParams['assembly_release'] = $this->assemblyReleaseId;
+                }
+            }
+            $update->execute($claimParams);
             if ($update->rowCount() !== 1) {
                 continue;
             }
@@ -193,6 +238,96 @@ final class PdoTaskStore implements TaskStore
         }
 
         return null;
+    }
+
+    /**
+     * 候选行在同一个 SELECT 判定内过滤无归属类型与停用插件；归属只来自宿主装配表。
+     * 认领 UPDATE 仍保留同一条 EXISTS 兜底，封堵候选锁定后、写 running 前的停用竞态。
+     *
+     * @param array<string, mixed> $params
+     */
+    private function ownershipSelectGuard(array &$params): string
+    {
+        $allowed = [];
+        if ($this->hostTypes !== []) {
+            $names = [];
+            foreach ($this->hostTypes as $index => $type) {
+                $names[] = ':host_type_' . $index;
+                $params['host_type_' . $index] = $type;
+            }
+            $allowed[] = 't.type IN (' . implode(', ', $names) . ')';
+        }
+        $typeNames = [];
+        $cases = [];
+        $index = 0;
+        foreach ($this->pluginBindings as $type => $pluginCode) {
+            // PDO/MySQL 原生预处理不允许同一个命名占位符在 SQL 里出现两次；
+            // IN 清单与 CASE 分支分别使用独立占位符，PostgreSQL 语义不变。
+            $inTypeName = 'bound_in_type_' . $index;
+            $caseTypeName = 'bound_case_type_' . $index;
+            $pluginName = 'bound_plugin_' . $index;
+            $typeNames[] = ':' . $inTypeName;
+            $cases[] = 'WHEN :' . $caseTypeName . ' THEN :' . $pluginName;
+            $params[$inTypeName] = $type;
+            $params[$caseTypeName] = $type;
+            $params[$pluginName] = $pluginCode;
+            $index++;
+        }
+        if ($typeNames !== []) {
+            $allowed[] = '(t.type IN (' . implode(', ', $typeNames) . ') AND EXISTS (
+                       SELECT 1 FROM sand_system_plugin
+                       WHERE code = CASE t.type ' . implode(' ', $cases) . ' END
+                         AND state IN (\'enabled\', \'installed\')
+                   )' . $this->assemblyReleaseSelectGuard($params) . ')';
+        }
+
+        return $allowed === [] ? ' AND 1 = 0' : '
+               AND (' . implode(' OR ', $allowed) . ')';
+    }
+
+    private function pluginEnabledSqlGuard(string $type): string
+    {
+        if (!isset($this->pluginBindings[$type])) {
+            return '';
+        }
+
+        return '
+                   AND EXISTS (
+                       SELECT 1 FROM sand_system_plugin
+                       WHERE code = :plugin_owner AND state IN (\'enabled\', \'installed\')
+                   )' . $this->assemblyReleaseUpdateGuard();
+    }
+
+    /**
+     * 候选 SELECT 里的活动代次闸：与认领 UPDATE 用同一判定，插件类型只有在
+     * 权威活动代次等于本进程冻结代次时才进入候选；未传代次（旧式拼装）不加闸。
+     *
+     * @param array<string, mixed> $params
+     */
+    private function assemblyReleaseSelectGuard(array &$params): string
+    {
+        if ($this->assemblyReleaseId === null) {
+            return '';
+        }
+        $params['assembly_release'] = $this->assemblyReleaseId;
+
+        return ' AND EXISTS (
+                       SELECT 1 FROM sand_system_plugin_runtime_state
+                       WHERE id = 1 AND assembly_release_id = :assembly_release
+                   )';
+    }
+
+    private function assemblyReleaseUpdateGuard(): string
+    {
+        if ($this->assemblyReleaseId === null) {
+            return '';
+        }
+
+        return '
+                   AND EXISTS (
+                       SELECT 1 FROM sand_system_plugin_runtime_state
+                       WHERE id = 1 AND assembly_release_id = :assembly_release
+                   )';
     }
 
     /**
@@ -276,7 +411,7 @@ final class PdoTaskStore implements TaskStore
             'worker' => $workerId,
         ]);
         if ($statement->rowCount() !== 1) {
-            throw new TaskStorageException('任务执行租约已失效');
+            self::throwLeaseExpired();
         }
     }
 
@@ -299,7 +434,34 @@ final class PdoTaskStore implements TaskStore
             'worker' => $workerId,
         ]);
         if ($statement->rowCount() !== 1) {
-            throw new TaskStorageException('任务执行租约已失效');
+            self::throwLeaseExpired();
+        }
+    }
+
+    /** 租约失效异常唯一抛出点：同一文案集中一处，其余收尾路径只调用不复写 */
+    private static function throwLeaseExpired(): never
+    {
+        throw new TaskStorageException('任务执行租约已失效');
+    }
+
+    public function releaseClaim(string $publicId, string $workerId, \DateTimeImmutable $now): void
+    {
+        $statement = $this->prepare(
+            'UPDATE ' . self::TABLE . '
+             SET state = \'queued\', stage = :stage, progress = 0,
+                 attempt = CASE WHEN attempt > 0 THEN attempt - 1 ELSE 0 END,
+                 locked_by = NULL, lease_expire_time = NULL, update_time = :now
+             WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
+               AND state = \'running\' AND locked_by = :worker'
+        );
+        $statement->execute([
+            'stage' => TaskDispatcher::QUEUED_STAGE,
+            'now' => $this->time($now),
+            'public_id' => $publicId,
+            'worker' => $workerId,
+        ]);
+        if ($statement->rowCount() !== 1) {
+            self::throwLeaseExpired();
         }
     }
 
@@ -327,7 +489,7 @@ final class PdoTaskStore implements TaskStore
             'worker' => $workerId,
         ]);
         if ($statement->rowCount() !== 1) {
-            throw new TaskStorageException('任务执行租约已失效');
+            self::throwLeaseExpired();
         }
     }
 

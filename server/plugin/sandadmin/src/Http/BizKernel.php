@@ -10,9 +10,14 @@ namespace Sandadmin\Http;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\DeferredPluginRegistry;
+use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Application\Stream\StreamSession;
+use Sandadmin\Application\Stream\StreamSupervisor;
+use Sandadmin\Domain\Stream\StreamWriterInterface;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Module\Dict\DictService;
@@ -28,7 +33,6 @@ use Sandadmin\Module\Org\RoleRepository;
 use Sandadmin\Module\Org\RoleService;
 use Sandadmin\Module\Org\UserRepository;
 use Sandadmin\Module\Org\UserService;
-use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
 use Webman\Http\Request;
 use Webman\Http\Response;
@@ -61,14 +65,10 @@ final readonly class BizKernel
             if (!$registry instanceof ConnectionRegistry) {
                 return null;
             }
-            $fileConfig = config('plugin.sandadmin.file');
-
             return self::fromRegistry(
                 $registry,
                 null,
-                PluginExecutionCatalog::fromDefaultFile(
-                    PluginExecutionCatalog::resolveFileUsages(is_array($fileConfig) ? $fileConfig : []),
-                ),
+                PluginAssemblyInitializer::executionCatalog(),
             );
         } catch (\Throwable $error) {
             error_log('业务运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
@@ -86,7 +86,7 @@ final readonly class BizKernel
         $connection = $registry->host();
         $resolvedPlugins = $plugins;
         if ($resolvedPlugins === null && !$registry->hasPluginScope()) {
-            $resolvedPlugins = new DbalPluginRegistry($connection);
+            $resolvedPlugins = new DeferredPluginRegistry($registry);
         }
         $registry->resolvePluginScope($resolvedPlugins);
 
@@ -190,6 +190,29 @@ final readonly class BizKernel
                 }
             }
         }
+    }
+
+    /** 当前冻结的执行登记表；仅路由与主体绑定数据，不是能力。 */
+    public function frozenCatalog(): PluginExecutionCatalog
+    {
+        return $this->registry?->executionCatalog() ?? PluginExecutionCatalog::empty();
+    }
+
+    /**
+     * 正式插件 SSE 开流入口：执行域取本注册表唯一实例，身份由 StreamSupervisor
+     * 从认证上下文现场签发；调用方只能指定插件与写出端。
+     */
+    public function openPluginStream(
+        StreamSupervisor $supervisor,
+        string $pluginCode,
+        StreamWriterInterface $writer,
+    ): StreamSession {
+        if (!$this->registry instanceof ConnectionRegistry) {
+            throw new ConnectionAccessException('stream kernel is not bound to a connection registry');
+        }
+        $this->registry->resolveExecutionCatalog($this->executionCatalog);
+
+        return $supervisor->openPlugin($pluginCode, $writer, $this->registry->resolvePluginScope($this->plugins));
     }
 
     /** @param array{status: int, body: array<string, mixed>} $outcome */

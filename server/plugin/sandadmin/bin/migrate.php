@@ -19,4 +19,8 @@ if (class_exists(\Dotenv\Dotenv::class) && is_file($serverRoot . '/.env')) {
     \Dotenv\Dotenv::createUnsafeImmutable($serverRoot)->load();
 }
 
-exit(\Sandadmin\Infra\Migration\MigrationCommand::main($argv, $serverRoot));
+exit(\Sandadmin\Infra\Migration\MigrationCommand::main(
+    $argv,
+    $serverRoot,
+    \Sandadmin\Application\Plugin\PluginAssemblyInitializer::afterUpgrade(),
+));

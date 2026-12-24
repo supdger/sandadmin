@@ -72,7 +72,7 @@ final readonly class SessionAuthenticator implements Authenticator
             ['id' => $sessionId],
         );
 
-        return new AuthenticatedUser((string) $userId, $authzVersion);
+        return new AuthenticatedUser((string) $userId, $authzVersion, (string) $sessionId);
     }
 
     private static function positiveInt(mixed $value): ?int

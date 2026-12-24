@@ -22,4 +22,7 @@ return [
     'default_concurrency' => 4,
     // 单次 tick 最多连续执行的任务数
     'max_batch' => 10,
+    // 插件任务归属：类型 => ['plugin' => 插件标识, 'handler' => PluginTaskHandler 实例]。
+    // 不在宿主内置清单也不在这里的类型一律不认领。
+    'plugin_task_handlers' => [],
 ];

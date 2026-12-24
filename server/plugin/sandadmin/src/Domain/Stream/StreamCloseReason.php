@@ -20,6 +20,7 @@ enum StreamCloseReason: string
     case Idle = 'idle';
     case DurationLimit = 'duration_limit';
     case Revoked = 'revoked';
+    case PluginDisabled = 'plugin_disabled';
     case Failed = 'failed';
 
     public function errorCode(): ?string
@@ -28,6 +29,7 @@ enum StreamCloseReason: string
             self::Idle => ErrorCodeRegistry::STREAM_IDLE_TIMEOUT,
             self::DurationLimit => ErrorCodeRegistry::STREAM_DURATION_LIMIT,
             self::Revoked => ErrorCodeRegistry::STREAM_AUTHZ_REVOKED,
+            self::PluginDisabled => ErrorCodeRegistry::PLUGIN_DISABLED,
             self::Failed => ErrorCodeRegistry::INTERNAL_ERROR,
             self::Completed, self::ClientGone => null,
         };

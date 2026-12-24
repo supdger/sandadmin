@@ -8,6 +8,7 @@
 
 --diff 读 `git diff -U0` 的输出（- 表示标准输入），只查新增的行。
 """
+import json
 import re
 import sys
 
@@ -58,6 +59,31 @@ def read_allow(path):
         return set()
     with open(path, encoding="utf-8") as f:
         return {line.split("#")[0].strip() for line in f} - {""}
+
+
+def frozen_contract_interface_names():
+    path = "server/plugin/sandadmin/contract/kernel-api-surface.json"
+    try:
+        with open(path, encoding="utf-8") as f:
+            contract = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return set()
+
+    names = set()
+
+    def walk(value):
+        if isinstance(value, dict):
+            symbol = value.get("symbol")
+            if value.get("kind") == "interface" and isinstance(symbol, str):
+                names.add(symbol.rsplit("\\", 1)[-1])
+            for child in value.values():
+                walk(child)
+        elif isinstance(value, list):
+            for child in value:
+                walk(child)
+
+    walk(contract)
+    return names
 
 
 def take_option(args, flag):
@@ -325,6 +351,7 @@ def vue_note_rows(lines):
 
 
 def check_code(files, allow):
+    allow = set(allow) | frozen_contract_interface_names()
     for path, lines in files.items():
         if path.endswith(".vue"):
             lines = vue_script_rows(path, lines)

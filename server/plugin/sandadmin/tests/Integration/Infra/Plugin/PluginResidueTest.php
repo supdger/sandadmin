@@ -123,6 +123,20 @@ final class PluginResidueTest extends TestCase
         self::assertSame(['host.residue'], $codes);
     }
 
+
+    public function testDisabledPluginIsNotClaimedImmediately(): void
+    {
+        $past = new \DateTimeImmutable('2026-11-11 12:00:00', new \DateTimeZone('UTC'));
+        $now = $past->modify('+1 hour');
+        $this->insertPlugin(self::PLUGIN, 'disabled');
+        $this->insertSchedule(self::PLUGIN . '.tick', self::PLUGIN, $past);
+        $this->insertSchedule('host.disabled-check', null, $past);
+
+        $codes = $this->ownedDue(new ScheduleClaim($this->conn), $now);
+
+        self::assertSame(['host.disabled-check'], $codes);
+    }
+
     private function insertPlugin(string $code, string $state): void
     {
         $this->conn->executeStatement(
@@ -164,7 +178,7 @@ final class PluginResidueTest extends TestCase
     {
         $owned = [];
         foreach ($claim->dueCodes($now) as $code) {
-            if ($code === self::PLUGIN . '.tick' || $code === self::OTHER . '.tick' || $code === 'host.residue') {
+            if ($code === self::PLUGIN . '.tick' || $code === self::OTHER . '.tick' || $code === 'host.residue' || $code === 'host.disabled-check') {
                 $owned[] = $code;
             }
         }
@@ -202,8 +216,8 @@ final class PluginResidueTest extends TestCase
     private function wipe(): void
     {
         $this->conn->executeStatement(
-            'DELETE FROM sand_system_schedule WHERE code IN (?, ?, ?)',
-            [self::PLUGIN . '.tick', self::OTHER . '.tick', 'host.residue'],
+            'DELETE FROM sand_system_schedule WHERE code IN (?, ?, ?, ?)',
+            [self::PLUGIN . '.tick', self::OTHER . '.tick', 'host.residue', 'host.disabled-check'],
         );
         $this->conn->executeStatement(
             'DELETE FROM sand_system_plugin WHERE code IN (?, ?)',

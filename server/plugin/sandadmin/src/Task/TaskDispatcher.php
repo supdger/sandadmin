@@ -34,6 +34,9 @@ final class TaskDispatcher
         'credentials', 'authorization', 'cookie', 'session',
     ];
 
+    /** 任务入队与放回队列时的初始阶段标签唯一出处：存储/装配面引用本常量，不另写硬编码 */
+    public const QUEUED_STAGE = '排队中';
+
     /** payload 内的保留键：dispatcher 写入、handler 不读，见类注释。 */
     private const CONTEXT_KEY = '__context';
 
@@ -100,7 +103,7 @@ final class TaskDispatcher
             publicId: $this->uuid(),
             type: $type,
             state: TaskState::Queued,
-            stage: '排队中',
+            stage: self::QUEUED_STAGE,
             progress: 0,
             result: null,
             errorCode: null,

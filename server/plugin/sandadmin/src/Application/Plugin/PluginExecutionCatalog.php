@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\Plugin;
 
+use Sandadmin\Task\PluginTaskHandler;
+
 /**
  * 宿主登记的插件执行主体与受信任处理器绑定表。
  * HTTP 绑定来自契约构建产物；任务与文件绑定由宿主装配时显式注入。
@@ -17,19 +19,32 @@ final readonly class PluginExecutionCatalog
     /** @var array<string, array{handler: string, plugin: string, invoker: ?PluginHttpInvokerInterface, permission_kind: string, permission_codes: list<string>}> */
     private array $httpRoutes;
 
-    /** @var array<string, string> */
+    /** @var array<string, array{plugin: string, handler: string|null}> */
     private array $taskTypes;
 
     /** @var array<string, array{plugin: string, handler: callable}> */
     private array $fileUsages;
 
+    /** @var array<string, array{plugin: string, handler: callable}> */
+    private array $streamOperations;
+
+    /** @var array<string, string> 开放为 SSE 入口的流式操作键 => 宿主登记的开流权限 */
+    private array $streamPermissions;
+
+    private string $frozenReleaseId;
+
     /**
      * @param list<array{method: string, path: string, handler: string, plugin: string, invoker?: mixed, permission_kind?: mixed, permission_codes?: mixed}> $httpBindings
-     * @param array<string, string> $taskBindings 任务类型 => 插件标识
+     * @param array<string, mixed> $taskBindings 任务类型 => 插件标识，或宿主登记的 plugin+handler 绑定
      * @param array<array-key, mixed> $fileUsageBindings 文件用途键 => 宿主登记的 plugin+handler 绑定
+     * @param array<array-key, mixed> $streamOperationBindings 流式短期操作键 => 宿主登记的 plugin+handler 绑定
      */
-    public function __construct(array $httpBindings = [], array $taskBindings = [], array $fileUsageBindings = [])
-    {
+    public function __construct(
+        array $httpBindings = [],
+        array $taskBindings = [],
+        array $fileUsageBindings = [],
+        array $streamOperationBindings = [],
+    ) {
         $httpRoutes = [];
         foreach ($httpBindings as $index => $binding) {
             $method = strtoupper($binding['method']);
@@ -63,16 +78,44 @@ final readonly class PluginExecutionCatalog
         }
 
         $taskTypes = [];
-        foreach ($taskBindings as $type => $plugin) {
+        foreach ($taskBindings as $type => $binding) {
             if (preg_match('/^[a-z][a-z0-9_.]{0,63}$/', (string) $type) !== 1) {
                 throw new \InvalidArgumentException('invalid plugin task type');
             }
-            $taskTypes[(string) $type] = self::pluginCode($plugin, 'task.' . (string) $type);
+            $handlerFingerprint = null;
+            $plugin = $binding;
+            if (is_array($binding)) {
+                $handler = $binding['handler'] ?? null;
+                if (!$handler instanceof PluginTaskHandler) {
+                    throw new \InvalidArgumentException('invalid plugin task handler binding');
+                }
+                $handlerFingerprint = self::objectFingerprint($handler);
+                $plugin = $binding['plugin'] ?? null;
+            }
+            $taskTypes[(string) $type] = [
+                'plugin' => self::pluginCode($plugin, 'task.' . (string) $type),
+                'handler' => $handlerFingerprint,
+            ];
         }
 
         $this->httpRoutes = $httpRoutes;
         $this->taskTypes = $taskTypes;
         $this->fileUsages = self::normalizeFileUsageBindings($fileUsageBindings);
+        $this->streamOperations = self::normalizeFileUsageBindings($streamOperationBindings);
+        $streamPermissions = [];
+        foreach ($streamOperationBindings as $key => $binding) {
+            $permission = is_array($binding) ? ($binding['permission'] ?? null) : null;
+            if ($permission === null) {
+                continue;
+            }
+            if (!is_string($permission) || preg_match('/^[a-z0-9][a-z0-9_.:-]{1,95}$/', $permission) !== 1) {
+                throw new \InvalidArgumentException('invalid plugin stream permission');
+            }
+            $streamPermissions[(string) $key] = $permission;
+        }
+        ksort($streamPermissions);
+        $this->streamPermissions = $streamPermissions;
+        $this->frozenReleaseId = $this->calculateReleaseId();
     }
 
     public static function empty(): self
@@ -83,10 +126,11 @@ final readonly class PluginExecutionCatalog
     /**
      * 读取契约构建产物中的 HTTP 路由主体绑定；产物缺 bindings 字段按空表处理。
      *
-     * @param array<string, string> $taskBindings
+     * @param array<string, mixed> $taskBindings
      * @param array<array-key, mixed> $fileUsageBindings
+     * @param array<array-key, mixed> $streamOperationBindings
      */
-    public static function fromGeneratedFile(string $file, array $taskBindings = [], array $fileUsageBindings = []): self
+    public static function fromGeneratedFile(string $file, array $taskBindings = [], array $fileUsageBindings = [], array $streamOperationBindings = []): self
     {
         $raw = is_file($file) ? file_get_contents($file) : false;
         $decoded = is_string($raw) ? json_decode($raw, true) : null;
@@ -112,7 +156,7 @@ final readonly class PluginExecutionCatalog
             ];
         }
 
-        return new self($bindings, $taskBindings, $fileUsageBindings);
+        return new self($bindings, $taskBindings, $fileUsageBindings, $streamOperationBindings);
     }
 
     /**
@@ -120,10 +164,50 @@ final readonly class PluginExecutionCatalog
      * 文件用途回调只能由宿主配置显式登记，不能由调用方现场自报。
      *
      * @param array<array-key, mixed> $fileUsageBindings
+     * @param array<array-key, mixed> $streamOperationBindings
      */
-    public static function fromDefaultFile(array $fileUsageBindings = []): self
+    public static function fromDefaultFile(array $fileUsageBindings = [], array $streamOperationBindings = []): self
     {
-        return self::fromGeneratedFile(dirname(__DIR__, 3) . '/config/plugin-routes.generated.json', [], $fileUsageBindings);
+        return self::fromGeneratedFile(dirname(__DIR__, 3) . '/config/plugin-routes.generated.json', [], $fileUsageBindings, $streamOperationBindings);
+    }
+
+    /** 宿主唯一执行装配装载口：HTTP 契约产物、文件与流式操作绑定同一次冻结，禁止各入口各拼一份。 */
+    public static function fromHostConfig(?string $generatedFile = null): self
+    {
+        $fileConfig = function_exists('config') ? config('plugin.sandadmin.file') : [];
+        $streamConfig = function_exists('config') ? config('plugin.sandadmin.stream') : [];
+        $taskConfig = function_exists('config') ? config('plugin.sandadmin.task') : [];
+
+        return self::fromGeneratedFile(
+            $generatedFile ?? dirname(__DIR__, 3) . '/config/plugin-routes.generated.json',
+            self::resolveTaskHandlers(is_array($taskConfig) ? $taskConfig : []),
+            self::resolveFileUsages(is_array($fileConfig) ? $fileConfig : []),
+            self::resolveStreamOperations(is_array($streamConfig) ? $streamConfig : []),
+        );
+    }
+
+    /**
+     * 宿主任务配置里的插件任务绑定：类型 => 插件主体 + 处理器实例；形状非法直接拒绝装配。
+     *
+     * @param array<array-key, mixed> $taskConfig
+     * @return array<string, array{plugin: string, handler: PluginTaskHandler}>
+     */
+    public static function resolveTaskHandlers(array $taskConfig): array
+    {
+        $bindings = $taskConfig['plugin_task_handlers'] ?? [];
+        if (!is_array($bindings)) {
+            throw new \InvalidArgumentException('invalid host plugin task binding table shape');
+        }
+        $resolved = [];
+        foreach ($bindings as $type => $binding) {
+            $handler = is_array($binding) ? ($binding['handler'] ?? null) : null;
+            if (!is_string($type) || !is_array($binding) || !$handler instanceof PluginTaskHandler) {
+                throw new \InvalidArgumentException('invalid host plugin task binding shape');
+            }
+            $resolved[$type] = ['plugin' => self::pluginCode($binding['plugin'] ?? null, 'task.' . $type), 'handler' => $handler];
+        }
+
+        return $resolved;
     }
 
     /**
@@ -144,6 +228,22 @@ final readonly class PluginExecutionCatalog
     }
 
     /**
+     * 宿主流式配置里的插件短期操作绑定表；键非法或不是数组时 fail-closed。
+     *
+     * @param array<array-key, mixed> $streamConfig
+     * @return array<array-key, mixed>
+     */
+    public static function resolveStreamOperations(array $streamConfig): array
+    {
+        $bindings = $streamConfig['plugin_stream_operations'] ?? [];
+        if (!is_array($bindings)) {
+            throw new \InvalidArgumentException('invalid host plugin stream operation binding table shape');
+        }
+
+        return $bindings;
+    }
+
+    /**
      * 内容级比对：HTTP 路由、任务类型与文件用途三段绑定逐键一致才算同一份登记表。
      * 文件用途回调按宿主登记的同一回调身份比较，字符串键相同但闭包换人不算一致。
      */
@@ -157,6 +257,21 @@ final readonly class PluginExecutionCatalog
         }
         foreach ($this->fileUsages as $usage => $binding) {
             $candidate = $other->fileUsages[$usage];
+            if ($binding['plugin'] !== $candidate['plugin']) {
+                return false;
+            }
+            if (!self::matchesCallback($binding['handler'], $candidate['handler'])) {
+                return false;
+            }
+        }
+        if (array_keys($this->streamOperations) !== array_keys($other->streamOperations)) {
+            return false;
+        }
+        if ($this->streamPermissions !== $other->streamPermissions) {
+            return false;
+        }
+        foreach ($this->streamOperations as $operationKey => $binding) {
+            $candidate = $other->streamOperations[$operationKey];
             if ($binding['plugin'] !== $candidate['plugin']) {
                 return false;
             }
@@ -196,6 +311,158 @@ final readonly class PluginExecutionCatalog
         }
 
         return $normalized;
+    }
+
+    /**
+     * 构造时冻结的装配代次；读取不再检查回调或磁盘，原地替换制品不会提升旧装配代次。
+     */
+    public function releaseId(): string
+    {
+        return $this->frozenReleaseId;
+    }
+
+    /**
+     * 装配时覆盖 HTTP、任务、文件与流式四段绑定；闭包按定义文件内容哈希
+     * 加行号参与摘要，同一制品跨进程代次一致，制品内容变化由新装配生成新代次。
+     */
+    private function calculateReleaseId(): string
+    {
+        $http = [];
+        foreach ($this->httpRoutes as $route => $binding) {
+            $http[$route] = [
+                'handler' => $binding['handler'],
+                'handler_impl' => self::methodFingerprint($binding['handler']),
+                'plugin' => $binding['plugin'],
+                'invoker' => $binding['invoker'] === null ? null : [
+                    'class' => $binding['invoker']::class,
+                    'impl' => self::objectFingerprint($binding['invoker']),
+                ],
+                'permission_kind' => $binding['permission_kind'],
+                'permission_codes' => $binding['permission_codes'],
+            ];
+        }
+        $callbacks = self::bindingFingerprints($this->fileUsages);
+        $streamCallbacks = self::bindingFingerprints($this->streamOperations);
+        ksort($http);
+        $tasks = $this->taskTypes;
+        ksort($tasks);
+        $encoded = json_encode([
+            'http' => $http,
+            'tasks' => $tasks,
+            'files' => $callbacks,
+            'streams' => $streamCallbacks,
+            'stream_permissions' => $this->streamPermissions,
+        ], JSON_UNESCAPED_SLASHES);
+        if (!is_string($encoded)) {
+            throw new \RuntimeException('plugin execution catalog release fingerprint encode failed');
+        }
+
+        return hash('sha256', $encoded);
+    }
+
+
+    /**
+     * @param array<string, array{plugin: string, handler: callable}> $bindings
+     * @return array<string, array{plugin: string, handler: string}>
+     */
+    private static function bindingFingerprints(array $bindings): array
+    {
+        $rows = [];
+        foreach ($bindings as $key => $binding) {
+            $rows[$key] = [
+                'plugin' => $binding['plugin'],
+                'handler' => self::callbackFingerprint($binding['handler']),
+            ];
+        }
+        ksort($rows);
+
+        return $rows;
+    }
+
+    /** HTTP 声明的 Class::method 处理器：能反射时按定义文件内容参与代次，未装载时保留稳定身份。 */
+    private static function methodFingerprint(string $handler): string
+    {
+        [$class, $method] = explode('::', $handler, 2);
+        if (!class_exists($class) || !method_exists($class, $method)) {
+            return 'unresolved:' . $handler;
+        }
+        try {
+            return self::reflectionFingerprint('method:' . $handler, new \ReflectionMethod($class, $method));
+        } catch (\ReflectionException) {
+            return 'unresolved:' . $handler;
+        }
+    }
+
+    /** 对象处理器按定义文件内容参与代次；同一制品复制到不同目录仍得到同一指纹。 */
+    private static function objectFingerprint(object $object): string
+    {
+        return self::reflectionFingerprint('object:' . $object::class, new \ReflectionClass($object));
+    }
+
+    /** @param \ReflectionClass<object>|\ReflectionFunctionAbstract $reflection */
+    private static function reflectionFingerprint(string $kind, \ReflectionClass|\ReflectionFunctionAbstract $reflection): string
+    {
+        $file = $reflection->getFileName();
+        $start = $reflection->getStartLine();
+        $end = $reflection->getEndLine();
+        $lines = (is_int($start) ? (string) $start : '?') . '-' . (is_int($end) ? (string) $end : '?');
+        if (!is_string($file) || $file === '') {
+            return $kind . ':internal:' . $lines;
+        }
+        $digest = is_file($file) ? hash_file('sha256', $file) : false;
+
+        return $kind . ':' . (is_string($digest) ? $digest : 'unreadable') . ':' . $lines;
+    }
+
+    private static function callbackTargetFingerprint(object|string $target): string
+    {
+        $class = is_object($target) ? $target::class : $target;
+        if (!class_exists($class)) {
+            return (is_object($target) ? 'object:' : 'class:') . $class;
+        }
+        try {
+            return self::reflectionFingerprint('callback-class:' . $class, new \ReflectionClass($class));
+        } catch (\ReflectionException) {
+            return 'class:' . $class;
+        }
+    }
+
+    /**
+     * 装配时按文件内容哈希 + 行号计算处理器指纹：同一制品复制到不同目录代次一致，
+     * 新装配读取的文件内容变化（含无关段落）会改变代次，与部署制品的整包替换口径一致。
+     *
+     * @param callable $handler
+     */
+    private static function callbackFingerprint(callable $handler): string
+    {
+        if ($handler instanceof \Closure) {
+            return self::reflectionFingerprint('closure', new \ReflectionFunction($handler));
+        }
+        if (is_string($handler)) {
+            if (self::isHandlerKey($handler)) {
+                return self::methodFingerprint($handler);
+            }
+            try {
+                return self::reflectionFingerprint('function:' . $handler, new \ReflectionFunction($handler));
+            } catch (\ReflectionException) {
+                return 'string:' . $handler;
+            }
+        }
+        if (is_array($handler)) {
+            $target = $handler[0];
+            $method = $handler[1];
+            try {
+                $methodFingerprint = self::reflectionFingerprint('callback', new \ReflectionMethod($target, (string) $method));
+
+                return $methodFingerprint . '|' . self::callbackTargetFingerprint($target);
+            } catch (\ReflectionException) {
+                $targetText = is_object($target) ? 'object:' . $target::class : 'class:' . $target;
+
+                return $targetText . '::' . (string) $method;
+            }
+        }
+
+        return 'unknown';
     }
 
     public function pluginForHttp(string $method, string $path, string $handler): ?string
@@ -241,7 +508,7 @@ final readonly class PluginExecutionCatalog
 
     public function pluginForTask(string $type): ?string
     {
-        return $this->taskTypes[$type] ?? null;
+        return $this->taskTypes[$type]['plugin'] ?? null;
     }
 
     public function pluginForFileUsage(string $usage): ?string
@@ -252,6 +519,22 @@ final readonly class PluginExecutionCatalog
     public function fileUsageHandler(string $usage): ?callable
     {
         return $this->fileUsages[$usage]['handler'] ?? null;
+    }
+
+    public function pluginForStreamOperation(string $operationKey): ?string
+    {
+        return $this->streamOperations[$operationKey]['plugin'] ?? null;
+    }
+
+    public function streamOperationHandler(string $operationKey): ?callable
+    {
+        return $this->streamOperations[$operationKey]['handler'] ?? null;
+    }
+
+    /** 未声明开流权限的操作键只供服务端短期访问，不开放 SSE 入口。 */
+    public function streamPermission(string $operationKey): ?string
+    {
+        return $this->streamPermissions[$operationKey] ?? null;
     }
 
     public function matchesFileUsageHandler(string $usage, callable $handler): bool

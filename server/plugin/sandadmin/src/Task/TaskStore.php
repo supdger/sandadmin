@@ -35,5 +35,11 @@ interface TaskStore
 
     public function markFailed(string $publicId, string $workerId, string $errorCode, string $errorMessage, \DateTimeImmutable $now): void;
 
+    /**
+     * 放弃已认领任务并放回 queued：插件在认领后失去执行资格（停用或装配代次切换）时
+     * 不写终态，把任务留给具备资格的 Worker 重新认领；租约已易主或任务已结束时报错。
+     */
+    public function releaseClaim(string $publicId, string $workerId, \DateTimeImmutable $now): void;
+
     public function search(?int $createdBy, ?string $type, ?string $state, int $page, int $pageSize): TaskPage;
 }

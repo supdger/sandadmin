@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\Db\Connection;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Application\File\FileRuntime;
+use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Infra\Db\DatabaseConfig;
@@ -185,25 +186,23 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
                 throw new ConnectionAccessException('宿主插件执行装配在启动冻结前已被绑定，疑似预绑攻击，拒绝启动');
             }
             $this->resolvePluginScope(new DeferredPluginRegistry($this));
-            $this->resolveExecutionCatalog($this->hostExecutionCatalog());
-            $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory());
+            $catalog = $this->resolveExecutionCatalog($this->hostExecutionCatalog());
+            $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory($this));
+            // Worker 只冻结并核验本进程装配，绝不把自身目录指纹写回权威活动代次；
+            // 活动代次只能由生命周期单一发布者切换，旧 Worker 因此无法启动后复活成活动代次。
             $this->hostExecutionFrozen = true;
 
             return;
         }
         $this->resolvePluginScope();
         $this->resolveExecutionCatalog($this->hostExecutionCatalog());
-        $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory());
+        $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory($this));
     }
 
-    /** 宿主权威执行登记表：契约产物 HTTP 绑定 + 宿主 file 配置显式登记的文件用途。 */
+    /** 宿主权威执行登记表：契约产物 HTTP 绑定 + 宿主 file/stream/task 配置显式登记，与部署期发布同源。 */
     private function hostExecutionCatalog(): PluginExecutionCatalog
     {
-        $fileConfig = function_exists('config') ? config('plugin.sandadmin.file') : [];
-
-        return PluginExecutionCatalog::fromDefaultFile(
-            PluginExecutionCatalog::resolveFileUsages(is_array($fileConfig) ? $fileConfig : []),
-        );
+        return PluginAssemblyInitializer::executionCatalog();
     }
 
     /**

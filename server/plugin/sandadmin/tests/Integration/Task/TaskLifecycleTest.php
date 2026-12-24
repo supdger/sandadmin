@@ -49,14 +49,11 @@ final class TaskLifecycleTest extends PgTaskCase
         self::dispatcher()->dispatch('noop', ['password' => 'should-not-store'], self::$userId);
     }
 
-    public function testUnknownTypeFailsAtExecution(): void
+    public function testUnownedTypeIsNeverClaimed(): void
     {
         $task = self::dispatcher()->dispatch('unregistered.type', [], self::$userId);
-        $done = self::executor()->tick();
-        self::assertNotNull($done);
-        self::assertSame(TaskState::Failed, $done->state);
-        self::assertSame('unknown_type', $done->errorCode);
-        self::assertNotNull($done->finishTime);
+        self::assertNull(self::executor()->tick());
+        self::assertSame(TaskState::Queued, self::store()->findByPublicId($task->publicId)?->state);
     }
 
     public function testLegacyNumberingCompatibility(): void
