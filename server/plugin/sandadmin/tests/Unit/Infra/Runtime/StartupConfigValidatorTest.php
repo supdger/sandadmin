@@ -64,7 +64,7 @@ final class StartupConfigValidatorTest extends TestCase
     public function testRejectsUnknownBackpressure(): void
     {
         $config = self::config();
-        $config['stream']['profiles']['ai_stream']['backpressure'] = 'drop-old';
+        $config['stream']['profiles']['long_stream']['backpressure'] = 'drop-old';
         $this->expectException(\InvalidArgumentException::class);
         StartupConfigValidator::assertValid($config);
     }
@@ -186,7 +186,7 @@ final class StartupConfigValidatorTest extends TestCase
     /**
      * @return array{
      *     runtime: array<string, mixed>,
-     *     stream: array{profiles: array{web: array<string, mixed>, ai_stream: array<string, mixed>, ...}, ...},
+     *     stream: array{profiles: array{web: array<string, mixed>, long_stream: array<string, mixed>, ...}, ...},
      *     server: array<string, mixed>,
      *     task: array<string, mixed>,
      *     process: array<string, array<string, mixed>>, ...
@@ -203,7 +203,7 @@ final class StartupConfigValidatorTest extends TestCase
                         'heartbeat_seconds' => 15, 'probe_seconds' => 30,
                         'backpressure' => 'pause', 'max_requests' => 10000, 'memory_limit_bytes' => 0,
                     ],
-                    'ai_stream' => [
+                    'long_stream' => [
                         'stream_limit' => 100, 'idle_seconds' => 30, 'stream_seconds' => 300,
                         'heartbeat_seconds' => 15, 'probe_seconds' => 30,
                         'backpressure' => 'pause', 'max_requests' => 0, 'memory_limit_bytes' => 0,

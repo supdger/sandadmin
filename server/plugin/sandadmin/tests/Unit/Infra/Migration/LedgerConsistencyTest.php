@@ -117,6 +117,55 @@ final class LedgerConsistencyTest extends TestCase
         self::assertStringContainsString('非法', implode("\n", $problems));
     }
 
+    public function testRetiredVersionsMayBeSkippedOrKeptAsContinuousHistory(): void
+    {
+        // 冻结目录尾部追加一份活跃版本，模拟退役区间之后的新迁移。
+        $dir = sys_get_temp_dir() . '/sand-ledger-' . bin2hex(random_bytes(6));
+        mkdir($dir);
+        try {
+            foreach (glob(dirname(__DIR__, 4) . '/database/migrations/*.sql') ?: [] as $path) {
+                copy($path, $dir . '/' . basename($path));
+            }
+            file_put_contents($dir . '/0041_add_probe.sql', "SELECT 1;\n");
+            file_put_contents($dir . '/0041_add_probe.down.sql', "SELECT 1;\n");
+            $files = MigrationCatalog::load(['host' => $dir])->forNamespace('host');
+        } finally {
+            array_map(unlink(...), glob($dir . '/*') ?: []);
+            rmdir($dir);
+        }
+        $checksums = array_column(
+            array_map(static fn (MigrationFile $file): array => [$file->version, $file->checksum], $files),
+            1,
+            0,
+        );
+        $versions = static fn (int $from, int $to): array => array_map(
+            static fn (int $number): string => sprintf('%04d', $number),
+            range($from, $to),
+        );
+
+        foreach ([14, 25, 40] as $through) {
+            self::assertSame([], LedgerConsistency::problems($files, $this->appliedRows([...$versions(1, $through), '0041'], $checksums)));
+        }
+        foreach ([[...$versions(1, 14), '0016', '0041'], [...$versions(1, 13), '0015'], [...$versions(1, 13), '0041']] as $gap) {
+            self::assertNotSame([], LedgerConsistency::problems($files, $this->appliedRows($gap, $checksums)));
+        }
+        $tampered = [...$this->appliedRows($versions(1, 14), $checksums), $this->row('0015', 'applied', 'deadbeef')];
+        self::assertStringContainsString('被改动', implode("\n", LedgerConsistency::problems($files, $tampered)));
+    }
+
+    /**
+     * @param list<string> $versions
+     * @param array<string, string> $checksums
+     * @return list<LedgerRow>
+     */
+    private function appliedRows(array $versions, array $checksums): array
+    {
+        return array_map(
+            fn (string $version): LedgerRow => $this->row($version, 'applied', $checksums[$version]),
+            $versions,
+        );
+    }
+
     public function testGuidanceContainsRepairHints(): void
     {
         $text = LedgerConsistency::guidance(['样例违例']);
