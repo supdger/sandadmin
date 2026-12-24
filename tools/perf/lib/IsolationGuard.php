@@ -107,7 +107,7 @@ final class IsolationGuard
     }
 
     /**
-     * @return array{token:string,worker_count:int,master_pid:int,server_root:string,containers:array<string,string>}
+     * @return array{token:string,worker_count:int,master_pid:int,master_identity:string,server_root:string,containers:array<string,string>}
      */
     public static function verifyRun(
         string $baseUrl,
@@ -127,15 +127,16 @@ final class IsolationGuard
         $instance = self::assertWorkerInstance($baseUrl, $root);
         self::assertServerDatabaseLoopback($root);
         $containers = [];
+        $databaseProbe = null;
         if ($dbUrl !== null) {
-            self::verifyDatabaseEnv($root, $dbUrl);
+            $databaseProbe = self::verifyDatabaseEnv($root, $dbUrl);
         }
         if ($dbContainer !== null) {
             $container = self::assertContainer($dbContainer, $token, 'database');
             $env = self::serverEnv($root);
             $dbEndpoint = self::databaseEnvEndpoint($env, self::databaseEnvDriver($env, 'pgsql'));
             self::assertContainerEndpoints($container, [['host' => $dbEndpoint['host'], 'port' => $dbEndpoint['port']]], $dbEndpoint['driver']);
-            $containers['database'] = $dbContainer;
+            $containers['database'] = self::containerId($container, 'database');
         }
         if ($redisContainer !== null) {
             $container = self::assertContainer($redisContainer, $token, 'redis');
@@ -146,13 +147,18 @@ final class IsolationGuard
                 }
             }
             self::assertContainerEndpoints($container, $redisEndpoints, 'redis');
-            $containers['redis'] = $redisContainer;
+            $containers['redis'] = self::containerId($container, 'redis');
+        }
+
+        if ($databaseProbe instanceof DbProbe) {
+            $databaseProbe->ping();
         }
 
         return [
             'token' => $token,
             'worker_count' => $instance['worker_count'],
             'master_pid' => $instance['master_pid'],
+            'master_identity' => $instance['master_identity'],
             'server_root' => $root,
             'containers' => $containers,
         ];
@@ -177,7 +183,7 @@ final class IsolationGuard
         }
     }
 
-    /** @return array{worker_count:int,master_pid:int} */
+    /** @return array{worker_count:int,master_pid:int,master_identity:string} */
     private static function assertWorkerInstance(string $baseUrl, string $serverRoot): array
     {
         $endpoint = self::endpoint($baseUrl);
@@ -187,19 +193,26 @@ final class IsolationGuard
         }
         WorkerProcess::assertSingleWorkerFamily($workers, '隔离实例核验');
         $ppid = (int) $workers[0]['ppid'];
+        $masterIdentity = WorkerProcess::processFingerprint($ppid);
+        if ($masterIdentity === null) {
+            throw new \RuntimeException('8791 Webman master 启动身份不可核验，拒绝把请求发给未绑定实例');
+        }
         if (!self::masterMatchesServerRoot($ppid, $serverRoot)) {
             throw new \RuntimeException('8791 Webman master 不属于传入 server-root 的隔离实例');
         }
+        if (!WorkerProcess::processMatchesFingerprint($ppid, $masterIdentity)) {
+            throw new \RuntimeException('8791 Webman master 在核验期间发生替换，拒绝继续');
+        }
 
-        return ['worker_count' => count($workers), 'master_pid' => $ppid];
+        return ['worker_count' => count($workers), 'master_pid' => $ppid, 'master_identity' => $masterIdentity];
     }
 
     /**
      * 故障注入期间重新取快照：任一 Worker 不属于开场核验的 master 即拒绝。快照可为空（拉起间隙），由调用方判断。
      *
-     * @return list<array{pid:int,ppid:int,rss_kb:int}>
+     * @return list<array{pid:int,ppid:int,rss_kb:int,fingerprint?:string}>
      */
-    public static function boundWorkers(string $baseUrl, string $serverRoot, int $masterPid): array
+    public static function boundWorkers(string $baseUrl, string $serverRoot, int $masterPid, ?string $masterIdentity = null): array
     {
         $endpoint = self::endpoint($baseUrl);
         $workers = WorkerProcess::snapshot($endpoint['port'], WorkerProcess::hostFromUrl($baseUrl));
@@ -211,14 +224,17 @@ final class IsolationGuard
         if (!self::masterMatchesServerRoot($masterPid, $serverRoot)) {
             throw new \RuntimeException('开场核验的 Webman master 已不属于该隔离实例，拒绝继续故障演练');
         }
+        if ($masterIdentity !== null && !WorkerProcess::processMatchesFingerprint($masterPid, $masterIdentity)) {
+            throw new \RuntimeException('开场核验的 Webman master 启动身份已变化，拒绝继续故障演练');
+        }
 
         return $workers;
     }
 
     private static function masterMatchesServerRoot(int $ppid, string $serverRoot): bool
     {
-        $cwd = @readlink('/proc/' . $ppid . '/cwd');
-        if (!is_string($cwd)) {
+        $cwd = self::processCwd($ppid);
+        if ($cwd === null) {
             return false;
         }
         $cwdReal = realpath($cwd);
@@ -229,12 +245,11 @@ final class IsolationGuard
         if (!is_string($target)) {
             return false;
         }
-        $raw = @file_get_contents('/proc/' . $ppid . '/cmdline');
-        if (!is_string($raw) || $raw === '') {
+        $arguments = self::processCommandArguments($ppid);
+        if ($arguments === []) {
             return realpath($cwdReal . '/start.php') === $target;
         }
-        foreach (array_filter(explode("\0", $raw)) as $argument) {
-            $argument = (string) $argument;
+        foreach ($arguments as $argument) {
             if (preg_match('/(?:\A|\s)start_file=(.+)$/', $argument, $matches) === 1) {
                 if (realpath(trim($matches[1])) === $target) {
                     return true;
@@ -253,6 +268,42 @@ final class IsolationGuard
         return false;
     }
 
+    private static function processCwd(int $pid): ?string
+    {
+        $cwd = @readlink('/proc/' . $pid . '/cwd');
+        if (is_string($cwd) && $cwd !== '') {
+            return $cwd;
+        }
+        $raw = shell_exec('lsof -a -p ' . $pid . ' -d cwd -Fn 2>/dev/null');
+        if (!is_string($raw)) {
+            return null;
+        }
+        foreach (preg_split('/\r?\n/', $raw) ?: [] as $line) {
+            if (str_starts_with((string) $line, 'n/')) {
+                return substr((string) $line, 1);
+            }
+        }
+
+        return null;
+    }
+
+    /** @return list<string> */
+    private static function processCommandArguments(int $pid): array
+    {
+        $raw = @file_get_contents('/proc/' . $pid . '/cmdline');
+        if (is_string($raw) && $raw !== '') {
+            return array_values(array_map('strval', array_filter(explode("\0", $raw), static fn (string $part): bool => $part !== '')));
+        }
+        $ps = shell_exec('ps -p ' . $pid . ' -o args= 2>/dev/null');
+        if (!is_string($ps) || trim($ps) === '') {
+            return [];
+        }
+        $line = trim($ps);
+        $parts = preg_split('/\s+/', $line) ?: [];
+
+        return array_values(array_unique(array_merge([$line], array_map('strval', $parts))));
+    }
+
     private static function assertServerDatabaseLoopback(string $serverRoot): void
     {
         $endpoint = self::databaseEnvEndpoint(self::serverEnv($serverRoot), 'pgsql');
@@ -261,7 +312,7 @@ final class IsolationGuard
         }
     }
 
-    private static function verifyDatabaseEnv(string $serverRoot, string $dbUrl): void
+    private static function verifyDatabaseEnv(string $serverRoot, string $dbUrl): DbProbe
     {
         $probe = new DbProbe($dbUrl);
         $endpoint = $probe->endpoint();
@@ -284,7 +335,7 @@ final class IsolationGuard
                 throw new \RuntimeException('SAND_PERF_DB_URL 与隔离实例 server/.env 数据库目标不一致');
             }
         }
-        $probe->ping();
+        return $probe;
     }
 
     /** @return array{driver:string,host:string,port:int,database:string} */
@@ -342,7 +393,20 @@ final class IsolationGuard
             throw new \RuntimeException($kind . ' 容器未标记为同一隔离实例；需要 label sandadmin.perf.instance 或 sand-perf-<token>- 前缀');
         }
 
+        self::containerId($container, $kind);
+
         return $container;
+    }
+
+    /** @param array<string,mixed> $container */
+    private static function containerId(array $container, string $kind): string
+    {
+        $id = trim((string) ($container['Id'] ?? ''));
+        if ($id === '' || preg_match('/\s/', $id) === 1) {
+            throw new \RuntimeException($kind . ' 容器缺少可核验的唯一 Id，拒绝故障注入');
+        }
+
+        return $id;
     }
 
     /** @param array<string,mixed> $container @param list<array{host:string,port:int}> $endpoints */

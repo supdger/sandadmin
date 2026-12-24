@@ -163,11 +163,13 @@ try {
     if (in_array('redis', $only, true) && $redisContainer === null) {
         throw new InvalidArgumentException('redis 演练必须显式提供已登记隔离实例的 --redis-container；自定义 shell 命令已禁用');
     }
+    $usesDatabase = (in_array('database', $only, true) && $dbContainer === null)
+        || ($needsAuthenticatedProbe && stringValue($options, 'session-cookie') === null);
     $isolation = IsolationGuard::verifyRun(
         $baseUrl,
         $serverRoot,
         $isolationToken,
-        in_array('database', $only, true) ? $dbUrl : null,
+        $usesDatabase ? $dbUrl : null,
         in_array('database', $only, true) ? $dbContainer : null,
         in_array('redis', $only, true) ? $redisContainer : null,
     );
@@ -193,7 +195,7 @@ try {
         $drills['database_restart'] = drillDatabase($baseUrl, $cookie, $options, $recoveryTimeout, $recoveryOutput, $isolation);
     }
     if (in_array('redis', $only, true)) {
-        $drills['redis_degradation'] = drillRedis($baseUrl, $options, $recoveryTimeout, $holdMs, $recoveryOutput, $isolation['token']);
+        $drills['redis_degradation'] = drillRedis($baseUrl, $options, $recoveryTimeout, $holdMs, $recoveryOutput, $isolation);
     }
     if (in_array('worker', $only, true)) {
         $drills['worker_restart'] = drillWorker($baseUrl, $cookie, $recoveryTimeout, $recoveryOutput, $isolation);
@@ -321,7 +323,7 @@ function assertChaosBaseline(string $baseUrl, string $cookie, bool $needsAuthent
     }
 }
 
-/** @param array<string,mixed> $options @param array{token:string,master_pid:int,server_root:string} $isolation @return array<string,mixed> */
+/** @param array<string,mixed> $options @param array{token:string,master_pid:int,master_identity:string,server_root:string,containers:array<string,string>} $isolation @return array<string,mixed> */
 function drillDatabase(string $baseUrl, string $cookie, array $options, int $recoveryTimeout, string $outputDir, array $isolation): array
 {
     $isolationInstance = $isolation['token'];
@@ -337,6 +339,7 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
             'before' => HttpClient::sample('before_auth_me', $before, false),
             'after' => [],
             'recovery_ms' => null,
+            'recovery_marker_retained' => false,
         ];
     }
     $errors = [];
@@ -345,15 +348,18 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
     $actionCode = 0;
     $dbContainer = stringValue($options, 'db-container');
     $dbUrl = stringValue($options, 'db-url');
+    $dbContainerId = $dbContainer !== null ? ($isolation['containers']['database'] ?? null) : null;
+    if ($dbContainer !== null && !is_string($dbContainerId)) {
+        throw new RuntimeException('数据库容器缺少隔离核验后的唯一 Id，拒绝注入故障');
+    }
     if ($dbContainer !== null) {
-        WhitelistCommand::assertContainerName($dbContainer);
         $action = 'docker_restart';
-        $actionPayload = ['type' => 'docker_restart', 'container' => $dbContainer];
+        $actionPayload = ['type' => 'docker_restart', 'container_id' => $dbContainerId];
     } else {
         if ($dbUrl === null) {
             throw new InvalidArgumentException('database 演练需要 SAND_PERF_DB_URL；或用 --db-container 指定测试容器');
         }
-        $workers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid']);
+        $workers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid'], $isolation['master_identity']);
         if ($workers === []) {
             throw new RuntimeException('注入前找不到开场核验的 Webman worker，拒绝切断数据库连接');
         }
@@ -364,7 +370,7 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
     $registry->persist('fault_injection_started');
     $started = microtime(true);
     if ($dbContainer !== null) {
-        $command = WhitelistCommand::dockerContainerAction('restart', $dbContainer);
+        $command = WhitelistCommand::dockerContainerAction('restart', (string) $dbContainerId);
         $actionCode = $command['code'];
         if ($actionCode !== 0) {
             $errors[] = '数据库容器重启命令失败：' . implode(' ', array_slice($command['output'], -2));
@@ -412,14 +418,18 @@ function drillDatabase(string $baseUrl, string $cookie, array $options, int $rec
     ];
 }
 
-/** @param array<string,mixed> $options @return array<string,mixed> */
-function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $holdMs, string $outputDir, string $isolationInstance): array
+/** @param array<string,mixed> $options @param array{token:string,containers:array<string,string>} $isolation @return array<string,mixed> */
+function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $holdMs, string $outputDir, array $isolation): array
 {
     $container = stringValue($options, 'redis-container');
     if ($container === null) {
         throw new InvalidArgumentException('redis 演练必须显式提供 --redis-container；自定义 shell 命令已禁用');
     }
-    WhitelistCommand::assertContainerName($container);
+    $isolationInstance = $isolation['token'];
+    $containerId = $isolation['containers']['redis'] ?? null;
+    if (!is_string($containerId) || $containerId === '') {
+        throw new RuntimeException('Redis 容器缺少隔离核验后的唯一 Id，拒绝注入故障');
+    }
 
     $errors = [];
     $pre = HttpClient::request('GET', $baseUrl . '/health/ready', [], null, 5.0);
@@ -434,18 +444,19 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
             'before' => HttpClient::sample('before_ready', $pre, false),
             'after' => [],
             'recovery_ms' => null,
+            'recovery_marker_retained' => false,
         ];
     }
 
-    $registry = RecoveryRegistry::register($outputDir, 'redis_degradation', ['type' => 'docker_stop_start', 'container' => $container]);
+    $registry = RecoveryRegistry::register($outputDir, 'redis_degradation', ['type' => 'docker_stop_start', 'container_id' => $containerId]);
     $ownerPid = getmypid();
-    register_shutdown_function(static function () use ($registry, $container, $ownerPid): void {
+    register_shutdown_function(static function () use ($registry, $containerId, $ownerPid): void {
         if (getmypid() === $ownerPid && is_file($registry->path)) {
-            WhitelistCommand::dockerContainerAction('start', $container);
+            WhitelistCommand::dockerContainerAction('start', $containerId);
         }
     });
     $registry->persist('fault_injection_started');
-    $downResult = WhitelistCommand::dockerContainerAction('stop', $container);
+    $downResult = WhitelistCommand::dockerContainerAction('stop', $containerId);
     $downCode = $downResult['code'];
     $upResult = ['code' => 1, 'output' => []];
     $degraded = false;
@@ -460,13 +471,17 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
             $ready = HttpClient::request('GET', $baseUrl . '/health/ready', [], null, 3.0);
             $liveOk = HttpClient::healthOk($live, 200, 'ok');
             $readyDegraded = readinessDegraded($ready);
+            $uncontrolledServerError = ($ready['status'] >= 500 && $ready['status'] !== 503) || ($live['status'] >= 500);
             $degradedSamples[] = [
                 'live_status' => $live['status'],
+                'live_error' => $live['error'],
+                'live_body_status' => healthBodyStatus($live),
                 'ready_status' => $ready['status'],
-                'ready_degraded' => $readyDegraded,
+                'ready_error' => $ready['error'],
+                'ready_body_status' => healthBodyStatus($ready),
             ];
             $liveDuring = $liveDuring && $liveOk;
-            $serverErrorDuring = $serverErrorDuring || ($ready['status'] >= 500 && $ready['status'] !== 503) || ($live['status'] >= 500);
+            $serverErrorDuring = $serverErrorDuring || $uncontrolledServerError;
             if ($readyDegraded) {
                 $degraded = true;
                 break;
@@ -474,7 +489,7 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
             usleep(200000);
         }
     } finally {
-        $upResult = WhitelistCommand::dockerContainerAction('start', $container);
+        $upResult = WhitelistCommand::dockerContainerAction('start', $containerId);
     }
     if ($downCode !== 0) {
         $errors[] = 'Redis 停用命令失败';
@@ -542,7 +557,7 @@ function drillRedis(string $baseUrl, array $options, int $recoveryTimeout, int $
 function drillWorker(string $baseUrl, string $cookie, int $recoveryTimeout, string $outputDir, array $isolation): array
 {
     $isolationInstance = $isolation['token'];
-    $beforeWorkers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid']);
+    $beforeWorkers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid'], $isolation['master_identity']);
     if ($beforeWorkers === []) {
         throw new RuntimeException('找不到本机 Webman worker；worker 演练必须在运行服务的机器上执行');
     }
@@ -558,6 +573,7 @@ function drillWorker(string $baseUrl, string $cookie, int $recoveryTimeout, stri
             'before' => HttpClient::sample('before_auth_me', $before, false),
             'after' => [],
             'recovery_ms' => null,
+            'recovery_marker_retained' => false,
         ];
     }
     if (!function_exists('posix_kill')) {
@@ -565,13 +581,21 @@ function drillWorker(string $baseUrl, string $cookie, int $recoveryTimeout, stri
     }
     $beforeState = responseStateFingerprint($before);
     // 登录与基线请求耗时期间实例可能已更换，kill 前再取一次绑定快照。
-    $beforeWorkers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid']);
+    $beforeWorkers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid'], $isolation['master_identity']);
     if ($beforeWorkers === []) {
         throw new RuntimeException('注入前找不到开场核验的 Webman worker，拒绝 kill');
     }
     $victim = (int) $beforeWorkers[0]['pid'];
+    $victimIdentity = is_string($beforeWorkers[0]['fingerprint'] ?? null) ? $beforeWorkers[0]['fingerprint'] : null;
+    if ($victimIdentity === null) {
+        throw new RuntimeException('目标 worker 启动身份不可核验，拒绝 kill');
+    }
     $registry = RecoveryRegistry::register($outputDir, 'worker_restart', ['type' => 'worker_sigkill', 'worker_pid' => $victim]);
     $registry->persist('fault_injection_started');
+    if (!WorkerProcess::processMatchesFingerprint($victim, $victimIdentity)) {
+        $registry->persist('fault_injection_failed');
+        throw new RuntimeException('目标 worker 启动身份在 kill 前变化，拒绝发信号');
+    }
     $killSent = posix_kill($victim, 9);
     if (!$killSent) {
         $registry->persist('fault_injection_failed');
@@ -583,7 +607,7 @@ function drillWorker(string $baseUrl, string $cookie, int $recoveryTimeout, stri
     $newPid = null;
     $afterWorkers = [];
     while (microtime(true) < $deadline) {
-        $afterWorkers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid']);
+        $afterWorkers = IsolationGuard::boundWorkers($baseUrl, $isolation['server_root'], $isolation['master_pid'], $isolation['master_identity']);
         $pids = array_map(static fn (array $worker): int => (int) $worker['pid'], $afterWorkers);
         if (!in_array($victim, $pids, true) && count($pids) >= count($beforeWorkers)) {
             foreach ($pids as $pid) {
@@ -701,12 +725,16 @@ function pollAuthRecovery(string $baseUrl, string $cookie, int $timeoutSeconds, 
 /** @param array{status:int,body:string,error:string} $response */
 function readinessDegraded(array $response): bool
 {
-    if ($response['status'] !== 503 || $response['error'] !== '') {
-        return false;
-    }
-    $decoded = json_decode($response['body'], true);
+    return $response['status'] === 503 && $response['error'] === '' && healthBodyStatus($response) === 'not_ready';
+}
 
-    return is_array($decoded) && ($decoded['status'] ?? null) === 'not_ready';
+/** @param array{body:string} $response */
+function healthBodyStatus(array $response): ?string
+{
+    $decoded = json_decode($response['body'], true);
+    $status = is_array($decoded) ? ($decoded['status'] ?? null) : null;
+
+    return is_string($status) ? $status : null;
 }
 
 /** @param array{body:string} $response */

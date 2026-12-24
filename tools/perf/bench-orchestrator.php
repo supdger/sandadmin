@@ -241,7 +241,7 @@ try {
         return [HttpClient::sample($endpoint[0], $response, HttpClient::envelopeOk($response))];
     };
     $scenarios['auth_reads'] = LoadRunner::run('auth_reads', $concurrency, $duration, $readClosure);
-    $scenarios['smooth_reload'] = measureSmoothReload($baseUrl, $serverRoot, $cookie, $duration, $concurrency);
+    $scenarios['smooth_reload'] = measureSmoothReload($baseUrl, $serverRoot, $cookie, $duration, $concurrency, $isolation['master_pid'], $isolation['master_identity']);
     $scenarios['memory_resident'] = measureMemoryResident($baseUrl, $port, $cookie, $readClosure, $concurrency, max(1, intdiv($duration, 2)), $rounds);
 
     $raw = [
@@ -365,7 +365,7 @@ function authReadEndpoints(): array
 }
 
 /** @return array<string,mixed> */
-function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie, int $duration, int $concurrency): array
+function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie, int $duration, int $concurrency, int $masterPid, string $masterIdentity): array
 {
     if (!function_exists('pcntl_fork') || !function_exists('pcntl_waitpid')) {
         throw new RuntimeException('reload 验证需要 pcntl');
@@ -377,17 +377,27 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
         throw new RuntimeException('找不到本机 Webman worker；reload 验证必须在运行服务的机器上执行');
     }
     WorkerProcess::assertSingleWorkerFamily($beforeWorkers, 'reload 验证');
+    if ((int) $beforeWorkers[0]['ppid'] !== $masterPid || !WorkerProcess::processMatchesFingerprint($masterPid, $masterIdentity)) {
+        throw new RuntimeException('reload 目标 master 已不是开场核验的隔离实例，拒绝执行');
+    }
     $loadFile = tempnam(sys_get_temp_dir(), 'sand-reload-load-');
     if (!is_string($loadFile)) {
         throw new RuntimeException('无法创建 reload 采样文件');
     }
     $endpoints = authReadEndpoints();
+    if (WorkerProcess::processFingerprint(getmypid()) === null) {
+        @unlink($loadFile);
+        throw new RuntimeException('当前系统无法核验进程启动身份，拒绝 fork reload 压测子进程');
+    }
+    $signalState = blockBenchExitSignals();
     $pid = pcntl_fork();
     if ($pid === -1) {
+        restoreBenchExitSignals($signalState);
         @unlink($loadFile);
         throw new RuntimeException('reload 压测子进程 fork 失败');
     }
     if ($pid === 0) {
+        restoreBenchExitSignals($signalState);
         $load = LoadRunner::run('smooth_reload', $concurrency, max(3, $duration), static function (int $worker, int $iteration) use ($baseUrl, $endpoints, $cookie): array {
             $endpointIndex = ($worker + $iteration) % count($endpoints);
             $endpoint = $endpoints[($endpointIndex + count($endpoints)) % count($endpoints)];
@@ -398,20 +408,27 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
         exit(0);
     }
     $childSettled = false;
+    $childFingerprint = null;
     $ownerPid = getmypid();
-    register_shutdown_function(static function () use (&$childSettled, &$pid, &$loadFile, $ownerPid): void {
+    register_shutdown_function(static function () use (&$childSettled, &$pid, &$childFingerprint, &$loadFile, $ownerPid): void {
         if (!$childSettled && getmypid() === $ownerPid && is_int($pid) && $pid > 0) {
-            $childSettled = terminateReloadChild($pid);
+            $childSettled = terminateReloadChild($pid, $childFingerprint);
             if ($childSettled) {
                 @unlink($loadFile);
             }
         }
     });
+    $childFingerprint = WorkerProcess::processFingerprint($pid);
+    if ($childFingerprint === null) {
+        restoreBenchExitSignals($signalState);
+        throw new RuntimeException('reload 压测子进程启动身份不可核验');
+    }
     $previousSignalHandlers = installBenchSignals();
+    restoreBenchExitSignals($signalState);
     try {
         usleep(700000);
         $reloadStarted = microtime(true);
-        $reloadResult = WhitelistCommand::webmanReload($serverRoot);
+        $reloadResult = WhitelistCommand::webmanReload($serverRoot, $masterPid, $masterIdentity);
         $reloadOutput = $reloadResult['output'];
         $reloadCode = $reloadResult['code'];
         $reloadMs = round((microtime(true) - $reloadStarted) * 1000, 3);
@@ -436,7 +453,7 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
     } finally {
         restoreBenchSignals($previousSignalHandlers);
         if (!$childSettled) {
-            $childSettled = terminateReloadChild($pid);
+            $childSettled = terminateReloadChild($pid, $childFingerprint);
         }
         if ($childSettled) {
             @unlink($loadFile);
@@ -458,6 +475,38 @@ function measureSmoothReload(string $baseUrl, string $serverRoot, string $cookie
         $decoded['error_rate'] = round($decoded['errors'] / max(1, (int) ($decoded['requests'] ?? 1)), 6);
     }
     return $decoded;
+}
+
+/** fork 到 shutdown 回收登记之间屏蔽退出信号，恢复后统一补派。 @return array{mask:list<int>|null,async:bool|null} */
+function blockBenchExitSignals(): array
+{
+    $signals = [defined('SIGTERM') ? SIGTERM : 15, defined('SIGINT') ? SIGINT : 2];
+    if (function_exists('pcntl_sigprocmask') && defined('SIG_BLOCK')) {
+        $previousMask = [];
+        if (pcntl_sigprocmask(SIG_BLOCK, $signals, $previousMask)) {
+            return ['mask' => array_values(array_map('intval', $previousMask)), 'async' => null];
+        }
+    }
+    $async = null;
+    if (function_exists('pcntl_async_signals')) {
+        $async = pcntl_async_signals();
+        pcntl_async_signals(false);
+    }
+
+    return ['mask' => null, 'async' => $async];
+}
+
+/** @param array{mask:list<int>|null,async:bool|null} $state */
+function restoreBenchExitSignals(array $state): void
+{
+    if (is_array($state['mask'] ?? null) && function_exists('pcntl_sigprocmask') && defined('SIG_SETMASK')) {
+        pcntl_sigprocmask(SIG_SETMASK, $state['mask']);
+    } elseif (is_bool($state['async'] ?? null) && function_exists('pcntl_async_signals')) {
+        pcntl_async_signals((bool) $state['async']);
+    }
+    if (function_exists('pcntl_signal_dispatch')) {
+        pcntl_signal_dispatch();
+    }
 }
 
 /** @return array<int,mixed> */
@@ -489,12 +538,14 @@ function restoreBenchSignals(array $previous): void
     }
 }
 
-function terminateReloadChild(int $pid): bool
+function terminateReloadChild(int $pid, ?string $fingerprint): bool
 {
-    if (!function_exists('posix_kill')) {
+    if (!function_exists('posix_kill') || $fingerprint === null) {
         return false;
     }
-    @posix_kill($pid, defined('SIGTERM') ? SIGTERM : 15);
+    if (WorkerProcess::processMatchesFingerprint($pid, $fingerprint)) {
+        @posix_kill($pid, defined('SIGTERM') ? SIGTERM : 15);
+    }
     $deadline = microtime(true) + 2.0;
     while (microtime(true) < $deadline) {
         $waited = pcntl_waitpid($pid, $status, WNOHANG);
@@ -503,7 +554,9 @@ function terminateReloadChild(int $pid): bool
         }
         usleep(20000);
     }
-    @posix_kill($pid, defined('SIGKILL') ? SIGKILL : 9);
+    if (WorkerProcess::processMatchesFingerprint($pid, $fingerprint)) {
+        @posix_kill($pid, defined('SIGKILL') ? SIGKILL : 9);
+    }
     $killDeadline = microtime(true) + 1.0;
     while (microtime(true) < $killDeadline) {
         $waited = pcntl_waitpid($pid, $status, WNOHANG);

@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace SandadminPerf;
 
 require_once __DIR__ . '/SampleStats.php';
+require_once __DIR__ . '/WorkerProcess.php';
 
 /**
  * 轻量 PHP 并发压测器：pcntl fork 出并发 worker；样本以 JSONL 分块落盘，
@@ -33,6 +34,9 @@ final class LoadRunner
         $canFork = function_exists('pcntl_fork') && function_exists('pcntl_waitpid');
         if (!$canFork && $workers > 1) {
             throw new \RuntimeException('当前 PHP 缺少 pcntl，无法执行多并发压测');
+        }
+        if ($canFork && WorkerProcess::processFingerprint(getmypid()) === null) {
+            throw new \RuntimeException('当前系统无法核验进程启动身份，拒绝 fork 压测子进程');
         }
         $runningWorkers = $canFork ? $workers : 1;
         $measureStart = microtime(true) + 0.25;
@@ -76,43 +80,37 @@ final class LoadRunner
                     self::workerLoop($worker, $measureStart, $deadline, $warmupIterations, $iteration, $file, $throttleFile, $maxRate);
                     continue;
                 }
-                $asyncSignals = function_exists('pcntl_async_signals');
-                if ($asyncSignals) {
-                    pcntl_async_signals(false);
-                }
+                $signalState = self::blockExitSignals();
                 $pid = pcntl_fork();
                 if ($pid === -1) {
-                    if ($asyncSignals) {
-                        self::resumeSignals();
-                    }
+                    self::restoreExitSignals($signalState);
                     throw new \RuntimeException('pcntl_fork 失败');
                 }
                 if ($pid === 0) {
-                    if ($asyncSignals) {
-                        self::resumeSignals();
-                    }
+                    self::restoreExitSignals($signalState);
                     self::workerLoop($worker, $measureStart, $deadline, $warmupIterations, $iteration, $file, $throttleFile, $maxRate);
                     exit(0);
                 }
-                $children[] = $pid;
-                $childrenSettled = false;
-                if ($asyncSignals) {
-                    self::resumeSignals();
+                $fingerprint = WorkerProcess::processFingerprint($pid);
+                if ($fingerprint === null) {
+                    self::restoreExitSignals($signalState);
+                    throw new \RuntimeException('压测子进程启动身份不可核验');
                 }
+                $children[$pid] = $fingerprint;
+                $childrenSettled = false;
+                self::restoreExitSignals($signalState);
             }
-            foreach ($children as $pid) {
+            foreach (array_keys($children) as $pid) {
                 while (true) {
-                    $waited = pcntl_waitpid($pid, $status, WNOHANG);
-                    if ($waited === $pid || $waited === -1) {
+                    $waited = pcntl_waitpid((int) $pid, $status, WNOHANG);
+                    if ($waited === (int) $pid || $waited === -1) {
+                        unset($children[$pid]);
                         break;
                     }
                     usleep(1000);
                 }
-                if ($waited <= 0) {
-                    throw new \RuntimeException('压测子进程回收失败：' . $pid);
-                }
             }
-            $childrenSettled = true;
+            $childrenSettled = $children === [];
 
             return self::aggregateFiles($label, $files, $measureStart, $runningWorkers, $workers, $canFork);
         } finally {
@@ -132,11 +130,36 @@ final class LoadRunner
         }
     }
 
-    /** 重新开启异步处理不会补派屏蔽窗口内已入队的信号，必须显式 dispatch。 */
-    private static function resumeSignals(): void
+    /** fork 到登记子进程之间屏蔽退出信号；信号在恢复掩码后统一补派，父进程不会先继续压测。 @return array{mask:list<int>|null,async:bool|null} */
+    private static function blockExitSignals(): array
     {
-        pcntl_async_signals(true);
-        pcntl_signal_dispatch();
+        $signals = [defined('SIGTERM') ? SIGTERM : 15, defined('SIGINT') ? SIGINT : 2];
+        if (function_exists('pcntl_sigprocmask') && defined('SIG_BLOCK')) {
+            $previousMask = [];
+            if (pcntl_sigprocmask(SIG_BLOCK, $signals, $previousMask)) {
+                return ['mask' => array_values(array_map('intval', $previousMask)), 'async' => null];
+            }
+        }
+        $async = null;
+        if (function_exists('pcntl_async_signals')) {
+            $async = pcntl_async_signals();
+            pcntl_async_signals(false);
+        }
+
+        return ['mask' => null, 'async' => $async];
+    }
+
+    /** @param array{mask:list<int>|null,async:bool|null} $state */
+    private static function restoreExitSignals(array $state): void
+    {
+        if (is_array($state['mask'] ?? null) && function_exists('pcntl_sigprocmask') && defined('SIG_SETMASK')) {
+            pcntl_sigprocmask(SIG_SETMASK, $state['mask']);
+        } elseif (is_bool($state['async'] ?? null) && function_exists('pcntl_async_signals')) {
+            pcntl_async_signals((bool) $state['async']);
+        }
+        if (function_exists('pcntl_signal_dispatch')) {
+            pcntl_signal_dispatch();
+        }
     }
 
     /** @return array<int,mixed> */
@@ -168,8 +191,8 @@ final class LoadRunner
         }
     }
 
-    /** @param list<int> $children */
-    private static function terminateAndReapChildren(array $children): bool
+    /** @param array<int,string> $children */
+    private static function terminateAndReapChildren(array &$children): bool
     {
         if ($children === []) {
             return true;
@@ -177,16 +200,18 @@ final class LoadRunner
         if (!function_exists('posix_kill')) {
             return false;
         }
-        foreach ($children as $pid) {
-            @posix_kill($pid, defined('SIGTERM') ? SIGTERM : 15);
+        foreach ($children as $pid => $fingerprint) {
+            if (WorkerProcess::processMatchesFingerprint((int) $pid, $fingerprint)) {
+                @posix_kill((int) $pid, defined('SIGTERM') ? SIGTERM : 15);
+            }
         }
-        $remaining = array_fill_keys($children, true);
+        $remaining = $children;
         $deadline = microtime(true) + 2.0;
         while ($remaining !== [] && microtime(true) < $deadline) {
             foreach (array_keys($remaining) as $pid) {
                 $waited = pcntl_waitpid((int) $pid, $status, WNOHANG);
                 if ($waited === (int) $pid || $waited === -1) {
-                    unset($remaining[$pid]);
+                    unset($remaining[$pid], $children[$pid]);
                 }
             }
             if ($remaining !== []) {
@@ -194,19 +219,22 @@ final class LoadRunner
             }
         }
         foreach (array_keys($remaining) as $pid) {
-            @posix_kill((int) $pid, defined('SIGKILL') ? SIGKILL : 9);
+            $fingerprint = $remaining[$pid];
+            if (WorkerProcess::processMatchesFingerprint((int) $pid, $fingerprint)) {
+                @posix_kill((int) $pid, defined('SIGKILL') ? SIGKILL : 9);
+            }
             $killDeadline = microtime(true) + 1.0;
             while (microtime(true) < $killDeadline) {
                 $waited = pcntl_waitpid((int) $pid, $status, WNOHANG);
                 if ($waited === (int) $pid || $waited === -1) {
-                    unset($remaining[$pid]);
+                    unset($remaining[$pid], $children[$pid]);
                     break;
                 }
                 usleep(10000);
             }
         }
 
-        return $remaining === [];
+        return $children === [];
     }
 
     /**

@@ -160,6 +160,41 @@ final class ReportGeneratorTest extends TestCase
         self::assertStringContainsString('恢复后最后一次探测未证明恢复成功', implode("\n", $report['gate']['failures']));
     }
 
+    public function testMissingRecoveryMarkerEvidenceFailsClosed(): void
+    {
+        $chaos = ReportGenerator::dryRunChaos();
+        unset($chaos['drills']['worker_restart']['recovery_marker_retained']);
+        $report = ReportGenerator::build(null, $chaos, 'pgsql', true);
+        self::assertFalse($report['gate']['pass']);
+        self::assertStringContainsString('recovery_marker_retained: 恢复标记证据缺失', implode("\n", $report['gate']['failures']));
+    }
+
+    public function testRedisFaultSamplesAreRecomputedAndConflictsFailClosed(): void
+    {
+        $chaos = ReportGenerator::dryRunChaos();
+        $chaos['drills']['redis_degradation']['live_during_fault'] = false;
+        $report = ReportGenerator::build(null, $chaos, 'pgsql', true);
+        self::assertFalse($report['gate']['pass']);
+        self::assertStringContainsString('live_during_fault: 汇总值与故障期原始样本复算冲突', implode("\n", $report['gate']['failures']));
+
+        $chaos = ReportGenerator::dryRunChaos();
+        $chaos['drills']['redis_degradation']['degraded_samples'][0]['live_body_status'] = 'broken';
+        $report = ReportGenerator::build(null, $chaos, 'pgsql', true);
+        self::assertFalse($report['gate']['pass']);
+        $failures = implode("\n", $report['gate']['failures']);
+        self::assertStringContainsString('live_during_fault: 汇总值与故障期原始样本复算冲突', $failures);
+        self::assertStringContainsString('degraded_samples: 原始样本未证明故障期间持续存活', $failures);
+    }
+
+    public function testMissingRedisFaultSamplesFailClosed(): void
+    {
+        $chaos = ReportGenerator::dryRunChaos();
+        unset($chaos['drills']['redis_degradation']['degraded_samples']);
+        $report = ReportGenerator::build(null, $chaos, 'pgsql', true);
+        self::assertFalse($report['gate']['pass']);
+        self::assertStringContainsString('degraded_samples: 故障期原始样本缺失', implode("\n", $report['gate']['failures']));
+    }
+
     /** @return iterable<string,array{string,string,mixed}> 第三项为 null 表示删除该字段。 */
     public static function brokenChaosEvidence(): iterable
     {

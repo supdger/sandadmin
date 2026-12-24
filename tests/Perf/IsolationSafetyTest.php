@@ -70,6 +70,7 @@ final class IsolationSafetyTest extends TestCase
             self::assertStringContainsString('基线 /health/ready 不健康', $run['output']);
             $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
             self::assertStringContainsString('inspect', $dockerLog);
+            self::assertStringNotContainsString('stop fake-container-id', $dockerLog);
             self::assertStringNotContainsString('stop sand-perf-ci-redis', $dockerLog);
             self::assertSame([], glob($fixture['output'] . '/recovery-redis_degradation-*.json') ?: []);
         } finally {
@@ -133,7 +134,8 @@ final class IsolationSafetyTest extends TestCase
             self::assertSame(1, $run['code'], $run['output']);
             self::assertStringNotContainsString('容器发布端口', $run['output']);
             $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
-            self::assertStringContainsString('stop sand-perf-ci-redis', $dockerLog);
+            self::assertStringContainsString('stop fake-container-id', $dockerLog);
+            self::assertStringNotContainsString('stop sand-perf-ci-redis', $dockerLog);
         } finally {
             $this->stopIsolationFixture($fixture);
         }
@@ -149,6 +151,7 @@ final class IsolationSafetyTest extends TestCase
             self::assertSame(1, $run['code'], $run['output']);
             self::assertStringContainsString('容器发布地址或端口', $run['output']);
             $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
+            self::assertStringNotContainsString('stop fake-container-id', $dockerLog);
             self::assertStringNotContainsString('stop sand-perf-ci-redis', $dockerLog);
         } finally {
             $this->stopIsolationFixture($fixture);
@@ -181,7 +184,8 @@ final class IsolationSafetyTest extends TestCase
             self::assertSame(1, $run['code'], $run['output']);
             self::assertStringNotContainsString('端口归属无法', $run['output']);
             $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
-            self::assertStringContainsString('stop sand-perf-ci-redis', $dockerLog);
+            self::assertStringContainsString('stop fake-container-id', $dockerLog);
+            self::assertStringNotContainsString('stop sand-perf-ci-redis', $dockerLog);
         } finally {
             $this->stopIsolationFixture($fixture);
         }
@@ -209,6 +213,7 @@ final class IsolationSafetyTest extends TestCase
             self::assertStringContainsString('host 网络', $run['output']);
             self::assertStringContainsString('端口归属', $run['output']);
             $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
+            self::assertStringNotContainsString('stop fake-container-id', $dockerLog);
             self::assertStringNotContainsString('stop sand-perf-ci-redis', $dockerLog);
         } finally {
             $this->stopIsolationFixture($fixture);
@@ -246,7 +251,7 @@ final class IsolationSafetyTest extends TestCase
         }
     }
 
-    public function testDatabaseManagementUrlMustUseSameLoopbackAddress(): void
+    public function testUnusedDatabaseManagementUrlDoesNotGateContainerDrill(): void
     {
         $fixture = $this->startIsolationFixture('ready', false);
         try {
@@ -274,22 +279,41 @@ final class IsolationSafetyTest extends TestCase
             $env['SAND_PERF_SESSION_COOKIE'] = str_repeat('a', 64);
             $env['SAND_PERF_DB_URL'] = 'pgsql://sand_test:x@127.0.0.1:5432/sand_test';
             $matching = perfRunCommand($command, $env);
-            self::assertSame(1, $matching['code'], $matching['output']);
-            self::assertStringNotContainsString('数据库目标不一致', $matching['output']);
+            self::assertSame(0, $matching['code'], $matching['output']);
 
             $env['SAND_PERF_DB_URL'] = 'pgsql://sand_test:x@127.0.0.2:5432/sand_test';
-            $mismatched = perfRunCommand($command, $env);
-            self::assertSame(1, $mismatched['code'], $mismatched['output']);
-            self::assertStringContainsString('数据库目标不一致', $mismatched['output']);
+            $unusedMismatch = perfRunCommand($command, $env);
+            self::assertSame(0, $unusedMismatch['code'], $unusedMismatch['output']);
+
+            try {
+                IsolationGuard::verifyRun(
+                    'http://127.0.0.1:8791',
+                    $fixture['server_root'],
+                    'ci-test',
+                    'pgsql://sand_test:x@127.0.0.2:5432/sand_test',
+                    'sand-perf-ci-redis',
+                );
+                self::fail('被实际使用的管理数据库 URL 与隔离实例不一致时必须拒绝');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('数据库目标不一致', $error->getMessage());
+            }
 
             file_put_contents(
                 $fixture['server_root'] . '/.env',
                 str_replace('DB_HOST=127.0.0.1', 'DB_HOST=localhost', (string) file_get_contents($fixture['server_root'] . '/.env'))
             );
-            $env['SAND_PERF_DB_URL'] = 'pgsql://sand_test:x@127.0.0.1:5432/sand_test';
-            $localhostMixed = perfRunCommand($command, $env);
-            self::assertSame(1, $localhostMixed['code'], $localhostMixed['output']);
-            self::assertStringContainsString('数据库目标不一致', $localhostMixed['output']);
+            try {
+                IsolationGuard::verifyRun(
+                    'http://127.0.0.1:8791',
+                    $fixture['server_root'],
+                    'ci-test',
+                    'pgsql://sand_test:x@127.0.0.1:5432/sand_test',
+                    'sand-perf-ci-redis',
+                );
+                self::fail('localhost 与具体 loopback 地址混用时必须拒绝');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('数据库目标不一致', $error->getMessage());
+            }
 
             file_put_contents($fixture['server_root'] . '/.env', implode("\n", [
                 'APP_ENV=test',
@@ -301,10 +325,18 @@ final class IsolationSafetyTest extends TestCase
                 'REDIS_PORT=6379',
                 '',
             ]));
-            $env['SAND_PERF_DB_URL'] = 'mysql://sand_test:x@127.0.0.1:3306/sand_test';
-            $mysql = perfRunCommand($command, $env);
-            self::assertSame(1, $mysql['code'], $mysql['output']);
-            self::assertStringContainsString('数据库目标不一致', $mysql['output']);
+            try {
+                IsolationGuard::verifyRun(
+                    'http://127.0.0.1:8791',
+                    $fixture['server_root'],
+                    'ci-test',
+                    'mysql://sand_test:x@127.0.0.1:3306/sand_test',
+                    'sand-perf-ci-redis',
+                );
+                self::fail('MySQL localhost 与具体 loopback 地址混用时必须拒绝');
+            } catch (\RuntimeException $error) {
+                self::assertStringContainsString('数据库目标不一致', $error->getMessage());
+            }
         } finally {
             $this->stopIsolationFixture($fixture);
         }
@@ -435,16 +467,14 @@ case "${1:-}" in
     HOST_IP="${FAKE_DOCKER_BIND_IP:-0.0.0.0}"
     NETWORK_MODE="${FAKE_DOCKER_NETWORK_MODE:-bridge}"
     CONTAINER_ID="fake-container-id"
-    if [ -n "${FAKE_DOCKER_CGROUP_PID:-}" ] && [ -r "/proc/${FAKE_DOCKER_CGROUP_PID}/cgroup" ]; then
-      CONTAINER_ID="$(head -n 1 "/proc/${FAKE_DOCKER_CGROUP_PID}/cgroup")"
-    fi
+    STATE_PID="${FAKE_DOCKER_CGROUP_PID:-0}"
     if [ "$NETWORK_MODE" = "host" ]; then
       PORTS_JSON='{}'
     else
       PORTS_JSON="{\"6379/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"6379\"},{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"6390\"}],\"5432/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"5432\"}]}"
     fi
     cat <<JSON
-[{"Id":"$CONTAINER_ID","Name":"/sand-perf-ci-redis","Config":{"Labels":{"sandadmin.perf.instance":"ci-test"},"Env":["DB_PASSWORD=supersecret","SAND_PERF_SESSION_COOKIE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]},"HostConfig":{"NetworkMode":"$NETWORK_MODE"},"NetworkSettings":{"Ports":$PORTS_JSON}}]
+[{"Id":"$CONTAINER_ID","Name":"/sand-perf-ci-redis","Config":{"Labels":{"sandadmin.perf.instance":"ci-test"},"Env":["DB_PASSWORD=supersecret","SAND_PERF_SESSION_COOKIE=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"]},"HostConfig":{"NetworkMode":"$NETWORK_MODE"},"State":{"Pid":$STATE_PID},"NetworkSettings":{"Ports":$PORTS_JSON}}]
 JSON
     ;;
   stop)

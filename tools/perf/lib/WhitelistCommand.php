@@ -8,18 +8,19 @@ declare(strict_types=1);
 namespace SandadminPerf;
 
 require_once __DIR__ . '/Redactor.php';
+require_once __DIR__ . '/WorkerProcess.php';
 
 /** 故障注入只允许固定白名单动作；命令用数组形式 proc_open，不经过 shell 展开。 */
 final class WhitelistCommand
 {
     /** @return array{code:int,output:list<string>} */
-    public static function dockerContainerAction(string $action, string $container): array
+    public static function dockerContainerAction(string $action, string $containerId): array
     {
-        self::assertContainerName($container);
+        self::assertContainerReference($containerId, '容器 ID');
         return match ($action) {
-            'restart' => self::run(['docker', 'restart', '--time', '1', $container]),
-            'stop' => self::run(['docker', 'stop', $container]),
-            'start' => self::run(['docker', 'start', $container]),
+            'restart' => self::run(['docker', 'restart', '--time', '1', $containerId]),
+            'stop' => self::run(['docker', 'stop', $containerId]),
+            'start' => self::run(['docker', 'start', $containerId]),
             default => throw new \InvalidArgumentException('未登记的容器故障动作'),
         };
     }
@@ -43,11 +44,20 @@ final class WhitelistCommand
     }
 
     /** @return array{code:int,output:list<string>} */
-    public static function webmanReload(string $serverRoot): array
+    public static function webmanReload(string $serverRoot, int $masterPid, string $masterIdentity): array
     {
         $root = realpath($serverRoot);
         if (!is_string($root) || !is_file($root . '/start.php')) {
             throw new \InvalidArgumentException('server-root 缺少 start.php');
+        }
+        $pidFile = $root . '/runtime/webman.pid';
+        $raw = is_file($pidFile) ? file_get_contents($pidFile) : false;
+        $firstLine = is_string($raw) ? trim((string) (preg_split('/\r?\n/', trim($raw)) ?: [''])[0]) : '';
+        if (preg_match('/\A\d+\z/', $firstLine) !== 1 || (int) $firstLine !== $masterPid) {
+            throw new \RuntimeException('reload PID 文件没有绑定开场核验的 Webman master，拒绝 reload');
+        }
+        if (!WorkerProcess::processMatchesFingerprint($masterPid, $masterIdentity)) {
+            throw new \RuntimeException('reload PID 文件指向的 master 启动身份已变化，拒绝 reload');
         }
 
         return self::run(['php', 'start.php', 'reload', '-g'], $root);
@@ -55,8 +65,13 @@ final class WhitelistCommand
 
     public static function assertContainerName(string $name): void
     {
-        if (preg_match('/\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z/', $name) !== 1) {
-            throw new \InvalidArgumentException('容器名只允许字母数字、点、下划线、短横线');
+        self::assertContainerReference($name, '容器名');
+    }
+
+    private static function assertContainerReference(string $value, string $label): void
+    {
+        if (preg_match('/\A[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\z/', $value) !== 1) {
+            throw new \InvalidArgumentException($label . '只允许字母数字、点、下划线、短横线');
         }
     }
 

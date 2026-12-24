@@ -33,6 +33,8 @@ final class HttpClient
             CURLOPT_TIMEOUT_MS => (int) max(200, $timeoutSeconds * 1000),
             CURLOPT_ENCODING => '',
             CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROXY => '',
+            CURLOPT_NOPROXY => '*',
         ]);
         if ($body !== null) {
             curl_setopt($handle, CURLOPT_POSTFIELDS, $body);

@@ -81,19 +81,25 @@ final class LoadRunnerTest extends TestCase
             self::markTestSkipped('需要 pcntl 与 posix');
         }
         $previousAsync = pcntl_async_signals();
-        $previousHandler = pcntl_signal_get_handler(SIGUSR1);
+        $previousHandler = pcntl_signal_get_handler(SIGTERM);
         $received = 0;
-        pcntl_signal(SIGUSR1, static function () use (&$received): void {
+        pcntl_signal(SIGTERM, static function () use (&$received): void {
             $received++;
         });
+        $state = null;
         try {
-            pcntl_async_signals(false);
-            posix_kill(getmypid(), SIGUSR1);
-            (new \ReflectionMethod(LoadRunner::class, 'resumeSignals'))->invoke(null);
+            $block = new \ReflectionMethod(LoadRunner::class, 'blockExitSignals');
+            $restore = new \ReflectionMethod(LoadRunner::class, 'restoreExitSignals');
+            $state = $block->invoke(null);
+            posix_kill(getmypid(), SIGTERM);
+            $restore->invoke(null, $state);
+            $state = null;
             self::assertSame(1, $received);
-            self::assertTrue(pcntl_async_signals());
         } finally {
-            pcntl_signal(SIGUSR1, $previousHandler);
+            if (is_array($state)) {
+                (new \ReflectionMethod(LoadRunner::class, 'restoreExitSignals'))->invoke(null, $state);
+            }
+            pcntl_signal(SIGTERM, $previousHandler);
             pcntl_async_signals($previousAsync);
         }
     }
@@ -125,8 +131,13 @@ PHP);
             $status = proc_get_status($process);
             $parentPid = (int) $status['pid'];
             for ($index = 0; $index < 30; $index++) {
-                $raw = trim((string) shell_exec('ps -o pid= --ppid ' . $parentPid . ' 2>/dev/null'));
-                $children = array_values(array_filter(array_map('intval', preg_split('/\s+/', $raw) ?: [])));
+                $raw = (string) shell_exec('ps -axo pid=,ppid= 2>/dev/null');
+                $children = [];
+                foreach (preg_split('/\r?\n/', $raw) ?: [] as $line) {
+                    if (preg_match('/^\s*(\d+)\s+' . $parentPid . '\s*$/', (string) $line, $match) === 1) {
+                        $children[] = (int) $match[1];
+                    }
+                }
                 if (count($children) >= 1) {
                     break;
                 }

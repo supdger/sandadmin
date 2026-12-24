@@ -311,7 +311,7 @@ final class ReportGenerator
             'expected_drills' => ['database_restart', 'redis_degradation', 'worker_restart'],
             'drills' => [
                 'database_restart' => self::dryRunDrill(['recovery_ms' => 500, 'consecutive_successes' => 3, 'server_errors' => 0, 'action' => 'terminate_client_connections', 'action_exit_code' => 0, 'killed_connections' => 2]),
-                'redis_degradation' => self::dryRunDrill(['recovery_ms' => 600, 'degraded_ready_observed' => true, 'live_during_fault' => true, 'controlled_5xx_only' => true, 'down_exit_code' => 0, 'up_exit_code' => 0]),
+                'redis_degradation' => self::dryRunDrill(['recovery_ms' => 600, 'degraded_ready_observed' => true, 'live_during_fault' => true, 'controlled_5xx_only' => true, 'down_exit_code' => 0, 'up_exit_code' => 0, 'degraded_samples' => [['live_status' => 200, 'live_error' => '', 'live_body_status' => 'ok', 'ready_status' => 503, 'ready_error' => '', 'ready_body_status' => 'not_ready']]]),
                 'worker_restart' => self::dryRunDrill(['recovery_ms' => 800, 'consecutive_successes' => 3, 'killed_worker_pid' => 12344, 'new_worker_pid' => 12345, 'state_consistent' => true]),
             ],
         ];
@@ -328,7 +328,7 @@ final class ReportGenerator
             'error' => '',
         ];
 
-        return array_merge(['pass' => true, 'isolation_instance' => 'dry-run', 'before' => $probe('before_probe'), 'after' => [$probe('after_probe_1'), $probe('after_probe_2'), $probe('after_probe_3')]], $extra);
+        return array_merge(['pass' => true, 'isolation_instance' => 'dry-run', 'before' => $probe('before_probe'), 'after' => [$probe('after_probe_1'), $probe('after_probe_2'), $probe('after_probe_3')], 'recovery_marker_retained' => false], $extra);
     }
 
     /** @return array<string,mixed> */
@@ -492,18 +492,25 @@ final class ReportGenerator
         if (array_key_exists('errors', $drill) && $drill['errors'] !== []) {
             $failures[] = 'errors: 演练记录了错误';
         }
-        if (array_key_exists('recovery_marker_retained', $drill) && $drill['recovery_marker_retained'] !== false) {
+        if (!array_key_exists('recovery_marker_retained', $drill) || !is_bool($drill['recovery_marker_retained'])) {
+            $failures[] = 'recovery_marker_retained: 恢复标记证据缺失或类型错误';
+        } elseif ($drill['recovery_marker_retained'] !== false) {
             $failures[] = 'recovery_marker_retained: 恢复标记未清除';
         }
         $expected = match ($name) {
             'database_restart' => ['server_errors' => 0, 'action_exit_code' => 0],
-            'redis_degradation' => ['degraded_ready_observed' => true, 'live_during_fault' => true, 'controlled_5xx_only' => true, 'down_exit_code' => 0, 'up_exit_code' => 0],
+            'redis_degradation' => ['down_exit_code' => 0, 'up_exit_code' => 0],
             'worker_restart' => ['state_consistent' => true],
             default => [],
         };
         foreach ($expected as $key => $value) {
             if (($drill[$key] ?? null) !== $value) {
                 $failures[] = $key . ': 证据缺失或不满足通过条件';
+            }
+        }
+        if ($name === 'redis_degradation') {
+            foreach (self::redisFaultSampleFailures($drill) as $failure) {
+                $failures[] = $failure;
             }
         }
         if ($name === 'database_restart') {
@@ -532,6 +539,69 @@ final class ReportGenerator
             if (!is_int($successes) || $successes < 3 || count($healthy) < 3) {
                 $failures[] = 'consecutive_successes: 连续恢复成功不足 3 次';
             }
+        }
+
+        return $failures;
+    }
+
+    /** Redis 故障期布尔结论一律由逐次原始样本复算；汇总缺失、类型错误或冲突都失败。 @param array<string,mixed> $drill @return list<string> */
+    private static function redisFaultSampleFailures(array $drill): array
+    {
+        $failures = [];
+        $samples = $drill['degraded_samples'] ?? null;
+        if (!is_array($samples) || $samples === []) {
+            return ['degraded_samples: 故障期原始样本缺失'];
+        }
+        $degraded = false;
+        $live = true;
+        $controlled = true;
+        $shapeValid = true;
+        foreach ($samples as $index => $sample) {
+            if (!is_array($sample)
+                || !is_int($sample['live_status'] ?? null)
+                || !is_string($sample['live_error'] ?? null)
+                || !array_key_exists('live_body_status', $sample)
+                || !(is_string($sample['live_body_status']) || $sample['live_body_status'] === null)
+                || !is_int($sample['ready_status'] ?? null)
+                || !is_string($sample['ready_error'] ?? null)
+                || !array_key_exists('ready_body_status', $sample)
+                || !(is_string($sample['ready_body_status']) || $sample['ready_body_status'] === null)) {
+                $failures[] = 'degraded_samples.' . $index . ': 故障期原始样本缺失或类型错误';
+                $shapeValid = false;
+                continue;
+            }
+            $liveOk = $sample['live_status'] === 200 && $sample['live_error'] === ''
+                && in_array($sample['live_body_status'], ['ok', 'ready'], true);
+            $readyDegraded = $sample['ready_status'] === 503 && $sample['ready_error'] === ''
+                && $sample['ready_body_status'] === 'not_ready';
+            $uncontrolledServerError = ($sample['ready_status'] >= 500 && $sample['ready_status'] !== 503) || $sample['live_status'] >= 500;
+            $degraded = $degraded || $readyDegraded;
+            $live = $live && $liveOk;
+            $controlled = $controlled && !$uncontrolledServerError;
+        }
+        if (!$shapeValid) {
+            return $failures;
+        }
+        foreach ([
+            'degraded_ready_observed' => $degraded,
+            'live_during_fault' => $live,
+            'controlled_5xx_only' => $controlled,
+        ] as $key => $recomputed) {
+            $summary = $drill[$key] ?? null;
+            if (!is_bool($summary)) {
+                $failures[] = $key . ': 汇总证据缺失或类型错误';
+            } elseif ($summary !== $recomputed) {
+                $failures[] = $key . ': 汇总值与故障期原始样本复算冲突';
+            }
+        }
+        if (!$degraded) {
+            $failures[] = 'degraded_samples: 原始样本未证明受控降级';
+        }
+        if (!$live) {
+            $failures[] = 'degraded_samples: 原始样本未证明故障期间持续存活';
+        }
+        if (!$controlled) {
+            $failures[] = 'degraded_samples: 原始样本出现非受控 5xx';
         }
 
         return $failures;

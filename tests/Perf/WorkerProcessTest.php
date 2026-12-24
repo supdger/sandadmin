@@ -44,6 +44,15 @@ final class WorkerProcessTest extends TestCase
         self::assertCount(2, WorkerProcess::parseSnapshotRows($ps, 8791, 'localhost'));
     }
 
+
+    public function testProcessFingerprintBindsCurrentProcessIdentity(): void
+    {
+        $fingerprint = WorkerProcess::processFingerprint(getmypid());
+        self::assertIsString($fingerprint);
+        self::assertTrue(WorkerProcess::processMatchesFingerprint(getmypid(), $fingerprint));
+        self::assertFalse(WorkerProcess::processMatchesFingerprint(getmypid(), 'sha256:missing'));
+    }
+
     public function testMultipleWorkerFamiliesAreRejectedForLocalDrills(): void
     {
         $this->expectException(\RuntimeException::class);

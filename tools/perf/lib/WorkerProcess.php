@@ -10,15 +10,23 @@ namespace SandadminPerf;
 /** 本机 Webman worker 进程探测：只读 ps 快照，供内存采样与故障演练使用。 */
 final class WorkerProcess
 {
-    /** @return list<array{pid:int,ppid:int,rss_kb:int}> */
+    /** @return list<array{pid:int,ppid:int,rss_kb:int,fingerprint?:string}> */
     public static function snapshot(int $port, string $host = ''): array
     {
-        return self::parseSnapshotRows((string) shell_exec('ps -axo pid=,ppid=,rss=,args= 2>/dev/null'), $port, $host);
+        $workers = self::parseSnapshotRows((string) shell_exec('ps -axo pid=,ppid=,rss=,args= 2>/dev/null'), $port, $host);
+        foreach ($workers as $index => $worker) {
+            $fingerprint = self::processFingerprint((int) $worker['pid']);
+            if ($fingerprint !== null) {
+                $workers[$index]['fingerprint'] = $fingerprint;
+            }
+        }
+
+        return $workers;
     }
 
     /**
      * @internal 拆出纯文本解析，便于用固定进程表做契约自测。
-     * @return list<array{pid:int,ppid:int,rss_kb:int}>
+     * @return list<array{pid:int,ppid:int,rss_kb:int,fingerprint?:string}>
      */
     public static function parseSnapshotRows(string $psOutput, int $port, string $host = ''): array
     {
@@ -73,6 +81,45 @@ final class WorkerProcess
         }
 
         return $total;
+    }
+
+    /** 读取进程启动身份；Linux 用 proc starttime，其他 Unix 用 ps 的稳定输出做降级指纹。 */
+    public static function processFingerprint(int $pid): ?string
+    {
+        if ($pid < 1) {
+            return null;
+        }
+        $stat = @file_get_contents('/proc/' . $pid . '/stat');
+        if (is_string($stat) && $stat !== '') {
+            $commEnd = strrpos($stat, ')');
+            if ($commEnd !== false) {
+                $fields = preg_split('/\s+/', trim(substr($stat, $commEnd + 1)));
+                if (is_array($fields) && isset($fields[19]) && preg_match('/\A\d+\z/', (string) $fields[19]) === 1) {
+                    return 'proc:' . $fields[19];
+                }
+            }
+        }
+        $raw = shell_exec('ps -p ' . $pid . ' -o pid=,ppid=,lstart=,args= 2>/dev/null');
+        if (!is_string($raw) || trim($raw) === '') {
+            return null;
+        }
+        $line = trim((string) (preg_split('/\r?\n/', trim($raw)) ?: [''])[0]);
+        if ($line === '') {
+            return null;
+        }
+        $normalized = preg_replace('/\s+/', ' ', $line);
+
+        return 'ps:' . hash('sha256', is_string($normalized) ? $normalized : $line);
+    }
+
+    public static function processMatchesFingerprint(int $pid, ?string $expected): bool
+    {
+        if ($expected === null || $expected === '') {
+            return false;
+        }
+        $currentFingerprint = self::processFingerprint($pid);
+
+        return $currentFingerprint !== null && hash_equals($expected, $currentFingerprint);
     }
 
     private static function endpointMatches(string $socketHost, string $targetHost): bool
