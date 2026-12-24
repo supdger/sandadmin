@@ -131,7 +131,7 @@ final class IsolationSafetyTest extends TestCase
                 '',
             ]));
             $env = $fixture['env'];
-            $env['FAKE_DOCKER_SINGLE_REDIS_PORT'] = '6379';
+            $env['FAKE_REDIS_PORT'] = '6379';
             $run = perfRunCommand($this->chaosCommand($fixture), $env);
             self::assertSame(1, $run['code'], $run['output']);
             self::assertStringNotContainsString('容器发布地址或端口', $run['output']);
@@ -473,8 +473,8 @@ case "${1:-}" in
     STATE_PID="${FAKE_DOCKER_CGROUP_PID:-0}"
     if [ "$NETWORK_MODE" = "host" ]; then
       PORTS_JSON='{}'
-    elif [ -n "${FAKE_DOCKER_SINGLE_REDIS_PORT:-}" ]; then
-      PORTS_JSON="{\"6379/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"$FAKE_DOCKER_SINGLE_REDIS_PORT\"}],\"5432/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"5432\"}]}"
+    elif [ -n "${FAKE_REDIS_PORT:-}" ]; then
+      PORTS_JSON="{\"6379/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"$FAKE_REDIS_PORT\"}],\"5432/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"5432\"}]}"
     else
       PORTS_JSON="{\"6379/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"6379\"},{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"6390\"}],\"5432/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"5432\"}]}"
     fi
