@@ -7,6 +7,7 @@
 !/plugin/sandadmin/
 *.log
 .env
+.sand-perf-isolation
 /tests/tmp
 /tests/.phpunit.result.cache
 /.phpunit.result.cache
