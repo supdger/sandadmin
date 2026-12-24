@@ -294,6 +294,16 @@ final class PluginCompatibility
                 ]);
             }
         }
+        $graph = $installedRequires;
+        $graph[$manifest->app] = $manifest->requires;
+        foreach (array_keys($manifest->requires) as $dependency) {
+            $path = self::dependencyPathTo($dependency, $manifest->app, $graph, []);
+            if ($path !== null) {
+                $chain = array_merge([$manifest->app], $path);
+                $broken[] = PackageText::message('compat_dependency_cycle', ['chain' => implode(' -> ', $chain)]);
+                break;
+            }
+        }
         if ($broken !== []) {
             return [
                 'ok' => false,
@@ -303,6 +313,32 @@ final class PluginCompatibility
         }
 
         return ['ok' => true, 'problems' => [], 'error_code' => null];
+    }
+
+    /**
+     * 在依赖图里寻找从当前插件回到目标插件的路径；只读 DFS，路径用于人读报错。
+     *
+     * @param array<string, array<string, string>> $graph
+     * @param array<string, bool> $trail
+     * @return list<string>|null
+     */
+    private static function dependencyPathTo(string $current, string $target, array $graph, array $trail): ?array
+    {
+        if (isset($trail[$current])) {
+            return null;
+        }
+        $trail[$current] = true;
+        foreach (array_keys($graph[$current] ?? []) as $dependency) {
+            if ($dependency === $target) {
+                return array_merge(array_keys($trail), [$dependency]);
+            }
+            $path = self::dependencyPathTo($dependency, $target, $graph, $trail);
+            if ($path !== null) {
+                return $path;
+            }
+        }
+
+        return null;
     }
 
     /**

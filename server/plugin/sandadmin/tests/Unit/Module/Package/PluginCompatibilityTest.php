@@ -203,6 +203,27 @@ final class PluginCompatibilityTest extends TestCase
         self::assertSame(ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED, $breaksDependent['error_code']);
     }
 
+    public function testDependencyCycleRejectedOnUpgrade(): void
+    {
+        $manifest = $this->parse([
+            'app' => 'sand-a',
+            'version' => '1.1.0',
+            'kernel_api_min' => '1.0.0',
+            'databases' => ['pgsql'],
+            'requires' => ['sand-b' => '1.0.0'],
+        ]);
+
+        $result = PluginCompatibility::checkUpgrade($manifest, '1.0.0', [
+            'sand-a' => [],
+            'sand-b' => ['sand-c' => '1.0.0'],
+            'sand-c' => ['sand-a' => '1.0.0'],
+        ]);
+
+        self::assertFalse($result['ok']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED, $result['error_code']);
+        self::assertStringContainsString('sand-a -> sand-b -> sand-c -> sand-a', implode("\n", $result['problems']));
+    }
+
     public function testCrossPluginPrefixCollisionAndContainmentBlocked(): void
     {
         $containment = PluginNamingGuard::checkCrossPluginConflicts('sand-ai-ext', ['sand-ai']);

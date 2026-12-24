@@ -129,6 +129,7 @@ return [
     'compat_downgrade_forbidden' => '禁止降级：目标版本 {{target}} 低于当前版本 {{current}}',
     'compat_same_version' => '目标版本与已装版本相同，不算升级：{{version}}',
     'compat_upgrade_breaks_dependent' => '插件 {{dependent}} 依赖 {{target}}（要求 {{range}}），与目标版本 {{version}} 不兼容',
+    'compat_dependency_cycle' => '插件依赖形成循环：{{chain}}，无法安装或升级',
 
     'archive_standard_layout_required' => 'D02 标准发行包必须使用 plugin/{{app}}/ 载荷布局，禁止使用旧 server/ 布局',
     'archive_entry_count_exceeded' => '条目数 {{count}} 超过上限 {{max}}',
