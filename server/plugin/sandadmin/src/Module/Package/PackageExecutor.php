@@ -114,7 +114,7 @@ final class PackageExecutor
             $report = ContractBuild::collectPlugins($this->repoRoot);
             if ($report['result'] !== 'ok') {
                 $pending = array_merge($report['problems'], $report['conflicts']);
-                throw new \RuntimeException('插件契约收集未通过');
+                throw new \RuntimeException(PackageText::message('contract_collect_failed'));
             }
             SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             $journal->mark($id, 'purged');
@@ -374,7 +374,7 @@ final class PackageExecutor
             $precheck = ContractBuild::validatePlugins($this->repoRoot);
             if ($precheck['result'] !== 'ok') {
                 $pending = array_merge($precheck['problems'], $precheck['conflicts']);
-                throw new \RuntimeException('插件契约收集未通过');
+                throw new \RuntimeException(PackageText::message('contract_collect_failed'));
             }
             $stage = 'migrate';
             if ($manifest->migrations !== null && $this->migrationExecutor !== null) {
@@ -390,7 +390,7 @@ final class PackageExecutor
             $report = ContractBuild::collectPlugins($this->repoRoot);
             if ($report['result'] !== 'ok') {
                 $pending = array_merge($report['problems'], $report['conflicts']);
-                throw new \RuntimeException('插件契约收集未通过');
+                throw new \RuntimeException(PackageText::message('contract_collect_failed'));
             }
             if (is_dir($backup)) {
                 SafeFs::removeTreeGuarded($backup, [$this->workDir]);
