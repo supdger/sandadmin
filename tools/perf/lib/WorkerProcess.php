@@ -126,11 +126,27 @@ final class WorkerProcess
     {
         $socketHost = self::normalizeHost($socketHost);
         $targetHost = self::normalizeHost($targetHost);
-        if ($targetHost === '' || self::isWildcard($targetHost) || self::isWildcard($socketHost) || $socketHost === $targetHost) {
+        if ($targetHost === '' || self::isWildcard($targetHost) || $socketHost === $targetHost) {
+            return true;
+        }
+        $targetIsV4 = filter_var($targetHost, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+        $targetIsV6 = filter_var($targetHost, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
+        $targetAmbiguous = self::isLocalhostName($targetHost);
+        if (self::isWildcard($socketHost)) {
+            if ($socketHost === '*') {
+                return true;
+            }
+            if ($socketHost === '0.0.0.0') {
+                return $targetIsV4 || $targetAmbiguous;
+            }
+
+            return $targetIsV6 || $targetAmbiguous;
+        }
+        if ($targetAmbiguous && (self::isLocalhostName($socketHost) || self::isLoopbackIp($socketHost))) {
             return true;
         }
 
-        return in_array($socketHost, self::hostAddresses($targetHost), true) || in_array($targetHost, self::hostAddresses($socketHost), true);
+        return in_array($targetHost, self::hostAddresses($socketHost), true);
     }
 
     private static function normalizeHost(string $host): string
@@ -141,6 +157,20 @@ final class WorkerProcess
     private static function isWildcard(string $host): bool
     {
         return in_array($host, ['0.0.0.0', '::', '*'], true);
+    }
+
+    private static function isLocalhostName(string $host): bool
+    {
+        return in_array($host, ['localhost', 'localhost.localdomain'], true);
+    }
+
+    private static function isLoopbackIp(string $host): bool
+    {
+        if ($host === '::1') {
+            return true;
+        }
+
+        return filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false && str_starts_with($host, '127.');
     }
 
     /** @return list<string> */
@@ -154,8 +184,6 @@ final class WorkerProcess
             return [];
         }
 
-        $addresses = array_values(array_map([self::class, 'normalizeHost'], $addresses));
-        // gethostbynamel 只返回 IPv4；localhost 还可能连到 ::1，该地址上的实例必须一并纳入单实例判定。
-        return $host === 'localhost' ? [...$addresses, '::1'] : $addresses;
+        return array_values(array_map([self::class, 'normalizeHost'], $addresses));
     }
 }

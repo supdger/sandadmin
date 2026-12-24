@@ -34,6 +34,18 @@ final class WorkerProcessTest extends TestCase
         self::assertCount(1, $workers);
     }
 
+    public function testExplicitIpv6TargetDoesNotMatchIpv4OnlySockets(): void
+    {
+        $ps = implode("\n", [
+            ' 101 201 1000 WorkerMan: worker process  webman http://localhost:8791',
+            ' 102 202 1100 WorkerMan: worker process  webman http://0.0.0.0:8791',
+            ' 103 203 1200 WorkerMan: worker process  webman http://[::1]:8791',
+        ]);
+
+        $workers = WorkerProcess::parseSnapshotRows($ps, 8791, '::1');
+        self::assertSame([103], array_map(static fn (array $worker): int => $worker['pid'], $workers));
+    }
+
     public function testLocalhostSnapshotIncludesBothAddressFamilies(): void
     {
         $ps = implode("\n", [

@@ -156,12 +156,32 @@ final class DbProbe
             }
             $clientHost = strtolower(trim(substr($row['HOST'], 0, $separator), "[] \t\n\r\0\x0B"));
             $clientPort = (int) substr($row['HOST'], $separator + 1);
-            if (in_array($clientHost . '|' . $clientPort, $clientKeys, true)) {
-                $ids[] = (int) $row['id'];
+            foreach (self::clientHostAliases($clientHost) as $hostAlias) {
+                if (in_array($hostAlias . '|' . $clientPort, $clientKeys, true)) {
+                    $ids[] = (int) $row['id'];
+                    break;
+                }
             }
         }
 
         return $ids;
+    }
+
+    /** @return list<string> */
+    private static function clientHostAliases(string $host): array
+    {
+        if (in_array($host, ['localhost', 'localhost.localdomain'], true)) {
+            return ['127.0.0.1', '::1'];
+        }
+        $packed = @inet_pton($host);
+        if (is_string($packed)) {
+            $canonical = @inet_ntop($packed);
+            if (is_string($canonical)) {
+                return [strtolower($canonical)];
+            }
+        }
+
+        return [$host];
     }
 
     /**
