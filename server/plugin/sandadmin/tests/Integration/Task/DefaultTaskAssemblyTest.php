@@ -65,6 +65,16 @@ final class DefaultTaskAssemblyTest extends PgTaskCase
                 $writer->currentAssemblyRelease(),
             );
 
+            // 制品升级后旧代次不能继续占着活动指针：部署收尾必须切到当前制品代次。
+            $connection->executeStatement(
+                "UPDATE sand_system_plugin_runtime_state SET assembly_release_id = 'before-artifact-upgrade' WHERE id = 1",
+            );
+            self::assertTrue(PluginAssemblyInitializer::initialize($connection));
+            self::assertSame(
+                $registry->executionCatalog()?->releaseId(),
+                $writer->currentAssemblyRelease(),
+            );
+
             $runtime = TaskRuntime::fromRegistry($registry, [], 'default-assembly');
             self::store()->insert(TaskRunFixture::make(type: 'sand_orphan.sync', createdBy: self::$userId));
             self::store()->insert(TaskRunFixture::make(type: 'sand_default.sync', createdBy: self::$userId));

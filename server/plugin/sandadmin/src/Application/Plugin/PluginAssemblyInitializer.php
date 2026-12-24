@@ -11,7 +11,7 @@ use Doctrine\DBAL\Connection;
 use Webman\Config;
 
 /**
- * 部署期单一发布者：迁移升级完成后，为存量库补首次活动装配代次。
+ * 部署期单一发布者：迁移升级完成后，把当前制品的活动装配代次发布到权威库。
  * 装配构造是全宿主唯一入口：网页安装、命令行安装、迁移 CLI、包操作与 Worker 冻结
  * 都经 executionCatalog() 取同一份宿主配置装载口径与登记表形状，禁止各入口各拼一份。
  */
@@ -36,7 +36,7 @@ final class PluginAssemblyInitializer
 
     /**
      * 迁移升级收尾的统一回调：bin/migrate、网页安装与命令行安装共用同一闭包，
-     * 存量库在升级完成后补首次活动装配代次；已发布过的代次保持不变。
+     * 制品绑定没变时按同代次幂等；制品绑定变了必须切换活动代次，旧 Worker 立即失效。
      *
      * @return \Closure(Connection): void
      */
@@ -50,8 +50,13 @@ final class PluginAssemblyInitializer
     public static function initialize(Connection $connection): bool
     {
         $catalog = self::executionCatalog();
+        $writer = new PluginStateWriter($connection);
+        if ($writer->currentAssemblyRelease() === $catalog->releaseId()) {
+            return false;
+        }
+        $writer->publishAssemblyRelease($catalog->releaseId());
 
-        return (new PluginStateWriter($connection))->initializeAssemblyRelease($catalog->releaseId());
+        return $writer->currentAssemblyRelease() === $catalog->releaseId();
     }
 
     /** 宿主插件配置装载兜底：webman 启动链已装载时是纯读探测，裸 CLI/迁移进程按目录补装。 */
