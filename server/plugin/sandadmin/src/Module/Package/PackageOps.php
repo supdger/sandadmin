@@ -572,7 +572,7 @@ final class PackageOps
         $this->recordVersion($code, $entry['name'], $version);
     }
 
-    /** 启停口径只在账本里定一份：首装与重装直达 enabled，升级不改启停。 */
+    /** 启停口径只在账本里定一份：首装与重装保持 disabled，独立启用后放行；升级不改启停。 */
     private function recordVersion(string $code, string $name, string $version): void
     {
         (new DbalPluginRegistry($this->connection))

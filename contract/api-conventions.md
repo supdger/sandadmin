@@ -192,9 +192,9 @@ x-connections:
   旧版没有插件级停用动作，也不存在明确且无歧义的旧版插件停用记录：旧 `installed` 一律
   映射为 `enabled`，`uninstalled` 保持不变。隐藏菜单与定时任务开关在旧版是两项独立配置，
   插件仍可能继续执行，不作整插件停用证据。
-- **启停归属**：首装与卸载后重装在受控安装闭环完成后直达 `enabled`，与旧两态账本
-  `installed → enabled` 的执行语义一致；升级、升级失败和卸载失败的恢复保留动作前的状态、
-  期望状态和执行资格。`enable` 仍用于人工停用后的再次放行。
+- **启停归属**：首装与卸载后重装在受控安装闭环完成后落账本为 `disabled`，
+  经独立启用入口校验后才转入 `enabled`；升级、升级失败和卸载失败的恢复保留动作前的状态、
+  期望状态和执行资格。旧账本迁移的 `installed → enabled` 不作为新安装的启用规则。
 - **派生运行状态（仅诊断展示，不得覆盖持久状态）**：`ready`、`draining`、`blocked`、
   `files_missing`、`assembly_mismatch`、`recovery_required`。
 - **生命周期申请状态**：`queued`、`running`、`succeeded`、`failed`、`recovering`、
@@ -223,8 +223,10 @@ x-connections:
 
 - `GET /api/admin/v1/lifecycle-requests/{request_id}` 必须纯只读，严禁调用 `advance()`
   或产生任何写副作用。
-- 源码态网页主操作「安装并启用」在同一个受控安装闭环内完成：安装、迁移与装配全部成功后
-  账本直达 `enabled`；任一环节失败必须回滚到一致状态，不得留下半启用状态。
+- 首装与重装成功后保持 `disabled`。正式离线入口为 `php tools/package-ops enable <app>`，
+  沿用安装时的账本与路径选项；启用前校验本代文件的插件标识、版本与清单摘要、兼容性、
+  已启用依赖及生成契约，然后调用 `recordEnable()`。启用失败不提前放行，修复原因后可重试。
+  网页元数据登记不替代实际包安装与文件校验；HTTP 启用入口仍按 N09/N11 的目标端点计划接入。
 - 1.0 退役演示性质的在线系统升级写入口（`/api/admin/v1/system/update/start` 等），仅
   保留真实版本信息与离线发布指引。
 

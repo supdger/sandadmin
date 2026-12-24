@@ -149,4 +149,114 @@ final class PackageOpsCliTest extends TestCase
         self::assertSame(2, $code, $stderr);
         self::assertStringContainsString('不接受 --registry memory', $stderr);
     }
+    public function testMemoryLifecycleRequiresExplicitEnableAfterInstallAndReinstall(): void
+    {
+        $root = $this->lifecycleCheckout();
+        try {
+            $zip = $root . '/sand-hello.zip';
+            PackageKit::fixtureZip($zip, 'sand-hello');
+            self::assertSame(0, $this->runLifecycleCli($root, ['install', $zip, '--allow-unsigned'])['code']);
+            $registry = $this->readLifecycleSnapshot($root);
+            self::assertSame('disabled', $registry['state']);
+
+            self::assertSame(0, $this->runLifecycleCli($root, ['enable', 'sand-hello'])['code']);
+            $enabled = $this->readLifecycleSnapshot($root);
+            self::assertSame('0.1.0', $enabled['state'] === 'enabled' ? $enabled['version'] : null);
+
+            $upgrade = $root . '/sand-hello-v2.zip';
+            PackageKit::fixtureZip($upgrade, 'sand-hello', PackageKit::fixtureManifest('sand-hello', ['version' => '0.2.0']));
+            self::assertSame(0, $this->runLifecycleCli($root, ['upgrade', $upgrade, '--allow-unsigned'])['code']);
+            $upgraded = $this->readLifecycleSnapshot($root);
+            self::assertSame('0.2.0', $upgraded['state'] === 'enabled' ? $upgraded['version'] : null);
+
+            self::assertSame(0, $this->runLifecycleCli($root, ['uninstall', 'sand-hello'])['code']);
+            self::assertSame(1, $this->runLifecycleCli($root, ['enable', 'sand-hello'])['code']);
+            self::assertSame(0, $this->runLifecycleCli($root, ['install', $upgrade, '--allow-unsigned'])['code']);
+            $reinstalled = $this->readLifecycleSnapshot($root);
+            self::assertSame('disabled', $reinstalled['state']);
+            self::assertSame(0, $this->runLifecycleCli($root, ['enable', 'sand-hello'])['code']);
+            self::assertSame('enabled', $this->readLifecycleSnapshot($root)['state']);
+            self::assertSame('0.2.0', $this->readLifecycleSnapshot($root)['version']);
+        } finally {
+            FileKit::removeTree($root);
+        }
+    }
+
+    public function testEnableRejectsChangedFilesAndCanRetryWithoutReinstall(): void
+    {
+        $root = $this->lifecycleCheckout();
+        try {
+            $zip = $root . '/sand-hello.zip';
+            PackageKit::fixtureZip($zip, 'sand-hello');
+            self::assertSame(0, $this->runLifecycleCli($root, ['install', $zip, '--allow-unsigned'])['code']);
+            $path = $root . '/server/plugin/sand-hello/manifest.json';
+            $original = file_get_contents($path);
+            self::assertIsString($original);
+            $before = $this->readLifecycleSnapshot($root);
+            file_put_contents($path, $original . "\n");
+
+            $failed = $this->runLifecycleCli($root, ['enable', 'sand-hello']);
+
+            self::assertSame(1, $failed['code']);
+            self::assertStringContainsString('插件文件与安装记录不一致', $failed['output']);
+            $after = $this->readLifecycleSnapshot($root);
+            self::assertSame('disabled', $after['state']);
+            self::assertSame($before['state_version'], $after['state_version']);
+            file_put_contents($path, $original);
+            self::assertSame(0, $this->runLifecycleCli($root, ['enable', 'sand-hello'])['code']);
+            $enabled = $this->readLifecycleSnapshot($root);
+            self::assertSame('enabled', $enabled['state']);
+            self::assertSame($before['state_version'] + 1, $enabled['state_version']);
+            self::assertSame(0, $this->runLifecycleCli($root, ['enable', 'sand-hello'])['code']);
+            self::assertSame($enabled['state_version'], $this->readLifecycleSnapshot($root)['state_version']);
+        } finally {
+            FileKit::removeTree($root);
+        }
+    }
+
+    /** @return array{version: string, state: string, state_version: int} */
+    private function readLifecycleSnapshot(string $root): array
+    {
+        $raw = file_get_contents($root . '/work/registry.state');
+        self::assertIsString($raw);
+        $rows = json_decode($raw, true);
+        self::assertIsArray($rows);
+        $row = $rows['sand-hello'] ?? null;
+        self::assertIsArray($row);
+        self::assertIsString($row['version'] ?? null);
+        self::assertIsString($row['state'] ?? null);
+        self::assertIsInt($row['state_version'] ?? null);
+
+        return ['version' => $row['version'], 'state' => $row['state'], 'state_version' => $row['state_version']];
+    }
+
+    private function lifecycleCheckout(): string
+    {
+        $root = FileKit::scratchRoot();
+        foreach (['contract', 'server/plugin/sandadmin/config'] as $directory) {
+            self::assertTrue(mkdir($root . '/' . $directory, 0755, true));
+        }
+        self::assertTrue(copy(PackageKit::repoRoot() . '/contract/openapi.yaml', $root . '/contract/openapi.yaml'));
+        self::assertNotFalse(file_put_contents($root . '/server/build-manifest.json', '{"build_kind":"development"}'));
+
+        return $root;
+    }
+
+    /** @param list<string> $arguments
+     * @return array{code: int, output: string}
+     */
+    private function runLifecycleCli(string $root, array $arguments): array
+    {
+        $command = escapeshellarg(PHP_BINARY) . ' -d ' . escapeshellarg('sys_temp_dir=' . sys_get_temp_dir())
+            . ' ' . escapeshellarg(PackageKit::repoRoot() . '/tools/package-ops');
+        foreach (array_merge($arguments, ['--registry', 'memory', '--repo-root', $root, '--work-dir', $root . '/work']) as $argument) {
+            $command .= ' ' . escapeshellarg($argument);
+        }
+        exec($command . ' 2>&1', $output, $code);
+        $text = implode("\n", $output);
+        self::assertStringNotContainsString('Fatal error', $text, $text);
+
+        return ['code' => $code, 'output' => $text];
+    }
+
 }

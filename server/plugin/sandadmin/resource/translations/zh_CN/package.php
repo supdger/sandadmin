@@ -8,7 +8,7 @@ return [
     'cli_db_memory_hint' => '（或显式 --registry memory 做本地无库演练）',
     'cli_db_scheme_unknown' => '无法解析',
     'cli_db_scheme_unsupported' => 'SAND_DB_URL 协议不支持：{{scheme}}（只认 pgsql/mysql）',
-    'cli_usage' => "用法：php tools/package-ops <check|install|upgrade> <zip> [--sha256 X] [--signature F | --allow-unsigned]\n      php tools/package-ops uninstall <app> [--data keep|export-delete|delete]\n      php tools/package-ops trust-add <kid> <pubkey-file>\n      php tools/package-ops trust-list\n      php tools/package-ops recover\n      签名：--signature 给 JSON 侧车文件；kid 必须在信任根或 CLI 白名单内，\n      缺签名默认拒绝，本地演练可显式 --allow-unsigned\n      可选：--db pgsql|mysql --repo-root D --plugin-dir D --work-dir D --trust-dir D --registry memory\n",
+    'cli_usage' => "用法：php tools/package-ops <check|install|upgrade> <zip> [--sha256 X] [--signature F | --allow-unsigned]\n      php tools/package-ops enable <app>\n      php tools/package-ops uninstall <app> [--data keep|export-delete|delete]\n      php tools/package-ops trust-add <kid> <pubkey-file>\n      php tools/package-ops trust-list\n      php tools/package-ops recover\n      签名：--signature 给 JSON 侧车文件；kid 必须在信任根或 CLI 白名单内，\n      缺签名默认拒绝，本地演练可显式 --allow-unsigned\n      可选：--db pgsql|mysql --repo-root D --plugin-dir D --work-dir D --trust-dir D --registry memory\n",
     'cli_signature_failed' => 'FAIL 安装包验签未通过',
     'cli_check_failed' => 'FAIL 安装包检查未通过',
     'cli_check_pass' => 'PASS {{app}} {{version}}（kernel_api {{kernel_min}}~{{kernel_max}}，databases {{databases}}，payload {{payload}}，签名 {{signature}}）',

@@ -16,7 +16,7 @@ namespace Sandadmin\Module\Package;
  */
 final class MemoryPluginRegistry implements PluginRegistry
 {
-    /** @var array<string, array{version: string, state: string}> */
+    /** @var array<string, array{name: string, version: string, sha256: string, state: string, state_version: int}> */
     private array $rows = [];
 
     /** @var array<string, resource> 本进程已握的账本锁：flock 不可重入，同一 stateFile 二次实例化不能再 flock 死等 */
@@ -62,7 +62,13 @@ final class MemoryPluginRegistry implements PluginRegistry
                 && is_string($row['version'] ?? null)
                 && is_string($row['state'] ?? null)
             ) {
-                $this->rows[(string) $app] = ['version' => $row['version'], 'state' => $row['state']];
+                $this->rows[(string) $app] = [
+                    'name' => is_string($row['name'] ?? null) ? $row['name'] : (string) $app,
+                    'version' => $row['version'],
+                    'sha256' => is_string($row['sha256'] ?? null) ? $row['sha256'] : '',
+                    'state' => $row['state'],
+                    'state_version' => is_int($row['state_version'] ?? null) ? $row['state_version'] : 1,
+                ];
             }
         }
     }
@@ -102,14 +108,22 @@ final class MemoryPluginRegistry implements PluginRegistry
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
         $state = $this->rows[$app]['state'] ?? 'uninstalled';
-        $this->rows[$app] = ['version' => $version, 'state' => $state === 'uninstalled' ? 'enabled' : $state];
+        $this->rows[$app] = [
+            'name' => $name,
+            'version' => $version,
+            'sha256' => $manifestSha256,
+            'state' => $state === 'uninstalled' ? 'disabled' : $state,
+            'state_version' => ($this->rows[$app]['state_version'] ?? 0) + 1,
+        ];
         $this->save();
     }
 
-    public function recordEnable(string $app): void
+    public function recordEnable(string $app, ?int $expectedStateVersion = null): void
     {
-        if (($this->rows[$app]['state'] ?? null) === 'disabled') {
+        if (($this->rows[$app]['state'] ?? null) === 'disabled'
+            && ($expectedStateVersion === null || $this->rows[$app]['state_version'] === $expectedStateVersion)) {
             $this->rows[$app]['state'] = 'enabled';
+            ++$this->rows[$app]['state_version'];
             $this->save();
         }
     }
@@ -118,6 +132,7 @@ final class MemoryPluginRegistry implements PluginRegistry
     {
         if (($this->rows[$app]['state'] ?? null) === 'enabled') {
             $this->rows[$app]['state'] = 'disabled';
+            ++$this->rows[$app]['state_version'];
             $this->save();
         }
     }
@@ -132,6 +147,7 @@ final class MemoryPluginRegistry implements PluginRegistry
         }
         if (isset($this->rows[$app])) {
             $this->rows[$app]['state'] = 'uninstalled';
+            ++$this->rows[$app]['state_version'];
             $this->save();
         }
     }
@@ -141,18 +157,29 @@ final class MemoryPluginRegistry implements PluginRegistry
         $row = $this->rows[$app] ?? null;
 
         return $row === null ? null : new PluginSnapshot(
-            $app,
+            $row['name'],
             $row['version'],
-            '',
+            $row['sha256'],
             $row['state'],
             $row['state'] === 'enabled' ? 'enabled' : 'disabled',
+            null,
+            $row['state_version'],
         );
     }
 
-    public function restore(string $app, PluginSnapshot $snapshot): void
+    public function restore(string $app, PluginSnapshot $snapshot, ?int $expectedStateVersion = null): void
     {
         if (isset($this->rows[$app])) {
-            $this->rows[$app] = ['version' => $snapshot->version, 'state' => $snapshot->state];
+            if ($expectedStateVersion !== null && $this->rows[$app]['state_version'] !== $expectedStateVersion) {
+                throw new \RuntimeException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
+            }
+            $this->rows[$app] = [
+                'name' => $snapshot->name,
+                'version' => $snapshot->version,
+                'sha256' => $snapshot->manifestSha256,
+                'state' => $snapshot->state,
+                'state_version' => $this->rows[$app]['state_version'] + 1,
+            ];
             $this->save();
         }
     }

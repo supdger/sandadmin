@@ -243,6 +243,7 @@ final class ConnectionRegistryTest extends TestCase
             $plugins = new MemoryPluginRegistry();
             if ($installed) {
                 $plugins->recordInstall('sand-probe', 'sand-probe', '0.1.0', str_repeat('a', 64));
+                $plugins->recordEnable('sand-probe');
             }
             $catalog = new PluginExecutionCatalog([[
                 'method' => 'GET',

@@ -29,13 +29,13 @@ interface PluginRegistry
     public function installedVersions(): array;
 
     /**
-     * 首装与卸载后重装在受控安装闭环完成后直达 enabled；
+     * 首装与卸载后重装在受控安装闭环完成后保持 disabled，必须独立启用；
      * 已装插件升级只换版本与清单摘要，状态、期望状态和执行资格不变。
      */
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void;
 
-    /** 只放行 disabled；其余状态不变。 */
-    public function recordEnable(string $app): void;
+    /** 只放行 disabled；其余状态或与预期代次不一致时不变。 */
+    public function recordEnable(string $app, ?int $expectedStateVersion = null): void;
 
     /** 只停用 enabled；其余状态不变。 */
     public function recordDisable(string $app): void;
@@ -46,6 +46,6 @@ interface PluginRegistry
     /** 当前账本行；从未登记返回 null。 */
     public function snapshot(string $app): ?PluginSnapshot;
 
-    /** 动作失败后按快照写回，包括启停状态；行已不存在时不新建。 */
-    public function restore(string $app, PluginSnapshot $snapshot): void;
+    /** 动作失败后按快照写回，包括启停状态；行已不存在时不新建。提供预期代次时拒绝覆盖已变化的行。 */
+    public function restore(string $app, PluginSnapshot $snapshot, ?int $expectedStateVersion = null): void;
 }

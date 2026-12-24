@@ -58,6 +58,71 @@ final class PackageExecutor
         return $this->applyPackage($zipFile, $sha256, $signatureFile, $allowUnsigned, 'upgrade');
     }
 
+    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
+    public function enable(string $app): array
+    {
+        if (preg_match('/^[a-z0-9]+(-[a-z0-9]+)*$/', $app) !== 1) {
+            return $this->fail($app, null, 'gate', ['插件标识无效，请使用已安装插件的标识'], false);
+        }
+        try {
+            $lock = PackageLifecycleLock::acquire($this->workDir);
+        } catch (\Throwable $error) {
+            return $this->fail($app, null, 'journal', [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])], false);
+        }
+        $version = null;
+        $stage = 'gate';
+        try {
+            if ($this->journal()->settleApp($app) !== []) {
+                return $this->fail($app, null, 'journal', ['插件仍有未完成的恢复记录，请先运行 package-ops recover 并处理提示'], false);
+            }
+            $snapshot = $this->registry->snapshot($app);
+            if ($snapshot === null || $snapshot->state === 'uninstalled') {
+                return $this->fail($app, null, 'gate', ['插件未安装：' . $app], false);
+            }
+            $version = $snapshot->version;
+            if (!in_array($snapshot->state, ['disabled', 'enabled'], true)) {
+                return $this->fail($app, $version, 'gate', ['插件当前状态不能启用，请先完成恢复：' . $app], false);
+            }
+            if (!is_dir($this->pluginDir)) {
+                return $this->fail($app, $version, 'gate', ['插件运行目录缺失，请恢复已安装的插件文件：' . $app], false);
+            }
+            $manifestPath = SafeFs::open($this->pluginDir)->resolve($app . '/manifest.json');
+            $raw = is_file($manifestPath) ? file_get_contents($manifestPath) : false;
+            $parsed = is_string($raw) ? PluginPackageManifest::parse($raw) : null;
+            $manifest = $parsed['manifest'] ?? null;
+            if (!$manifest instanceof PluginPackageManifest
+                || $manifest->app !== $app || $manifest->version !== $version
+                || !hash_equals($snapshot->manifestSha256, hash('sha256', is_string($raw) ? $raw : ''))) {
+                return $this->fail($app, $version, 'gate', ['插件文件与安装记录不一致，请恢复本次安装的原始文件后重试：' . $app], false);
+            }
+            $problems = $this->gateProblems('enable', $manifest, $version, dirname($manifestPath));
+            foreach ($manifest->requires as $dependency => $range) {
+                if ($this->registry->enabledVersion($dependency) === null) {
+                    $problems[] = '依赖插件尚未启用：' . $dependency;
+                }
+            }
+            if ($problems !== []) {
+                return $this->fail($app, $version, 'gate', $problems, false);
+            }
+            $stage = 'collect';
+            $report = ContractBuild::check($this->repoRoot);
+            if ($report['result'] !== 'ok') {
+                return $this->fail($app, $version, 'collect', array_merge($report['problems'], $report['mismatches']), false);
+            }
+            $stage = 'enable';
+            $this->registry->recordEnable($app, $snapshot->stateVersion);
+            if ($this->registry->enabledVersion($app) !== $version) {
+                return $this->fail($app, $version, 'enable', ['插件状态已变化，请重新检查后重试：' . $app], false);
+            }
+
+            return $this->report('ok', $app, $version, 'done', [], false, false, false);
+        } catch (\Throwable $error) {
+            return $this->fail($app, $version, $stage, ['启用未完成，可修复原因后重试：' . $error->getMessage()], false);
+        } finally {
+            $lock->release();
+        }
+    }
+
     /**
      * 动作前账本快照与 backup 路径先于 rename 写进 journal：契约收集通过并
      * 落盘 committed 之前，失败或进程中断一律回滚目录与动作前启停状态；
@@ -88,6 +153,13 @@ final class PackageExecutor
         }
         if (!in_array($dataPolicy, self::DATA_POLICIES, true)) {
             return $this->fail($app, null, 'gate', ['数据处理口径必须是 keep|export-delete|delete'], false);
+        }
+        $pending = $this->journal()->settleApp($app);
+        if ($pending !== []) {
+            return $this->fail($app, null, 'journal', array_map(
+                static fn (string $id): string => PackageText::message('journal_retained', ['id' => $id]),
+                $pending,
+            ), false);
         }
         $current = $this->registry->installedVersion($app);
         if ($current === null) {
@@ -316,6 +388,26 @@ final class PackageExecutor
         bool $allowUnsigned,
         string $kind,
     ): array {
+        try {
+            $lock = PackageLifecycleLock::acquire($this->workDir);
+        } catch (\Throwable $error) {
+            return $this->fail(null, null, 'journal', [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])], false);
+        }
+        try {
+            return $this->applyPackageLocked($zipFile, $sha256, $signatureFile, $allowUnsigned, $kind);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
+    private function applyPackageLocked(
+        string $zipFile,
+        ?string $sha256,
+        ?string $signatureFile,
+        bool $allowUnsigned,
+        string $kind,
+    ): array {
         $shaOk = $this->shaMatches($zipFile, $sha256);
         if ($this->isLocked()) {
             return $this->fail(null, null, 'gate', ['编译版或生产宿主不执行插件安装与升级'], $shaOk);
@@ -385,6 +477,13 @@ final class PackageExecutor
         $manifest = $seen['manifest'];
         $app = $manifest->app;
         $pluginPath = $this->pluginDir . '/' . $app;
+        $pendingJournals = $this->journal()->settleApp($app);
+        if ($pendingJournals !== []) {
+            return $this->fail($app, $manifest->version, 'journal', array_map(
+                static fn (string $id): string => PackageText::message('journal_retained', ['id' => $id]),
+                $pendingJournals,
+            ), $shaOk);
+        }
         $current = $this->registry->installedVersion($app);
         $problems = $this->gateProblems($kind, $manifest, $current, $pluginPath);
         if ($problems !== []) {
@@ -471,7 +570,7 @@ final class PackageExecutor
         } else {
             if ($current === null) {
                 $problems[] = '插件未安装，无法升级：' . $app;
-            } elseif ($current === $manifest->version) {
+            } elseif ($kind === 'upgrade' && $current === $manifest->version) {
                 $problems[] = '目标版本与已装版本相同，不算升级：' . $current;
             }
             if ($current !== null && !is_dir($pluginPath)) {
