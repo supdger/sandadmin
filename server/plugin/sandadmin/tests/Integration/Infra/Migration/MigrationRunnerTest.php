@@ -714,7 +714,9 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
         $runner->upgrade();
-        (new DbalPluginRegistry($this->conn()))->recordInstall('stopped', 'stopped', '1.0.0', str_repeat('a', 64));
+        $plugins = new DbalPluginRegistry($this->conn());
+        $plugins->recordInstall('stopped', 'stopped', '1.0.0', str_repeat('a', 64));
+        $plugins->recordDisable('stopped');
 
         try {
             $runner->downgrade('host', '0040');

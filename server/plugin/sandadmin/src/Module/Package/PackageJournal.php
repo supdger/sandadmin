@@ -125,9 +125,17 @@ final class PackageJournal
         $canFinish = true;
         if ($data['kind'] === 'uninstall') {
             $rollingBack = in_array('rollback', $data['steps'], true);
+            $forwardCommitted = in_array('committed', $data['steps'], true);
+            if (!$forwardCommitted && !$rollingBack
+                && in_array('unregistered', $data['steps'], true)
+                && $this->authoritativeUninstalled($data['app'])) {
+                // 旧版 journal 的 unregistered 表示账本卸载已落盘；账本现态确认后
+                // 只能向前收口，不能把目录恢复成“已卸载但文件存在”的分裂态。
+                $forwardCommitted = true;
+            }
             if (in_array('purged', $data['steps'], true)) {
                 // 卸载已收尾，无文件遗留
-            } elseif (!$rollingBack && in_array('committed', $data['steps'], true)) {
+            } elseif (!$rollingBack && $forwardCommitted) {
                 // 提交决定已落盘，只能向前把遗留备份删完；删不掉就留到下次
                 if (is_string($backup) && is_dir($backup)) {
                     $canFinish = $this->removeGuarded($backup, [$this->workDir], $notes, '清掉已卸载插件的遗留备份 ' . $backup);
@@ -161,7 +169,12 @@ final class PackageJournal
                 $snapshot = self::decodeSnapshot($data['registry_snapshot'] ?? null);
                 if ($directoryReady) {
                     if ($snapshot === null) {
-                        $notes[] = PackageText::message('journal_registry_snapshot_missing');
+                        if ($this->authoritativeStableInstalled($data['app'])) {
+                            $notes[] = PackageText::message('journal_registry_authoritative_installed', ['app' => $data['app']]);
+                        } else {
+                            $notes[] = PackageText::message('journal_registry_snapshot_missing');
+                            $canFinish = false;
+                        }
                     } elseif (!$this->restoreRegistrySnapshot($data['app'], $snapshot, $notes)) {
                         $canFinish = false;
                     }
@@ -261,6 +274,39 @@ final class PackageJournal
             $data['desired_state'],
             $uninstallTime,
         );
+    }
+
+    /** 当前账本明确处于已卸载或无登记行时，旧版 unregistered 才允许向前收口。 */
+    private function authoritativeUninstalled(string $app): bool
+    {
+        $read = $this->readRegistrySnapshot($app);
+
+        return $read['known'] && ($read['snapshot'] === null || $read['snapshot']->state === 'uninstalled');
+    }
+
+    /** 当前账本处于 enabled/disabled 稳定两态时，无快照旧 journal 可以按现态收口。 */
+    private function authoritativeStableInstalled(string $app): bool
+    {
+        $read = $this->readRegistrySnapshot($app);
+        $snapshot = $read['snapshot'];
+
+        return $read['known']
+            && $snapshot !== null
+            && in_array($snapshot->state, ['enabled', 'disabled'], true)
+            && $snapshot->desiredState === $snapshot->state;
+    }
+
+    /** @return array{known: bool, snapshot: ?PluginSnapshot} */
+    private function readRegistrySnapshot(string $app): array
+    {
+        if ($this->registry === null) {
+            return ['known' => false, 'snapshot' => null];
+        }
+        try {
+            return ['known' => true, 'snapshot' => $this->registry->snapshot($app)];
+        } catch (\Throwable) {
+            return ['known' => false, 'snapshot' => null];
+        }
     }
 
     /** @param list<string> $notes */

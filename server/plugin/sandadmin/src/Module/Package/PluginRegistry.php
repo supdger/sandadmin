@@ -29,8 +29,8 @@ interface PluginRegistry
     public function installedVersions(): array;
 
     /**
-     * 首装与卸载后重装落到 disabled，由 recordEnable 单独放行；
-     * 已装插件只换版本与清单摘要，状态、期望状态和执行资格不变。
+     * 首装与卸载后重装在受控安装闭环完成后直达 enabled；
+     * 已装插件升级只换版本与清单摘要，状态、期望状态和执行资格不变。
      */
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void;
 

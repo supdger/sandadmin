@@ -192,8 +192,9 @@ x-connections:
   旧版没有插件级停用动作，也不存在明确且无歧义的旧版插件停用记录：旧 `installed` 一律
   映射为 `enabled`，`uninstalled` 保持不变。隐藏菜单与定时任务开关在旧版是两项独立配置，
   插件仍可能继续执行，不作整插件停用证据。
-- **启停归属**：首装与卸载后重装只到 `disabled`，由 `enable` 单独放行；升级、升级失败和
-  卸载失败的恢复保留动作前的状态、期望状态和执行资格。
+- **启停归属**：首装与卸载后重装在受控安装闭环完成后直达 `enabled`，与旧两态账本
+  `installed → enabled` 的执行语义一致；升级、升级失败和卸载失败的恢复保留动作前的状态、
+  期望状态和执行资格。`enable` 仍用于人工停用后的再次放行。
 - **派生运行状态（仅诊断展示，不得覆盖持久状态）**：`ready`、`draining`、`blocked`、
   `files_missing`、`assembly_mismatch`、`recovery_required`。
 - **生命周期申请状态**：`queued`、`running`、`succeeded`、`failed`、`recovering`、
@@ -222,8 +223,8 @@ x-connections:
 
 - `GET /api/admin/v1/lifecycle-requests/{request_id}` 必须纯只读，严禁调用 `advance()`
   或产生任何写副作用。
-- 源码态网页主操作「安装并启用」后台拆为两步：安装至 `disabled`，验收通过后再 `enable`；
-  第二步失败不得要求重装。
+- 源码态网页主操作「安装并启用」在同一个受控安装闭环内完成：安装、迁移与装配全部成功后
+  账本直达 `enabled`；任一环节失败必须回滚到一致状态，不得留下半启用状态。
 - 1.0 退役演示性质的在线系统升级写入口（`/api/admin/v1/system/update/start` 等），仅
   保留真实版本信息与离线发布指引。
 

@@ -67,14 +67,14 @@ final class DbalPluginRegistryTest extends TestCase
         $this->conn->close();
     }
 
-    public function testRecordInstallInsertsDisabledRow(): void
+    public function testRecordInstallInsertsEnabledRow(): void
     {
         $this->registry->recordInstall(self::APP, 'Hello', '0.1.0', str_repeat('a', 64));
 
         self::assertSame('0.1.0', $this->registry->installedVersion(self::APP));
         self::assertSame(['sand-hello' => '0.1.0'], $this->registry->installedVersions());
-        self::assertSame(['disabled', 'disabled'], $this->states());
-        self::assertFalse($this->registry->isExecutable(self::APP));
+        self::assertSame(['enabled', 'enabled'], $this->states());
+        self::assertTrue($this->registry->isExecutable(self::APP));
     }
 
     public function testRecordUninstallSuspendsResidue(): void
@@ -101,7 +101,7 @@ final class DbalPluginRegistryTest extends TestCase
 
         $this->registry->recordInstall(self::APP, 'Hello', '0.2.0', 'y');
 
-        self::assertSame(['disabled', 'disabled'], $this->states());
+        self::assertSame(['enabled', 'enabled'], $this->states());
         self::assertSame('0.2.0', $this->registry->installedVersion(self::APP));
         self::assertSame(0, $this->suspendedResidueRows());
     }
@@ -152,7 +152,7 @@ final class DbalPluginRegistryTest extends TestCase
         }
 
         self::assertTrue($thrown, 'recordUninstall 应当在残留表缺失时抛错');
-        self::assertSame('disabled', $this->pluginState());
+        self::assertSame('enabled', $this->pluginState());
     }
 
     /** @return iterable<string, array{string}> */
@@ -252,14 +252,14 @@ final class DbalPluginRegistryTest extends TestCase
         self::assertSame(['uninstalled', 'disabled'], $this->states());
     }
 
-    public function testWebInstallStopsAtDisabledUntilEnabled(): void
+    public function testWebInstallReachesEnabledThroughControlledInstall(): void
     {
         $this->applyWeb('plugin_install', 'flow', '1.0.0');
-        self::assertSame(['disabled', 'disabled'], $this->states('flow'));
-        self::assertFalse($this->registry->isExecutable('flow'));
-
-        $this->registry->recordEnable('flow');
+        self::assertSame(['enabled', 'enabled'], $this->states('flow'));
         self::assertTrue($this->registry->isExecutable('flow'));
+
+        $this->registry->recordDisable('flow');
+        self::assertFalse($this->registry->isExecutable('flow'));
     }
 
     #[DataProvider('stableStates')]
@@ -268,8 +268,8 @@ final class DbalPluginRegistryTest extends TestCase
         foreach (['plugin_upgrade', 'plugin_upgrade_batch'] as $kind) {
             $this->conn->executeStatement('DELETE FROM sand_system_plugin');
             $this->applyWeb('plugin_install', 'flow', '1.0.0');
-            if ($state === 'enabled') {
-                $this->registry->recordEnable('flow');
+            if ($state === 'disabled') {
+                $this->registry->recordDisable('flow');
             }
 
             $this->applyWeb($kind, $kind === 'plugin_upgrade' ? 'flow' : '*', '1.1.0');
@@ -290,8 +290,8 @@ final class DbalPluginRegistryTest extends TestCase
     private function installAs(string $state): void
     {
         $this->registry->recordInstall(self::APP, 'Hello', '0.1.0', 'x');
-        if ($state === 'enabled') {
-            $this->registry->recordEnable(self::APP);
+        if ($state === 'disabled') {
+            $this->registry->recordDisable(self::APP);
         }
         self::assertSame([$state, $state], $this->states());
     }

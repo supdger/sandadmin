@@ -13,7 +13,8 @@ use Sandadmin\Infra\Plugin\PluginResidue;
 
 /**
  * sand_system_plugin 的 DBAL 账本，网页通道与离线包执行器共用。
- * state 使用七态模型且执行面只认 enabled；安装与升级都不放行执行。
+ * state 使用七态模型且执行面只认 enabled；首装与卸载后重装在受控安装闭环
+ * 完成后直达 enabled，升级保持动作前启停状态。
  * host_constraint 记安装时宿主的 kernel_api 版本。
  * 不删数据的卸载同步 suspend 定时任务与扩展位覆盖，重装、启用
  * 与卸载失败后的恢复同步 resume。
@@ -73,14 +74,14 @@ final class DbalPluginRegistry implements PluginRegistry
             if ($state === false) {
                 $connection->executeStatement(
                     'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state, desired_state, migration_namespace)'
-                    . ' VALUES (:code, :name, :version, :host, :sha, \'disabled\', \'disabled\', :namespace)',
+                    . ' VALUES (:code, :name, :version, :host, :sha, \'enabled\', \'enabled\', :namespace)',
                     $values + ['host' => KernelApiVersion::CURRENT, 'namespace' => $app],
                 );
             } else {
                 // 不删数据的卸载留 uninstalled 行，再装只更新，不插新行；升级不碰启停字段
                 $connection->executeStatement(
                     'UPDATE sand_system_plugin SET name = :name, version = :version, manifest_sha256 = :sha,'
-                    . ($state === 'uninstalled' ? ' state = \'disabled\', desired_state = \'disabled\', uninstall_time = NULL,' : '')
+                    . ($state === 'uninstalled' ? ' state = \'enabled\', desired_state = \'enabled\', uninstall_time = NULL,' : '')
                     . ' state_version = state_version + 1, migration_namespace = COALESCE(migration_namespace, code),'
                     . ' update_time = CURRENT_TIMESTAMP WHERE code = :code',
                     $values,

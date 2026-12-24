@@ -68,6 +68,21 @@ final class PackageExecutor
      */
     public function uninstall(string $app, string $dataPolicy = 'keep'): array
     {
+        try {
+            $lock = PackageLifecycleLock::acquire($this->workDir);
+        } catch (\Throwable $error) {
+            return $this->fail($app, null, 'journal', [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])], false);
+        }
+        try {
+            return $this->uninstallLocked($app, $dataPolicy);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
+    private function uninstallLocked(string $app, string $dataPolicy): array
+    {
         if ($this->isLocked()) {
             return $this->fail($app, null, 'gate', ['编译版或生产宿主不执行插件卸载'], false);
         }
@@ -159,6 +174,32 @@ final class PackageExecutor
      * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, notes: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
      */
     public function recover(): array
+    {
+        try {
+            $lock = PackageLifecycleLock::acquire($this->workDir);
+        } catch (\Throwable $error) {
+            return [
+                'result' => 'failed',
+                'app' => null,
+                'version' => null,
+                'stage' => 'recover',
+                'problems' => [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])],
+                'notes' => [],
+                'sha256_verified' => false,
+                'signature_verified' => false,
+                'data_removed' => false,
+                'error_code' => null,
+            ];
+        }
+        try {
+            return $this->recoverLocked();
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, notes: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
+    private function recoverLocked(): array
     {
         $notes = $this->journal()->recoverPending();
         $leftovers = glob($this->workDir . '/staged-*');

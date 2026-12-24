@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Module\Package;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Module\Package\PackageJournal;
+use Sandadmin\Tests\Support\FakePluginRegistry;
 use Sandadmin\Tests\Support\FileKit;
 
 /** journal 生命周期与中断恢复：按已完成步骤反推文件回滚，卸载快照随 journal 幂等校准账本。 */
@@ -296,6 +297,91 @@ final class PackageJournalTest extends TestCase
         self::assertFalse(is_link($link));
         self::assertDirectoryExists($target);
         self::assertSame('stay', file_get_contents($target . '/keep.txt'));
+    }
+
+    public function testLegacyUnregisteredJournalUsesLedgerAsForwardAuthority(): void
+    {
+        // 旧版 unregistered 表示账本卸载已写成功；确认账本现态后向前清备份，
+        // 不把目录恢复成「文件在、账本已卸载」的分裂态。
+        $work = $this->dir . '/work';
+        $plugin = $this->dir . '/plugin/sand-hello';
+        $backup = $work . '/backup-x';
+        mkdir($backup, 0755, true);
+        file_put_contents($backup . '/v.txt', 'old');
+        $registry = new FakePluginRegistry();
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $registry->recordUninstall('sand-hello', false);
+        $this->writeJournal($work, 'uninstall-legacy', [
+            'kind' => 'uninstall',
+            'app' => 'sand-hello',
+            'steps' => ['removed', 'unregistered'],
+            'staged' => null,
+            'backup' => $backup,
+            'plugin' => $plugin,
+        ]);
+
+        (new PackageJournal($work, $this->dir . '/plugin', $registry))->recoverPending();
+
+        self::assertDirectoryDoesNotExist($backup);
+        self::assertDirectoryDoesNotExist($plugin);
+        self::assertSame([], glob($work . '/*.json') ?: []);
+    }
+
+    public function testRollbackWithoutSnapshotAndUninstalledLedgerStaysPending(): void
+    {
+        // 回滚方向没有快照、账本又是 uninstalled 时，恢复目录后仍不能结案：
+        // 旧状态是 enabled 还是 disabled 已无从权威确认。
+        $work = $this->dir . '/work';
+        $plugin = $this->dir . '/plugin/sand-hello';
+        $backup = $work . '/backup-x';
+        mkdir($backup, 0755, true);
+        file_put_contents($backup . '/v.txt', 'old');
+        $registry = new FakePluginRegistry();
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $registry->recordUninstall('sand-hello', false);
+        $this->writeJournal($work, 'uninstall-legacy', [
+            'kind' => 'uninstall',
+            'app' => 'sand-hello',
+            'steps' => ['removed', 'rollback'],
+            'staged' => null,
+            'backup' => $backup,
+            'plugin' => $plugin,
+        ]);
+
+        $notes = (new PackageJournal($work, $this->dir . '/plugin', $registry))->recoverPending();
+
+        self::assertFileExists($plugin . '/v.txt');
+        self::assertFileExists($work . '/uninstall-legacy.json');
+        $text = implode("\n", $notes);
+        self::assertStringContainsString('不能结案', $text);
+        self::assertStringContainsString('journal 保留待下次恢复', $text);
+    }
+
+    public function testRollbackWithoutSnapshotUsesStableInstalledLedgerAuthority(): void
+    {
+        // 账本仍处在 enabled/disabled 稳定态，说明卸载账本尚未覆盖；
+        // 目录恢复后与账本一致，旧版无快照 journal 可以明确收口。
+        $work = $this->dir . '/work';
+        $plugin = $this->dir . '/plugin/sand-hello';
+        $backup = $work . '/backup-x';
+        mkdir($backup, 0755, true);
+        file_put_contents($backup . '/v.txt', 'old');
+        $registry = new FakePluginRegistry();
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $this->writeJournal($work, 'uninstall-legacy', [
+            'kind' => 'uninstall',
+            'app' => 'sand-hello',
+            'steps' => ['removed', 'rollback'],
+            'staged' => null,
+            'backup' => $backup,
+            'plugin' => $plugin,
+        ]);
+
+        $notes = (new PackageJournal($work, $this->dir . '/plugin', $registry))->recoverPending();
+
+        self::assertFileExists($plugin . '/v.txt');
+        self::assertSame([], glob($work . '/*.json') ?: []);
+        self::assertStringContainsString('按当前账本已装状态收口', implode("\n", $notes));
     }
 
     /** @param array<string, mixed> $data */

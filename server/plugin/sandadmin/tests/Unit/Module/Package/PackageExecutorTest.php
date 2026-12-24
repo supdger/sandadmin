@@ -119,7 +119,8 @@ final class PackageExecutorTest extends TestCase
         self::assertFileExists($plugin . '/manifest.json');
         self::assertFileExists($plugin . '/contract/openapi.yaml');
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
-        self::assertSame('disabled', $this->registry->stateOf('sand-hello'), '装完只到 disabled，启用是独立步骤');
+        self::assertSame('enabled', $this->registry->stateOf('sand-hello'), '受控安装闭环完成后直达 enabled');
+        self::assertTrue($this->registry->isExecutable('sand-hello'));
         $routes = file_get_contents($this->repoDir . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
         self::assertIsString($routes);
         self::assertStringContainsString('plugin/sand-hello/config/route.php', $routes);
@@ -430,8 +431,8 @@ final class PackageExecutorTest extends TestCase
     {
         $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
         self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
-        if ($state === 'enabled') {
-            $this->registry->recordEnable('sand-hello');
+        if ($state === 'disabled') {
+            $this->registry->recordDisable('sand-hello');
         }
         self::assertSame($state, $this->registry->stateOf('sand-hello'));
     }
@@ -450,6 +451,66 @@ final class PackageExecutorTest extends TestCase
         $routes = file_get_contents($this->repoDir . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
         self::assertIsString($routes);
         self::assertStringNotContainsString('sand-hello', $routes);
+    }
+
+    public function testRecoverWaitsForUninstallLifecycleLock(): void
+    {
+        // 并发回归：卸载已在账本写入临界区内停顿，recover 必须等同一把
+        // 跨进程生命周期锁，不能抢先恢复目录、结案后再被卸载账本覆盖。
+        $this->installAs('enabled');
+        $log = $this->dir . '/order.log';
+        $releaseFile = $this->dir . '/release-uninstall';
+        $this->registry->onUninstall = static function () use ($log, $releaseFile): void {
+            file_put_contents($log, "uninstall-ledger\n", FILE_APPEND);
+            $deadline = microtime(true) + 5.0;
+            while (!is_file($releaseFile) && microtime(true) < $deadline) {
+                usleep(10000);
+            }
+        };
+        $children = [];
+        try {
+            $uninstallPid = pcntl_fork();
+            self::assertGreaterThanOrEqual(0, $uninstallPid);
+            if ($uninstallPid === 0) {
+                $result = $this->executor()->uninstall('sand-hello', 'keep');
+                file_put_contents($log, 'uninstall-done:' . $result['result'] . "\n", FILE_APPEND);
+                exit(0);
+            }
+            $children[] = $uninstallPid;
+            self::assertTrue($this->waitForText($log, 'uninstall-ledger'), '卸载进程没有进入账本写入临界区');
+
+            $recoverPid = pcntl_fork();
+            self::assertGreaterThanOrEqual(0, $recoverPid);
+            if ($recoverPid === 0) {
+                $result = $this->executor()->recover();
+                file_put_contents($log, 'recover-done:' . $result['result'] . "\n", FILE_APPEND);
+                exit(0);
+            }
+            $children[] = $recoverPid;
+            usleep(200000);
+            $during = file_get_contents($log);
+            self::assertIsString($during);
+            self::assertStringNotContainsString('recover-done', $during, 'recover 未等待卸载生命周期锁');
+
+            file_put_contents($releaseFile, '1');
+            self::assertTrue($this->waitForText($log, 'uninstall-done:ok'), '卸载没有正常结束');
+            self::assertTrue($this->waitForText($log, 'recover-done:ok'), '恢复没有正常结束');
+            $finished = file_get_contents($log);
+            self::assertIsString($finished);
+            $uninstallDone = strpos($finished, 'uninstall-done:ok');
+            $recoverDone = strpos($finished, 'recover-done:ok');
+            self::assertNotFalse($uninstallDone);
+            self::assertNotFalse($recoverDone);
+            self::assertLessThan($recoverDone, $uninstallDone);
+        } finally {
+            if (!is_file($releaseFile)) {
+                file_put_contents($releaseFile, '1');
+            }
+            foreach ($children as $pid) {
+                $this->reapChild($pid);
+            }
+            $this->registry->onUninstall = null;
+        }
     }
 
     public function testUninstallDeletePolicyReportsPendingDataRemoval(): void
@@ -509,11 +570,13 @@ final class PackageExecutorTest extends TestCase
     {
         // 中断现场：journal 记了 backup 路径、steps 空，backup 目录真实存在
         // （setPaths 已挪到 rename 之前的产物）→ 恢复后插件目录得回来
+        $this->installAs('enabled');
         $work = $this->dir . '/work';
         $plugin = $this->pluginPath('sand-hello');
         $backup = $work . '/backup-sand-hello-uninstall-a1b2c3d4e5f6';
-        mkdir($backup, 0755, true);
-        file_put_contents($backup . '/manifest.json', PackageKit::fixtureManifest('sand-hello'));
+        self::assertTrue(rename($plugin, $backup));
+        $snapshot = $this->registry->snapshot('sand-hello');
+        self::assertNotNull($snapshot);
         $journal = [
             'kind' => 'uninstall',
             'app' => 'sand-hello',
@@ -522,6 +585,14 @@ final class PackageExecutorTest extends TestCase
             'staged' => null,
             'backup' => $backup,
             'plugin' => $plugin,
+            'registry_snapshot' => [
+                'name' => $snapshot->name,
+                'version' => $snapshot->version,
+                'manifest_sha256' => $snapshot->manifestSha256,
+                'state' => $snapshot->state,
+                'desired_state' => $snapshot->desiredState,
+                'uninstall_time' => $snapshot->uninstallTime,
+            ],
         ];
         $encoded = json_encode($journal);
         self::assertIsString($encoded);
@@ -1049,9 +1120,8 @@ final class PackageExecutorTest extends TestCase
 
         self::assertSame('0.1.0', $second->installedVersion('sand-hello'));
         self::assertSame(['sand-hello' => '0.1.0'], $second->installedVersions());
-        self::assertFalse($second->isExecutable('sand-hello'));
+        self::assertTrue($second->isExecutable('sand-hello'));
 
-        $second->recordEnable('sand-hello');
         $snapshot = $second->snapshot('sand-hello');
         self::assertNotNull($snapshot);
         $second->recordInstall('sand-hello', 'sand-hello', '0.2.0', 'y');
@@ -1190,6 +1260,36 @@ final class PackageExecutorTest extends TestCase
         self::assertNull($this->registry->installedVersion($app));
         $leftovers = glob($this->dir . '/work/*');
         self::assertTrue($leftovers === false || $leftovers === [], 'work-dir 有残留文件');
+    }
+
+    private function waitForText(string $file, string $needle): bool
+    {
+        $deadline = microtime(true) + 5.0;
+        while (microtime(true) < $deadline) {
+            $text = is_file($file) ? file_get_contents($file) : false;
+            if (is_string($text) && str_contains($text, $needle)) {
+                return true;
+            }
+            usleep(10000);
+        }
+
+        return false;
+    }
+
+    private function reapChild(int $pid): void
+    {
+        $deadline = microtime(true) + 3.0;
+        while (microtime(true) < $deadline) {
+            $status = 0;
+            $done = pcntl_waitpid($pid, $status, WNOHANG);
+            if ($done === $pid || $done === -1) {
+                return;
+            }
+            usleep(10000);
+        }
+        posix_kill($pid, SIGKILL);
+        $status = 0;
+        pcntl_waitpid($pid, $status);
     }
 
     private function executor(string $dbDriver = 'pgsql'): PackageExecutor

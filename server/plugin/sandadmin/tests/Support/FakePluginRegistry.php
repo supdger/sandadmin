@@ -60,7 +60,7 @@ final class FakePluginRegistry implements PluginRegistry
             'name' => $name,
             'version' => $version,
             'sha256' => $manifestSha256,
-            'state' => $state === 'uninstalled' ? 'disabled' : $state,
+            'state' => $state === 'uninstalled' ? 'enabled' : $state,
         ];
     }
 

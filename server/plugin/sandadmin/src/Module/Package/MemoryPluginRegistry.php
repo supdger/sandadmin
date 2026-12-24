@@ -102,7 +102,7 @@ final class MemoryPluginRegistry implements PluginRegistry
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
         $state = $this->rows[$app]['state'] ?? 'uninstalled';
-        $this->rows[$app] = ['version' => $version, 'state' => $state === 'uninstalled' ? 'disabled' : $state];
+        $this->rows[$app] = ['version' => $version, 'state' => $state === 'uninstalled' ? 'enabled' : $state];
         $this->save();
     }
 

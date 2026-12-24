@@ -126,11 +126,12 @@ final class PackageContractLifecycleTest extends TestCase
                     'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
                     [$requestId],
                 ));
-                $this->assertSame('disabled', self::$conn->fetchOne(
+                $this->assertSame('enabled', self::$conn->fetchOne(
                     "SELECT state FROM sand_system_plugin WHERE code = 'flow'",
                 ));
                 $registry = new DbalPluginRegistry(self::$conn);
-                $this->assertFalse($registry->isExecutable('flow'));
+                $this->assertTrue($registry->isExecutable('flow'));
+                $registry->recordDisable('flow');
                 $this->finishUpgrade($ops, $owner, 'plugin_upgrade');
                 $this->assertSame(['1.1.0', 'disabled', 'disabled'], $this->flowRow(), '升级不得启用已停用插件');
 
@@ -142,6 +143,39 @@ final class PackageContractLifecycleTest extends TestCase
                 $this->assertIsString($list);
                 $this->assertStringContainsString('plugin/sand-hello/config/route.php', $list);
                 $this->assertFileExists($repo . '/server/plugin/sand-hello/config/route.generated.php');
+            });
+        } finally {
+            self::removeTree($repo);
+        }
+    }
+
+    public function testReinstallAfterKeepUninstallReachesEnabled(): void
+    {
+        $repo = $this->makeRepo();
+        try {
+            self::copyTree(self::fixtureDir('sand-hello'), $repo . '/server/plugin/sand-hello');
+            $this->withPackageOpsEnabled(function () use ($repo): void {
+                $owner = $this->ownerActor('13700088003', 'pkgreinstall', '重装启用人');
+                $ops = new PackageOps(self::$conn, $repo);
+                $accepted = $ops->install('flow', $owner, 'req-pkg-reinstall-first');
+                $this->assertSame(200, $accepted['status']);
+                $this->advanceToEnd($ops, $this->requestId($accepted));
+
+                $removed = $ops->uninstall('flow', false, $owner, 'req-pkg-reinstall-remove');
+                $this->assertSame(200, $removed['status']);
+                $this->advanceToEnd($ops, $this->requestId($removed));
+                $this->assertSame('uninstalled', self::$conn->fetchOne(
+                    "SELECT state FROM sand_system_plugin WHERE code = 'flow'",
+                ));
+
+                $reinstalled = $ops->install('flow', $owner, 'req-pkg-reinstall-second');
+                $this->assertSame(200, $reinstalled['status']);
+                $this->advanceToEnd($ops, $this->requestId($reinstalled));
+
+                $row = self::$conn->fetchNumeric("SELECT state, desired_state FROM sand_system_plugin WHERE code = 'flow'");
+                $this->assertIsArray($row);
+                $this->assertSame(['enabled', 'enabled'], $row);
+                $this->assertTrue((new DbalPluginRegistry(self::$conn))->isExecutable('flow'));
             });
         } finally {
             self::removeTree($repo);

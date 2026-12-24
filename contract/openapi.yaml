@@ -131,7 +131,7 @@ x-plugin-lifecycle:
       - uninstalled
       - broken
     legacy_alias:
-      installed: "历史字段值；N01 迁移后按既有启用关系映射为 enabled 或 disabled，禁止新代码再写入 installed"
+      installed: "历史字段值；N01 迁移后按旧两态执行语义一律映射为 enabled，禁止新代码再写入 installed"
     derived_runtime:
       - ready
       - draining
@@ -156,7 +156,7 @@ x-plugin-lifecycle:
     - purge_offline
   transitions:
     - {from: null, to: installing, action: install, note: 首次安装登记}
-    - {from: installing, to: disabled, action: install, note: 安装、迁移与装配全部成功}
+    - {from: installing, to: enabled, action: install, note: 安装、迁移与装配全部成功并按两态启用语义放行}
     - {from: installing, to: broken, action: install, note: 已产生无法确认的数据库或文件副作用}
     - {from: installing, to: null, action: recover, note: 确认完全无副作用后回退清理}
     - {from: disabled, to: enabled, action: enable, note: 兼容性、依赖、连接预算、前端资源与二次验证全部通过}
