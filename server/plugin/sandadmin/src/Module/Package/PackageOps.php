@@ -675,7 +675,7 @@ final class PackageOps
 
     /**
      * 真实 ZIP 上传隔离与申请登记：
-     * Web 进程只做流式魔数/体积检查与不可执行隔离落盘，绝不解包或执行包内代码。
+     * Web 进程只做流式魔数/体积检查、只读身份核对与不可执行隔离落盘，绝不解包或执行包内代码。
      *
      * @return array{status: int, body: array<string, mixed>}
      */
@@ -718,6 +718,15 @@ final class PackageOps
         }
 
         $packageHash = $staged['sha256'];
+        // 只读 zip 目录和根清单核对真实插件身份；这里不解包、不落地，网页请求不能凭文件名或客户端字段指定别的目标插件。
+        $inspection = PackageArchive::inspect($staged['path'], $packageHash);
+        $packageManifest = $inspection['manifest'];
+        if (!$packageManifest instanceof PluginPackageManifest || $packageManifest->app !== $pluginCode) {
+            $this->removeFileQuietly($staged['path']);
+
+            return ApiOutcome::fail(422, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID), [], $requestId);
+        }
+
         $payload = [
             'mode' => 'install',
             'plugin_code' => $pluginCode,

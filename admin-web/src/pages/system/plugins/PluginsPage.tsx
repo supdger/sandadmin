@@ -56,6 +56,7 @@ import {
   pluginNeedsRecovery,
   requiredDependencies,
 } from './pluginView';
+import { pluginCodeFromPackage } from './packageIdentity';
 import { usePluginOperation } from './usePluginOperation';
 
 const PLUGINS_QUERY_KEY = ['plugins'] as const;
@@ -728,8 +729,14 @@ export function PluginsPage() {
                   const file = event.target.files?.[0];
                   event.target.value = '';
                   if (file) {
-                    const code = file.name.replace(/\.zip$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-                    startAction({ kind: 'upload', code: code || file.name, name: file.name, file });
+                    void (async () => {
+                      const code = await pluginCodeFromPackage(file);
+                      if (code === null) {
+                        Toast.error(t('uploadInvalid'));
+                        return;
+                      }
+                      startAction({ kind: 'upload', code, name: file.name, file });
+                    })();
                   }
                 }}
               />

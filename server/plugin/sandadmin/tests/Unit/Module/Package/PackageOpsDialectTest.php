@@ -299,8 +299,9 @@ final class PackageOpsDialectTest extends TestCase
         SnowflakeRuntime::mount(new LeasedSnowflake(new SnowflakeGenerator(1), IdTestFactory::window(1), new FakeNodeCommand(), 10, getmypid() ?: 1));
         $sourceZip = tempnam(sys_get_temp_dir(), 'sand-upload-src-');
         self::assertIsString($sourceZip);
-        $zipBytes = "PK\x03\x04dummy-zip-payload";
-        file_put_contents($sourceZip, $zipBytes);
+        $this->writePackageZip($sourceZip);
+        $zipBytes = file_get_contents($sourceZip);
+        self::assertIsString($zipBytes);
 
         try {
             $connection = $this->mockConnection(true);
@@ -346,6 +347,34 @@ final class PackageOpsDialectTest extends TestCase
         }
     }
 
+
+    public function testUploadFileRejectsMismatchedPackageIdentity(): void
+    {
+        $sourceZip = tempnam(sys_get_temp_dir(), 'sand-upload-src-');
+        self::assertIsString($sourceZip);
+        $this->writePackageZip($sourceZip);
+
+        try {
+            $ops = new PackageOps(
+                $this->mockConnection(true),
+                null,
+                $this->devManifest,
+                null,
+                $this->sudoService(),
+                new PackageQuarantine($this->quarantineDir),
+            );
+
+            $res = $ops->uploadFile('sand-ai-1.0.0.zip', $sourceZip, 'sand-ai-1-0-0', $this->actor(), 'req-up-bad', '127.0.0.1');
+
+            self::assertSame(422, $res['status']);
+            self::assertSame('PLUGIN_PACKAGE_INVALID', $res['body']['code'] ?? null);
+        } finally {
+            if (is_file($sourceZip)) {
+                unlink($sourceZip);
+            }
+        }
+    }
+
     /** @return Connection&MockObject */
     private function mockConnection(bool $mysql): Connection
     {
@@ -354,6 +383,22 @@ final class PackageOpsDialectTest extends TestCase
         $connection->method('getParams')->willReturn(['serverVersion' => $mysql ? '8.4.0' : '15.0']);
 
         return $connection;
+    }
+
+
+    private function writePackageZip(string $path, string $app = 'sand-ai'): void
+    {
+        $zip = new \ZipArchive();
+        self::assertTrue($zip->open($path, \ZipArchive::CREATE | \ZipArchive::OVERWRITE));
+        $zip->addFromString('manifest.json', json_encode([
+            'app' => $app,
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'kernel_api_max' => '1.9.9',
+            'databases' => ['mysql'],
+        ], JSON_UNESCAPED_SLASHES) ?: '{}');
+        $zip->addFromString('server/index.php', '<?php // fixture');
+        $zip->close();
     }
 
     private function actor(): OrgActor
