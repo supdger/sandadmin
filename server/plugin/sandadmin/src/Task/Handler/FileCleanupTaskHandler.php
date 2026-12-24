@@ -21,10 +21,6 @@ use Sandadmin\Task\TaskRun;
  */
 final class FileCleanupTaskHandler implements TaskHandler
 {
-    private ?PdoFileCleanup $files = null;
-
-    private ?LocalFileStorage $storage = null;
-
     /**
      * @param \Closure(): \PDO $pdoFactory
      * @param \Closure(): LocalFileStorage $storageFactory
@@ -41,7 +37,8 @@ final class FileCleanupTaskHandler implements TaskHandler
     public function handle(TaskRun $task, TaskProgress $progress): array
     {
         $cutoff = new \DateTimeImmutable('-30 days', new \DateTimeZone('UTC'));
-        $files = $this->files();
+        $files = new PdoFileCleanup(($this->pdoFactory)());
+        $storage = ($this->storageFactory)();
         $afterId = 0;
         $deleted = 0;
         $freed = 0;
@@ -60,7 +57,6 @@ final class FileCleanupTaskHandler implements TaskHandler
                 if (!$row['tombstoned'] && !$files->retireActiveFile($row['id'], $cutoff)) {
                     continue;
                 }
-                $storage = $this->storage();
                 $objectExisted = $storage->exists($row['storage_key']);
                 if ($objectExisted) {
                     $storage->delete($row['storage_key']);
@@ -77,23 +73,5 @@ final class FileCleanupTaskHandler implements TaskHandler
             'freed_bytes' => $freed,
             'scanned_count' => $scanned,
         ];
-    }
-
-    private function files(): PdoFileCleanup
-    {
-        if (!$this->files instanceof PdoFileCleanup) {
-            $this->files = new PdoFileCleanup(($this->pdoFactory)());
-        }
-
-        return $this->files;
-    }
-
-    private function storage(): LocalFileStorage
-    {
-        if (!$this->storage instanceof LocalFileStorage) {
-            $this->storage = ($this->storageFactory)();
-        }
-
-        return $this->storage;
     }
 }
