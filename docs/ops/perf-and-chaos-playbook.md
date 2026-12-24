@@ -7,7 +7,7 @@
 - 服务地址强制是本机 loopback 的 `http://127.0.0.1:8791`；非 8791 或非 loopback 目标会在发起请求前直接拒绝。压测计划里的每个 path/绝对 URL 也会逐条核验，跳出同主机同端口的目标或重定向一律失败，不能借路径拼接或 host 注入打到别的实例。必须在运行 SandAdmin 的同一台机器上执行，内存采样、Worker 识别和故障演练才能看到本机进程。
 - 只在专用测试环境执行。不要在存有真实账号、真实业务数据或生产 `.env` 的实例上执行。
 - 实测前必须给隔离实例登记同一个令牌：在 `server/.sand-perf-isolation` 写入令牌，并通过 `SAND_PERF_ISOLATION_TOKEN` 或 `--isolation-token` 传给套件。worker master 必须能从该 `server/` 目录识别出来。
-- 数据库连接必须与该实例 `server/.env` 的 DB 目标一致；Docker 故障注入容器必须带 label `sandadmin.perf.instance=<令牌>`，或命名为 `sand-perf-<令牌>-...`。数据库容器必须匹配实例 DB 端口；Redis 容器只要确实服务实例配置中的至少一个 Redis 角色即可演练。host 网络容器没有端口发布表时，套件会反查监听进程确实属于该容器，无法确认就拒绝。无容器数据库断连只按已核验 Worker 的 socket 连接标记切断本次测试实例自己的数据库会话，不按库名横扫其他客户端。
+- 数据库连接必须与该实例 `server/.env` 的 DB 目标一致；Docker 故障注入容器必须带 label `sandadmin.perf.instance=<令牌>`，或命名为 `sand-perf-<令牌>-...`。数据库容器必须匹配实例 DB 端口；Redis 容器只要确实服务实例配置中的至少一个 cache/session/lock 受探测角色即可演练。host 网络容器没有端口发布表时，套件会反查监听进程确实属于该容器，无法确认就拒绝。无容器数据库断连只按已核验 Worker 的 socket 连接标记切断本次测试实例自己的数据库会话，不按库名横扫其他客户端。
 - 套件不会擅自启动新的 MySQL、PostgreSQL 或 Redis 容器，也不会安装/重置 SandAdmin。数据库、Redis 与 SandAdmin 必须由外部按正常流程先准备好。
 - 故障注入只作用于显式传入且通过隔离核验的容器名，动作固定为 Docker `restart/stop/start` 白名单；脚本不会猜测生产容器，也不再执行自定义 shell 命令。
 - 真实登录压测会走完整验证码、登录和 Cookie 会话链；验证码坐标只从显式传入的专用测试库读取，用于自动化点击答案，不绕过服务端校验。

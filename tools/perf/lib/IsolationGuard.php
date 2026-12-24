@@ -448,21 +448,14 @@ final class IsolationGuard
         if ($containerId === '') {
             throw new \RuntimeException('host 网络容器缺少 Id，端口归属无法核验，拒绝故障注入');
         }
-        $rawV4 = shell_exec('ss -4 -ltnpH 2>/dev/null');
-        $rawV6 = shell_exec('ss -6 -ltnpH 2>/dev/null');
+        $rawV4 = shell_exec('ss -4 -ltnpeH 2>/dev/null');
+        $rawV6 = shell_exec('ss -6 -ltnpeH 2>/dev/null');
         if ((!is_string($rawV4) || trim($rawV4) === '') && (!is_string($rawV6) || trim($rawV6) === '')) {
             throw new \RuntimeException('无法读取 host 网络监听进程，端口归属无法核验，拒绝故障注入');
         }
+        $raw = self::tagListenerRows($rawV4, '4') . "\n" . self::tagListenerRows($rawV6, '6');
         $containerPid = (int) ($container['State']['Pid'] ?? 0);
         foreach ($endpoints as $endpoint) {
-            $host = self::hostIdentity($endpoint['host']);
-            if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
-                $raw = is_string($rawV4) ? $rawV4 : '';
-            } elseif (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
-                $raw = is_string($rawV6) ? $rawV6 : '';
-            } else {
-                $raw = (is_string($rawV4) ? $rawV4 : '') . "\n" . (is_string($rawV6) ? $rawV6 : '');
-            }
             if (self::containerHostPortOwned($raw, $endpoint['host'], $endpoint['port'], $containerId, $containerPid)) {
                 return;
             }
@@ -470,17 +463,40 @@ final class IsolationGuard
         throw new \RuntimeException('host 网络容器端口归属无法确认属于该隔离实例，拒绝故障注入');
     }
 
+    private static function tagListenerRows(?string $raw, string $family): string
+    {
+        if (!is_string($raw) || trim($raw) === '') {
+            return '';
+        }
+        $rows = [];
+        foreach (preg_split('/\r?\n/', trim($raw)) ?: [] as $line) {
+            $line = trim((string) $line);
+            if ($line !== '') {
+                $rows[] = $family . '|' . $line;
+            }
+        }
+
+        return implode("\n", $rows);
+    }
+
     private static function containerHostPortOwned(string $ssOutput, string $endpointHost, int $endpointPort, string $containerId, int $containerPid): bool
     {
         // localhost 可能解析到任一地址族，所有匹配到的监听者都必须属于该容器。
         $owned = false;
         foreach (preg_split('/\r?\n/', trim($ssOutput)) ?: [] as $line) {
-            $fields = preg_split('/\s+/', trim((string) $line), 6);
+            $line = trim((string) $line);
+            $family = '';
+            if (preg_match('/\A([46])\|(.+)\z/', $line, $familyMatch) === 1) {
+                $family = $familyMatch[1];
+                $line = $familyMatch[2];
+            }
+            $fields = preg_split('/\s+/', $line, 6);
             if (!is_array($fields) || count($fields) < 5) {
                 continue;
             }
             [$listenerHost, $listenerPort] = self::splitListenerAddress($fields[3]);
-            if ($listenerPort !== $endpointPort || !self::listenerHostMatchesEndpoint($listenerHost, $endpointHost)) {
+            $v6Only = str_contains($line, 'v6only:1') ? true : (str_contains($line, 'v6only:0') ? false : null);
+            if ($listenerPort !== $endpointPort || !self::listenerHostMatchesEndpoint($listenerHost, $endpointHost, $family, $v6Only)) {
                 continue;
             }
             if (preg_match_all('/pid=(\d+)/', $fields[5] ?? '', $matches) < 1) {
@@ -542,24 +558,31 @@ final class IsolationGuard
         return [strtolower($host), preg_match('/\A\d+\z/', $rawPort) === 1 ? (int) $rawPort : 0];
     }
 
-    private static function listenerHostMatchesEndpoint(string $listenerHost, string $endpointHost): bool
+    private static function listenerHostMatchesEndpoint(string $listenerHost, string $endpointHost, string $family = '', ?bool $v6Only = null): bool
     {
         $endpoint = self::hostIdentity($endpointHost);
         $endpointIsV4 = filter_var($endpoint, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
         $endpointIsV6 = filter_var($endpoint, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
         $endpointAmbiguous = in_array($endpoint, ['localhost', 'localhost.localdomain'], true);
-        if ($listenerHost === '*') {
-            return true;
-        }
-        if ($listenerHost === '0.0.0.0') {
-            return $endpointIsV4 || $endpointAmbiguous;
-        }
-        if ($listenerHost === '::') {
-            return $endpointIsV6 || $endpointAmbiguous;
-        }
         $listener = self::hostIdentity($listenerHost);
         if ($listener === $endpoint) {
             return true;
+        }
+        if ($listener === '0.0.0.0') {
+            return $endpointIsV4 || $endpointAmbiguous;
+        }
+        if (in_array($listener, ['::', '*'], true)) {
+            if ($endpointAmbiguous) {
+                return true;
+            }
+            if ($endpointIsV6) {
+                return $family !== '4';
+            }
+            if ($endpointIsV4) {
+                return $family === '4' || ($family === '6' && $v6Only === false);
+            }
+
+            return false;
         }
         if ($endpointAmbiguous) {
             return in_array($listener, ['localhost', 'localhost.localdomain', '127.0.0.1', '::1'], true);
@@ -612,7 +635,6 @@ final class IsolationGuard
                 $endpoints[$host . ':' . $port] = ['host' => $host, 'port' => $port];
             }
         };
-        $add($defaultHost, self::envPort($env, 'REDIS_PORT', 6379));
         foreach (['CACHE', 'SESSION', 'LOCK'] as $role) {
             $roleHost = self::normalizeHost((string) ($env['REDIS_' . $role . '_HOST'] ?? ''));
             $add($roleHost !== '' ? $roleHost : $defaultHost, self::envPort($env, 'REDIS_' . $role . '_PORT', 6379));

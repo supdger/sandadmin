@@ -143,6 +143,33 @@ final class IsolationSafetyTest extends TestCase
         }
     }
 
+    public function testRedisContainerMustServeProbedRole(): void
+    {
+        $fixture = $this->startIsolationFixture('ready', false);
+        try {
+            file_put_contents($fixture['server_root'] . '/.env', implode("\n", [
+                'APP_ENV=test',
+                'DB_HOST=127.0.0.1',
+                'DB_PORT=5432',
+                'DB_NAME=sand_test',
+                'REDIS_HOST=127.0.0.1',
+                'REDIS_PORT=6390',
+                'REDIS_CACHE_HOST=127.0.0.1',
+                'REDIS_CACHE_PORT=6379',
+                '',
+            ]));
+            $env = $fixture['env'];
+            $env['FAKE_REDIS_PORT'] = '6390';
+            $run = perfRunCommand($this->chaosCommand($fixture), $env);
+            self::assertSame(1, $run['code'], $run['output']);
+            self::assertStringContainsString('容器发布地址或端口', $run['output']);
+            $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
+            self::assertStringNotContainsString('stop fake-container-id', $dockerLog);
+        } finally {
+            $this->stopIsolationFixture($fixture);
+        }
+    }
+
     public function testRedisContainerMustPublishConfiguredLoopbackAddress(): void
     {
         $fixture = $this->startIsolationFixture('ready', false);
@@ -356,6 +383,12 @@ final class IsolationSafetyTest extends TestCase
 
         self::assertTrue($owned($v4, '127.0.0.1'));
         self::assertTrue($owned($line('*', $mine), '::1'));
+        self::assertFalse($owned('4|' . $line('*', $mine), '::1'));
+        self::assertTrue($owned('6|' . $line('*', $mine), '::1'));
+        self::assertFalse($owned('6|' . $line('*', $mine), '127.0.0.1'));
+        self::assertFalse($owned('6|' . $line('*', $mine . ' v6only:1'), '127.0.0.1'));
+        self::assertTrue($owned('6|' . $line('*', $mine . ' v6only:0'), '127.0.0.1'));
+        self::assertTrue($owned('6|' . $line('[::]', $mine . ' v6only:0'), '127.0.0.1'));
         self::assertTrue($owned($v4 . $line('[::1]', $mine), 'localhost'));
         foreach ([$line('[::1]', $other), $line('[::]', $other), $line('[::1]', '')] as $foreignV6) {
             self::assertFalse($owned($v4 . $foreignV6, 'localhost'), $foreignV6);
