@@ -230,25 +230,42 @@ function releaseGlobMatch(string $pattern, string $path): bool
     return preg_match('#^' . $regex . '$#', $path) === 1;
 }
 
-/** 生产启动守卫、制品路由校验与说明文档按既有 dev 链门禁口径允许提到被禁止的开发符号。 */
+/** 生产启动守卫、制品路由校验与说明文档按既有 dev 链门禁口径允许提到被禁止的开发符号；到期日后自动失效。 */
 const RELEASE_DEV_SCAN_WHITELIST = [
-    'server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php',
-    'tools/check-production-routes.php',
-    'RELEASE-NOTES-0.2.4.md',
-    'RELEASE-CHECKLIST.md',
-    'admin-web/README.md',
-    'tools/typephp-盘点.md',
-    'tools/contract-盘点.md',
-    'tools/contract-设计.md',
-    'contract/api-conventions.md',
-    'server/plugin/sandadmin/contract/kernel-api-surface.json',
-    'admin-web/vite.config.ts',
-    'admin-web/eslint.config.js',
+    // 生产启动自检必须引用开发标记类名判断残留。
+    'server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php' => '2027-06-30',
+    // 制品安装前路由校验器必须随包发布，并列举被禁开发路由。
+    'tools/check-production-routes.php' => '2027-06-30',
+    // 以下为发版说明、契约说明或构建配置里的文字性引用。
+    'RELEASE-NOTES-0.2.4.md' => '2027-06-30',
+    'RELEASE-CHECKLIST.md' => '2027-06-30',
+    'admin-web/README.md' => '2027-06-30',
+    'tools/typephp-盘点.md' => '2027-06-30',
+    'tools/contract-盘点.md' => '2027-06-30',
+    'tools/contract-设计.md' => '2027-06-30',
+    'contract/api-conventions.md' => '2027-06-30',
+    'server/plugin/sandadmin/contract/kernel-api-surface.json' => '2027-06-30',
+    'admin-web/vite.config.ts' => '2027-06-30',
+    'admin-web/eslint.config.js' => '2027-06-30',
 ];
 
-function releaseDevScanWhitelisted(string $rel): bool
+function releaseDevScanDateValid(string $date): bool
 {
-    foreach (RELEASE_DEV_SCAN_WHITELIST as $path) {
+    if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) !== 1) {
+        return false;
+    }
+    [$year, $month, $day] = array_map('intval', explode('-', $date));
+
+    return checkdate($month, $day, $year);
+}
+
+function releaseDevScanWhitelisted(string $rel, ?string $today = null): bool
+{
+    $today ??= gmdate('Y-m-d');
+    foreach (RELEASE_DEV_SCAN_WHITELIST as $path => $expires) {
+        if (!releaseDevScanDateValid($expires) || $expires < $today) {
+            continue;
+        }
         $prefix = rtrim($path, '/');
         if ($rel === $prefix || str_starts_with($rel, $prefix . '/')) {
             return true;
@@ -746,6 +763,10 @@ function releaseReport(string $artifact, array $violations, array $stats): array
         'stats' => $stats,
         'violations' => $violations,
     ];
+}
+
+if (PHP_SAPI !== 'cli' || realpath((string) ($_SERVER['argv'][0] ?? '')) !== __FILE__) {
+    return;
 }
 
 $artifact = null;
