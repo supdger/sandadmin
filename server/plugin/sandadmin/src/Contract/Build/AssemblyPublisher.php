@@ -132,8 +132,38 @@ final class AssemblyPublisher
                 throw new \RuntimeException('ASSEMBLY_MISMATCH: 没有可回退的历史装配代次');
             }
 
+            $currentReleaseDir = self::releaseDir($assemblyRoot, $current['release_id']);
+            $currentVerification = new AssemblyVerification(
+                trustFile: $verification->trustFile,
+                expectedPlugins: null,
+                requireSignature: $verification->requireSignature,
+                expectedBuildKind: $verification->expectedBuildKind,
+                serverRoot: $verification->serverRoot,
+            );
+            AssemblyManifest::verifyDirectory($currentReleaseDir, $currentVerification);
+
+            $rollbackBackup = null;
+            $currentBackup = null;
+            $backupFile = $currentReleaseDir . '/runtime-backup.json';
+            if (is_file($backupFile)) {
+                $serverRoot = $verification->serverRoot ?? self::inferServerRoot($assemblyRoot);
+                if ($serverRoot === null) {
+                    throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 回退运行期产物快照需要 serverRoot');
+                }
+                $repoRoot = dirname(str_replace('\\', '/', $serverRoot));
+                $raw = @file_get_contents($backupFile);
+                $decoded = is_string($raw) ? json_decode($raw, true) : null;
+                if (!is_array($decoded)) {
+                    throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 运行期产物回退快照不可读或非法');
+                }
+                $rollbackBackup = RuntimeArtifactBackup::fromDocument($repoRoot, $decoded);
+                $currentBackup = RuntimeArtifactBackup::capture($repoRoot, $rollbackBackup->paths());
+            }
+
             $releaseDir = self::releaseDir($assemblyRoot, $releaseId);
-            AssemblyManifest::verifyDirectory($releaseDir, $verification);
+            if ($rollbackBackup === null) {
+                AssemblyManifest::verifyDirectory($releaseDir, $verification);
+            }
             $manifestHash = SourceHash::hashFile($releaseDir . '/' . AssemblyManifest::MANIFEST_FILE);
 
             $pointer = self::pointerPayload($releaseId, $manifestHash, $current['release_id']);
@@ -144,7 +174,27 @@ final class AssemblyPublisher
                 if ($beforeCommit !== $current) {
                     throw new \RuntimeException('ASSEMBLY_MISMATCH: 回退临界区内当前代次发生变化');
                 }
-                self::writePointerAtomic($pointerFile, $pointer);
+
+                if ($rollbackBackup !== null && $currentBackup !== null) {
+                    try {
+                        $rollbackBackup->restore();
+                        AssemblyManifest::verifyDirectory($releaseDir, $verification);
+                        self::writePointerAtomic($pointerFile, $pointer);
+                    } catch (\Throwable $error) {
+                        try {
+                            $currentBackup->restore();
+                        } catch (\Throwable $restoreError) {
+                            throw new \RuntimeException(
+                                $error->getMessage() . '；且现役运行期产物恢复失败：' . $restoreError->getMessage(),
+                                0,
+                                $error,
+                            );
+                        }
+                        throw $error;
+                    }
+                } else {
+                    self::writePointerAtomic($pointerFile, $pointer);
+                }
 
                 return $pointer;
             } finally {
@@ -155,6 +205,18 @@ final class AssemblyPublisher
                 $lease->release();
             }
         }
+    }
+
+    /** 发行布局下由固定装配位置推导 server 根；自定义装配根必须由调用方显式给 serverRoot。 */
+    private static function inferServerRoot(string $assemblyRoot): ?string
+    {
+        $normalized = rtrim(str_replace('\\', '/', $assemblyRoot), '/');
+        $suffix = '/config/plugin/sandadmin/assembly';
+        if (!str_ends_with($normalized, $suffix)) {
+            return null;
+        }
+
+        return substr($normalized, 0, -strlen($suffix));
     }
 
     /**

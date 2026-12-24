@@ -172,7 +172,7 @@ final class ContractBuild
         }
 
         if ($runtimeOnly) {
-            $runtimePaths = array_flip(self::runtimeArtifactPaths());
+            $runtimePaths = array_flip(self::runtimeArtifactPaths(array_keys($pluginOps)));
             foreach (array_keys($artifacts) as $rel) {
                 if (!isset($runtimePaths[$rel])) {
                     unset($artifacts[$rel]);
@@ -492,14 +492,15 @@ final class ContractBuild
     }
 
     /**
-     * 生产实例升级会重写的宿主运行期契约产物。插件包内文件、前端源码和测试骨架
-     * 不在此列：运行实例只刷新宿主聚合产物，已安装插件包本体保持原样。
+     * 生产实例升级会重写的运行期契约产物。宿主聚合产物与受管插件的生成路由
+     * 必须按同一源哈希一起刷新；插件契约、源码、清单、前端源码和测试骨架不在此列。
      *
+     * @param list<string> $managedPlugins
      * @return list<string>
      */
-    public static function runtimeArtifactPaths(): array
+    public static function runtimeArtifactPaths(array $managedPlugins = []): array
     {
-        return [
+        $paths = [
             'server/plugin/sandadmin/contract/openapi.yaml',
             'server/plugin/sandadmin/config/route.generated.php',
             'server/plugin/sandadmin/config/plugin-routes.generated.json',
@@ -510,6 +511,15 @@ final class ContractBuild
             'server/plugin/sandadmin/src/Contract/Generated/ErrorCodeRegistry.php',
             'server/plugin/sandadmin/resource/translations/zh_CN/error.php',
         ];
+        foreach ($managedPlugins as $app) {
+            if (preg_match('/^[a-z0-9][a-z0-9-]*$/', $app) !== 1 || $app === 'sandadmin') {
+                continue;
+            }
+            $paths[] = 'server/plugin/' . $app . '/config/route.generated.php';
+            $paths[] = 'server/plugin/' . $app . '/config/route.php';
+        }
+
+        return array_values(array_unique($paths));
     }
 
     private static function writeFile(string $absolute, string $content): void

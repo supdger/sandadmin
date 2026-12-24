@@ -81,6 +81,7 @@ PHP,
         mkdir($ignoredDir . '/config', 0o700, true);
         file_put_contents($ignoredDir . '/config/route.php', "<?php\nreturn [];\n");
 
+        $this->refreshRuntimeArtifacts(['sand-hello']);
         $beforeSnap = self::snapshotDir($pluginDir);
         $assemblyRoot = $this->workRoot . '/assembly';
         [$signingKey, $trustFile] = self::ed25519TrustFixture($this->workRoot);
@@ -243,10 +244,11 @@ PHP,
         AssemblyPublisher::activate($first['candidate_dir'], $assemblyRoot, $pointerFile);
 
         self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        $runtimeBackup = $this->refreshRuntimeArtifacts(['sand-hello']);
         $second = AssemblyBuilder::buildCandidate(
             $this->workRoot,
             $assemblyRoot,
-            new AssemblyConfig(releaseId: 'rel_next', managedPlugins: ['sand-hello']),
+            new AssemblyConfig(releaseId: 'rel_next', managedPlugins: ['sand-hello'], runtimeBackup: $runtimeBackup),
         );
 
         // 错误的前置代次被硬拦截
@@ -262,9 +264,10 @@ PHP,
         $this->assertSame('rel_base', $switched['previous_release_id']);
         $this->assertDirectoryExists($assemblyRoot . '/releases/rel_base');
 
-        $rolled = AssemblyPublisher::rollback($assemblyRoot, $pointerFile);
+        $rollbackVerification = new AssemblyVerification(expectedPlugins: [], serverRoot: $this->workRoot . '/server');
+        $rolled = AssemblyPublisher::rollback($assemblyRoot, $pointerFile, verification: $rollbackVerification);
         $this->assertSame('rel_base', $rolled['release_id']);
-        $verified = GeneratedIntegrity::assertAssembly($pointerFile, new AssemblyVerification(expectedPlugins: []));
+        $verified = GeneratedIntegrity::assertAssembly($pointerFile, $rollbackVerification);
         $this->assertSame('rel_base', $verified['release_id']);
     }
 
@@ -356,6 +359,7 @@ YAML);
     public function testBuildConnectionLimitSurvivesWorkerCountChange(): void
     {
         self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        $this->refreshRuntimeArtifacts(['sand-hello']);
         $built = AssemblyBuilder::buildCandidate(
             $this->workRoot,
             $this->workRoot . '/assembly',
@@ -658,6 +662,7 @@ YAML);
         }
 
         self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        $this->refreshRuntimeArtifacts(['sand-hello']);
         $instance = AssemblyBuilder::buildCandidate(
             $this->workRoot,
             $assemblyRoot,
@@ -677,11 +682,16 @@ YAML);
         $this->assertArrayHasKey('sand-hello', $upgraded['plugin_versions']);
     }
 
-    public function testRuntimeRefreshPreservesInstalledPluginFiles(): void
+    public function testRuntimeRefreshRebuildsOnlyGeneratedPluginFiles(): void
     {
         $pluginDir = $this->workRoot . '/server/plugin/sand-hello';
         self::copyTree(self::fixtureDir('sand-hello'), $pluginDir);
-        $before = self::snapshotDir($pluginDir);
+        $contractBytes = file_get_contents($pluginDir . '/contract/openapi.yaml');
+        $manifestBytes = file_get_contents($pluginDir . '/manifest.json');
+        $this->assertIsString($contractBytes);
+        $this->assertIsString($manifestBytes);
+        file_put_contents($pluginDir . '/config/route.generated.php', "<?php\n// stale\n");
+        file_put_contents($pluginDir . '/config/route.php', "<?php\n// stale\n");
 
         $report = ContractBuild::build(
             $this->workRoot,
@@ -691,7 +701,14 @@ YAML);
         );
 
         $this->assertSame('ok', $report['result'], implode("\n", array_merge($report['problems'], $report['conflicts'])));
-        $this->assertSame($before, self::snapshotDir($pluginDir));
+        $generated = file_get_contents($pluginDir . '/config/route.generated.php');
+        $shell = file_get_contents($pluginDir . '/config/route.php');
+        $this->assertIsString($generated);
+        $this->assertIsString($shell);
+        $this->assertStringContainsString((string) $report['source_hash'], $generated);
+        $this->assertStringContainsString('route.generated.php', $shell);
+        $this->assertSame($contractBytes, file_get_contents($pluginDir . '/contract/openapi.yaml'));
+        $this->assertSame($manifestBytes, file_get_contents($pluginDir . '/manifest.json'));
         $this->assertFileExists($this->workRoot . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
         $this->assertFileDoesNotExist($this->workRoot . '/admin-web/src/api/v1/contract.generated.ts');
         $this->assertDirectoryDoesNotExist($this->workRoot . '/server/plugin/sandadmin/tests/Contract/Generated');
@@ -1000,6 +1017,7 @@ YAML);
     public function testAssemblyRuntimeBindsGenerationAndWorkerReleaseId(): void
     {
         self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        $this->refreshRuntimeArtifacts(['sand-hello']);
         $assemblyRoot = $this->workRoot . '/assembly';
         $config = new AssemblyConfig(releaseId: 'rel_runtime', managedPlugins: ['sand-hello']);
         $built = AssemblyBuilder::buildCandidate($this->workRoot, $assemblyRoot, $config);
@@ -1053,10 +1071,11 @@ YAML);
         $this->assertSame('rel_route_base', $before['health_release']);
         $this->assertSame('rel_route_base', $before['body_release']);
 
+        $runtimeBackup = $this->refreshRuntimeArtifacts(['sand-hello']);
         $next = AssemblyBuilder::buildCandidate(
             $this->workRoot,
             $assemblyRoot,
-            new AssemblyConfig(releaseId: 'rel_route_next', managedPlugins: ['sand-hello']),
+            new AssemblyConfig(releaseId: 'rel_route_next', managedPlugins: ['sand-hello'], runtimeBackup: $runtimeBackup),
         );
         AssemblyPublisher::activate($next['candidate_dir'], $assemblyRoot, $pointerFile, 'rel_route_base');
         $afterPublish = $this->probeRouteGeneration($pointerFile, 'GET', '/api/admin/v1/plugin/sand-hello/notes');
@@ -1066,7 +1085,12 @@ YAML);
         $this->assertSame('rel_route_next', $afterPublish['health_release']);
         $this->assertSame('rel_route_next', $afterPublish['body_release']);
 
-        AssemblyPublisher::rollback($assemblyRoot, $pointerFile, 'rel_route_base');
+        AssemblyPublisher::rollback(
+            $assemblyRoot,
+            $pointerFile,
+            'rel_route_base',
+            new AssemblyVerification(serverRoot: $this->workRoot . '/server'),
+        );
         $afterRollback = $this->probeRouteGeneration($pointerFile, 'GET', '/api/admin/v1/plugin/sand-hello/notes');
         $this->assertSame('rel_route_base', $afterRollback['release_id']);
         $this->assertSame(0, $afterRollback['route_status']);
@@ -1155,6 +1179,22 @@ PHP;
             'health_release' => is_string($decoded['health_release'] ?? null) ? $decoded['health_release'] : null,
             'body_release' => is_string($decoded['body_release'] ?? null) ? $decoded['body_release'] : null,
         ];
+    }
+
+    /** @param list<string> $managedPlugins */
+    /** @return array<string, mixed> */
+    private function refreshRuntimeArtifacts(array $managedPlugins): array
+    {
+        $backup = RuntimeArtifactBackup::capture($this->workRoot, ContractBuild::runtimeArtifactPaths($managedPlugins));
+        $report = ContractBuild::build(
+            $this->workRoot,
+            write: true,
+            managedPlugins: $managedPlugins,
+            runtimeOnly: true,
+        );
+        $this->assertSame('ok', $report['result'], implode("\n", array_merge($report['problems'], $report['conflicts'])));
+
+        return $backup->toDocument();
     }
 
     /** @return array{0: string, 1: string} 私钥 base64、受信根文件 */

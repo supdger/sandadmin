@@ -115,8 +115,6 @@ fi
 # 实例升级收口走制品内脚本：显式插件清单等效于账本读出的集合，避免 e2e 依赖数据库；
 # 仍完整覆盖宿主新文件 + 实例插件集合重编、外部签名、验签与原子激活。
 cp -R "$ROOT/server/plugin/sandadmin/tests/Fixtures/plugin/sand-hello" "$SERVER/plugin/sand-hello"
-hello_route_mtime_before="$(stat -c '%y' "$SERVER/plugin/sand-hello/config/route.php")"
-hello_generated_mtime_before="$(stat -c '%y' "$SERVER/plugin/sand-hello/config/route.generated.php")"
 (cd "$TMP/deploy/sandadmin-e2e" && bash tools/upgrade-assembly.sh \
     --signing-command "$TMP/assembly-signer" --signing-key-id official-e2e \
     --managed-plugins sand-hello --release-id rel_instance_upgrade_e2e)
@@ -124,10 +122,12 @@ upgraded_release="$(php -r '$m = json_decode((string) file_get_contents($argv[1]
     "$SERVER/config/plugin/sandadmin/assembly/current.json")"
 [ "$upgraded_release" = "rel_instance_upgrade_e2e" ] || fail "实例装配升级后未激活新代次"
 release_id="$upgraded_release"
-[ "$(stat -c '%y' "$SERVER/plugin/sand-hello/config/route.php")" = "$hello_route_mtime_before" ] \
-    || fail "实例升级改写了已安装插件 route.php"
-[ "$(stat -c '%y' "$SERVER/plugin/sand-hello/config/route.generated.php")" = "$hello_generated_mtime_before" ] \
-    || fail "实例升级改写了已安装插件 route.generated.php"
+cmp -s "$SERVER/plugin/sand-hello/config/route.php" \
+    "$SERVER/config/plugin/sandadmin/assembly/releases/rel_instance_upgrade_e2e/plugin-routes/sand-hello/route.php" \
+    || fail "实例升级后的插件 route.php 与装配成员不一致"
+cmp -s "$SERVER/plugin/sand-hello/config/route.generated.php" \
+    "$SERVER/config/plugin/sandadmin/assembly/releases/rel_instance_upgrade_e2e/plugin-routes/sand-hello/route.generated.php" \
+    || fail "实例升级后的插件 route.generated.php 与装配成员不一致"
 
 runtime_digest_before="$(sha256sum \
     "$SERVER/plugin/sandadmin/config/route.generated.php" \

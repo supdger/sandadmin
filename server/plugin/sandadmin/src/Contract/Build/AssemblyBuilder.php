@@ -168,6 +168,11 @@ final class AssemblyBuilder
             $sourceHash,
         );
 
+        if ($config->runtimeBackup !== null) {
+            RuntimeArtifactBackup::fromDocument($repoRoot, $config->runtimeBackup);
+            $members['runtime-backup.json'] = AssemblyManifest::encodeJson($config->runtimeBackup);
+        }
+
         $errorDetail = $serverRoot . '/plugin/sandadmin/resource/translations/zh_CN/error_detail.php';
         if (is_file($errorDetail) && !is_link($errorDetail)) {
             $detailBytes = file_get_contents($errorDetail);
