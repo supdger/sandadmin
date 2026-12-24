@@ -25,6 +25,17 @@ final class CsrfMiddlewareTest extends TestCase
         self::assertSame(204, $response->getStatusCode());
     }
 
+    public function testGetWithMethodOverrideHeaderRequiresCsrf(): void
+    {
+        $request = self::request('GET', '/api/admin/v1/plugins/sand-ai/install', [
+            'X-HTTP-Method-Override' => 'POST',
+        ]);
+        $response = $this->dispatch($request, self::config());
+
+        self::assertSame(403, $response->getStatusCode());
+        self::assertSame('CSRF_REJECTED', $this->readCode($response));
+    }
+
     public function testPostWithMatchingOriginAndMarkerPasses(): void
     {
         $request = self::request('POST', '/api/admin/v1/auth/login', [

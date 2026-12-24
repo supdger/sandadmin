@@ -6,25 +6,19 @@ declare(strict_types=1);
 // Copyright (c) 2026 青岛沙盒创意网络科技有限公司
 // SPDX-License-Identifier: MIT
 
-// 离线包生命周期薄壳：全部逻辑在 Sandadmin\Module\Package，这里只解析参数。
+// 离线包生命周期唯一执行器 CLI 薄壳：全部逻辑在 Sandadmin\Module\Package。
 //   php tools/package-ops check <zip> [--sha256 X]           只校验不解包
-//   php tools/package-ops install <zip> [--sha256 X]
-//   php tools/package-ops upgrade <zip> [--sha256 X]
-//   php tools/package-ops uninstall <app> [--data keep|export-delete|delete]
+//   php tools/package-ops install <zip> [--sha256 X]         安装至 disabled
+//   php tools/package-ops install-enable <zip> [--sha256 X]  两步安装并启用
+//   php tools/package-ops upgrade <zip> [--sha256 X]         升级并恢复原启停态
+//   php tools/package-ops enable <app>                       启用已装插件
+//   php tools/package-ops disable <app>                      0 延迟停用插件
+//   php tools/package-ops uninstall <app> [--data keep]      卸载并保留数据（D03）
+//   php tools/package-ops status [app] [--json]              查询账本与运行一致状态
+//   php tools/package-ops claim [--request <public_id>]      串行认领统一申请队列
+//   php tools/package-ops recover                            连接真实账本对账并恢复
 //   php tools/package-ops trust-add <kid> <pubkey-file>
 //   php tools/package-ops trust-list
-//   php tools/package-ops recover
-// 签名：check/install/upgrade 先验 Ed25519 分离签名再解包，验不过一律拒绝。
-//       签名侧车是 {"kid","alg","sig"} JSON 信封；公钥只从内核信任根、
-//       development 测试钥与本地白名单按 kid 选择，不再接受逐次传入公钥。
-//       缺签名默认拒绝，仅本地演练可显式 --allow-unsigned（无值旗标；
-//       编译版闸在前，此口子进不了生产）。
-// 可选项：--db pgsql|mysql（默认按 SAND_DB_URL 协议推断，缺省 pgsql）
-//         --repo-root/--plugin-dir/--work-dir/--trust-dir 覆盖默认路径
-// 账本：install/upgrade/uninstall 默认要连库，从 SAND_DB_URL 建 DBAL 连接；
-//       未配置如实报错退出，不假造内存账本——除非显式 --registry memory
-//       （仅供本地无库演练，进程退出账本即丢）。trust-add 必须写审计，
-//       不接受 memory 账本，也没有无库绕过口。
 
 require __DIR__ . '/../server/vendor/autoload.php';
 
@@ -32,6 +26,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Module\Lifecycle\LifecycleExecutorFactory;
+use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageArchive;
@@ -132,6 +128,7 @@ $options = [
     'sha256' => null,
     'signature' => null,
     'allow-unsigned' => false,
+    'json' => false,
     'data' => 'keep',
     'db' => null,
     'repo-root' => null,
@@ -139,9 +136,10 @@ $options = [
     'work-dir' => null,
     'trust-dir' => null,
     'registry' => null,
+    'request' => null,
 ];
 // 无值旗标：出现即置 true，不吃下一个参数
-$flags = ['allow-unsigned'];
+$flags = ['allow-unsigned', 'json'];
 $operands = [];
 for ($i = 0; $i < count($args); $i++) {
     if (str_starts_with((string) $args[$i], '--')) {
@@ -161,8 +159,12 @@ for ($i = 0; $i < count($args); $i++) {
 }
 
 $usage = PackageText::message('cli_usage');
+$supportedCommands = [
+    'check', 'install', 'install-enable', 'upgrade', 'enable', 'disable',
+    'uninstall', 'status', 'claim', 'recover', 'trust-add', 'trust-list',
+];
 
-if ($command === null || !in_array($command, ['check', 'install', 'upgrade', 'uninstall', 'recover', 'trust-add', 'trust-list'], true)) {
+if ($command === null || !in_array($command, $supportedCommands, true)) {
     fwrite(STDERR, $usage);
     exit(2);
 }
@@ -271,23 +273,25 @@ if ($command === 'check') {
     exit(0);
 }
 
-// recover 不碰账本，装/升/卸才需要登记口
-$registry = null;
-if ($command === 'recover') {
-    $registry = new MemoryPluginRegistry();
-} elseif ($options['registry'] === 'memory') {
-    // 仅供本地无库演练：账本落 work-dir 下 registry.state（刻意不叫
-    // .json，免得被 recoverPending 当成 journal 扫描），跨命令进程的
-    // 装/升/卸才读到同一状态；不产生真实登记
+// 全部生命周期命令（含 recover / status / claim）默认连接真实数据库账本，
+// 仅在显式 --registry memory 时使用演练态状态文件。
+$queue = null;
+$dbConn = null;
+if ($options['registry'] === 'memory') {
+    if ($command === 'claim') {
+        fwrite(STDERR, PackageText::message('trust_add_memory_rejected') . "\n");
+        exit(2);
+    }
     try {
         $registry = new MemoryPluginRegistry($workDir . '/registry.state');
     } catch (\RuntimeException $error) {
-        // 账本打不开时报干净失败退出，不能让构造异常以裸错误冒出来
         fwrite(STDERR, '  ' . PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()]) . "\n");
         exit(1);
     }
 } else {
-    $registry = new DbalPluginRegistry(openPackageDb(true));
+    $dbConn = openPackageDb(true);
+    $registry = new DbalPluginRegistry($dbConn);
+    $queue = new DbalLifecycleQueue($dbConn);
 }
 
 $dbDriver = is_string($options['db']) ? $options['db'] : 'pgsql';
@@ -296,17 +300,56 @@ if (!in_array($dbDriver, ['pgsql', 'mysql'], true)) {
     exit(2);
 }
 
-// 构建清单是生命周期闸：发布制品把它改写为 compiled；就算有人把本工具
-// 搬进制品运行，也过不了 BuildKind 这道闸
-$executor = new PackageExecutor(
-    $registry,
-    $repoRoot,
-    $pluginDir,
-    $workDir,
-    $dbDriver,
-    $buildManifest,
-    $trustStore,
-);
+if ($dbConn instanceof Connection) {
+    // 真实数据库通道必须使用同一生产工厂与数据库租约 fencing，不能用内存租约伪装串行。
+    $executor = LifecycleExecutorFactory::create($dbConn, 'package-ops', $repoRoot);
+} else {
+    $executor = new PackageExecutor(
+        $registry,
+        $repoRoot,
+        $pluginDir,
+        $workDir,
+        $dbDriver,
+        $buildManifest,
+        $trustStore,
+        $queue,
+    );
+}
+
+if ($command === 'status') {
+    $targetApp = is_string($operands[0] ?? null) ? $operands[0] : null;
+    $items = $executor->status($targetApp);
+    if ($options['json'] === true) {
+        echo json_encode($items, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) . "\n";
+        exit(0);
+    }
+    foreach ($items as $item) {
+        echo sprintf(
+            "%s\t%s\tstate=%s\truntime=%s\texecutable=%s\tver=%d\n",
+            $item['code'],
+            $item['version'],
+            $item['state'],
+            $item['runtime_state'],
+            $item['is_executable'] ? 'yes' : 'no',
+            $item['state_version'],
+        );
+    }
+    exit(0);
+}
+
+if ($command === 'claim') {
+    $requestPublicId = is_string($options['request']) ? $options['request'] : null;
+    $outcome = $executor->claimAndExecute($requestPublicId);
+    if (!$outcome['claimed']) {
+        echo "IDLE\n";
+        exit(0);
+    }
+    $task = $outcome['task'];
+    $result = $outcome['result'];
+    $ok = is_array($result) && ($result['result'] ?? 'failed') === 'ok';
+    echo ($ok ? 'PASS' : 'FAIL') . ' claim ' . ($task !== null ? $task->publicId . ' ' . $task->kind . ' ' . $task->targetCode : '') . "\n";
+    exit($ok ? 0 : 1);
+}
 
 if ($command === 'recover') {
     $result = $executor->recover();
@@ -316,10 +359,20 @@ if ($command === 'recover') {
     foreach ($result['problems'] as $problem) {
         fwrite(STDERR, '  ' . $problem . "\n");
     }
+    if (($result['error_code'] ?? null) !== null) {
+        fwrite(STDERR, '  error_code: ' . $result['error_code'] . "\n");
+    }
     exit($result['result'] === 'ok' ? 0 : 1);
 }
 
-if ($command === 'uninstall') {
+if ($command === 'enable' || $command === 'disable') {
+    $app = $operands[0] ?? null;
+    if (!is_string($app)) {
+        fwrite(STDERR, $usage);
+        exit(2);
+    }
+    $result = $command === 'enable' ? $executor->enable($app) : $executor->disable($app);
+} elseif ($command === 'uninstall') {
     $app = $operands[0] ?? null;
     if (!is_string($app)) {
         fwrite(STDERR, $usage);
@@ -333,9 +386,11 @@ if ($command === 'uninstall') {
         fwrite(STDERR, $usage);
         exit(2);
     }
-    $result = $command === 'install'
-        ? $executor->install($zipFile, $sha256, $signatureFile, $allowUnsigned)
-        : $executor->upgrade($zipFile, $sha256, $signatureFile, $allowUnsigned);
+    $result = match ($command) {
+        'install' => $executor->install($zipFile, $sha256, $signatureFile, $allowUnsigned),
+        'install-enable' => $executor->installAndEnable($zipFile, $sha256, $signatureFile, $allowUnsigned),
+        default => $executor->upgrade($zipFile, $sha256, $signatureFile, $allowUnsigned),
+    };
 }
 
 foreach ($result['problems'] as $problem) {
@@ -343,7 +398,7 @@ foreach ($result['problems'] as $problem) {
 }
 if ($result['result'] === 'ok') {
     $signatureNote = '';
-    if ($command === 'install' || $command === 'upgrade') {
+    if ($command === 'install' || $command === 'install-enable' || $command === 'upgrade') {
         $signatureNote = PackageText::message($result['signature_verified'] ? 'cli_signature_note_verified' : 'cli_signature_note_unverified');
     }
     echo 'PASS ' . $command . ' ' . (string) $result['app']

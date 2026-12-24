@@ -9,13 +9,17 @@ namespace Sandadmin\Tests\Unit\Module\Package;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\LifecycleException;
+use Sandadmin\Module\Package\PluginState;
 
 /**
- * DBAL 账本与 PluginResidue 的联动：keep 卸载 suspend 定时任务与
- * 扩展位覆盖，安装（含重装）resume，purge 只删行——与网页通道
- * PackageOps::apply 同一口径。sqlite 内存库执行真实 SQL；
+ * DBAL 账本的启停口径，以及与 PluginResidue 的联动：keep 卸载 suspend
+ * 定时任务与扩展位覆盖，重装 resume，purge 只删行；网页通道
+ * PackageOps::apply 走同一账本。sqlite 内存库执行真实 SQL；
  * PostgreSQL/MySQL 双库矩阵的端到端用例在 Integration 套件。
  */
 final class DbalPluginRegistryTest extends TestCase
@@ -38,6 +42,18 @@ final class DbalPluginRegistryTest extends TestCase
             . ' host_constraint VARCHAR(32),'
             . ' manifest_sha256 VARCHAR(64),'
             . ' state VARCHAR(16) NOT NULL,'
+            . ' desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\','
+            . ' state_version INTEGER NOT NULL DEFAULT 1,'
+            . ' resume_state VARCHAR(16),'
+            . ' active_release_id VARCHAR(64),'
+            . ' pending_release_id VARCHAR(64),'
+            . ' package_sha256 VARCHAR(64),'
+            . ' publisher_key_id VARCHAR(64),'
+            . ' database_requirements TEXT,'
+            . ' last_request_id INTEGER,'
+            . ' residue TEXT,'
+            . ' last_error_code VARCHAR(64),'
+            . ' migration_namespace VARCHAR(64),'
             . ' uninstall_time DATETIME,'
             . ' update_time DATETIME)',
             'CREATE TABLE sand_system_schedule ('
@@ -62,13 +78,31 @@ final class DbalPluginRegistryTest extends TestCase
         $this->conn->close();
     }
 
-    public function testRecordInstallInsertsInstalledRow(): void
+    public function testRecordInstallInsertsDisabledRow(): void
     {
         $this->registry->recordInstall(self::APP, 'Hello', '0.1.0', str_repeat('a', 64));
 
         self::assertSame('0.1.0', $this->registry->installedVersion(self::APP));
         self::assertSame(['sand-hello' => '0.1.0'], $this->registry->installedVersions());
-        self::assertSame('installed', $this->pluginState());
+        self::assertSame(['disabled', 'disabled'], $this->states());
+        self::assertFalse($this->registry->isExecutable(self::APP));
+    }
+
+    public function testExpectedStateVersionConstrainsTransitionWrite(): void
+    {
+        $this->registry->recordInstall(self::APP, 'Hello', '0.1.0', 'x');
+        $beforeState = $this->pluginState();
+        $beforeVersion = $this->stateVersion();
+
+        try {
+            $this->registry->transitionState(self::APP, PluginState::Enabled, [], 999);
+            self::fail('预期状态版本不符时必须拒绝写入');
+        } catch (LifecycleException $error) {
+            self::assertSame(ErrorCodeRegistry::STALE_VERSION, $error->errorCode);
+        }
+
+        self::assertSame($beforeState, $this->pluginState());
+        self::assertSame($beforeVersion, $this->stateVersion());
     }
 
     public function testRecordUninstallSuspendsResidue(): void
@@ -95,9 +129,26 @@ final class DbalPluginRegistryTest extends TestCase
 
         $this->registry->recordInstall(self::APP, 'Hello', '0.2.0', 'y');
 
-        self::assertSame('installed', $this->pluginState());
+        self::assertSame(['disabled', 'disabled'], $this->states());
         self::assertSame('0.2.0', $this->registry->installedVersion(self::APP));
         self::assertSame(0, $this->suspendedResidueRows());
+    }
+
+    public function testDisableStopsExecutionButKeepsInstalledPresence(): void
+    {
+        $this->registry->recordInstall(self::APP, 'Hello', '0.1.0', 'x');
+        $this->registry->recordEnable(self::APP);
+
+        $this->registry->recordDisable(self::APP);
+
+        self::assertSame('disabled', $this->pluginState());
+        self::assertSame('0.1.0', $this->registry->installedVersion(self::APP));
+        self::assertNull($this->registry->enabledVersion(self::APP));
+        self::assertFalse($this->registry->isExecutable(self::APP));
+
+        $this->registry->recordEnable(self::APP);
+        self::assertSame('0.1.0', $this->registry->enabledVersion(self::APP));
+        self::assertTrue($this->registry->isExecutable(self::APP));
     }
 
     public function testRecordUninstallPurgeDeletesRow(): void
@@ -129,7 +180,129 @@ final class DbalPluginRegistryTest extends TestCase
         }
 
         self::assertTrue($thrown, 'recordUninstall 应当在残留表缺失时抛错');
-        self::assertSame('installed', $this->pluginState());
+        self::assertSame('disabled', $this->pluginState());
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function stableStates(): iterable
+    {
+        yield 'disabled' => ['disabled'];
+        yield 'enabled' => ['enabled'];
+    }
+
+    #[DataProvider('stableStates')]
+    public function testUpgradeKeepsStateAndResidue(string $state): void
+    {
+        $this->installAs($state);
+        $this->seedResidue(self::APP);
+        $this->conn->executeStatement("UPDATE sand_system_schedule SET suspend_time = '2026-01-01 00:00:00'");
+        $before = $this->stateVersion();
+
+        $this->registry->recordInstall(self::APP, 'Hello', '0.2.0', 'y');
+
+        self::assertSame('0.2.0', $this->registry->installedVersion(self::APP));
+        self::assertSame([$state, $state], $this->states());
+        self::assertSame($state === 'enabled', $this->registry->isExecutable(self::APP));
+        self::assertSame($before + 1, $this->stateVersion());
+        self::assertSame(1, $this->suspendedResidueRows(), '升级不得顺手恢复已停用的任务');
+    }
+
+    public function testUpgradeKeepsBrokenPluginBlocked(): void
+    {
+        $this->installAs('enabled');
+        $this->conn->executeStatement("UPDATE sand_system_plugin SET state = 'broken'");
+
+        $this->registry->recordInstall(self::APP, 'Hello', '0.2.0', 'y');
+        $this->registry->recordEnable(self::APP);
+
+        self::assertSame(['broken', 'enabled'], $this->states());
+        self::assertFalse($this->registry->isExecutable(self::APP));
+    }
+
+    #[DataProvider('stableStates')]
+    public function testRestoreAfterFailedUpgradeKeepsState(string $state): void
+    {
+        $this->installAs($state);
+        $snapshot = $this->registry->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        $this->registry->recordInstall(self::APP, 'Renamed', '0.2.0', 'y');
+
+        $this->registry->restore(self::APP, $snapshot);
+
+        self::assertSame([$state, $state], $this->states());
+        self::assertSame(
+            ['name' => 'Hello', 'version' => '0.1.0', 'manifest_sha256' => 'x'],
+            $this->conn->fetchAssociative('SELECT name, version, manifest_sha256 FROM sand_system_plugin'),
+        );
+    }
+
+    #[DataProvider('stableStates')]
+    public function testRestoreAfterFailedUninstallKeepsState(string $state): void
+    {
+        $this->installAs($state);
+        $this->seedResidue(self::APP);
+        $snapshot = $this->registry->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        $this->registry->recordUninstall(self::APP, false);
+
+        $this->registry->restore(self::APP, $snapshot);
+
+        self::assertSame([$state, $state], $this->states());
+        self::assertSame(0, $this->suspendedResidueRows());
+        self::assertNull($this->conn->fetchOne('SELECT uninstall_time FROM sand_system_plugin'));
+    }
+
+    public function testRestoreAfterFailedReinstallStaysUninstalled(): void
+    {
+        $this->installAs('enabled');
+        $this->seedResidue(self::APP);
+        $this->registry->recordUninstall(self::APP, false);
+        $uninstallTime = $this->conn->fetchOne('SELECT uninstall_time FROM sand_system_plugin');
+        $snapshot = $this->registry->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        $this->registry->recordInstall(self::APP, 'Hello', '0.2.0', 'y');
+
+        $this->registry->restore(self::APP, $snapshot);
+
+        self::assertSame(['uninstalled', 'disabled'], $this->states());
+        self::assertSame(2, $this->suspendedResidueRows());
+        self::assertSame($uninstallTime, $this->conn->fetchOne('SELECT uninstall_time FROM sand_system_plugin'));
+    }
+
+    public function testEnableAndDisableIgnoreUninstalledPlugin(): void
+    {
+        $this->installAs('enabled');
+        $this->registry->recordUninstall(self::APP, false);
+
+        $this->registry->recordEnable(self::APP);
+        $this->registry->recordDisable(self::APP);
+
+        self::assertSame(['uninstalled', 'disabled'], $this->states());
+    }
+
+    private function installAs(string $state): void
+    {
+        $this->registry->recordInstall(self::APP, 'Hello', '0.1.0', 'x');
+        if ($state === 'enabled') {
+            $this->registry->recordEnable(self::APP);
+        }
+        self::assertSame([$state, $state], $this->states());
+    }
+
+    /** @return array{mixed, mixed} */
+    private function states(string $app = self::APP): array
+    {
+        $row = $this->conn->fetchAssociative('SELECT state, desired_state FROM sand_system_plugin WHERE code = ?', [$app]);
+        self::assertIsArray($row);
+
+        return [$row['state'], $row['desired_state']];
+    }
+
+    private function stateVersion(): int
+    {
+        $version = $this->conn->fetchOne('SELECT state_version FROM sand_system_plugin WHERE code = ?', [self::APP]);
+
+        return is_numeric($version) ? (int) $version : -1;
     }
 
     private function seedResidue(string $app): void

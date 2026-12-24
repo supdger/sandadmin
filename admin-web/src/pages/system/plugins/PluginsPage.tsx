@@ -56,6 +56,7 @@ import {
   pluginNeedsRecovery,
   requiredDependencies,
 } from './pluginView';
+import { pluginCodeFromPackage } from './packageIdentity';
 import { usePluginOperation } from './usePluginOperation';
 
 const PLUGINS_QUERY_KEY = ['plugins'] as const;
@@ -288,7 +289,7 @@ export function PluginsPage() {
     let requestBody = requestBodyOf(action.kind);
     if (action.kind === 'upload' && action.file) {
       packageSha256 = await sha256HexBytes(await action.file.arrayBuffer());
-      requestBody = { mode: 'install', package_sha256: packageSha256 };
+      requestBody = { mode: 'install', plugin_code: action.code, package_sha256: packageSha256 };
     }
     setSudoAction(action);
     setSudoTarget({
@@ -346,7 +347,7 @@ export function PluginsPage() {
       } else if (action.kind === 'upgrade_all') {
         acceptedId = (await upgradeAllPlugins(options)).request_id;
       } else if (action.file) {
-        acceptedId = (await uploadPluginPackage(action.file, 'install', options)).request_id;
+        acceptedId = (await uploadPluginPackage(action.file, 'install', action.code, options)).request_id;
       } else {
         return;
       }
@@ -728,8 +729,14 @@ export function PluginsPage() {
                   const file = event.target.files?.[0];
                   event.target.value = '';
                   if (file) {
-                    const code = file.name.replace(/\.zip$/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
-                    startAction({ kind: 'upload', code: code || file.name, name: file.name, file });
+                    void (async () => {
+                      const code = await pluginCodeFromPackage(file);
+                      if (code === null) {
+                        Toast.error(t('uploadInvalid'));
+                        return;
+                      }
+                      startAction({ kind: 'upload', code, name: file.name, file });
+                    })();
                   }
                 }}
               />

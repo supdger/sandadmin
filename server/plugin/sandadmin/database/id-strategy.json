@@ -73,7 +73,6 @@
       "write_strategy": "database_auto_increment",
       "target_strategy": "database_auto_increment",
       "writers": [
-        "Sandadmin\\Module\\Package\\PackageOps::apply",
         "Sandadmin\\Module\\Package\\DbalPluginRegistry::recordInstall"
       ],
       "cutover_gate": "none"
@@ -130,7 +129,8 @@
       "writers": [
         "Sandadmin\\Module\\Org\\OrgAudit::record",
         "Sandadmin\\Module\\Announcement\\AnnouncementAuditWriter::record",
-        "Sandadmin\\Module\\Package\\PackageTrustAudit::recordAdd"
+        "Sandadmin\\Module\\Package\\PackageTrustAudit::recordAdd",
+        "Sandadmin\\Module\\Package\\LifecycleAuditWriter::recordTerminal"
       ],
       "cutover_gate": "leased_floor_with_target_recovery_and_approval"
     },

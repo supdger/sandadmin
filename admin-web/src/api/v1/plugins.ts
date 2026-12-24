@@ -329,11 +329,13 @@ export type PluginUploadMode = 'install' | 'upgrade';
 export function uploadPluginPackage(
   file: File,
   mode: PluginUploadMode,
+  pluginCode: string,
   options?: PluginWriteOptions,
 ): Promise<RequestAccepted> {
   const form = new FormData();
   form.append('package', file);
   form.append('mode', mode);
+  form.append('plugin_code', pluginCode);
   return adminUpload<RequestAccepted>('/plugins/upload', form, {
     headers: sudoHeaders(options),
     idempotencyKey: options?.idempotencyKey,

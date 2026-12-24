@@ -18,14 +18,24 @@ final class BuildKind
     {
     }
 
+    public static function manifestPath(): string
+    {
+        return dirname(__DIR__, 4) . '/build-manifest.json';
+    }
+
+    public static function manifestPathForRoot(string $repoRoot): string
+    {
+        return rtrim($repoRoot, '/') . '/server/build-manifest.json';
+    }
+
     public static function compiled(): bool
     {
-        return self::compiledForFile(dirname(__DIR__, 4) . '/build-manifest.json');
+        return self::compiledForFile(self::manifestPath());
     }
 
     public static function isDevelopment(): bool
     {
-        return self::isDevelopmentForFile(dirname(__DIR__, 4) . '/build-manifest.json');
+        return self::isDevelopmentForFile(self::manifestPath());
     }
 
     public static function isDevelopmentForFile(string $file): bool

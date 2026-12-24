@@ -7,7 +7,13 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Module\Lifecycle\DatabaseSudoStore;
+use Sandadmin\Module\Lifecycle\DatabaseSudoVerifier;
+use Sandadmin\Module\Lifecycle\SudoService;
+use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Package\PackageOps;
 use support\Request;
@@ -15,53 +21,162 @@ use support\Response;
 use Throwable;
 use Webman\Http\UploadFile;
 
-/** 插件安装、升级、卸载和系统升级。生产环境在 PackageGate 里直接拒绝。 */
+/**
+ * 插件安装、升级、启停、卸载与系统升级的网页入口。
+ * 网页只做门禁校验与登记 queued 申请单，由独立生命周期执行器完成业务操作。
+ */
 final class PackageController
 {
     private readonly RequestContextStore $contexts;
 
-    public function __construct(?RequestContextStore $contexts = null)
-    {
+    private readonly RequestHeaders $headers;
+
+    public function __construct(
+        ?RequestContextStore $contexts = null,
+        private readonly ?SudoService $sudoService = null,
+    ) {
         $this->contexts = $contexts ?? new RequestContextStore();
+        $this->headers = new RequestHeaders();
     }
 
     public function install(Request $request, string $plugin_code): Response
     {
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->install($plugin_code, $actor, $requestId));
+        $body = $this->body($request);
+        $targetVersion = is_string($body['target_version'] ?? null) && $body['target_version'] !== '' ? $body['target_version'] : null;
+
+        return $this->runWrite($request, fn (PackageOps $ops, OrgActor $actor, string $requestId, string $clientIp, ?string $sudoToken, string $sessionId, int $authzVersion, ?string $idempotencyKey): array => $ops->install(
+            $plugin_code,
+            $actor,
+            $requestId,
+            $clientIp,
+            $sudoToken,
+            $sessionId,
+            $authzVersion,
+            $idempotencyKey,
+            $targetVersion,
+            $body,
+        ));
     }
 
     public function upgrade(Request $request, string $plugin_code): Response
     {
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->upgrade($plugin_code, $actor, $requestId));
+        $body = $this->body($request);
+        $targetVersion = is_string($body['target_version'] ?? null) && $body['target_version'] !== '' ? $body['target_version'] : null;
+
+        return $this->runWrite($request, fn (PackageOps $ops, OrgActor $actor, string $requestId, string $clientIp, ?string $sudoToken, string $sessionId, int $authzVersion, ?string $idempotencyKey): array => $ops->upgrade(
+            $plugin_code,
+            $actor,
+            $requestId,
+            $clientIp,
+            $sudoToken,
+            $sessionId,
+            $authzVersion,
+            $idempotencyKey,
+            $targetVersion,
+            $body,
+        ));
+    }
+
+    public function enable(Request $request, string $plugin_code): Response
+    {
+        $body = $this->body($request);
+        $expectedVersion = is_int($body['expected_state_version'] ?? null) ? $body['expected_state_version'] : null;
+        $reason = is_string($body['reason'] ?? null) ? $body['reason'] : '';
+
+        return $this->runWrite($request, fn (PackageOps $ops, OrgActor $actor, string $requestId, string $clientIp, ?string $sudoToken, string $sessionId, int $authzVersion, ?string $idempotencyKey): array => $ops->enable(
+            $plugin_code,
+            $actor,
+            $requestId,
+            $clientIp,
+            $sudoToken,
+            $sessionId,
+            $authzVersion,
+            $idempotencyKey,
+            $expectedVersion,
+            $reason,
+            $body,
+        ));
+    }
+
+    public function disable(Request $request, string $plugin_code): Response
+    {
+        $body = $this->body($request);
+        $expectedVersion = is_int($body['expected_state_version'] ?? null) ? $body['expected_state_version'] : null;
+        $reason = is_string($body['reason'] ?? null) ? $body['reason'] : '';
+
+        return $this->runWrite($request, fn (PackageOps $ops, OrgActor $actor, string $requestId, string $clientIp, ?string $sudoToken, string $sessionId, int $authzVersion, ?string $idempotencyKey): array => $ops->disable(
+            $plugin_code,
+            $actor,
+            $requestId,
+            $clientIp,
+            $sudoToken,
+            $sessionId,
+            $authzVersion,
+            $idempotencyKey,
+            $expectedVersion,
+            $reason,
+            $body,
+        ));
     }
 
     public function uninstall(Request $request, string $plugin_code): Response
     {
-        $body = $request->post();
-        $purge = is_array($body) && ($body['purge_data'] ?? null) === true;
+        $body = $this->body($request);
+        $rawPurge = $body['purge_data'] ?? false;
+        $purge = $rawPurge === true || $rawPurge === 1 || $rawPurge === '1' || $rawPurge === 'true';
 
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->uninstall($plugin_code, $purge, $actor, $requestId));
+        return $this->runWrite($request, fn (PackageOps $ops, OrgActor $actor, string $requestId, string $clientIp, ?string $sudoToken, string $sessionId, int $authzVersion, ?string $idempotencyKey): array => $ops->uninstall(
+            $plugin_code,
+            $purge,
+            $actor,
+            $requestId,
+            $clientIp,
+            $sudoToken,
+            $sessionId,
+            $authzVersion,
+            $idempotencyKey,
+            $body,
+        ));
     }
 
     public function upgradeAll(Request $request): Response
     {
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->upgradeAll($actor, $requestId));
+        return $this->runWrite($request, fn (PackageOps $ops, OrgActor $actor, string $requestId, string $clientIp, ?string $sudoToken, string $sessionId, int $authzVersion): array => $ops->upgradeAll(
+            $actor,
+            $requestId,
+            $clientIp,
+            $sudoToken,
+            $sessionId,
+            $authzVersion,
+        ));
     }
 
     public function upload(Request $request): Response
     {
         $upload = $request->file('package');
         if (!$upload instanceof UploadFile || !$upload->isValid()) {
-            return $this->failEarly($request, 422, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, '这个文件不是能用的安装包，请检查后再试');
+            return $this->failEarly($request, 422, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID));
         }
         $name = $upload->getUploadName();
-        $bytes = file_get_contents($upload->getPathname());
-        if (!is_string($bytes)) {
-            return $this->failEarly($request, 422, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, '这个文件不是能用的安装包，请检查后再试');
-        }
-        $fileName = is_string($name) && $name !== '' ? $name : 'package';
+        $sourcePath = $upload->getPathname();
+        $fileName = is_string($name) && $name !== '' ? $name : 'package.zip';
+        $body = $this->body($request);
+        $pluginCode = is_string($body['plugin_code'] ?? null) ? trim($body['plugin_code']) : '';
+        $targetVersion = is_string($body['target_version'] ?? null) && $body['target_version'] !== '' ? $body['target_version'] : null;
 
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->upload($fileName, $bytes, $actor, $requestId));
+        return $this->runWrite($request, fn (PackageOps $ops, OrgActor $actor, string $requestId, string $clientIp, ?string $sudoToken, string $sessionId, int $authzVersion, ?string $idempotencyKey): array => $ops->uploadFile(
+            $fileName,
+            $sourcePath,
+            $pluginCode,
+            $actor,
+            $requestId,
+            $clientIp,
+            $sudoToken,
+            $sessionId,
+            $authzVersion,
+            $idempotencyKey,
+            $targetVersion,
+        ));
     }
 
     public function show(Request $request, string $plugin_code): Response
@@ -71,15 +186,16 @@ final class PackageController
 
     public function startUpdate(Request $request): Response
     {
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->startUpdate($actor, $requestId));
+        return $this->runWrite($request, fn (PackageOps $ops, OrgActor $actor, string $requestId): array => $ops->startUpdate($actor, $requestId));
     }
 
     /**
-     * @param callable(PackageOps, \Sandadmin\Module\Org\OrgActor, string): array{status: int, body: array<string, mixed>} $work
+     * @param callable(PackageOps, OrgActor, string, string, ?string, string, int, ?string): array{status: int, body: array<string, mixed>} $work
      */
-    private function run(Request $request, callable $work): Response
+    private function runWrite(Request $request, callable $work): Response
     {
-        $requestId = $this->contexts->ensure($request)->requestId;
+        $context = $this->contexts->ensure($request);
+        $requestId = $context->requestId;
         try {
             $kernel = BizKernel::fromWebman();
             if ($kernel === null) {
@@ -89,8 +205,22 @@ final class PackageController
             if ($actor === null) {
                 throw OrgException::unauthenticated();
             }
+            $context = $this->contexts->ensure($request);
+            if ($context->user === null || $context->user->sessionId === null || $context->user->sessionId === '') {
+                throw OrgException::unauthenticated();
+            }
+            $authzVersion = $context->user->authzVersion;
+            $sessionId = $context->user->sessionId;
+            $clientIp = ClientIpResolver::clientIp($request);
+            $sudoToken = $this->headers->optional($request, SudoService::HEADER_NAME);
+            $idempotencyKey = $this->headers->optional($request, 'Idempotency-Key');
+            $sudoService = $this->sudoService ?? new SudoService(
+                new DatabaseSudoStore($kernel->connection),
+                new DatabaseSudoVerifier($kernel->connection),
+            );
+            $ops = new PackageOps($kernel->connection, null, null, null, $sudoService);
 
-            return $this->send($work(new PackageOps($kernel->connection), $actor, $requestId));
+            return $this->send(($work)($ops, $actor, $requestId, $clientIp, $sudoToken, $sessionId, $authzVersion, $idempotencyKey));
         } catch (OrgException $error) {
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
         } catch (Throwable $error) {
@@ -123,6 +253,38 @@ final class PackageController
 
             return $this->send(ApiOutcome::unexpected($error, $requestId));
         }
+    }
+
+    /** @return array<string, mixed> */
+    private function body(Request $request): array
+    {
+        $post = $request->post();
+        if (is_array($post) && $post !== []) {
+            $result = [];
+            foreach ($post as $key => $value) {
+                if (is_string($key)) {
+                    $result[$key] = $value;
+                }
+            }
+
+            return $result;
+        }
+        $raw = $request->rawBody();
+        if (trim($raw) !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) {
+                $result = [];
+                foreach ($decoded as $key => $value) {
+                    if (is_string($key)) {
+                        $result[$key] = $value;
+                    }
+                }
+
+                return $result;
+            }
+        }
+
+        return [];
     }
 
     private function failEarly(Request $request, int $status, string $code, string $message): Response

@@ -13,11 +13,16 @@ namespace Sandadmin\Domain\Plugin;
  */
 final readonly class PluginManifest
 {
-    /** @param list<PluginMenuEntry> $menus */
+    /**
+     * @param list<PluginMenuEntry> $menus
+     * @param list<string> $extensionSlots
+     */
     public function __construct(
         public string $code,
         public array $menus,
         public ?PluginLocaleSpec $locales,
+        public ?string $frontendEntry = null,
+        public array $extensionSlots = [],
     ) {
     }
 

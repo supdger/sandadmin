@@ -157,7 +157,7 @@ final readonly class BizKernel
         }
         if ($this->executionCatalog instanceof PluginExecutionCatalog) {
             $pluginCode = $this->executionCatalog->pluginForHttp($method, $path, $handlerKey);
-            if (is_string($pluginCode) && $scope->installedVersion($pluginCode) === null) {
+            if (is_string($pluginCode) && !$scope->isExecutable($pluginCode)) {
                 return self::response(ApiOutcome::fail(
                     403,
                     ErrorCodeRegistry::PLUGIN_DISABLED,

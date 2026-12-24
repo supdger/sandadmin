@@ -41,6 +41,16 @@ final class HostReadController
         return $this->run($request, fn (string $requestId): array => $this->packages()->installed($requestId));
     }
 
+    public function pluginsRuntime(Request $request): Response
+    {
+        return $this->run($request, function (string $requestId) use ($request): array {
+            $context = $this->contexts->ensure($request);
+            $authzVersion = $context->user !== null ? $context->user->authzVersion : 1;
+
+            return $this->packages()->runtimeManifest($authzVersion, $requestId);
+        });
+    }
+
     public function updateStatus(Request $request): Response
     {
         return $this->run($request, fn (string $requestId): array => $this->packages()->updateStatus($requestId));

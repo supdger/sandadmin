@@ -32,6 +32,14 @@ final class DbSchemaGateTest extends TestCase
                 copy($file, $this->dir . '/mysql/' . basename($file));
             }
         }
+        copy($root . '/server/plugin/sandadmin/database/migrations/retired-host-migrations.json', $this->dir . '/pg/retired-host-migrations.json');
+        foreach (['pg' => '', 'mysql' => 'mysql/'] as $target => $sub) {
+            foreach (glob($root . '/server/plugin/sandadmin/database/migrations/' . $sub . '*.sql') ?: [] as $file) {
+                if (preg_match('/^00(0[89]|1[0-9]|[23][0-9]|40)_/', basename($file)) === 1) {
+                    copy($file, $this->dir . '/' . $target . '/' . basename($file));
+                }
+            }
+        }
     }
 
     protected function tearDown(): void
@@ -192,8 +200,8 @@ final class DbSchemaGateTest extends TestCase
             . " CONSTRAINT fk_sand_tool_cs_child_parent FOREIGN KEY (parent_code) REFERENCES sand_tool_cs_parent (code))"
             . " ENGINE=InnoDB DEFAULT CHARSET=latin1;\n";
 
-        $this->writePair('0008', 'create_cs_parent', $pgParent, $myParent);
-        $this->writePair('0009', 'create_cs_child', $pgChild, $myChild);
+        $this->writePair('0041', 'create_cs_parent', $pgParent, $myParent);
+        $this->writePair('0042', 'create_cs_child', $pgChild, $myChild);
         self::assertContains('FK_COLLATION_MISMATCH', $this->reasons());
     }
 
@@ -211,20 +219,20 @@ final class DbSchemaGateTest extends TestCase
             . " CONSTRAINT fk_sand_tool_cs_child_parent FOREIGN KEY (parent_code) REFERENCES sand_tool_cs_parent (code))"
             . " ENGINE=InnoDB DEFAULT CHARACTER SET latin1;\n";
 
-        $this->writePair('0008', 'create_cs_parent', $pgParent, $myParent);
-        $this->writePair('0009', 'create_cs_child', $pgChild, $myChild);
+        $this->writePair('0041', 'create_cs_parent', $pgParent, $myParent);
+        $this->writePair('0042', 'create_cs_child', $pgChild, $myChild);
         self::assertContains('FK_COLLATION_MISMATCH', $this->reasons());
     }
 
     public function testValid0008PairPasses(): void
     {
-        $this->writePair('0008', 'add_gate_probe', $this->validCreateSql('pgsql'), $this->validCreateSql('mysql'));
+        $this->writePair('0041', 'add_gate_probe', $this->validCreateSql('pgsql'), $this->validCreateSql('mysql'));
         self::assertSame([], $this->reasons());
     }
 
     public function testPairMismatchIsRejected(): void
     {
-        file_put_contents($this->dir . '/mysql/0008_extra_only.sql', "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\nSELECT 1;\n");
+        file_put_contents($this->dir . '/mysql/0041_extra_only.sql', "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\nSELECT 1;\n");
         self::assertContains('DUAL_FILE_PAIR_MISMATCH', $this->reasons());
     }
 
@@ -236,7 +244,7 @@ final class DbSchemaGateTest extends TestCase
 
     public function testSequenceGapIsRejected(): void
     {
-        $this->writePair('0009', 'add_gate_probe', $this->validCreateSql('pgsql'), $this->validCreateSql('mysql'));
+        $this->writePair('0042', 'add_gate_probe', $this->validCreateSql('pgsql'), $this->validCreateSql('mysql'));
         self::assertContains('MIGRATION_SEQUENCE_GAP', $this->reasons());
     }
 
@@ -244,7 +252,7 @@ final class DbSchemaGateTest extends TestCase
     {
         $sql = preg_replace('/^-- 迁移版本.*\n/m', '', $this->validCreateSql('pgsql'));
         self::assertIsString($sql);
-        $this->writePair('0008', 'add_gate_probe', $sql, $this->validCreateSql('mysql'));
+        $this->writePair('0041', 'add_gate_probe', $sql, $this->validCreateSql('mysql'));
         self::assertContains('RELEASE_VERSION_HEADER_MISSING', $this->reasons());
     }
 
@@ -253,7 +261,7 @@ final class DbSchemaGateTest extends TestCase
         $bad = "-- 迁移版本（release_version）：1.2.0；兼容标记：breaking\n"
             . "ALTER TABLE sand_system_user RENAME COLUMN username TO login_name;\n"
             . "UPDATE sand_system_user SET login_name = username;\n";
-        $this->writePair('0008', 'rename_user_name', $bad, $bad);
+        $this->writePair('0041', 'rename_user_name', $bad, $bad);
         $reasons = $this->reasons();
         self::assertContains('DIRECT_RENAME_FORBIDDEN', $reasons);
         self::assertContains('BACKFILL_IN_MIGRATION', $reasons);
@@ -262,7 +270,7 @@ final class DbSchemaGateTest extends TestCase
     public function testIndexMustBeSeparateMigration(): void
     {
         $sql = $this->validCreateSql('pgsql') . "\nCREATE INDEX ix_sand_tool_gate_probe_owner ON sand_tool_gate_probe (owner_id);\n";
-        $this->writePair('0008', 'add_gate_probe', $sql, $this->validCreateSql('mysql'));
+        $this->writePair('0041', 'add_gate_probe', $sql, $this->validCreateSql('mysql'));
         self::assertContains('INDEX_NOT_SEPARATE_MIGRATION', $this->reasons());
     }
 
@@ -270,21 +278,21 @@ final class DbSchemaGateTest extends TestCase
     public function testInvalidReleaseVersionIsRejected(): void
     {
         $bad = str_replace('1.2.0；兼容标记', '1.2；兼容标记', $this->validCreateSql('pgsql'));
-        $this->writePair('0008', 'add_gate_probe', $bad, $this->validCreateSql('mysql'));
+        $this->writePair('0041', 'add_gate_probe', $bad, $this->validCreateSql('mysql'));
         self::assertContains('RELEASE_VERSION_HEADER_MISSING', $this->reasons());
     }
 
     public function testForeignKeyFailureCarriesVersionFileLineAndRawSql(): void
     {
         $badPg = str_replace('owner_id bigint NOT NULL', 'owner_id integer NOT NULL', $this->validCreateSql('pgsql'));
-        $this->writePair('0008', 'add_gate_probe', $badPg, $this->validCreateSql('mysql'));
+        $this->writePair('0041', 'add_gate_probe', $badPg, $this->validCreateSql('mysql'));
         $issue = null;
         foreach (dbgateRun($this->dir . '/pg', $this->dir . '/mysql') as $candidate) {
             if (($candidate['reason'] ?? '') === 'FK_TYPE_MISMATCH') { $issue = $candidate; break; }
         }
         self::assertIsArray($issue);
-        self::assertSame('0008', $issue['version'] ?? null);
-        self::assertSame('0008_add_gate_probe.sql', $issue['file'] ?? null);
+        self::assertSame('0041', $issue['version'] ?? null);
+        self::assertSame('0041_add_gate_probe.sql', $issue['file'] ?? null);
         self::assertGreaterThan(0, $issue['line'] ?? 0);
         $raw = $issue['raw'] ?? null;
         if (!is_string($raw)) { self::fail('FK issue missing raw SQL'); }
@@ -295,15 +303,15 @@ final class DbSchemaGateTest extends TestCase
     {
         $pg = str_replace(');', ') PARTITION BY HASH (id);', $this->validCreateSql('pgsql'));
         $mysql = str_replace('ENGINE=InnoDB', 'PARTITION BY HASH (id) ENGINE=InnoDB', $this->validCreateSql('mysql'));
-        $this->writePair('0008', 'add_gate_probe', $pg, $mysql);
+        $this->writePair('0041', 'add_gate_probe', $pg, $mysql);
         self::assertContains('PARTITIONED_FOREIGN_KEY', $this->reasons());
     }
 
 
     public function testForeignKeyWidthSignPrecisionCollationAndCrossColumnOrderAreChecked(): void
     {
-        $this->writePair('0008', 'add_gate_parent', $this->compositeParentSql('pgsql'), $this->compositeParentSql('mysql'));
-        $this->writePair('0009', 'add_gate_child', $this->compositeChildSql('pgsql'), $this->compositeChildSql('mysql'));
+        $this->writePair('0041', 'add_gate_parent', $this->compositeParentSql('pgsql'), $this->compositeParentSql('mysql'));
+        $this->writePair('0042', 'add_gate_child', $this->compositeChildSql('pgsql'), $this->compositeChildSql('mysql'));
         $issues = dbgateRun($this->dir . '/pg', $this->dir . '/mysql');
         $reasons = $this->reasons();
         self::assertContains('FK_TYPE_MISMATCH', $reasons);
@@ -314,15 +322,15 @@ final class DbSchemaGateTest extends TestCase
             if (($issue['reason'] ?? '') === 'CROSS_FK_ACTION_MISMATCH' && ($issue['field'] ?? '') === 'columns') { $cross = $issue; break; }
         }
         self::assertIsArray($cross);
-        self::assertSame('0009', $cross['version'] ?? null);
-        self::assertSame('0009_add_gate_child.sql', $cross['file'] ?? null);
+        self::assertSame('0042', $cross['version'] ?? null);
+        self::assertSame('0042_add_gate_child.sql', $cross['file'] ?? null);
         self::assertGreaterThan(0, $cross['line'] ?? 0);
     }
 
     public function testForeignKeyTypeMismatchIsRejected(): void
     {
         $badPg = str_replace('owner_id bigint NOT NULL', 'owner_id integer NOT NULL', $this->validCreateSql('pgsql'));
-        $this->writePair('0008', 'add_gate_probe', $badPg, $this->validCreateSql('mysql'));
+        $this->writePair('0041', 'add_gate_probe', $badPg, $this->validCreateSql('mysql'));
         self::assertContains('FK_TYPE_MISMATCH', $this->reasons());
     }
 
@@ -330,7 +338,7 @@ final class DbSchemaGateTest extends TestCase
     {
         $bad = "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\n"
             . "CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_sand_tool_gate_probe_owner ON sand_tool_gate_probe (owner_id);\n";
-        $this->writePair('0008', 'add_gate_probe_index', $bad, $bad);
+        $this->writePair('0041', 'add_gate_probe_index', $bad, $bad);
         $reasons = $this->reasons();
         self::assertContains('IF_NOT_EXISTS_FORBIDDEN', $reasons);
         self::assertContains('CONCURRENT_INDEX_IN_MIGRATION', $reasons);
@@ -344,14 +352,14 @@ final class DbSchemaGateTest extends TestCase
         } else {
             $mysqlUp = $up;
         }
-        $this->writePair('0008', 'widen_password_policy_tier', $up, $mysqlUp);
+        $this->writePair('0041', 'widen_password_policy_tier', $up, $mysqlUp);
         self::assertSame([], $this->reasons());
 
-        unlink($this->dir . '/pg/0008_widen_password_policy_tier.sql');
-        unlink($this->dir . '/mysql/0008_widen_password_policy_tier.sql');
+        unlink($this->dir . '/pg/0041_widen_password_policy_tier.sql');
+        unlink($this->dir . '/mysql/0041_widen_password_policy_tier.sql');
         $narrow = str_replace('varchar(32)', 'varchar(8)', $up);
         $narrowMysql = str_replace('varchar(32)', 'varchar(8)', $mysqlUp);
-        $this->writePair('0008', 'narrow_password_policy_tier', $narrow, $narrowMysql);
+        $this->writePair('0041', 'narrow_password_policy_tier', $narrow, $narrowMysql);
         self::assertContains('DESTRUCTIVE_TYPE_CHANGE', $this->reasons());
     }
 
@@ -359,7 +367,7 @@ final class DbSchemaGateTest extends TestCase
     {
         $base = "-- 迁移版本（release_version）：1.3.0；兼容标记：breaking\n"
             . "ALTER TABLE sand_system_user DROP COLUMN must_change_reason;\n";
-        $this->writePair('0008', 'drop_must_change_reason', $base, $base);
+        $this->writePair('0041', 'drop_must_change_reason', $base, $base);
         self::assertContains('DESTRUCTIVE_CHANGE_REQUIRES_CONTRACT_EVIDENCE', $this->reasons());
 
         $evidence = "-- 迁移阶段（migration_phase）：contract\n"
@@ -373,7 +381,7 @@ final class DbSchemaGateTest extends TestCase
             $base,
         );
         self::assertIsString($withEvidence);
-        $this->writePair('0008', 'drop_must_change_reason', $withEvidence, $withEvidence);
+        $this->writePair('0041', 'drop_must_change_reason', $withEvidence, $withEvidence);
         self::assertNotContains('DESTRUCTIVE_CHANGE_REQUIRES_CONTRACT_EVIDENCE', $this->reasons());
     }
 
@@ -382,7 +390,7 @@ final class DbSchemaGateTest extends TestCase
         $sql = "-- 迁移版本（release_version）：1.2.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_system_user ADD COLUMN gate_probe_a varchar(8) NULL, ADD COLUMN gate_probe_b varchar(8) NULL;\n";
         $mysql = str_replace('ADD COLUMN gate_probe_a varchar(8) NULL, ADD COLUMN gate_probe_b varchar(8) NULL', 'ADD COLUMN gate_probe_a varchar(8) NULL, ADD COLUMN gate_probe_b varchar(8) NULL', $sql);
-        $this->writePair('0008', 'add_two_probe_columns', $sql, $mysql);
+        $this->writePair('0041', 'add_two_probe_columns', $sql, $mysql);
         self::assertContains('MULTIPLE_STRUCTURAL_UNITS', $this->reasons());
     }
 
@@ -390,7 +398,7 @@ final class DbSchemaGateTest extends TestCase
     {
         $pg = $this->validCreateSql('pgsql') . "\nCOMMENT ON TABLE sand_tool_gate_probe IS '门禁探针';\n";
         $mysql = str_replace(" COLLATE=utf8mb4_bin", " COLLATE=utf8mb4_bin COMMENT='门禁探针'", $this->validCreateSql('mysql'));
-        $this->writePair('0008', 'add_gate_probe', $pg, $mysql);
+        $this->writePair('0041', 'add_gate_probe', $pg, $mysql);
         self::assertSame([], $this->reasons());
     }
 
@@ -404,7 +412,7 @@ final class DbSchemaGateTest extends TestCase
         $up = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . $evidence
             . "ALTER TABLE sand_system_user DROP COLUMN must_change_reason;\n";
-        $this->writePair('0008', 'drop_must_change_reason', $up, $up);
+        $this->writePair('0041', 'drop_must_change_reason', $up, $up);
         $reasons = $this->reasons();
         self::assertContains('COMPATIBILITY_CLASSIFICATION_MISMATCH', $reasons);
         self::assertContains('CONTRACT_RELEASE_NOT_INDEPENDENT', $reasons);
@@ -414,16 +422,16 @@ final class DbSchemaGateTest extends TestCase
     {
         $pg = str_replace('ON DELETE RESTRICT', 'ON DELETE SET NULL', $this->validCreateSql('pgsql'));
         $mysql = str_replace('ON DELETE RESTRICT', 'ON DELETE SET NULL', $this->validCreateSql('mysql'));
-        $this->writePair('0008', 'add_gate_probe', $pg, $mysql);
+        $this->writePair('0041', 'add_gate_probe', $pg, $mysql);
         self::assertContains('FK_SET_NULL_NOT_NULL', $this->reasons());
 
         $pg = str_replace('REFERENCES sand_system_user (id)', 'REFERENCES sand_system_user (username)', $this->validCreateSql('pgsql'));
         $mysql = str_replace('REFERENCES sand_system_user (id)', 'REFERENCES sand_system_user (username)', $this->validCreateSql('mysql'));
-        $this->writePair('0008', 'add_gate_probe', $pg, $mysql);
+        $this->writePair('0041', 'add_gate_probe', $pg, $mysql);
         self::assertContains('FK_TARGET_NOT_UNIQUE', $this->reasons());
 
         $mysql = str_replace('ON DELETE RESTRICT', 'ON DELETE CASCADE', $this->validCreateSql('mysql'));
-        $this->writePair('0008', 'add_gate_probe', $this->validCreateSql('pgsql'), $mysql);
+        $this->writePair('0041', 'add_gate_probe', $this->validCreateSql('pgsql'), $mysql);
         self::assertContains('CROSS_FK_ACTION_MISMATCH', $this->reasons());
     }
 
@@ -472,13 +480,13 @@ final class DbSchemaGateTest extends TestCase
     public function testDroppedUniqueAndPrimaryKeysCannotRemainFkTargets(): void
     {
         $create = $this->gateFixtureSql();
-        self::assertNotContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', ['0008_create_gate_parent_child.sql' => $create]));
+        self::assertNotContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', ['0041_create_gate_parent_child.sql' => $create]));
 
         $dropUnique = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_tool_gate_parent DROP CONSTRAINT uk_sand_tool_gate_parent_email;\n";
         self::assertContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', [
-            '0008_create_gate_parent_child.sql' => $create,
-            '0009_drop_gate_unique.sql' => $dropUnique,
+            '0041_create_gate_parent_child.sql' => $create,
+            '0042_drop_gate_unique.sql' => $dropUnique,
         ]));
 
         $dropPrimary = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
@@ -489,8 +497,8 @@ final class DbSchemaGateTest extends TestCase
             $create,
         );
         self::assertContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', [
-            '0008_create_gate_parent_child.sql' => $pkCreate,
-            '0009_drop_gate_primary.sql' => $dropPrimary,
+            '0041_create_gate_parent_child.sql' => $pkCreate,
+            '0042_drop_gate_primary.sql' => $dropPrimary,
         ]));
     }
 
@@ -500,8 +508,8 @@ final class DbSchemaGateTest extends TestCase
         $dropColumn = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_tool_gate_parent DROP COLUMN email;\n";
         self::assertContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', [
-            '0008_create_gate_parent_child.sql' => $create,
-            '0009_drop_gate_email.sql' => $dropColumn,
+            '0041_create_gate_parent_child.sql' => $create,
+            '0042_drop_gate_email.sql' => $dropColumn,
         ]));
     }
 
@@ -511,8 +519,8 @@ final class DbSchemaGateTest extends TestCase
         $notNull = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_tool_gate_child ALTER COLUMN parent_email SET NOT NULL;\n";
         self::assertContains('FK_SET_NULL_NOT_NULL', $this->fkReasons('pgsql', [
-            '0008_create_gate_parent_child.sql' => $create,
-            '0009_gate_email_not_null.sql' => $notNull,
+            '0041_create_gate_parent_child.sql' => $create,
+            '0042_gate_email_not_null.sql' => $notNull,
         ]));
 
         $collationCreate = str_replace(
@@ -528,8 +536,8 @@ final class DbSchemaGateTest extends TestCase
         $collationAlter = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_tool_gate_child ALTER COLUMN parent_email TYPE varchar(128) COLLATE \"en_US\";\n";
         self::assertContains('FK_COLLATION_MISMATCH', $this->fkReasons('pgsql', [
-            '0008_create_gate_parent_child.sql' => $collationCreate,
-            '0009_gate_email_collation.sql' => $collationAlter,
+            '0041_create_gate_parent_child.sql' => $collationCreate,
+            '0042_gate_email_collation.sql' => $collationAlter,
         ]));
     }
 
@@ -553,15 +561,15 @@ final class DbSchemaGateTest extends TestCase
         $dropIndex = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_tool_gate_parent DROP INDEX uk_sand_tool_gate_parent_email;\n";
         self::assertContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('mysql', [
-            '0008_create_gate_parent_child.sql' => $create,
-            '0009_drop_gate_unique.sql' => $dropIndex,
+            '0041_create_gate_parent_child.sql' => $create,
+            '0042_drop_gate_unique.sql' => $dropIndex,
         ]));
 
         $charset = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_tool_gate_child CONVERT TO CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;\n";
         self::assertContains('FK_COLLATION_MISMATCH', $this->fkReasons('mysql', [
-            '0008_create_gate_parent_child.sql' => $create,
-            '0009_gate_child_charset.sql' => $charset,
+            '0041_create_gate_parent_child.sql' => $create,
+            '0042_gate_child_charset.sql' => $charset,
         ]));
     }
 
@@ -571,8 +579,8 @@ final class DbSchemaGateTest extends TestCase
         $unknown = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_tool_gate_parent DETACH PARTITION p0;\n";
         self::assertContains('ALTER_ACTION_UNRECOGNIZED', $this->fkReasons('pgsql', [
-            '0008_create_gate_parent_child.sql' => $create,
-            '0009_unknown_gate_alter.sql' => $unknown,
+            '0041_create_gate_parent_child.sql' => $create,
+            '0042_unknown_gate_alter.sql' => $unknown,
         ]));
     }
 
@@ -586,7 +594,7 @@ final class DbSchemaGateTest extends TestCase
         $create = str_replace('ON DELETE SET NULL', 'ON DELETE RESTRICT', $create);
         $alter = "-- 迁移版本（release_version）：1.3.0；兼容标记：compatible\n"
             . "ALTER TABLE sand_tool_gate_child ALTER COLUMN parent_email TYPE varchar(256);\n";
-        foreach (['0008_create_gate_parent_child.sql' => $create, '0009_widen_gate_email.sql' => $alter] as $name => $sql) {
+        foreach (['0041_create_gate_parent_child.sql' => $create, '0042_widen_gate_email.sql' => $alter] as $name => $sql) {
             file_put_contents($this->dir . '/pg/' . $name, $sql);
         }
         $loaded = dbgateLoadSchema($this->dir . '/pg', 'pgsql');
@@ -601,8 +609,8 @@ final class DbSchemaGateTest extends TestCase
         $dropConcurrent = "-- 迁移版本（release_version）：1.4.0；兼容标记：compatible\n"
             . "DROP INDEX CONCURRENTLY uk_sand_tool_gate_parent_email CASCADE;\n";
         self::assertContains('FK_TARGET_NOT_UNIQUE', $this->fkReasons('pgsql', [
-            '0008_create_gate_parent_child.sql' => $this->gateFixtureSql(),
-            '0009_drop_gate_unique.sql' => $dropConcurrent,
+            '0041_create_gate_parent_child.sql' => $this->gateFixtureSql(),
+            '0042_drop_gate_unique.sql' => $dropConcurrent,
         ]));
     }
 

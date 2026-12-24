@@ -72,7 +72,7 @@ final class PluginMenuTest extends TestCase
         self::clearDir(self::TMP);
     }
 
-    private function install(string $code, string $name, string $state = 'installed'): void
+    private function install(string $code, string $name, string $state = 'enabled'): void
     {
         self::$conn->insert('sand_system_plugin', [
             'code' => $code,

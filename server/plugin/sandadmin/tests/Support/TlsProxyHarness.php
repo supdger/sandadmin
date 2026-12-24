@@ -128,6 +128,9 @@ final class TlsProxyHarness
         if ($scheme === 'pgsql') {
             self::assertProxiedPostgresMajor(self::proxiedConfig($fixture, 'good'));
         }
+        if ($scheme === 'mysql') {
+            self::assertMysqlProxyReady(self::proxiedConfig($fixture, 'good'));
+        }
         $fixtures[$scheme] = $fixture;
 
         return $fixtures[$scheme];
@@ -227,6 +230,30 @@ final class TlsProxyHarness
         }
 
         return $major;
+    }
+
+    /**
+     * MySQL 代理首个连接可能撞上真实后端初始化尾部；先用成功会话把代理链路压实，
+     * 避免把就绪竞态误报成客户端 verify-full 失败。
+     *
+     * @param TlsConfig $proxiedGoodConfig
+     */
+    private static function assertMysqlProxyReady(array $proxiedGoodConfig): void
+    {
+        $lastError = null;
+        for ($attempt = 0; $attempt < 6; ++$attempt) {
+            try {
+                $pdo = DatabaseStartupCheck::connect($proxiedGoodConfig, DatabaseSession::PURPOSE_RUNTIME);
+                $statement = $pdo->query('SELECT 1');
+                if ($statement !== false) {
+                    return;
+                }
+            } catch (\Throwable $error) {
+                $lastError = $error;
+            }
+            usleep(500000);
+        }
+        throw new \RuntimeException('TLS 代理会话无法确认 MySQL 后端就绪', 0, $lastError);
     }
 
     /**

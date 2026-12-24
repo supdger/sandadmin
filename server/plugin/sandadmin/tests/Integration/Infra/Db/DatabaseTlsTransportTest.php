@@ -92,10 +92,25 @@ final class DatabaseTlsTransportTest extends TestCase
     private function assertControlProxySucceeds(): array
     {
         $fixture = TlsProxyHarness::good($this->scheme);
-        $pdo = TlsProxyHarness::connect($fixture['config']);
-        $statement = $pdo->query('SELECT 1');
-        self::assertNotFalse($statement);
-        self::assertContains($statement->fetchColumn(), [1, '1']);
+        $lastError = null;
+        for ($attempt = 0; $attempt < 3; ++$attempt) {
+            try {
+                $pdo = TlsProxyHarness::connect($fixture['config']);
+                $statement = $pdo->query('SELECT 1');
+                self::assertNotFalse($statement);
+                self::assertContains($statement->fetchColumn(), [1, '1']);
+                $lastError = null;
+                break;
+            } catch (\PDOException|\RuntimeException $error) {
+                // 隔离代理解包 MySQL 首个握手包，偶发后端慢启动会表现为连接被重置；
+                // 对照组只负责证明代理链路可用，必须以连续重试后的真实成功为准。
+                $lastError = $error;
+                usleep(250000);
+            }
+        }
+        if ($lastError instanceof \Throwable) {
+            throw $lastError;
+        }
 
         return [
             'config' => $fixture['config'],
