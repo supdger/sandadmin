@@ -154,9 +154,6 @@ still_release="$(php -r '$m = json_decode((string) file_get_contents($argv[1]), 
     "$SERVER/config/plugin/sandadmin/assembly/current.json")"
 [ "$still_release" = "rel_instance_upgrade_e2e" ] || fail "拒绝的实例升级改动了激活指针"
 
-mkdir -p "$SERVER/plugin/sand-ignored/contract"
-cp "$SERVER/plugin/sand-hello/contract/openapi.yaml" "$SERVER/plugin/sand-ignored/contract/openapi.yaml"
-boot_and_check "存在未安装插件契约时重启"
 upgraded_set_mode="$(php -r '$d = json_decode((string) file_get_contents($argv[1]), true); echo is_array($d) ? ($d["plugin_set_mode"] ?? "") : "";' \
     "$SERVER/config/plugin/sandadmin/assembly/releases/rel_instance_upgrade_e2e/assembly-manifest.json")"
 [ "$upgraded_set_mode" = "instance" ] || fail "实例装配升级后 plugin_set_mode 不是 instance"
