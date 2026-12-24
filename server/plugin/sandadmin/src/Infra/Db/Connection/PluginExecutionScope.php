@@ -156,6 +156,8 @@ final class PluginExecutionScope
 
     /**
      * 任务入口：只接受任务类型与运行上下文，处理器与插件主体绑定一律取宿主冻结装配的任务工厂。
+     * 执行前资格核验的 PluginDisabledException 原样外传；处理器内部抛出的同一异常包装成
+     * PluginHandlerDisabledException，异常类型不能再被处理器用来伪造「未运行」。
      *
      * @return array<string, mixed>|null
      */
@@ -192,7 +194,12 @@ final class PluginExecutionScope
                 $kernelIdentity,
             );
 
-            return $handler->handleForPlugin($task, $progress, $identity);
+            try {
+                return $handler->handleForPlugin($task, $progress, $identity);
+            } catch (PluginDisabledException $exception) {
+                // 处理器已经开始执行：包装成边界证据异常，与上方执行前资格拒绝严格分开。
+                throw new PluginHandlerDisabledException($pluginCode, $exception);
+            }
         } finally {
             $state->revoke();
             $this->activeGrants->detach($grant);
@@ -391,26 +398,24 @@ final class PluginExecutionScope
         if (preg_match('/^[a-z][a-z0-9\-]{0,63}$/', $pluginCode) !== 1) {
             throw new ConnectionAccessException("插件标识 {$pluginCode} 非法");
         }
-        if ($this->plugins instanceof PluginRuntimeStatusInterface) {
-            $snapshot = $this->plugins->runtimeSnapshot($pluginCode);
-            if ($snapshot instanceof \Sandadmin\Domain\Plugin\PluginRuntimeSnapshot && $snapshot->isExecutable()) {
-                // 每次签发前都把权威快照与本进程冻结装配代次对齐；缺代次或旧代次不得进入处理器。
-                if ($snapshot->releaseId === '' || $snapshot->releaseId !== $this->assemblyReleaseId()) {
-                    throw new PluginDisabledException($pluginCode);
-                }
-
-                return $snapshot->stateVersion;
-            }
-            if ($snapshot instanceof \Sandadmin\Domain\Plugin\PluginRuntimeSnapshot && $snapshot->isInstalled()) {
+        if (!$this->plugins instanceof PluginRuntimeStatusInterface) {
+            // 权威运行状态不可证明时一律 fail-closed：installedVersion 级别的旧账本
+            // 既没有执行资格语义也没有装配代次，绝不能作为签发依据。
+            throw new ConnectionAccessException('宿主插件账本不具备权威运行状态判定，不能签发连接身份');
+        }
+        $snapshot = $this->plugins->runtimeSnapshot($pluginCode);
+        if ($snapshot instanceof \Sandadmin\Domain\Plugin\PluginRuntimeSnapshot && $snapshot->isExecutable()) {
+            // 每次签发前都把权威快照与本进程冻结装配代次对齐；缺代次或旧代次不得进入处理器。
+            if ($snapshot->releaseId === '' || $snapshot->releaseId !== $this->assemblyReleaseId()) {
                 throw new PluginDisabledException($pluginCode);
             }
-            throw new ConnectionAccessException("插件 {$pluginCode} 未处于内核可运行状态，不能签发连接身份");
-        }
-        if ($this->plugins->installedVersion($pluginCode) === null) {
-            throw new ConnectionAccessException("插件 {$pluginCode} 未处于内核已安装状态，不能签发连接身份");
-        }
 
-        return 0;
+            return $snapshot->stateVersion;
+        }
+        if ($snapshot instanceof \Sandadmin\Domain\Plugin\PluginRuntimeSnapshot && $snapshot->isInstalled()) {
+            throw new PluginDisabledException($pluginCode);
+        }
+        throw new ConnectionAccessException("插件 {$pluginCode} 未处于内核可运行状态，不能签发连接身份");
     }
 
     /**

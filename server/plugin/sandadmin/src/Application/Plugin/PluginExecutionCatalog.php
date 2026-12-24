@@ -289,8 +289,8 @@ final readonly class PluginExecutionCatalog
     }
 
     /**
-     * 当前冻结装配代次。覆盖 HTTP、任务、文件与流式四段绑定；
-     * 闭包按进程内对象身份参与摘要，任何预绑/替换都会改变代次。
+     * 当前冻结装配代次。覆盖 HTTP、任务、文件与流式四段绑定；闭包按定义文件内容哈希
+     * 加行号参与摘要，同一制品跨进程代次一致，内容任何变化都会改变代次。
      */
     public function releaseId(): string
     {
@@ -340,14 +340,24 @@ final readonly class PluginExecutionCatalog
         return $rows;
     }
 
-    /** @param callable $handler */
+    /**
+     * 闭包指纹按文件内容哈希 + 行号计算：同一制品复制到不同目录代次一致，
+     * 文件内容任何变化（含无关段落）都会改变代次，与部署制品的整包替换口径一致。
+     *
+     * @param callable $handler
+     */
     private static function callbackFingerprint(callable $handler): string
     {
         if ($handler instanceof \Closure) {
             $reflection = new \ReflectionFunction($handler);
             $file = $reflection->getFileName();
+            $lines = $reflection->getStartLine() . '-' . $reflection->getEndLine();
+            if (!is_string($file) || $file === '') {
+                return 'closure:internal:' . $lines;
+            }
+            $digest = is_file($file) ? hash_file('sha256', $file) : false;
 
-            return 'closure:' . (is_string($file) ? $file : 'internal') . ':' . $reflection->getStartLine() . '-' . $reflection->getEndLine();
+            return 'closure:' . (is_string($digest) ? $digest : 'unreadable') . ':' . $lines;
         }
         if (is_string($handler)) {
             return 'string:' . $handler;

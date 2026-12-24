@@ -10,11 +10,12 @@ declare(strict_types=1);
 namespace Sandadmin\Task;
 
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
+use Sandadmin\Infra\Db\Connection\DeferredPluginRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
-use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
 
 /**
@@ -96,12 +97,14 @@ final readonly class TaskRuntime
         $database = $registry->hostDatabase();
         $resolvedPlugins = $plugins;
         if ($resolvedPlugins === null && !$registry->hasPluginScope()) {
-            $resolvedPlugins = new DbalPluginRegistry($database->dbal());
+            // CLI 与 webman 同一收口：默认账本必须带权威运行状态与代次判定，
+            // installedVersion 级旧账本会把插件任务执行绕回无代次检查的老分支。
+            $resolvedPlugins = new DeferredPluginRegistry($registry);
         }
         $registry->resolvePluginScope($resolvedPlugins);
         // 默认装配（含 CLI）要带上宿主执行登记表，插件任务才能对齐活动装配代次。
         if ($handlers === null && $registry->executionCatalog() === null) {
-            $registry->resolveExecutionCatalog(PluginExecutionCatalog::fromHostConfig());
+            $registry->resolveExecutionCatalog(PluginAssemblyInitializer::executionCatalog());
         }
         $config = TaskConfig::fromArray($taskConfig);
         $clock = new SystemClock();
@@ -109,10 +112,15 @@ final readonly class TaskRuntime
         // 认领过滤器只能使用宿主装配表里的归属，不接受任务载荷或处理器自报；
         // 装配表拿不出归属的工厂什么都不认领。
         $mapped = $resolvedHandlers instanceof MappedTaskHandlerFactory;
+        // 代次闸的代次只认注册表内已冻结登记表：生产 CLI/Web 都走默认装配
+        // （webman 启动冻结或上方补装），代次必非 null；注入自定义工厂的装配
+        // 若没先冻结登记表则代次为 null，认领退回无代次闸的旧口径——那是
+        // 测试/旧式拼装的显式选择，不是生产路径。
         $store = new PdoTaskStore(
             $database->pdo(),
             $mapped ? $resolvedHandlers->pluginBindings() : [],
             $mapped ? $resolvedHandlers->hostTypes() : [],
+            $registry->executionCatalog()?->releaseId(),
         );
         // 任务 worker 与 HTTP 进程每轮都重新装配运行时：默认工厂在进程内 memoize 复用，
         // 重复装配拿到同一实例才能通过注册表的首次绑定冻结；注入另一份工厂实例当场拒绝。

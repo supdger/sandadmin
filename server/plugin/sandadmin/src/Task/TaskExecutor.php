@@ -10,10 +10,12 @@ declare(strict_types=1);
 namespace Sandadmin\Task;
 
 use Psr\Log\LoggerInterface;
+use Sandadmin\Domain\Plugin\PluginDisabledException;
 use Sandadmin\Http\RequestIds;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\PluginHandlerDisabledException;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Module\Package\PluginRegistry;
 
@@ -66,6 +68,7 @@ final class TaskExecutor
         $scope = $this->scope ?? new RequestScope();
         $scope->bind($this->contextRequestId($claimed->payload), $publicId, $claimed->attempt, $this->contextTraceId($claimed->payload));
 
+        $pluginDispatch = false;
         try {
             $handler = $this->handlers->forType($claimed->type);
             $timeout = $this->config->timeoutFor($claimed->type);
@@ -86,6 +89,7 @@ final class TaskExecutor
                 // 处理器与插件主体绑定以注册表冻结装配为准重新解析，
                 // 执行器本地工厂只用于分支判断，不构成身份签发的依据。
                 $pluginScope = $this->registry->resolvePluginScope($this->plugins);
+                $pluginDispatch = true;
                 $result = $pluginScope->dispatchTask($claimed->type, $claimed, $progress);
             } else {
                 $result = $handler->handle($claimed, $progress);
@@ -100,13 +104,25 @@ final class TaskExecutor
             }
         } catch (TaskTimeoutException) {
             $this->finishFailed($publicId, 'timeout', '任务执行超时');
+        } catch (PluginHandlerDisabledException $exception) {
+            // 包装异常证明处理器已经开始执行：按 handler_failed 终态，
+            // 绝不释放回队列、绝不回滚 attempt，已运行的任务不能重放。
+            $this->finishHandlerFailed($publicId, $exception);
+        } catch (PluginDisabledException $exception) {
+            if ($pluginDispatch) {
+                // 未包装的停用异常只会来自 dispatchTask 执行前资格核验（认领后停用或代次
+                // 切换的竞态窗口）：处理器没有运行，放回队列留给具备资格的 Worker。
+                $this->finishReleased($publicId, $exception);
+            } else {
+                // 普通宿主处理器抛同一异常类型不构成执行前资格证明，按执行失败终态。
+                $this->finishHandlerFailed($publicId, $exception);
+            }
         } catch (UnknownTaskTypeException) {
             $this->finishFailed($publicId, 'unknown_type', '任务类型未注册');
         } catch (InvalidTaskException) {
             $this->finishFailed($publicId, 'invalid_result', '任务结果不正确');
         } catch (\Throwable $exception) {
-            $this->report($exception, $publicId);
-            $this->finishFailed($publicId, 'handler_failed', '任务执行失败');
+            $this->finishHandlerFailed($publicId, $exception);
         } finally {
             $scope->clear();
         }
@@ -162,6 +178,36 @@ final class TaskExecutor
         if (strlen($encoded) > self::RESULT_MAX_BYTES) {
             throw new InvalidTaskException('任务结果超过大小上限');
         }
+    }
+
+    /**
+     * 释放只服务于 dispatchTask 执行前资格核验失败的竞态窗口（认领后、进处理器前
+     * 插件被停用或活动装配代次被切换）。稳定停用与旧代次任务的插件任务行由
+     * PdoTaskStore 认领 SQL 闸直接挡住，根本不会被认领，因此释放不会演变成
+     * 持续的认领/释放循环。
+     */
+    private function finishReleased(string $publicId, PluginDisabledException $exception): void
+    {
+        $this->report($exception, $publicId);
+        try {
+            // 与失败收尾同一口径：放回队列前不得残留业务事务。
+            $this->lifecycle?->assertNoTransactions();
+        } catch (\Throwable $error) {
+            $this->report($error, $publicId);
+        }
+        try {
+            $this->store->releaseClaim($publicId, $this->workerId, $this->clock->now());
+        } catch (TaskStorageException $releaseError) {
+            // 租约已易主：记录已由新认领者接管，不再干预
+            $this->report($releaseError, $publicId);
+        }
+    }
+
+    /** 处理器执行失败收尾的唯一入口：先落异常观测，再写 handler_failed 终态。 */
+    private function finishHandlerFailed(string $publicId, \Throwable $exception): void
+    {
+        $this->report($exception, $publicId);
+        $this->finishFailed($publicId, 'handler_failed', '任务执行失败');
     }
 
     private function finishFailed(string $publicId, string $errorCode, string $errorMessage): void

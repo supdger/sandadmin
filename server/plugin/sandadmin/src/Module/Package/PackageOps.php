@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
-use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
 use Sandadmin\Application\Plugin\PluginStateWriter;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
@@ -532,7 +532,7 @@ final class PackageOps
         if (!in_array($kind, self::PLUGIN_KINDS, true)) {
             return;
         }
-        $this->runtimeStateWriter()->publishAssemblyRelease(PluginExecutionCatalog::fromHostConfig($this->repoRoot . '/server/plugin/sandadmin/config/plugin-routes.generated.json')->releaseId());
+        $this->runtimeStateWriter()->publishAssemblyRelease(PluginAssemblyInitializer::executionCatalog($this->repoRoot . '/server/plugin/sandadmin')->releaseId());
     }
 
     /**

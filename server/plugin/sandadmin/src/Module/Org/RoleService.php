@@ -174,6 +174,28 @@ final class RoleService
         $row = $this->requireRow($id);
         $this->assertWritable($row);
         $name = OrgSql::str($row['name'] ?? null);
+        if (
+            $replacementRoleId !== null
+            && $replacementRoleId > 0
+            && AuditGrantPolicy::rolesCarryAuditRead($this->connection, [$replacementRoleId])
+            && !AuditGrantPolicy::canDelegate($actor)
+        ) {
+            $this->audit->record(
+                $actor,
+                'role',
+                'delete',
+                '拒绝了角色' . $name . '的越级替换删除',
+                'role',
+                (string) $id,
+                $name,
+                $requestId,
+                $ip,
+                $device,
+                null,
+                false,
+            );
+            throw OrgException::denied();
+        }
         $moved = 0;
         $replacementName = null;
         $this->connection->transactional(function () use ($id, $replacementRoleId, $actor, $name, $requestId, $ip, $device, &$moved, &$replacementName): void {
@@ -232,6 +254,23 @@ final class RoleService
         $name = OrgInput::requiredText($body, 'name');
         if (mb_strlen($name) > 20) {
             throw OrgException::invalid(['name' => ['名称最多 20 个字']]);
+        }
+        if (AuditGrantPolicy::rolesCarryAuditRead($this->connection, [$id]) && !AuditGrantPolicy::canDelegate($actor)) {
+            $this->audit->record(
+                $actor,
+                'role',
+                'create',
+                '拒绝了角色' . $name . '的越级权限复制',
+                'role',
+                (string) $id,
+                $name,
+                $requestId,
+                $ip,
+                $device,
+                null,
+                false,
+            );
+            throw OrgException::denied();
         }
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.copy.' . $id, $body, function () use ($id, $source, $name, $actor, $requestId, $ip, $device): array {
@@ -343,7 +382,7 @@ final class RoleService
         $codes = $this->codeList($body);
         $name = OrgSql::str($row['name'] ?? null);
         foreach ($codes as $code) {
-            if (!$actor->can($code)) {
+            if (!self::canGrant($actor, $code)) {
                 $this->audit->record(
                     $actor,
                     'role',
@@ -395,6 +434,19 @@ final class RoleService
         });
 
         return ['affected_users' => $affected];
+    }
+
+    /**
+     * 单个权限码的转授判定：每个码操作人本人必须显式持有；全局审计读取的授权
+     * 判断收口到 AuditGrantPolicy，与复制/删除替换/用户分配同一口径。
+     */
+    private static function canGrant(OrgActor $actor, string $code): bool
+    {
+        if ($code === PermissionRegistry::AUDIT_GLOBAL_READ) {
+            return AuditGrantPolicy::canDelegate($actor);
+        }
+
+        return $actor->can($code);
     }
 
     /** @return array{items: list<array<string, mixed>>} */

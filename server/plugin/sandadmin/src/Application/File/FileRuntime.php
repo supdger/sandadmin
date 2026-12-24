@@ -13,6 +13,7 @@ use Sandadmin\Domain\File\UsageAccess;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
+use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
@@ -58,7 +59,7 @@ final readonly class FileRuntime
                 $registry,
                 $fileConfig,
                 null,
-                PluginExecutionCatalog::fromHostConfig(),
+                PluginAssemblyInitializer::executionCatalog(),
             );
         } catch (\Throwable $exception) {
             error_log('file 运行时初始化失败 ' . $exception::class . ': ' . $exception->getMessage());

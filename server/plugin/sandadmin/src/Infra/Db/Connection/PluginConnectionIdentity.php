@@ -89,7 +89,8 @@ final class PluginConnectionIdentity implements PluginTrustedIdentityInterface
             return true;
         }
 
-        return $this->registry->installedVersion($this->code) !== null;
+        // 权威运行状态不可证明时 fail-closed，installedVersion 不作为执行资格证据。
+        return false;
     }
 
     /** 兼容既有 ConnectionRegistry::pluginDatabase 校验入口，收口至权威执行资格判定。 */

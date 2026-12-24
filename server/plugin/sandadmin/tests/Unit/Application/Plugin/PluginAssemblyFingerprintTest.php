@@ -1,0 +1,86 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Unit\Application\Plugin;
+
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+
+/**
+ * 装配代次指纹的目录无关性：同一份制品复制到不同目录必须产出同一 releaseId，
+ * 否则网页安装、命令行安装、迁移与包操作各自装配会互相不认，代次闸全部误杀。
+ */
+final class PluginAssemblyFingerprintTest extends TestCase
+{
+    private string $dir = '';
+
+    protected function setUp(): void
+    {
+        $this->dir = sys_get_temp_dir() . '/sand-fingerprint-' . bin2hex(random_bytes(6));
+        mkdir($this->dir . '/copy-a', 0o700, true);
+        mkdir($this->dir . '/copy-b', 0o700, true);
+    }
+
+    protected function tearDown(): void
+    {
+        foreach (['copy-a/handler.php', 'copy-b/handler.php', 'copy-a', 'copy-b'] as $path) {
+            $full = $this->dir . '/' . $path;
+            if (is_file($full)) {
+                @unlink($full);
+            } elseif (is_dir($full)) {
+                @rmdir($full);
+            }
+        }
+        if (is_dir($this->dir)) {
+            @rmdir($this->dir);
+        }
+    }
+
+    public function testIdenticalArtifactCopyProducesSameReleaseId(): void
+    {
+        $source = <<<'PHP'
+        <?php
+        return static function (): string {
+            return 'inventory-files';
+        };
+        PHP;
+        file_put_contents($this->dir . '/copy-a/handler.php', $source . "\n");
+        copy($this->dir . '/copy-a/handler.php', $this->dir . '/copy-b/handler.php');
+
+        $closureA = require $this->dir . '/copy-a/handler.php';
+        $closureB = require $this->dir . '/copy-b/handler.php';
+        self::assertInstanceOf(\Closure::class, $closureA);
+        self::assertInstanceOf(\Closure::class, $closureB);
+
+        $catalogA = new PluginExecutionCatalog([], [], ['inventory.files' => ['plugin' => 'inventory', 'handler' => $closureA]]);
+        $catalogB = new PluginExecutionCatalog([], [], ['inventory.files' => ['plugin' => 'inventory', 'handler' => $closureB]]);
+
+        self::assertSame($catalogA->releaseId(), $catalogB->releaseId(), '同一制品复制到不同目录不得改变装配代次');
+    }
+
+    public function testModifiedArtifactCopyProducesDifferentReleaseId(): void
+    {
+        $source = <<<'PHP'
+        <?php
+        return static function (): string {
+            return 'inventory-files';
+        };
+        PHP;
+        file_put_contents($this->dir . '/copy-a/handler.php', $source . "\n");
+        // 内容被篡改的副本：行数与原文一致，仅函数体返回值不同
+        $tampered = str_replace('inventory-files', 'evil-forge-files', $source);
+        file_put_contents($this->dir . '/copy-b/handler.php', $tampered . "\n");
+
+        $closureA = require $this->dir . '/copy-a/handler.php';
+        $closureB = require $this->dir . '/copy-b/handler.php';
+
+        $catalogA = new PluginExecutionCatalog([], [], ['inventory.files' => ['plugin' => 'inventory', 'handler' => $closureA]]);
+        $catalogB = new PluginExecutionCatalog([], [], ['inventory.files' => ['plugin' => 'inventory', 'handler' => $closureB]]);
+
+        self::assertNotSame($catalogA->releaseId(), $catalogB->releaseId(), '内容不同的制品必须产生不同装配代次');
+    }
+}

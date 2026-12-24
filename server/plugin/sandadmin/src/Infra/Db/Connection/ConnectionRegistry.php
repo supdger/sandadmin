@@ -9,6 +9,7 @@ namespace Sandadmin\Infra\Db\Connection;
 
 use Doctrine\DBAL\Connection;
 use Sandadmin\Application\File\FileRuntime;
+use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Infra\Db\DatabaseConfig;
@@ -198,10 +199,10 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory());
     }
 
-    /** 宿主权威执行登记表：契约产物 HTTP 绑定 + 宿主 file 配置显式登记的文件用途。 */
+    /** 宿主权威执行登记表：契约产物 HTTP 绑定 + 宿主 file/stream/task 配置显式登记，与部署期发布同源。 */
     private function hostExecutionCatalog(): PluginExecutionCatalog
     {
-        return PluginExecutionCatalog::fromHostConfig();
+        return PluginAssemblyInitializer::executionCatalog();
     }
 
     /**

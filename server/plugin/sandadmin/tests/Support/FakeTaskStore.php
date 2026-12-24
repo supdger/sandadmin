@@ -246,6 +246,31 @@ final class FakeTaskStore implements TaskStore
         );
     }
 
+    public function releaseClaim(string $publicId, string $workerId, \DateTimeImmutable $now): void
+    {
+        $task = $this->requireRunning($publicId, $workerId);
+        $this->tasks[$publicId] = new TaskRun(
+            publicId: $task->publicId,
+            type: $task->type,
+            state: TaskState::Queued,
+            stage: '排队中',
+            progress: 0,
+            result: $task->result,
+            errorCode: $task->errorCode,
+            errorMessage: $task->errorMessage,
+            payload: $task->payload,
+            createdBy: $task->createdBy,
+            idempotencyKey: $task->idempotencyKey,
+            attempt: max(0, $task->attempt - 1),
+            lockedBy: null,
+            leaseExpireTime: null,
+            startTime: $task->startTime,
+            finishTime: $task->finishTime,
+            createTime: $task->createTime,
+            updateTime: $now,
+        );
+    }
+
     public function search(?int $createdBy, ?string $type, ?string $state, int $page, int $pageSize): TaskPage
     {
         $items = [];

@@ -566,7 +566,7 @@
     "server/plugin/sandadmin/src/Task/PdoTaskStore.php": {
         "'\n                 SET state = \\'running\\', stage = \\'执行中\\',\n                     locked_by = :worker, lease_expire_time = :lease,\n                     attempt = attempt + 1,\n                     start_time = COALESCE(start_time, :now),\n                     update_time = :now2\n                 WHERE public_id = '": 1,
         "'\n             SET state = \\'failed\\', stage = \\'执行失败\\',\n                 error_code = \\'max_attempts_exceeded\\',\n                 error_message = \\'任务多次执行未成功，已停止重试\\',\n                 finish_time = :now, lease_expire_time = NULL, update_time = :now2\n             WHERE public_id = '": 1,
-        "'任务执行租约已失效'": 3,
+        "'任务执行租约已失效'": 1,
         "'\n             SET state = \\'succeeded\\', stage = \\'已完成\\', progress = 100,\n                 result = '": 1,
         "'\n             SET state = \\'failed\\', stage = \\'执行失败\\',\n                 error_code = :error_code, error_message = :error_message,\n                 finish_time = :now, lease_expire_time = NULL, update_time = :now2\n             WHERE public_id = '": 1,
         "'任务存储准备语句失败'": 1,

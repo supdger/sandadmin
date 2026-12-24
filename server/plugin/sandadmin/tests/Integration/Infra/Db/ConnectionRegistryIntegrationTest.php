@@ -23,7 +23,8 @@ use Sandadmin\Infra\Db\Observation\SqlOutcome;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Application\Plugin\PluginHttpInvokerInterface;
-use Sandadmin\Module\Package\MemoryPluginRegistry;
+use Sandadmin\Application\Plugin\PluginStateWriter;
+use Sandadmin\Infra\Db\Connection\DeferredPluginRegistry;
 use Sandadmin\Task\MappedTaskHandlerFactory;
 use Sandadmin\Task\PluginTaskHandler;
 use Sandadmin\Task\TaskProgress;
@@ -149,8 +150,8 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         $control = self::rawPdo($url);
         $observer = new IntegrationSqlObserver();
         $registry = self::registry($observer, true);
-        $plugins = new MemoryPluginRegistry();
-        $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        // 权威链路：运行状态判定只认宿主库真实账本，installedVersion 级旧账本一律 fail-closed。
+        $plugins = new DeferredPluginRegistry($registry);
         $fileUsageHandler = static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound): PluginConnectionIdentity {
             self::assertSame(PluginExecutionEntrypoint::File, $identity->entrypoint());
             self::assertSame('inventory', $identity->code());
@@ -180,12 +181,17 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         $taskPublicId = null;
         $createdUserId = null;
 
+        $stateWriter = new PluginStateWriter($registry->host());
+        $previousRelease = $stateWriter->currentAssemblyRelease();
+
         try {
             $control->exec("DELETE FROM sand_system_plugin WHERE code = 'inventory'");
             $control->exec(
                 "INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)"
                 . " VALUES ('inventory', 'inventory', '1.0.0', '^1.0', '" . str_repeat('a', 64) . "', 'enabled')",
             );
+            // 权威活动代次必须发布到本测试自建登记表的代次，快照才具备执行资格。
+            $stateWriter->publishAssemblyRelease($executionCatalog->releaseId());
             $userStmt = $control->query('SELECT id FROM sand_system_user ORDER BY id ASC LIMIT 1');
             $existingUserId = $userStmt instanceof \PDOStatement ? $userStmt->fetchColumn() : false;
             if (is_int($existingUserId) || (is_string($existingUserId) && ctype_digit($existingUserId))) {
@@ -402,6 +408,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             self::assertStringNotContainsString('http-ok', $encoded, '观测事件不得泄露参数值');
         } finally {
             $control->exec("DELETE FROM sand_system_plugin WHERE code = 'inventory'");
+            self::restoreAssemblyRelease($control, $previousRelease);
             if (is_string($taskPublicId)) {
                 $control->prepare('DELETE FROM sand_system_task_run WHERE public_id = ?')->execute([$taskPublicId]);
             }
@@ -422,8 +429,8 @@ final class ConnectionRegistryIntegrationTest extends TestCase
         self::assertIsString($url);
         $control = self::rawPdo($url);
         $registry = self::registry(new IntegrationSqlObserver(), true);
-        $plugins = new MemoryPluginRegistry();
-        $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        // 权威链路：运行状态判定只认宿主库真实账本，对照组的合法执行必须能真实进入。
+        $plugins = new DeferredPluginRegistry($registry);
         $catalog = new PluginExecutionCatalog([[
             'method' => 'GET',
             'path' => '/inventory/ping',
@@ -431,8 +438,17 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             'plugin' => 'inventory',
             'invoker' => IntegrationHttpInvoker::instance(),
         ]]);
+        $stateWriter = new PluginStateWriter($registry->host());
+        $previousRelease = $stateWriter->currentAssemblyRelease();
 
         try {
+            $control->exec("DELETE FROM sand_system_plugin WHERE code = 'inventory'");
+            $control->exec(
+                "INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)"
+                . " VALUES ('inventory', 'inventory', '1.0.0', '^1.0', '" . str_repeat('a', 64) . "', 'enabled')",
+            );
+            // 权威活动代次发布到本测试自建登记表代次，合法对照路径才具备执行资格。
+            $stateWriter->publishAssemblyRelease($catalog->releaseId());
             $kernel = BizKernel::fromRegistry($registry, $plugins, $catalog);
             $controlResponse = $kernel->dispatchPluginHttp(
                 'GET',
@@ -484,8 +500,21 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             self::assertInstanceOf(\PDOStatement::class, $probeRows);
             self::assertSame('1', (string) $probeRows->fetchColumn(), '被拒路径不得在插件库里留下任何写入');
         } finally {
+            $control->exec("DELETE FROM sand_system_plugin WHERE code = 'inventory'");
+            self::restoreAssemblyRelease($control, $previousRelease);
             $control->exec('DROP TABLE IF EXISTS sand_inventory_probe');
             $control->exec('DROP TABLE IF EXISTS sand_tool_conn_probe');
+        }
+    }
+
+    /** 测试结束后把权威活动装配指针还原；行不存在时静默无操作，不影响其它用例。 */
+    private static function restoreAssemblyRelease(\PDO $control, string $release): void
+    {
+        try {
+            $control->prepare('UPDATE sand_system_plugin_runtime_state SET assembly_release_id = ? WHERE id = 1')
+                ->execute([$release]);
+        } catch (\PDOException) {
+            // 老库缺运行态指针表时发布本身就是无操作，还原同样不需要做任何事。
         }
     }
 
@@ -592,6 +621,9 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             $control->exec("GRANT SELECT, INSERT ON `{$database}`.`sand_tool_conn_probe` TO 'sand_conn_write'@'%'");
             $control->exec("GRANT SELECT, INSERT, UPDATE, DELETE ON `{$database}`.`sand_system_task_run` TO 'sand_conn_write'@'%'");
             $control->exec("GRANT SELECT ON `{$database}`.`sand_system_plugin` TO 'sand_conn_write'@'%'");
+            // 权威运行状态链路：宿主写账号与生产同源读写装配指针/状态事件，否则代次判定 fail-closed。
+            $control->exec("GRANT SELECT, INSERT, UPDATE ON `{$database}`.`sand_system_plugin_runtime_state` TO 'sand_conn_write'@'%'");
+            $control->exec("GRANT SELECT, INSERT ON `{$database}`.`sand_system_plugin_state_event` TO 'sand_conn_write'@'%'");
             $control->exec("GRANT SELECT ON `{$database}`.`sand_tool_conn_probe` TO 'sand_conn_read'@'%'");
             $control->exec("GRANT SELECT, INSERT ON `{$database}`.`sand_inventory_probe` TO 'sand_conn_plugin'@'%'");
         } else {
@@ -606,6 +638,9 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             $control->exec('GRANT SELECT, INSERT ON sand_tool_conn_probe TO sand_conn_write');
             $control->exec('GRANT SELECT, INSERT, UPDATE, DELETE ON sand_system_task_run TO sand_conn_write');
             $control->exec('GRANT SELECT ON sand_system_plugin TO sand_conn_write');
+            // 权威运行状态链路：宿主写账号与生产同源读写装配指针/状态事件，否则代次判定 fail-closed。
+            $control->exec('GRANT SELECT, INSERT, UPDATE ON sand_system_plugin_runtime_state TO sand_conn_write');
+            $control->exec('GRANT SELECT, INSERT ON sand_system_plugin_state_event TO sand_conn_write');
             $control->exec('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO sand_conn_write');
             $control->exec('GRANT SELECT ON sand_tool_conn_probe TO sand_conn_read');
             $control->exec('GRANT SELECT, INSERT ON sand_inventory_probe TO sand_conn_plugin');

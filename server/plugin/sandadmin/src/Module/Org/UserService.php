@@ -125,6 +125,7 @@ final class UserService
         $draft = $this->draft($body, true);
         $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids']);
         $flags = $this->flagsForRoles($draft['role_ids']);
+        $this->assertAuditReadDelegable($draft['role_ids'], $actor, 'create', '0', $draft['nickname'], $requestId, $ip, $device);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $flags, $actor, $requestId, $ip, $device): array {
                 $createdId = $this->insertUser($draft, $flags['is_super'], $flags['is_admin'], $actor->userId);
@@ -176,6 +177,10 @@ final class UserService
         sort($beforeRoleIds);
         sort($nextRoleIds);
         $rolesChanged = $beforeRoleIds !== $nextRoleIds;
+        if ($rolesChanged) {
+            $addedRoleIds = array_values(array_diff($nextRoleIds, $beforeRoleIds));
+            $this->assertAuditReadDelegable($addedRoleIds, $actor, 'update', (string) $id, $draft['nickname'], $requestId, $ip, $device);
+        }
         try {
             $this->connection->transactional(function () use ($id, $draft, $flags, $actor, $before, $rolesChanged, $requestId, $ip, $device): void {
                 $this->connection->executeStatement(
@@ -527,6 +532,11 @@ final class UserService
         $stillEnabled = OrgSql::int($row['status'] ?? 1) === 1;
         $this->guardLastAdmin($id, $stillEnabled && $flags['is_super']);
         $nickname = OrgSql::str($row['nickname'] ?? null);
+        $addedRoleIds = array_values(array_diff(
+            array_values(array_unique($roleIds)),
+            $this->currentRoleIds($id),
+        ));
+        $this->assertAuditReadDelegable($addedRoleIds, $actor, 'assign-role', (string) $id, $nickname, $requestId, $ip, $device);
         $this->connection->transactional(function () use ($id, $roleIds, $flags, $actor, $nickname, $requestId, $ip, $device): void {
             $this->replaceRoles($id, $roleIds);
             $this->connection->executeStatement(
@@ -798,6 +808,58 @@ final class UserService
         );
 
         return OrgSql::int($inserted['id'] ?? null);
+    }
+
+    /**
+     * 受限审计授权统一入口闸：新增角色携带全局审计读取而操作人无权转授时，
+     * 记失败审计并拒绝；已在持角色不算新的转授，不阻断无变化保存。
+     *
+     * @param list<int> $addedRoleIds
+     */
+    private function assertAuditReadDelegable(
+        array $addedRoleIds,
+        OrgActor $actor,
+        string $action,
+        string $targetId,
+        string $targetLabel,
+        string $requestId,
+        ?string $ip,
+        ?string $device,
+    ): void {
+        if ($addedRoleIds === []) {
+            return;
+        }
+        if (!AuditGrantPolicy::rolesCarryAuditRead($this->connection, $addedRoleIds) || AuditGrantPolicy::canDelegate($actor)) {
+            return;
+        }
+        $this->audit->record(
+            $actor,
+            'user',
+            $action,
+            '拒绝了用户' . $targetLabel . '的越级角色分配',
+            'user',
+            $targetId,
+            $targetLabel,
+            $requestId,
+            $ip,
+            $device,
+            null,
+            false,
+        );
+        throw OrgException::denied();
+    }
+
+    /** @return list<int> */
+    private function currentRoleIds(int $userId): array
+    {
+        $ids = [];
+        foreach ($this->connection->fetchFirstColumn('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$userId]) as $roleId) {
+            if (is_numeric($roleId)) {
+                $ids[] = (int) $roleId;
+            }
+        }
+
+        return array_values(array_unique($ids));
     }
 
     /** @param list<int> $roleIds */

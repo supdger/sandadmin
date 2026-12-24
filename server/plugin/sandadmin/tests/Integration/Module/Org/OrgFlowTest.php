@@ -288,6 +288,47 @@ final class OrgFlowTest extends TestCase
         }
     }
 
+    public function testSavePermissionsRoutesAuditReadThroughGrantPolicy(): void
+    {
+        $role = self::$kernel->roles->create(['name' => '甲测审计授权角色'], $this->actor, 'req-ag-1', '127.0.0.1', null);
+        $roleId = OrgSql::int($role['id']);
+        // 操作人本人不持有全局审计读取时，哪怕拥有其它权限也不得把它转授给角色。
+        $plain = new OrgActor(0, '普通操作人', null, false, ['system:user:index']);
+        $perms = self::$kernel->roles->permissions($roleId);
+        try {
+            self::$kernel->roles->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'dept_ids' => [],
+                'permission_codes' => ['system:audit:global-read'],
+                'base_version' => OrgSql::int($perms['base_version'] ?? 0),
+            ], $plain, 'req-ag-2', '127.0.0.1', null);
+            $this->fail('未持有全局审计读取的操作人不得转授该权限');
+        } catch (OrgException $error) {
+            $this->assertSame(403, $error->status);
+        }
+        $deniedAudit = self::$conn->fetchAssociative(
+            "SELECT * FROM sand_system_audit_log WHERE request_id = 'req-ag-2' AND module = 'role'",
+        );
+        $this->assertIsArray($deniedAudit, '越级拒绝必须落失败审计');
+        $this->assertSame('拒绝了角色甲测审计授权角色的越级权限保存', $deniedAudit['action_text']);
+
+        // 本人显式持有该权限（非超管）时可以落账，证明收口没有收紧成超管专属。
+        $holder = new OrgActor(0, '审计持有人', null, false, ['system:audit:global-read']);
+        $perms = self::$kernel->roles->permissions($roleId);
+        $saved = self::$kernel->roles->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'dept_ids' => [],
+            'permission_codes' => ['system:audit:global-read'],
+            'base_version' => OrgSql::int($perms['base_version'] ?? 0),
+        ], $holder, 'req-ag-3', '127.0.0.1', null);
+        $this->assertSame(0, $saved['affected_users'], '角色未分配给任何人时受影响用户数为零');
+        $granted = self::$conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id = ? AND permission_code = ?',
+            [$roleId, 'system:audit:global-read'],
+        );
+        $this->assertSame(1, OrgSql::int($granted), '持有人保存后审计读取必须真实落账');
+    }
+
     public function testPostRenameAndDuplicate(): void
     {
         $post = self::$kernel->posts->create(['name' => '甲测岗位'], $this->actor, 'req-p1', '127.0.0.1', null);

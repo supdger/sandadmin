@@ -34,11 +34,19 @@ final class PdoTaskStore implements TaskStore
 
     /**
      * 认领只放行有归属的类型：宿主类型直接放行，插件类型要求插件可执行，其余一律不认领。
+     * 传入冻结装配代次后，插件类型认领还要求权威活动代次与本进程代次一致：
+     * 旧代次 Worker 在认领 SQL 里就领不到插件任务，任务行一行不动。
      *
      * @param array<array-key, mixed> $pluginBindings 插件任务类型 => 宿主登记插件主体
      * @param list<string>|null $hostTypes 宿主任务类型；不传取宿主内置清单
+     * @param string|null $assemblyReleaseId 本进程冻结装配代次；null 表示未走宿主装配（测试/旧式拼装），不加代次闸
      */
-    public function __construct(private readonly \PDO $pdo, array $pluginBindings = [], ?array $hostTypes = null)
+    public function __construct(
+        private readonly \PDO $pdo,
+        array $pluginBindings = [],
+        ?array $hostTypes = null,
+        private readonly ?string $assemblyReleaseId = null,
+    )
     {
         $normalizedBindings = [];
         foreach ($pluginBindings as $type => $pluginCode) {
@@ -216,6 +224,9 @@ final class PdoTaskStore implements TaskStore
             ];
             if (isset($this->pluginBindings[$type])) {
                 $claimParams['plugin_owner'] = $this->pluginBindings[$type];
+                if ($this->assemblyReleaseId !== null) {
+                    $claimParams['assembly_release'] = $this->assemblyReleaseId;
+                }
             }
             $update->execute($claimParams);
             if ($update->rowCount() !== 1) {
@@ -267,7 +278,7 @@ final class PdoTaskStore implements TaskStore
                        SELECT 1 FROM sand_system_plugin
                        WHERE code = CASE t.type ' . implode(' ', $cases) . ' END
                          AND state IN (\'enabled\', \'installed\')
-                   ))';
+                   )' . $this->assemblyReleaseSelectGuard($params) . ')';
         }
 
         return $allowed === [] ? ' AND 1 = 0' : '
@@ -284,6 +295,38 @@ final class PdoTaskStore implements TaskStore
                    AND EXISTS (
                        SELECT 1 FROM sand_system_plugin
                        WHERE code = :plugin_owner AND state IN (\'enabled\', \'installed\')
+                   )' . $this->assemblyReleaseUpdateGuard();
+    }
+
+    /**
+     * 候选 SELECT 里的活动代次闸：与认领 UPDATE 用同一判定，插件类型只有在
+     * 权威活动代次等于本进程冻结代次时才进入候选；未传代次（旧式拼装）不加闸。
+     *
+     * @param array<string, mixed> $params
+     */
+    private function assemblyReleaseSelectGuard(array &$params): string
+    {
+        if ($this->assemblyReleaseId === null) {
+            return '';
+        }
+        $params['assembly_release'] = $this->assemblyReleaseId;
+
+        return ' AND EXISTS (
+                       SELECT 1 FROM sand_system_plugin_runtime_state
+                       WHERE id = 1 AND assembly_release_id = :assembly_release
+                   )';
+    }
+
+    private function assemblyReleaseUpdateGuard(): string
+    {
+        if ($this->assemblyReleaseId === null) {
+            return '';
+        }
+
+        return '
+                   AND EXISTS (
+                       SELECT 1 FROM sand_system_plugin_runtime_state
+                       WHERE id = 1 AND assembly_release_id = :assembly_release
                    )';
     }
 
@@ -368,7 +411,7 @@ final class PdoTaskStore implements TaskStore
             'worker' => $workerId,
         ]);
         if ($statement->rowCount() !== 1) {
-            throw new TaskStorageException('任务执行租约已失效');
+            self::throwLeaseExpired();
         }
     }
 
@@ -391,7 +434,34 @@ final class PdoTaskStore implements TaskStore
             'worker' => $workerId,
         ]);
         if ($statement->rowCount() !== 1) {
-            throw new TaskStorageException('任务执行租约已失效');
+            self::throwLeaseExpired();
+        }
+    }
+
+    /** 租约失效异常唯一抛出点：同一文案集中一处，其余收尾路径只调用不复写 */
+    private static function throwLeaseExpired(): never
+    {
+        throw new TaskStorageException('任务执行租约已失效');
+    }
+
+    public function releaseClaim(string $publicId, string $workerId, \DateTimeImmutable $now): void
+    {
+        $statement = $this->prepare(
+            'UPDATE ' . self::TABLE . '
+             SET state = \'queued\', stage = :stage, progress = 0,
+                 attempt = CASE WHEN attempt > 0 THEN attempt - 1 ELSE 0 END,
+                 locked_by = NULL, lease_expire_time = NULL, update_time = :now
+             WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
+               AND state = \'running\' AND locked_by = :worker'
+        );
+        $statement->execute([
+            'stage' => TaskDispatcher::QUEUED_STAGE,
+            'now' => $this->time($now),
+            'public_id' => $publicId,
+            'worker' => $workerId,
+        ]);
+        if ($statement->rowCount() !== 1) {
+            self::throwLeaseExpired();
         }
     }
 
@@ -419,7 +489,7 @@ final class PdoTaskStore implements TaskStore
             'worker' => $workerId,
         ]);
         if ($statement->rowCount() !== 1) {
-            throw new TaskStorageException('任务执行租约已失效');
+            self::throwLeaseExpired();
         }
     }
 

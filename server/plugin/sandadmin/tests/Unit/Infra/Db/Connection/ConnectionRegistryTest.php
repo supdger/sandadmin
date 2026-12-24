@@ -129,7 +129,7 @@ final class ConnectionRegistryTest extends TestCase
             'handler' => self::INVENTORY_HANDLER,
             'plugin' => 'inventory',
         ]]);
-        $kernel = BizKernel::fromRegistry($registry, new MemoryPluginRegistry(), $catalog);
+        $kernel = BizKernel::fromRegistry($registry, new \Sandadmin\Tests\Support\AuthoritativePluginLedger(), $catalog);
 
         $this->expectException(ConnectionAccessException::class);
         $kernel->dispatchPluginHttp(
@@ -718,6 +718,81 @@ final class ConnectionRegistryTest extends TestCase
         }
     }
 
+    public function testNonAuthoritativeLedgerCannotIssueConnectionIdentity(): void
+    {
+        // fail-closed 收口：只实现登记接口、不具备权威运行状态判定的旧账本，
+        // 哪怕里面写着已安装，也绝不能作为签发依据。
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $legacy = new MemoryPluginRegistry();
+        $legacy->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $catalog = new PluginExecutionCatalog(
+            [[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => self::INVENTORY_HANDLER,
+                'plugin' => 'inventory',
+                'invoker' => InventoryHttpInvoker::instance(),
+            ]],
+        );
+        $kernel = BizKernel::fromRegistry($registry, $legacy, $catalog);
+
+        try {
+            $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+            self::fail('不具备权威运行状态判定的账本必须 fail-closed');
+        } catch (ConnectionAccessException $error) {
+            self::assertStringContainsString('权威运行状态', $error->getMessage());
+            self::assertFalse(InventoryOrderController::$entered, 'fail-closed 不得进入插件执行域');
+        }
+    }
+
+    public function testAssemblyGenerationMismatchIsRejectedAsPluginDisabled(): void
+    {
+        // 代次闸：权威快照本身 enabled，但绑定的装配代次与本进程冻结代次不一致——
+        // 这是旧 Worker 或错位发布，必须按停用拒绝（可恢复），而不是永久判死。
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $catalog = new PluginExecutionCatalog(
+            [[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => self::INVENTORY_HANDLER,
+                'plugin' => 'inventory',
+                'invoker' => InventoryHttpInvoker::instance(),
+            ]],
+        );
+        $ledger = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+        $ledger->enable('inventory', '1.0.0', 'stale-release-from-older-worker');
+        $kernel = BizKernel::fromRegistry($registry, $ledger, $catalog);
+
+        try {
+            $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+            self::fail('装配代次不一致必须拒绝签发');
+        } catch (\Sandadmin\Domain\Plugin\PluginDisabledException) {
+            self::assertFalse(InventoryOrderController::$entered, '代次不一致不得进入插件执行域');
+        }
+    }
+
+    public function testAssemblyGenerationMatchAfterRepublishRecoversExecution(): void
+    {
+        // 与上一用例对照：权威账本重新发布到本进程代次后执行资格恢复，
+        // 证明代次闸是可恢复拦截而非终态判死。
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $catalog = new PluginExecutionCatalog(
+            [[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => self::INVENTORY_HANDLER,
+                'plugin' => 'inventory',
+                'invoker' => InventoryHttpInvoker::instance(),
+            ]],
+        );
+        $ledger = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+        $ledger->enable('inventory', '1.0.0', $catalog->releaseId());
+        $kernel = BizKernel::fromRegistry($registry, $ledger, $catalog);
+
+        $response = $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+        self::assertSame('plugin_orders', $response->rawBody());
+    }
+
     public function testHttpControllerReturningNonResponseIsRejectedAndIdentityRevoked(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
@@ -743,14 +818,14 @@ final class ConnectionRegistryTest extends TestCase
     public function testRegisteredFileUsageWithMismatchedCallbackIsRejectedBeforeExecution(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
-        $plugins = new MemoryPluginRegistry();
-        $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
         $trustedHandler = static fn (PluginConnectionIdentity $identity): PluginConnectionIdentity => $identity;
         $catalog = new PluginExecutionCatalog(
             [],
             [],
             ['inventory.files' => ['plugin' => 'inventory', 'handler' => $trustedHandler]],
         );
+        $plugins = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+        $plugins->enable('inventory', '1.0.0', $catalog->releaseId());
         $root = sys_get_temp_dir() . '/sand-file-binding-' . bin2hex(random_bytes(6));
         mkdir($root, 0o700, true);
 
@@ -1208,9 +1283,6 @@ final class ConnectionRegistryTest extends TestCase
         string $code = 'inventory',
         string $handler = self::INVENTORY_HANDLER,
     ): BizKernel {
-        $plugins = new MemoryPluginRegistry();
-        $plugins->recordInstall($code, $code, '1.0.0', str_repeat('a', 64));
-
         $catalog = new PluginExecutionCatalog(
             [[
                 'method' => 'GET',
@@ -1220,6 +1292,9 @@ final class ConnectionRegistryTest extends TestCase
                 'invoker' => InventoryHttpInvoker::instance(),
             ]],
         );
+        // 与生产事件表同一口径：权威快照必须绑定本进程冻结装配代次才具备签发资格。
+        $plugins = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+        $plugins->enable($code, '1.0.0', $catalog->releaseId());
 
         return BizKernel::fromRegistry($registry, $plugins, $catalog);
     }

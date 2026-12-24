@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\DeferredPluginRegistry;
+use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Application\Stream\StreamSession;
 use Sandadmin\Application\Stream\StreamSupervisor;
@@ -64,7 +65,7 @@ final readonly class BizKernel
             return self::fromRegistry(
                 $registry,
                 null,
-                PluginExecutionCatalog::fromHostConfig(),
+                PluginAssemblyInitializer::executionCatalog(),
             );
         } catch (\Throwable $error) {
             error_log('业务运行时初始化失败 ' . $error::class . ': ' . $error->getMessage());
