@@ -91,10 +91,6 @@ final class PackageOps
      */
     public function market(string $requestId): array
     {
-        if (!PackageGate::opsEnabled($this->buildManifest)) {
-            return ApiOutcome::ok(['items' => []], $requestId);
-        }
-
         return ApiOutcome::ok(['items' => $this->loadPluginItems(false)], $requestId);
     }
 

@@ -88,13 +88,43 @@ final class PackageOpsTest extends TestCase
         $ops->advance('1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed');
     }
 
-    public function testMarketEmptyWhenOpsDisabled(): void
+    public function testMarketEmptyWhenNoInstalledRows(): void
     {
         putenv('SAND_PACKAGE_OPS');
         $market = $this->makeOps($this->devManifest)->market('req-2');
 
         self::assertSame(200, $market['status']);
         self::assertSame(['items' => []], $market['body']['data']);
+    }
+
+    public function testCompiledMarketStillListsInstalledPluginsForToggle(): void
+    {
+        putenv('SAND_PACKAGE_OPS');
+        $conn = $this->createMock(Connection::class);
+        $conn->method('fetchAllAssociative')->willReturn([[
+            'code' => 'sand-ai',
+            'name' => '智能',
+            'version' => '1.0.0',
+            'host_constraint' => '^1.0',
+            'manifest_sha256' => str_repeat('a', 64),
+            'state' => 'disabled',
+            'install_time' => '2026-12-24 00:00:00',
+        ]]);
+        $conn->method('fetchOne')->willReturn(false);
+        $ops = new PackageOps($conn, null, $this->compiledManifest, null, null, new PackageQuarantine($this->quarantineDir));
+
+        $market = $ops->market('req-market-compiled');
+
+        self::assertSame(200, $market['status']);
+        $data = $market['body']['data'] ?? null;
+        self::assertIsArray($data);
+        $items = $data['items'] ?? null;
+        self::assertIsArray($items);
+        self::assertCount(1, $items);
+        $first = $items[0] ?? null;
+        self::assertIsArray($first);
+        self::assertSame('sand-ai', $first['code'] ?? null);
+        self::assertFalse($first['enabled'] ?? true);
     }
 
     public function testGuardRejectsGuestAndNonSuper(): void
