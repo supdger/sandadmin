@@ -97,6 +97,32 @@ final class RoleSessionRevocationTest extends OrgCase
         self::assertSame(1, $this->authzVersion($otherId));
     }
 
+    public function testSavePermissionsKeepsForeignLegacyGrantsAndDropsHiddenHostGrants(): void
+    {
+        $roleId = $this->addRole('历史授权角色', 'self');
+        $this->conn->insert('sand_system_role_permission', [
+            'role_id' => $roleId,
+            'permission_code' => 'plugin:legacy',
+        ]);
+        $this->conn->insert('sand_system_role_permission', [
+            'role_id' => $roleId,
+            'permission_code' => PermissionRegistry::FILE_DELETE,
+        ]);
+
+        $this->roles()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_CREATE],
+            'base_version' => 1,
+        ], $this->actor(), 'req-save-legacy-grants', '127.0.0.1', 'phpunit');
+
+        $codes = $this->conn->fetchFirstColumn(
+            'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ? ORDER BY permission_code',
+            [$roleId],
+        );
+        sort($codes);
+        self::assertSame(['plugin:legacy', PermissionRegistry::USER_CREATE], $codes);
+    }
+
     public function testSavePermissionsRejectsGrantOutsideActorPermissions(): void
     {
         $roleId = $this->addRole('受限授权角色', 'self');

@@ -43,7 +43,6 @@ final readonly class AuditModuleOptions
         'me' => '个人中心',
         'dashboard' => '工作台',
         'client' => '接入应用',
-        'sand_ai' => 'AI 服务商',
     ];
 
     public function __construct(private Connection $connection)
