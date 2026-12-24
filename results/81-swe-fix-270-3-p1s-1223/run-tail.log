@@ -1,0 +1,42 @@
+我会按你给的 3 个 P1 定点修，不新建 PR、不碰 `/Users/code`；先在当前临时工作区克隆并核对项目规则、再修复、跑检查、追加 DCO 提交推送，最后清理临时克隆并写 `RESULT.md`。这次授权范围我理解为：只允许改该分支上与这 3 处 P1 直接相关的文件，允许推送同一 feature 分支和删除本次新建的临时克隆；不包含发布、合并或其他仓库操作。
+
+已完成入口规则核对：这次只碰 `tools/perf/` 压测/演练套件及对应测试，不涉及业务迁移、部署或前端。下一步我先按你给的行号核对现有实现和测试，再补最小修复。
+
+我已把第一、二部分的核心防线落到代码里（直连禁代理、容器 ID 绑定、master/worker 指纹核验、子进程登记窗口收紧）；现在正在补报告门禁的“原始样本复算”和对应测试，随后会跑完整门禁。先安装测试依赖以便实测。
+
+核心实现和专项测试已经补齐；目前 `IsolationSafetyTest`、`LoadRunnerTest`、`ReportGeneratorTest`、`WorkerProcessTest`、`WhitelistCommandTest`、`HttpClientTest` 单项均通过。接下来我做命名/静态门禁与全量 PHPUnit 复核，只剩 macOS 平台上原有的 `/proc`/Bash 3.2 兼容失败需要区分是否为本任务回归。
+
+门禁复核结果：14 个计划内文件的语法、`git diff --check`、仓内命名 code/notes、测试完整性基线均通过；`tests/Perf` 全量在 macOS 本地只剩 3 个未改动文件中的既有平台兼容失败，专项 64/64（现因补强断言为更多断言）通过。现在我会只暂存这些定点文件，按仓库规则做暂存内容审查，再提交推送并用 CI 结果补证。
+
+推送后的 GitHub 门禁已经全绿：push 与 PR 两条 `merge-gates` 全部成功（含 `phpunit`、PHPStan、pre-merge、三库集成、安全回归、test-integrity），两条 dependency-audit 也成功；这同时证明 macOS 本地那 3 个失败不是本次回归。现在按原授权删除临时克隆，并在任务目录写最终 `RESULT.md`。
+
+完成。已在原分支追加 DCO 提交并推送：
+
+- 提交：`0459c6c17bf6c9f6f48ded288538040782b3014c`
+- 分支：`feat/1x-perf-and-chaos-suite-1221`
+- 未 force-push、未新建 PR、未碰 `/Users/code`
+- 临时克隆已删除
+- 完整结果已写入 [RESULT.md](file:///Users/supdger/agent-work/assistant/81-swe-fix-270-3-p1s-1223/RESULT.md)
+
+关键验证：
+
+- 定点 PHPUnit：`OK (64 tests, 265 assertions)`
+- PHPStan：`[OK] No errors`
+- `git diff --cached --check`：PASS
+- 命名自查、测试完整性、基线只减不增：PASS
+- GitHub push 与 PR 两条 `merge-gates` 全绿，含 Linux 全量 `tests/Perf`、pre-merge、三库集成、安全回归
+- 两条 `dependency-audit` 全绿
+
+限制已写入 `RESULT.md`：macOS 本地全量 suite 仍有 3 个未修改文件中的既有平台兼容失败；Linux CI 已证明合并门禁通过。未做真实 Docker 演练或生产部署。
+
+## 模型记录
+
+- 主 Agent：`swe-2-1-high` / high
+- 子 Agent：未使用
+
+## 任务记录
+
+- 已修改：PR #270 指定的 perf/chaos 8 个实现文件 + 6 个测试文件
+- 已验证：定点 PHPUnit、PHPStan、diff check、命名/测试完整性/基线检查、GitHub merge-gates 与 dependency-audit
+- 已提交/已部署：已提交并推送；未部署
+- 未完成：真实 Docker 演练与生产验收未做；`Devin Review` 另有既有 findings pending，未扩题处理
