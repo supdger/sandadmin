@@ -47,6 +47,7 @@ final class PackageTrustBuildTest extends TestCase
         self::assertStringContainsString('--plugin-set-mode host_baseline', $content);
         self::assertStringContainsString('rm -rf "$ASSEMBLY/.publish"', $content);
         self::assertStringContainsString("-name '.publish'", $content);
+        self::assertStringContainsString("--exclude='*/.publish'", $content);
         self::assertStringContainsString('if [ -z "$SIGNING_KEY" ] && [ -z "$SIGNING_COMMAND" ]; then', $content);
     }
 
@@ -313,8 +314,11 @@ PHP,
         self::assertStringContainsString('--managed-plugins-from-ledger', $content);
         self::assertStringContainsString('--plugin-set-mode instance', $content);
         self::assertStringContainsString('--signing-command', $content);
-        self::assertStringContainsString('契约生成物刷到同一实例插件集合', $content);
-        self::assertSame(2, substr_count($content, 'php "$ROOT/tools/contract-build"'));
+        self::assertStringContainsString('候选失败或激活失败会恢复原宿主产物', $content);
+        self::assertStringContainsString('--refresh-host-artifacts', $content);
+        self::assertStringContainsString('--max-connections', $content);
+        self::assertStringContainsString('--worker-processes', $content);
+        self::assertSame(1, substr_count($content, 'php "$ROOT/tools/contract-build"'));
         exec(escapeshellarg($script) . ' --help 2>&1', $helpOutput, $helpCode);
         self::assertSame(0, $helpCode, implode("\n", $helpOutput));
         self::assertStringContainsString('tools/upgrade-assembly.sh --signing-command', implode("\n", $helpOutput));

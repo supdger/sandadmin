@@ -1,0 +1,79 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Contract\Build;
+
+/** 装配升级前的宿主运行期产物快照；激活失败时按原字节恢复。 */
+final class RuntimeArtifactBackup
+{
+    /** @param array<string, string|null> $files 仓内相对路径 => 原字节（null 表示原文件不存在） */
+    private function __construct(
+        private readonly string $repoRoot,
+        private readonly array $files,
+    ) {
+    }
+
+    /**
+     * @param list<string> $paths 仓内相对路径
+     */
+    public static function capture(string $repoRoot, array $paths): self
+    {
+        $files = [];
+        foreach ($paths as $relative) {
+            self::assertRelative($relative);
+            $absolute = rtrim($repoRoot, '/') . '/' . $relative;
+            if (is_link($absolute)) {
+                throw new \RuntimeException('运行期契约产物禁止符号链接：' . $relative);
+            }
+            if (is_file($absolute)) {
+                $bytes = file_get_contents($absolute);
+                if (!is_string($bytes)) {
+                    throw new \RuntimeException('运行期契约产物不可读：' . $relative);
+                }
+                $files[$relative] = $bytes;
+                continue;
+            }
+            if (file_exists($absolute)) {
+                throw new \RuntimeException('运行期契约产物路径类型非法：' . $relative);
+            }
+            $files[$relative] = null;
+        }
+
+        return new self(rtrim($repoRoot, '/'), $files);
+    }
+
+    /** 恢复全部快照；恢复失败直接抛出，禁止把半新半旧状态报成可启动。 */
+    public function restore(): void
+    {
+        foreach ($this->files as $relative => $bytes) {
+            $absolute = $this->repoRoot . '/' . $relative;
+            if ($bytes === null) {
+                if ((is_file($absolute) || is_link($absolute)) && !unlink($absolute)) {
+                    throw new \RuntimeException('运行期契约产物回滚删除失败：' . $relative);
+                }
+                continue;
+            }
+            if (is_link($absolute)) {
+                throw new \RuntimeException('运行期契约产物禁止符号链接：' . $relative);
+            }
+            $parent = dirname($absolute);
+            if (!is_dir($parent) && !mkdir($parent, 0o755, true) && !is_dir($parent)) {
+                throw new \RuntimeException('运行期契约产物回滚目录创建失败：' . $relative);
+            }
+            if (file_put_contents($absolute, $bytes, LOCK_EX) === false) {
+                throw new \RuntimeException('运行期契约产物回滚写入失败：' . $relative);
+            }
+        }
+    }
+
+    private static function assertRelative(string $relative): void
+    {
+        if ($relative === '' || str_starts_with($relative, '/') || str_contains($relative, '..') || str_contains($relative, "\0")) {
+            throw new \RuntimeException('运行期契约产物路径非法');
+        }
+    }
+}

@@ -19,9 +19,9 @@ final class ProbeMigrationSchemaTest extends TestCase
     {
         $cases = [
             'sand-probe' => ['pgsql', 'mysql'],
-            'sand-probe-dependent' => ['pgsql', 'mysql'],
+            'sand-depprobe' => ['pgsql', 'mysql'],
             'sand-probe-conflict' => ['pgsql', 'mysql'],
-            'sand-probe-pg' => ['pgsql'],
+            'sand-pgprobe' => ['pgsql'],
         ];
         foreach ($cases as $app => $drivers) {
             foreach ($drivers as $driver) {

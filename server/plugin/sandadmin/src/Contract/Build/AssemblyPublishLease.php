@@ -31,7 +31,7 @@ final class AssemblyPublishLease
         }
         $root = rtrim($assemblyRoot, '/');
         $lockDir = self::lockDir($root);
-        self::assertServiceReadableLockDir($lockDir);
+        self::assertReadableLockDir($lockDir);
 
         $handle = fopen($lockDir . '/mutex', 'c');
         if ($handle === false || !flock($handle, LOCK_EX)) {
@@ -197,7 +197,7 @@ final class AssemblyPublishLease
      * 租约目录会被 Webman 配置递归扫描穿过；它不是密钥材料，必须允许
      * 非特权服务账号读目录。历史 0700 目录在下次发布时原地修正。
      */
-    private static function assertServiceReadableLockDir(string $lockDir): void
+    private static function assertReadableLockDir(string $lockDir): void
     {
         if (!is_dir($lockDir) && !mkdir($lockDir, 0o755, true) && !is_dir($lockDir)) {
             throw new \RuntimeException('无法创建发布租约目录：' . $lockDir);

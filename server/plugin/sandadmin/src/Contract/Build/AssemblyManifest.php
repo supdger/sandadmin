@@ -696,6 +696,8 @@ final class AssemblyManifest
      */
     private static function assertGeneratedHostEquivalence(string $releaseReal, string $rootReal, array $digests, array $manifest): void
     {
+        // 插件包内 route 文件属于插件包本体，只由 host_file_sha256 逐字节绑定；
+        // 宿主升级不改写插件包。这里核对的是宿主聚合产物与装配运行成员的同代次关系。
         $sameBytes = [
             'plugin/sandadmin/config/route.generated.php' => 'host-route.generated.php',
             'plugin/sandadmin/config/plugin-routes.generated.json' => 'plugin-routes.json',
@@ -706,12 +708,6 @@ final class AssemblyManifest
             'plugin/sandadmin/src/Contract/Generated/ErrorCodeRegistry.php' => 'ErrorCodeRegistry.php',
             'plugin/sandadmin/resource/translations/zh_CN/error.php' => 'translations/zh_CN/error.php',
         ];
-        /** @var array<string, string> $versions */
-        $versions = $manifest['plugin_versions'];
-        foreach (array_keys($versions) as $app) {
-            $sameBytes['plugin/' . $app . '/config/route.generated.php'] = 'plugin-routes/' . $app . '/route.generated.php';
-            $sameBytes['plugin/' . $app . '/config/route.php'] = 'plugin-routes/' . $app . '/route.php';
-        }
         foreach ($sameBytes as $hostPath => $memberPath) {
             if (!isset($digests[$hostPath])) {
                 continue;

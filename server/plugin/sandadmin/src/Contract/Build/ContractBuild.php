@@ -41,7 +41,7 @@ final class ContractBuild
      *   source_hash: string,
      * }
      */
-    public static function build(string $repoRoot, bool $write = true, ?array $managedPlugins = null): array
+    public static function build(string $repoRoot, bool $write = true, ?array $managedPlugins = null, bool $runtimeOnly = false): array
     {
         $serverRoot = $repoRoot . '/server';
         $report = [
@@ -171,6 +171,15 @@ final class ContractBuild
                 PhpEmit::emitPluginRouteShell($app, $sourceLabels, $sourceHash);
         }
 
+        if ($runtimeOnly) {
+            $runtimePaths = array_flip(self::runtimeArtifactPaths());
+            foreach (array_keys($artifacts) as $rel) {
+                if (!isset($runtimePaths[$rel])) {
+                    unset($artifacts[$rel]);
+                }
+            }
+        }
+
         if ($write) {
             foreach ($artifacts as $rel => $content) {
                 $absolute = $repoRoot . '/' . $rel;
@@ -179,7 +188,7 @@ final class ContractBuild
             }
             // 契约已不产出的旧生成物一并清掉，重建才算完成，
             // 否则 --check 立即报孤儿要求手工清理；删不掉不能装没看见
-            foreach (self::listOrphanArtifacts($repoRoot, $artifacts) as $rel) {
+            foreach ($runtimeOnly ? [] : self::listOrphanArtifacts($repoRoot, $artifacts) as $rel) {
                 if (unlink($repoRoot . '/' . $rel)) {
                     $report['artifacts'][] = ['path' => $rel, 'status' => 'removed'];
                 } else {
@@ -480,6 +489,27 @@ final class ContractBuild
         }
 
         return $orphans;
+    }
+
+    /**
+     * 生产实例升级会重写的宿主运行期契约产物。插件包内文件、前端源码和测试骨架
+     * 不在此列：运行实例只刷新宿主聚合产物，已安装插件包本体保持原样。
+     *
+     * @return list<string>
+     */
+    public static function runtimeArtifactPaths(): array
+    {
+        return [
+            'server/plugin/sandadmin/contract/openapi.yaml',
+            'server/plugin/sandadmin/config/route.generated.php',
+            'server/plugin/sandadmin/config/plugin-routes.generated.json',
+            'server/plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php',
+            'server/plugin/sandadmin/config/connection-budget.generated.json',
+            'server/plugin/sandadmin/src/Contract/Generated/PermissionRegistry.php',
+            'server/plugin/sandadmin/src/Contract/Generated/McpToolRegistry.php',
+            'server/plugin/sandadmin/src/Contract/Generated/ErrorCodeRegistry.php',
+            'server/plugin/sandadmin/resource/translations/zh_CN/error.php',
+        ];
     }
 
     private static function writeFile(string $absolute, string $content): void

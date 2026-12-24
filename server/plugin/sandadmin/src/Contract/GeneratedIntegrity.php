@@ -43,7 +43,22 @@ final class GeneratedIntegrity
 
         $expected = null;
         if ($hasContract) {
-            $sources = SourceHash::sourcesOf($repoRoot, $serverRoot);
+            $managedPlugins = null;
+            $runtime = AssemblyRuntime::current();
+            if ($runtime !== null) {
+                $versions = $runtime->manifest['plugin_versions'] ?? [];
+                if (!is_array($versions)) {
+                    throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 装配清单插件版本表非法');
+                }
+                $managedPlugins = [];
+                foreach (array_keys($versions) as $app) {
+                    if (!is_string($app)) {
+                        throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 装配清单插件名非法');
+                    }
+                    $managedPlugins[] = $app;
+                }
+            }
+            $sources = SourceHash::sourcesOf($repoRoot, $serverRoot, $managedPlugins);
             $sources['contract/openapi.yaml'] = $contractFile;
             $expected = SourceHash::compute($sources);
         }

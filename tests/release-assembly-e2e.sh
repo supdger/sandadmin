@@ -115,12 +115,48 @@ fi
 # 实例升级收口走制品内脚本：显式插件清单等效于账本读出的集合，避免 e2e 依赖数据库；
 # 仍完整覆盖宿主新文件 + 实例插件集合重编、外部签名、验签与原子激活。
 cp -R "$ROOT/server/plugin/sandadmin/tests/Fixtures/plugin/sand-hello" "$SERVER/plugin/sand-hello"
+hello_route_mtime_before="$(stat -c '%y' "$SERVER/plugin/sand-hello/config/route.php")"
+hello_generated_mtime_before="$(stat -c '%y' "$SERVER/plugin/sand-hello/config/route.generated.php")"
 (cd "$TMP/deploy/sandadmin-e2e" && bash tools/upgrade-assembly.sh \
     --signing-command "$TMP/assembly-signer" --signing-key-id official-e2e \
     --managed-plugins sand-hello --release-id rel_instance_upgrade_e2e)
 upgraded_release="$(php -r '$m = json_decode((string) file_get_contents($argv[1]), true); echo is_array($m) ? ($m["release_id"] ?? "") : "";' \
     "$SERVER/config/plugin/sandadmin/assembly/current.json")"
 [ "$upgraded_release" = "rel_instance_upgrade_e2e" ] || fail "实例装配升级后未激活新代次"
+release_id="$upgraded_release"
+[ "$(stat -c '%y' "$SERVER/plugin/sand-hello/config/route.php")" = "$hello_route_mtime_before" ] \
+    || fail "实例升级改写了已安装插件 route.php"
+[ "$(stat -c '%y' "$SERVER/plugin/sand-hello/config/route.generated.php")" = "$hello_generated_mtime_before" ] \
+    || fail "实例升级改写了已安装插件 route.generated.php"
+
+runtime_digest_before="$(sha256sum \
+    "$SERVER/plugin/sandadmin/config/route.generated.php" \
+    "$SERVER/plugin/sandadmin/config/plugin-routes.generated.json" \
+    "$SERVER/plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php" \
+    | sha256sum | awk '{print $1}')"
+set +e
+rejected_output="$(cd "$TMP/deploy/sandadmin-e2e" && bash tools/upgrade-assembly.sh \
+    --signing-command "$TMP/assembly-signer" --signing-key-id official-e2e \
+    --managed-plugins sand-hello --release-id rel_over_budget_e2e \
+    --max-connections 1 --worker-processes 1 2>&1)"
+rejected_code=$?
+set -e
+[ "$rejected_code" -ne 0 ] || fail "超连接预算的实例升级未被激活门禁拒绝"
+printf '%s' "$rejected_output" | grep -q 'CONNECTION_BUDGET_EXCEEDED' \
+    || fail "超连接预算拒绝原因缺失：$rejected_output"
+runtime_digest_after="$(sha256sum \
+    "$SERVER/plugin/sandadmin/config/route.generated.php" \
+    "$SERVER/plugin/sandadmin/config/plugin-routes.generated.json" \
+    "$SERVER/plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php" \
+    | sha256sum | awk '{print $1}')"
+[ "$runtime_digest_after" = "$runtime_digest_before" ] || fail "拒绝的实例升级没有恢复原宿主契约产物"
+still_release="$(php -r '$m = json_decode((string) file_get_contents($argv[1]), true); echo is_array($m) ? ($m["release_id"] ?? "") : "";' \
+    "$SERVER/config/plugin/sandadmin/assembly/current.json")"
+[ "$still_release" = "rel_instance_upgrade_e2e" ] || fail "拒绝的实例升级改动了激活指针"
+
+mkdir -p "$SERVER/plugin/sand-ignored/contract"
+cp "$SERVER/plugin/sand-hello/contract/openapi.yaml" "$SERVER/plugin/sand-ignored/contract/openapi.yaml"
+boot_and_check "存在未安装插件契约时重启"
 upgraded_set_mode="$(php -r '$d = json_decode((string) file_get_contents($argv[1]), true); echo is_array($d) ? ($d["plugin_set_mode"] ?? "") : "";' \
     "$SERVER/config/plugin/sandadmin/assembly/releases/rel_instance_upgrade_e2e/assembly-manifest.json")"
 [ "$upgraded_set_mode" = "instance" ] || fail "实例装配升级后 plugin_set_mode 不是 instance"

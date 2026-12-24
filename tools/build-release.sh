@@ -321,7 +321,7 @@ if [ "$SELF_CHECK" = "1" ]; then
 fi
 
 rm -f "$OUT"
-COPYFILE_DISABLE=1 tar -czf "$OUT" -C "$WORK" "$PKG"
+COPYFILE_DISABLE=1 tar --exclude='*/.publish' -czf "$OUT" -C "$WORK" "$PKG"
 # subjects 含 tar.gz 与 sbom 的 sha256，须在 $WORK 清理前生成
 # （SBOM 读剥离副本内的 lockfile，口径与制品内容一致）
 php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION" --artifact "$OUT"

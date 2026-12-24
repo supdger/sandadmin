@@ -14,7 +14,7 @@ declare(strict_types=1);
 //   php tools/contract-build --assembly <dir> [--activate] [--release-id <id>]
 //                            [--managed-plugins <csv>|--managed-plugins-from-ledger]
 //                            [--plugin-set-mode host_baseline|instance] [--max-connections <n>]
-//                            [--signing-command <signtool> --signing-key-id <kid>]
+//                            [--refresh-host-artifacts] [--signing-command <signtool> --signing-key-id <kid>]
 //   php tools/contract-build --verify-assembly <dir|ptr>  对不可变候选目录或激活指针做全量摘要校验
 //   php tools/contract-build [--check] --report <file>    把 JSON 报告写到 <file>
 
@@ -27,6 +27,7 @@ use Sandadmin\Contract\Build\AssemblyPluginSetProvider;
 use Sandadmin\Contract\Build\AssemblyPublisher;
 use Sandadmin\Contract\Build\AssemblyVerification;
 use Sandadmin\Contract\Build\ContractBuild;
+use Sandadmin\Contract\Build\RuntimeArtifactBackup;
 use Sandadmin\Contract\GeneratedIntegrity;
 
 $args = $_SERVER['argv'];
@@ -51,6 +52,7 @@ $pluginSetMode = 'instance';
 $managedFromLedger = false;
 $expectedPrevious = null;
 $activateRequested = false;
+$refreshHostArtifacts = false;
 $verifyTarget = null;
 
 for ($i = 0; $i < count($args); $i++) {
@@ -85,6 +87,9 @@ for ($i = 0; $i < count($args); $i++) {
             break;
         case '--managed-plugins-from-ledger':
             $managedFromLedger = true;
+            break;
+        case '--refresh-host-artifacts':
+            $refreshHostArtifacts = true;
             break;
         case '--plugin-set-mode':
             $rawMode = $args[++$i] ?? null;
@@ -142,7 +147,7 @@ for ($i = 0; $i < count($args); $i++) {
             break;
         case '--help':
         case '-h':
-            echo "用法：php tools/contract-build [--check] [--plugins <dir>] [--kernel-api <dir>] [--assembly <dir> [--activate] [--release-id <id>] [--managed-plugins <csv>|--managed-plugins-from-ledger] [--plugin-set-mode host_baseline|instance] [--build-kind development|compiled] [--signing-command <signtool>|--signing-key-file <file> --signing-key-id <kid> --trust-root <file>] [--max-connections <n> --worker-processes <n>] [--expected-previous <id>]] [--verify-assembly <dir|pointer>] [--report <file>]\n";
+            echo "用法：php tools/contract-build [--check] [--plugins <dir>] [--kernel-api <dir>] [--assembly <dir> [--activate] [--release-id <id>] [--managed-plugins <csv>|--managed-plugins-from-ledger] [--plugin-set-mode host_baseline|instance] [--build-kind development|compiled] [--signing-command <signtool>|--signing-key-file <file> --signing-key-id <kid> --trust-root <file>] [--max-connections <n> --worker-processes <n>] [--refresh-host-artifacts] [--expected-previous <id>]] [--verify-assembly <dir|pointer>] [--report <file>]\n";
             exit(0);
         default:
             fwrite(STDERR, "未知参数：{$args[$i]}\n");
@@ -171,6 +176,10 @@ if ($managedFromLedger && $managedCsv !== null) {
     fwrite(STDERR, "--managed-plugins 与 --managed-plugins-from-ledger 只能二选一\n");
     exit(2);
 }
+if ($refreshHostArtifacts && ($assemblyRoot === null || !$activateRequested)) {
+    fwrite(STDERR, "--refresh-host-artifacts 只能随 --assembly ... --activate 使用\n");
+    exit(2);
+}
 $exitCode = 0;
 $report = [];
 
@@ -193,7 +202,7 @@ if ($managedFromLedger) {
         }
     }
     try {
-        $managedPlugins = AssemblyPluginSetProvider::installedPluginsFromServerRoot($serverRootForEnv);
+        $managedPlugins = AssemblyPluginSetProvider::installedFromServerRoot($serverRootForEnv);
     } catch (\RuntimeException $error) {
         fwrite(STDERR, 'FAIL ' . $error->getMessage() . "\n");
         exit(1);
@@ -236,6 +245,7 @@ if ($verifyTarget !== null) {
         $exitCode = 1;
     }
 } elseif ($assemblyRoot !== null) {
+    $artifactBackup = null;
     try {
         $signingKey = null;
         if ($signingKeyFile !== null) {
@@ -275,20 +285,40 @@ if ($verifyTarget !== null) {
             signingCommand: is_string($signingCommand) ? $signingCommand : null,
             pluginSetMode: $pluginSetMode,
         );
+        $effectivePointer = AssemblyPublisher::pointerFile($assemblyRoot);
+        if ($activateRequested && $activatePointer !== null
+            && str_replace('\\', '/', (string) $activatePointer) !== str_replace('\\', '/', $effectivePointer)) {
+            fwrite(STDERR, "激活指针统一为 <assemblyRoot>/current.json，不接受其他位置\n");
+            exit(2);
+        }
+        if ($refreshHostArtifacts) {
+            $artifactBackup = RuntimeArtifactBackup::capture($repoRoot, ContractBuild::runtimeArtifactPaths());
+            $refreshReport = ContractBuild::build(
+                $repoRoot,
+                write: true,
+                managedPlugins: $managedPlugins,
+                runtimeOnly: true,
+            );
+            foreach ($refreshReport['warnings'] as $warning) {
+                fwrite(STDERR, '  warning: ' . $warning . "\n");
+            }
+            if ($refreshReport['result'] !== 'ok') {
+                $detail = implode('；', array_merge($refreshReport['problems'], $refreshReport['conflicts']));
+                throw new \RuntimeException('宿主运行期契约产物刷新失败' . ($detail === '' ? '' : '：' . $detail));
+            }
+        }
         $report = AssemblyBuilder::buildCandidate($repoRoot, $assemblyRoot, $config);
         foreach (array_merge($report['problems'], $report['conflicts']) as $problem) {
             fwrite(STDERR, '  ' . $problem . "\n");
         }
         if ($report['result'] !== 'ok') {
+            $restoreBackup = $artifactBackup;
+            $artifactBackup = null;
+            $restoreBackup?->restore();
             fwrite(STDERR, "FAIL 不可变装配构建失败\n");
             $exitCode = 1;
         } else {
             if ($activateRequested) {
-                $effectivePointer = AssemblyPublisher::pointerFile($assemblyRoot);
-                if ($activatePointer !== null && str_replace('\\', '/', (string) $activatePointer) !== str_replace('\\', '/', $effectivePointer)) {
-                    fwrite(STDERR, "激活指针统一为 <assemblyRoot>/current.json，不接受其他位置\n");
-                    exit(2);
-                }
                 $pointer = AssemblyPublisher::activate(
                     $report['candidate_dir'],
                     $assemblyRoot,
@@ -303,6 +333,17 @@ if ($verifyTarget !== null) {
             }
         }
     } catch (\Throwable $error) {
+        if ($artifactBackup instanceof RuntimeArtifactBackup) {
+            try {
+                $artifactBackup->restore();
+            } catch (\Throwable $restoreError) {
+                $error = new \RuntimeException(
+                    $error->getMessage() . '；运行期产物回滚失败：' . $restoreError->getMessage(),
+                    0,
+                    $error,
+                );
+            }
+        }
         $report = ['result' => 'failed', 'problems' => [$error->getMessage()]];
         fwrite(STDERR, 'FAIL ' . $error->getMessage() . "\n");
         $exitCode = 1;

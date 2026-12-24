@@ -19,6 +19,7 @@ use Sandadmin\Contract\Build\AssemblyStageObserver;
 use Sandadmin\Contract\Build\AssemblyVerification;
 use Sandadmin\Contract\Build\ConflictCheck;
 use Sandadmin\Contract\Build\ContractBuild;
+use Sandadmin\Contract\Build\RuntimeArtifactBackup;
 use Sandadmin\Contract\GeneratedIntegrity;
 use Sandadmin\Http\ReadinessProbe;
 use Sandadmin\Infra\Health\ReadinessReport;
@@ -674,6 +675,153 @@ YAML);
         $this->assertSame('instance', $upgraded['plugin_set_mode']);
         $this->assertIsArray($upgraded['plugin_versions']);
         $this->assertArrayHasKey('sand-hello', $upgraded['plugin_versions']);
+    }
+
+    public function testRuntimeRefreshPreservesInstalledPluginFiles(): void
+    {
+        $pluginDir = $this->workRoot . '/server/plugin/sand-hello';
+        self::copyTree(self::fixtureDir('sand-hello'), $pluginDir);
+        $before = self::snapshotDir($pluginDir);
+
+        $report = ContractBuild::build(
+            $this->workRoot,
+            write: true,
+            managedPlugins: ['sand-hello'],
+            runtimeOnly: true,
+        );
+
+        $this->assertSame('ok', $report['result'], implode("\n", array_merge($report['problems'], $report['conflicts'])));
+        $this->assertSame($before, self::snapshotDir($pluginDir));
+        $this->assertFileExists($this->workRoot . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
+        $this->assertFileDoesNotExist($this->workRoot . '/admin-web/src/api/v1/contract.generated.ts');
+        $this->assertDirectoryDoesNotExist($this->workRoot . '/server/plugin/sandadmin/tests/Contract/Generated');
+    }
+
+    public function testAssemblyRuntimeIgnoresUnmanagedPluginContracts(): void
+    {
+        $pluginDir = $this->workRoot . '/server/plugin/sand-hello';
+        self::copyTree(self::fixtureDir('sand-hello'), $pluginDir);
+        $refresh = ContractBuild::build(
+            $this->workRoot,
+            write: true,
+            managedPlugins: ['sand-hello'],
+            runtimeOnly: true,
+        );
+        $this->assertSame('ok', $refresh['result'], implode("\n", array_merge($refresh['problems'], $refresh['conflicts'])));
+
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $config = new AssemblyConfig(releaseId: 'rel_managed_hash', managedPlugins: ['sand-hello']);
+        $built = AssemblyBuilder::buildCandidate($this->workRoot, $assemblyRoot, $config);
+        $this->assertSame('ok', $built['result']);
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+        AssemblyPublisher::activate(
+            $built['candidate_dir'],
+            $assemblyRoot,
+            $pointerFile,
+            '',
+            $config->verification($this->workRoot . '/server'),
+        );
+        AssemblyRuntime::mount($pointerFile, $config->verification($this->workRoot . '/server'));
+
+        self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-ignored');
+        GeneratedIntegrity::assert($this->workRoot . '/server');
+        $this->addToAssertionCount(1);
+    }
+
+    public function testRuntimeArtifactBackupRestoresChangedAndMissingFiles(): void
+    {
+        $refresh = ContractBuild::build(
+            $this->workRoot,
+            write: true,
+            managedPlugins: [],
+            runtimeOnly: true,
+        );
+        $this->assertSame('ok', $refresh['result'], implode("\n", array_merge($refresh['problems'], $refresh['conflicts'])));
+        $routeRel = 'server/plugin/sandadmin/config/route.generated.php';
+        $budgetRel = 'server/plugin/sandadmin/config/connection-budget.generated.json';
+        $routeFile = $this->workRoot . '/' . $routeRel;
+        $budgetFile = $this->workRoot . '/' . $budgetRel;
+        $routeBytes = file_get_contents($routeFile);
+        $budgetBytes = file_get_contents($budgetFile);
+        $this->assertIsString($routeBytes);
+        $this->assertIsString($budgetBytes);
+
+        $backup = RuntimeArtifactBackup::capture($this->workRoot, ContractBuild::runtimeArtifactPaths());
+        file_put_contents($routeFile, "<?php\n// broken\n");
+        unlink($budgetFile);
+        $backup->restore();
+
+        $this->assertSame($routeBytes, file_get_contents($routeFile));
+        $this->assertSame($budgetBytes, file_get_contents($budgetFile));
+    }
+
+    public function testFailedActivatedRefreshRestoresHostArtifacts(): void
+    {
+        $refresh = ContractBuild::build(
+            $this->workRoot,
+            write: true,
+            managedPlugins: [],
+            runtimeOnly: true,
+        );
+        $this->assertSame('ok', $refresh['result'], implode("\n", array_merge($refresh['problems'], $refresh['conflicts'])));
+        [$signingKey, $trustFile] = self::ed25519TrustFixture($this->workRoot);
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $baseConfig = new AssemblyConfig(
+            releaseId: 'rel_base',
+            managedPlugins: [],
+            buildKind: 'compiled',
+            signingKey: $signingKey,
+            signingKeyId: 'unit-assembly-v1',
+            trustFile: $trustFile,
+            pluginSetMode: 'host_baseline',
+        );
+        $baseline = AssemblyBuilder::buildCandidate($this->workRoot, $assemblyRoot, $baseConfig);
+        $this->assertSame('ok', $baseline['result']);
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+        AssemblyPublisher::activate(
+            $baseline['candidate_dir'],
+            $assemblyRoot,
+            $pointerFile,
+            '',
+            $baseConfig->verification($this->workRoot . '/server'),
+        );
+        $routeFile = $this->workRoot . '/server/plugin/sandadmin/config/route.generated.php';
+        $invokerFile = $this->workRoot . '/server/plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php';
+        $routeBytes = file_get_contents($routeFile);
+        $invokerBytes = file_get_contents($invokerFile);
+        $this->assertIsString($routeBytes);
+        $this->assertIsString($invokerBytes);
+
+        self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        mkdir($this->workRoot . '/server/vendor', 0o755, true);
+        file_put_contents(
+            $this->workRoot . '/server/vendor/autoload.php',
+            '<?php require ' . var_export(self::repoRoot() . '/server/vendor/autoload.php', true) . ";\n",
+        );
+        mkdir($this->workRoot . '/tools', 0o755, true);
+        copy(self::repoRoot() . '/tools/contract-build', $this->workRoot . '/tools/contract-build');
+
+        $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($this->workRoot . '/tools/contract-build')
+            . ' --assembly ' . escapeshellarg($assemblyRoot)
+            . ' --activate --build-kind compiled --plugin-set-mode instance'
+            . ' --managed-plugins sand-hello --refresh-host-artifacts'
+            . ' --release-id rel_failed_refresh'
+            . ' --signing-command /bin/false --signing-key-id unit-assembly-v1'
+            . ' --trust-root ' . escapeshellarg($trustFile) . ' 2>&1';
+        $output = [];
+        $exitCode = 0;
+        exec($command, $output, $exitCode);
+
+        $this->assertSame(1, $exitCode, implode("\n", $output));
+        $this->assertStringContainsString('装配外部签名命令执行失败', implode("\n", $output));
+        $this->assertSame($routeBytes, file_get_contents($routeFile));
+        $this->assertSame($invokerBytes, file_get_contents($invokerFile));
+        $active = GeneratedIntegrity::assertAssembly(
+            $pointerFile,
+            $baseConfig->verification($this->workRoot . '/server'),
+        );
+        $this->assertSame('rel_base', $active['release_id']);
+        $this->assertDirectoryDoesNotExist($assemblyRoot . '/candidates/rel_failed_refresh');
     }
 
     public function testHostBaselineRejectsManagedPlugins(): void

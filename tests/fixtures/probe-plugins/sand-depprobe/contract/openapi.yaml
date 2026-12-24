@@ -1,0 +1,40 @@
+openapi: 3.1.0
+info:
+  title: "依赖探针插件"
+  version: "0.1.0"
+  description: "依赖探针的 SandAdmin 1.x N00 插件契约片段。"
+
+x-error-catalog:
+  SAND_DEPPROBE_RECORD_NOT_FOUND: {http_status: 404, summary: 示例记录不存在}
+
+x-permissions:
+  - {code: sand_depprobe:record:read, title: 示例记录查看}
+
+paths:
+  /api/admin/v1/plugin/sand-depprobe/records:
+    get:
+      operationId: sandProbeDependentRecordsIndex
+      summary: 示例记录列表
+      tags: [sand-depprobe]
+      x-handler: 'plugin\sanddepprobe\src\Controller\ExampleController::index'
+      x-permission: sand_depprobe:record:read
+      x-error-codes: [SAND_DEPPROBE_RECORD_NOT_FOUND]
+      responses:
+        '200':
+          description: 契约信封
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [code, message, data, request_id]
+                properties:
+                  code: {type: string, example: OK}
+                  message: {type: string}
+                  request_id: {type: string}
+                  data:
+                    type: object
+                    required: [plugin, state, table]
+                    properties:
+                      plugin: {type: string, example: sand-depprobe}
+                      state: {type: string, example: ready}
+                      table: {type: string, example: sand_depprobe_record}
