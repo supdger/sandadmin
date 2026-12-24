@@ -136,11 +136,11 @@ final class WorkerProcessTest extends TestCase
         );
         WorkerProcess::assertTargetSocketOwnership($v6Mine, '::1', 8791, 201, [101]);
 
-        $dualStackV6Zero = WorkerProcess::parseSsListeners(
+        $v6Wildcard = WorkerProcess::parseSsListeners(
             '6|LISTEN 0 128 [::]:8791 [::]:* users:(("php",pid=101,fd=6)) v6only:0',
             8791,
         );
-        WorkerProcess::assertTargetSocketOwnership($dualStackV6Zero, '127.0.0.1', 8791, 201, [101]);
+        WorkerProcess::assertTargetSocketOwnership($v6Wildcard, '127.0.0.1', 8791, 201, [101]);
 
         $localhostBothMine = WorkerProcess::parseSsListeners(
             '4|LISTEN 0 128 127.0.0.1:8791 0.0.0.0:* users:(("php",pid=101,fd=6))' . "\n"
