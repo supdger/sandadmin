@@ -255,7 +255,35 @@ final class RoleServicePermissionTest extends TestCase
         self::assertSame('拒绝了角色隐藏授权角色的越级权限保存', $audit['action_text']);
     }
 
-    public function testSavePermissionsRejectsConcurrentOverwriteWithoutRestoringRevokedHostGrant(): void
+    public function testSavePermissionsAuditsOverreachBeforeStaleConflict(): void
+    {
+        $roleId = $this->addRole('过期授权角色');
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => PermissionRegistry::FILE_CLEANUP]);
+        $this->connection->executeStatement('UPDATE sand_system_role SET authz_version = 2 WHERE id = ?', [$roleId]);
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [PermissionRegistry::ROLE_PERMISSION_UPDATE]);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::FILE_CLEANUP],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-stale-denied', '127.0.0.1', 'phpunit');
+            self::fail('越级权限即使版本过期也必须先按越级拒绝');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+
+        $audit = $this->connection->fetchAssociative(
+            'SELECT action_text FROM sand_system_audit_log WHERE request_id = ?',
+            ['req-save-stale-denied'],
+        );
+        self::assertIsArray($audit);
+        self::assertSame('拒绝了角色过期授权角色的越级权限保存', $audit['action_text']);
+        self::assertEquals(2, $this->connection->fetchOne('SELECT authz_version FROM sand_system_role WHERE id = ?', [$roleId]));
+    }
+
+    public function testSavePermissionsRejectsConcurrentOverwriteWithoutRestoringRevokedLegacyGrant(): void
     {
         $this->connection->close();
         $connection = $this->newConnection(CompetingSaveConnection::class);
@@ -263,7 +291,7 @@ final class RoleServicePermissionTest extends TestCase
         $this->connection = $connection;
         $this->createSchema($connection);
         $roleId = $this->addRole('并发授权角色');
-        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => PermissionRegistry::FILE_CLEANUP]);
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'sand_old:page:read']);
         $connection->beforeNextTransaction(static function (Connection $writer) use ($roleId): void {
             $writer->executeStatement('UPDATE sand_system_role SET authz_version = authz_version + 1 WHERE id = ?', [$roleId]);
             $writer->executeStatement('DELETE FROM sand_system_role_permission WHERE role_id = ?', [$roleId]);
@@ -272,7 +300,7 @@ final class RoleServicePermissionTest extends TestCase
         try {
             $this->service()->savePermissions($roleId, [
                 'data_scope' => 'self',
-                'permission_codes' => [PermissionRegistry::FILE_CLEANUP],
+                'permission_codes' => [PermissionRegistry::USER_INDEX],
                 'base_version' => 1,
             ], $this->actor(), 'req-save-concurrent-stale', '127.0.0.1', 'phpunit');
             self::fail('并发撤销后的旧版本保存必须拒绝');

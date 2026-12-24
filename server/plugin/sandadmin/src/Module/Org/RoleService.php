@@ -352,14 +352,6 @@ final class RoleService
         $overreach = false;
         try {
             $this->connection->transactional(function () use ($id, $scope, $deptIds, $submittedCodes, $knownCodes, $baseVersion, $actor, $requestId, $ip, $device, &$affected, &$overreach): void {
-                $updated = $this->connection->executeStatement(
-                    'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP'
-                    . ' WHERE id = :id AND authz_version = :base_version',
-                    ['scope' => $scope, 'id' => $id, 'base_version' => $baseVersion],
-                );
-                if ($updated !== 1) {
-                    throw OrgException::stale();
-                }
                 $row = $this->requireRow($id);
                 $this->assertWritable($row);
                 $name = OrgSql::str($row['name'] ?? null);
@@ -372,6 +364,14 @@ final class RoleService
                     }
                 }
                 $this->guardSelfLockout($id, $codes, $actor);
+                $updated = $this->connection->executeStatement(
+                    'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP'
+                    . ' WHERE id = :id AND authz_version = :base_version',
+                    ['scope' => $scope, 'id' => $id, 'base_version' => $baseVersion],
+                );
+                if ($updated !== 1) {
+                    throw OrgException::stale();
+                }
                 $legacyCodes = [];
                 foreach ($existingCodes as $code) {
                     if (!isset($knownCodes[$code]) && !in_array($code, PermissionRegistry::CODES, true)) {
