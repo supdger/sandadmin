@@ -307,7 +307,9 @@ final class PackageJournalTest extends TestCase
         $plugin = $this->dir . '/plugin/sand-hello';
         $backup = $work . '/backup-x';
         mkdir($backup, 0755, true);
+        mkdir($plugin, 0755, true);
         file_put_contents($backup . '/v.txt', 'old');
+        file_put_contents($plugin . '/v.txt', 'bad-recovered');
         $registry = new FakePluginRegistry();
         $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
         $registry->recordUninstall('sand-hello', false);
