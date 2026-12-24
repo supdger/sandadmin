@@ -312,6 +312,8 @@ final readonly class PluginExecutionCatalog
                 'handler' => $binding['handler'],
                 'plugin' => $binding['plugin'],
                 'invoker' => $binding['invoker'] === null ? null : $binding['invoker']::class,
+                'permission_kind' => $binding['permission_kind'],
+                'permission_codes' => $binding['permission_codes'],
             ];
         }
         $callbacks = self::bindingFingerprints($this->fileUsages);

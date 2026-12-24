@@ -529,7 +529,7 @@ final class PackageOps
 
     private function publishVerifiedExecutionAssembly(string $kind): void
     {
-        if (!in_array($kind, self::PLUGIN_KINDS, true)) {
+        if (!in_array($kind, self::PLUGIN_KINDS, true) && $kind !== 'system_upgrade') {
             return;
         }
         $this->runtimeStateWriter()->publishAssemblyRelease(PluginAssemblyInitializer::executionCatalog($this->repoRoot . '/server/plugin/sandadmin')->releaseId());

@@ -211,6 +211,8 @@ final class PluginSdkTest extends TestCase
             'path' => '/sand-ai/sdk-probe',
             'handler' => $handlerKey,
             'plugin' => 'sand-ai',
+            'permission_kind' => 'public',
+            'permission_codes' => [],
             'invoker' => $invoker,
         ]]);
         // sqlite 测试库走正式单行指针发布：当前权威快照绑定本进程冻结装配代次。

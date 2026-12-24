@@ -144,6 +144,8 @@ final class PluginExecutionIsolationTest extends TestCase
             'path' => '/sand-ai/ping',
             'handler' => self::HANDLER_KEY,
             'plugin' => 'sand-ai',
+            'permission_kind' => 'public',
+            'permission_codes' => [],
             'invoker' => new class implements PluginHttpInvokerInterface {
                 public function invoke(
                     string $handlerKey,

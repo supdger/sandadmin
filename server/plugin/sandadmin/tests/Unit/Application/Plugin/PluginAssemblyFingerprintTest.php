@@ -83,4 +83,19 @@ final class PluginAssemblyFingerprintTest extends TestCase
 
         self::assertNotSame($catalogA->releaseId(), $catalogB->releaseId(), '内容不同的制品必须产生不同装配代次');
     }
+
+    public function testHttpPermissionChangeProducesDifferentReleaseId(): void
+    {
+        $base = [
+            'method' => 'GET',
+            'path' => '/inventory/ping',
+            'handler' => 'inventory\\Http\\OrderController::ping',
+            'plugin' => 'inventory',
+            'permission_codes' => [],
+        ];
+        $public = new PluginExecutionCatalog([$base + ['permission_kind' => 'public']]);
+        $authenticated = new PluginExecutionCatalog([$base + ['permission_kind' => 'authenticated']]);
+
+        self::assertNotSame($public->releaseId(), $authenticated->releaseId(), '执行权限边界变化必须改变装配代次');
+    }
 }

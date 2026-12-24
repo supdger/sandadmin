@@ -10,6 +10,8 @@ namespace Sandadmin\Tests\Integration\Module\Org;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
+use Sandadmin\Application\Plugin\PluginStateWriter;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Http\ScheduleHttp;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
@@ -327,6 +329,84 @@ final class OrgFlowTest extends TestCase
             [$roleId, 'system:audit:global-read'],
         );
         $this->assertSame(1, OrgSql::int($granted), '持有人保存后审计读取必须真实落账');
+
+        // 同一授权判断还必须管住复制、删除替换、新建用户、编辑用户和直接分配角色。
+        try {
+            self::$kernel->roles->copy($roleId, ['name' => '甲测越级复制'], $plain, 'req-ag-copy-no', '127.0.0.1', null);
+            $this->fail('未持有全局审计读取的操作人不得复制携带该权限的角色');
+        } catch (OrgException $error) {
+            $this->assertSame(403, $error->status);
+        }
+        $copied = self::$kernel->roles->copy($roleId, ['name' => '甲测合规复制'], $holder, 'req-ag-copy-ok', '127.0.0.1', null);
+        $copiedId = OrgSql::int($copied['id']);
+        $this->assertSame(1, OrgSql::int(self::$conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id = ? AND permission_code = ?',
+            [$copiedId, 'system:audit:global-read'],
+        )), '合规复制必须保留原角色的审计授权');
+
+        $dept = self::$kernel->depts->create(['name' => '甲测审计部门'], $this->actor, 'req-ag-d1', '127.0.0.1', null);
+        $deptId = OrgSql::int($dept['id']);
+        $ordinary = self::$kernel->roles->create(['name' => '甲测普通角色'], $this->actor, 'req-ag-r1', '127.0.0.1', null);
+        $ordinaryId = OrgSql::int($ordinary['id']);
+        $createBody = [
+            'nickname' => '甲测越级用户',
+            'phone' => '13700009101',
+            'username' => 'auditdenyuser',
+            'password' => 'temp-pass-1',
+            'dept_id' => $deptId,
+            'role_ids' => [$roleId],
+        ];
+        try {
+            self::$kernel->users->create($createBody, $plain, 'req-ag-create-no', '127.0.0.1', null);
+            $this->fail('未持有全局审计读取的操作人不得创建携带该权限角色的用户');
+        } catch (OrgException $error) {
+            $this->assertSame(403, $error->status);
+        }
+        $this->assertSame(0, OrgSql::int(self::$conn->fetchOne(
+            "SELECT COUNT(*) FROM sand_system_user WHERE username = 'auditdenyuser'",
+        )), '越级新建失败后不得留下用户');
+
+        $target = self::$kernel->users->create([
+            'nickname' => '甲测分配目标',
+            'phone' => '13700009102',
+            'username' => 'audittarget',
+            'password' => 'temp-pass-1',
+            'dept_id' => $deptId,
+            'role_ids' => [$ordinaryId],
+        ], $this->actor, 'req-ag-target', '127.0.0.1', null);
+        $targetId = OrgSql::int($target['id']);
+        try {
+            self::$kernel->users->update($targetId, [
+                'nickname' => '甲测分配目标',
+                'phone' => '13700009102',
+                'dept_id' => $deptId,
+                'role_ids' => [$ordinaryId, $roleId],
+            ], $plain, 'req-ag-update-no', '127.0.0.1', null);
+            $this->fail('未持有全局审计读取的操作人不得在编辑用户时追加该角色');
+        } catch (OrgException $error) {
+            $this->assertSame(403, $error->status);
+        }
+        try {
+            self::$kernel->users->assignRoles($targetId, [$ordinaryId, $roleId], $plain, 'req-ag-assign-no', '127.0.0.1', null);
+            $this->fail('未持有全局审计读取的操作人不得直接分配该角色');
+        } catch (OrgException $error) {
+            $this->assertSame(403, $error->status);
+        }
+        self::$kernel->users->assignRoles($targetId, [$ordinaryId, $roleId], $holder, 'req-ag-assign-ok', '127.0.0.1', null);
+        $this->assertSame(1, OrgSql::int(self::$conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user_role WHERE user_id = ? AND role_id = ?',
+            [$targetId, $roleId],
+        )), '合规分配必须真实落账');
+
+        $obsolete = self::$kernel->roles->create(['name' => '甲测待删角色'], $this->actor, 'req-ag-r2', '127.0.0.1', null);
+        $obsoleteId = OrgSql::int($obsolete['id']);
+        try {
+            self::$kernel->roles->remove($obsoleteId, $roleId, $plain, 'req-ag-delete-no', '127.0.0.1', null);
+            $this->fail('未持有全局审计读取的操作人不得用删除替换转授该权限');
+        } catch (OrgException $error) {
+            $this->assertSame(403, $error->status);
+        }
+        self::$kernel->roles->remove($obsoleteId, $roleId, $holder, 'req-ag-delete-ok', '127.0.0.1', null);
     }
 
     public function testPostRenameAndDuplicate(): void
@@ -774,6 +854,12 @@ final class OrgFlowTest extends TestCase
                 }
                 $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow' AND state = 'installed'"));
                 $this->assertSame('1.0.0', self::$conn->fetchOne("SELECT version FROM sand_system_plugin WHERE code = 'flow'"));
+                $writer = new PluginStateWriter(self::$conn);
+                $writer->initializeAssemblyRelease('before-system-upgrade');
+                self::$conn->executeStatement(
+                    'UPDATE sand_system_plugin_runtime_state SET assembly_release_id = :release WHERE id = 1',
+                    ['release' => 'stale-before-system-upgrade'],
+                );
                 $started = $ops->startUpdate($owner, 'req-up');
                 $this->assertSame(200, $started['status']);
                 $update = $started['body']['data'] ?? null;
@@ -799,6 +885,11 @@ final class OrgFlowTest extends TestCase
                     [$updateId],
                 );
                 $this->assertSame('succeeded', $state);
+                $this->assertSame(
+                    PluginAssemblyInitializer::executionCatalog()->releaseId(),
+                    (new PluginStateWriter(self::$conn))->currentAssemblyRelease(),
+                    '系统升级完成后必须把当前完整装配发布为活动代次',
+                );
             });
         } finally {
             if (is_string($previous) && $previous !== '') {
