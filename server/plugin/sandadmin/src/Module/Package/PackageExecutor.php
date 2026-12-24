@@ -105,7 +105,7 @@ final class PackageExecutor
                 return $this->fail($app, $version, 'gate', $problems, false);
             }
             $stage = 'collect';
-            $report = ContractBuild::check($this->repoRoot);
+            $report = ContractBuild::check($this->repoRoot, $this->pluginDir);
             if ($report['result'] !== 'ok') {
                 return $this->fail($app, $version, 'collect', array_merge($report['problems'], $report['mismatches']), false);
             }
@@ -192,7 +192,7 @@ final class PackageExecutor
             $journal->mark($id, 'removed');
             $this->registry->recordUninstall($app, false);
             $stage = 'collect';
-            $report = ContractBuild::collectPlugins($this->repoRoot);
+            $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
             if ($report['result'] !== 'ok') {
                 $pending = array_merge($report['problems'], $report['conflicts']);
                 throw new \RuntimeException('插件契约收集未通过');
@@ -228,7 +228,7 @@ final class PackageExecutor
                 }
                 // 收集通过后才失败的，生成物里已没有本插件，按恢复后的目录重收
                 if ($stage === 'commit') {
-                    ContractBuild::collectPlugins($this->repoRoot);
+                    ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
                 }
             }
             if ($journal->isPending($id)) {
@@ -309,7 +309,7 @@ final class PackageExecutor
             $this->journal()->pendingIds(),
         );
         if (is_file($this->repoRoot . '/contract/openapi.yaml')) {
-            $report = ContractBuild::collectPlugins($this->repoRoot);
+            $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
             if ($report['result'] !== 'ok') {
                 $problems = array_merge($problems, $report['problems'], $report['conflicts']);
             }
@@ -523,7 +523,7 @@ final class PackageExecutor
             $registered = true;
             $journal->mark($id, 'registered');
             $stage = 'collect';
-            $report = ContractBuild::collectPlugins($this->repoRoot);
+            $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
             if ($report['result'] !== 'ok') {
                 $pending = array_merge($report['problems'], $report['conflicts']);
                 throw new \RuntimeException('插件契约收集未通过');

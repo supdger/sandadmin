@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Module\Package;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PackageArchive;
 use Sandadmin\Module\Package\PackageExecutor;
@@ -435,6 +436,43 @@ final class PackageExecutorTest extends TestCase
             $this->registry->recordEnable('sand-hello');
         }
         self::assertSame($state, $this->registry->stateOf('sand-hello'));
+    }
+
+    public function testEnableWithCustomPluginDirUsesSameContractRoot(): void
+    {
+        $customRoot = $this->dir . '/custom-plugin';
+        $executor = $this->executor('pgsql', $customRoot);
+
+        $installed = $executor->install($this->zip('hello'), null, allowUnsigned: true);
+
+        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        self::assertFileExists($customRoot . '/sand-hello/config/route.generated.php');
+        $routes = file_get_contents($this->repoDir . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
+        self::assertIsString($routes);
+        self::assertStringContainsString('custom-plugin/sand-hello/config/route.php', $routes);
+
+        $enabled = $executor->enable('sand-hello');
+
+        self::assertSame('ok', $enabled['result'], implode("\n", $enabled['problems']));
+        self::assertSame('enabled', $this->registry->stateOf('sand-hello'));
+    }
+
+    public function testEnableWithCustomPluginDirFailsWhenArtifactsExcludePlugin(): void
+    {
+        $customRoot = $this->dir . '/custom-plugin';
+        $executor = $this->executor('pgsql', $customRoot);
+        $installed = $executor->install($this->zip('hello'), null, allowUnsigned: true);
+        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+
+        // 模拟生成物仍按默认 server/plugin 收集的旧现场：自定义目录里的插件不在产物里。
+        $rebuilt = ContractBuild::collectPlugins($this->repoDir);
+        self::assertSame('ok', $rebuilt['result'], implode("\n", $rebuilt['warnings']));
+        $enabled = $executor->enable('sand-hello');
+
+        self::assertSame('failed', $enabled['result']);
+        self::assertSame('collect', $enabled['stage']);
+        self::assertSame('disabled', $this->registry->stateOf('sand-hello'));
+        self::assertStringContainsString('plugin-routes.generated.json', implode("\n", $enabled['problems']));
     }
 
     public function testUninstallKeepRemovesDirAndMarksRow(): void
@@ -1393,12 +1431,12 @@ final class PackageExecutorTest extends TestCase
         pcntl_waitpid($pid, $status);
     }
 
-    private function executor(string $dbDriver = 'pgsql'): PackageExecutor
+    private function executor(string $dbDriver = 'pgsql', ?string $pluginDir = null): PackageExecutor
     {
         return new PackageExecutor(
             $this->registry,
             $this->repoDir,
-            $this->repoDir . '/server/plugin',
+            $pluginDir ?? $this->repoDir . '/server/plugin',
             $this->dir . '/work',
             $dbDriver,
             $this->manifestPath(),

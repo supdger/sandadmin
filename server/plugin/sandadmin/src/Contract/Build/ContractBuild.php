@@ -22,7 +22,7 @@ use Sandadmin\Contract\KernelApi\RuntimeCheck;
  *   server/plugin/sandadmin/resource/translations/zh_CN/error.php 错误码默认文案包
  *   admin-web/src/api/v1/contract.generated.ts         前端契约类型
  *   server/plugin/sandadmin/tests/Contract/Generated/*.php        测试骨架
- *   server/plugin/<app>/config/route.*           契约插件的自身路由表
+ *   <插件根>/<app>/config/route.*                契约插件的自身路由表（默认插件根为 server/plugin）
  *
  * @phpstan-import-type ParsedDoc from ContractDoc
  */
@@ -40,9 +40,10 @@ final class ContractBuild
      *   source_hash: string,
      * }
      */
-    public static function build(string $repoRoot, bool $write = true): array
+    public static function build(string $repoRoot, bool $write = true, ?string $pluginRoot = null): array
     {
         $serverRoot = $repoRoot . '/server';
+        $pluginRoot = self::normalizePath($pluginRoot ?? $serverRoot . '/plugin');
         $report = [
             'result' => 'ok',
             'conflicts' => [],
@@ -54,7 +55,7 @@ final class ContractBuild
             'source_hash' => '',
         ];
 
-        $collection = self::collect($repoRoot, $serverRoot);
+        $collection = self::collect($repoRoot, $serverRoot, $pluginRoot);
         $report['problems'] = $collection['problems'];
         $report['warnings'] = $collection['warnings'];
         $docs = $collection['docs'];
@@ -161,7 +162,7 @@ final class ContractBuild
         }
 
         foreach ($pluginOps as $app => $ops) {
-            $pluginBase = "server/plugin/{$app}/config";
+            $pluginBase = self::artifactKey($repoRoot, $pluginRoot . '/' . $app . '/config');
             $artifacts["{$pluginBase}/route.generated.php"] =
                 PhpEmit::emitPluginRouteTable($ops, $sourceLabels, $sourceHash);
             $artifacts["{$pluginBase}/route.php"] =
@@ -170,14 +171,13 @@ final class ContractBuild
 
         if ($write) {
             foreach ($artifacts as $rel => $content) {
-                $absolute = $repoRoot . '/' . $rel;
-                self::writeFile($absolute, $content);
+                self::writeFile(self::artifactAbsolute($repoRoot, $rel), $content);
                 $report['artifacts'][] = ['path' => $rel, 'status' => 'written'];
             }
             // 契约已不产出的旧生成物一并清掉，重建才算完成，
             // 否则 --check 立即报孤儿要求手工清理；删不掉不能装没看见
             foreach (self::listOrphanArtifacts($repoRoot, $artifacts) as $rel) {
-                if (unlink($repoRoot . '/' . $rel)) {
+                if (unlink(self::artifactAbsolute($repoRoot, $rel))) {
                     $report['artifacts'][] = ['path' => $rel, 'status' => 'removed'];
                 } else {
                     $report['warnings'][] = '无法删除孤儿产物：' . $rel;
@@ -207,9 +207,9 @@ final class ContractBuild
      * --check：产物与当前源逐字节比对，不写任何文件。
      * @return array{result: string, mismatches: list<string>, warnings: list<string>, problems: list<string>}
      */
-    public static function check(string $repoRoot): array
+    public static function check(string $repoRoot, ?string $pluginRoot = null): array
     {
-        $report = self::build($repoRoot, write: false);
+        $report = self::build($repoRoot, write: false, pluginRoot: $pluginRoot);
         $mismatches = [];
         foreach ($report['artifacts'] as $artifact) {
             if ($artifact['status'] === 'mismatch') {
@@ -231,9 +231,9 @@ final class ContractBuild
      * 只取 problems + conflicts，免得把「无契约片段走旧机制」写进错误。
      * @return array{result: string, problems: list<string>, conflicts: list<string>, warnings: list<string>}
      */
-    public static function collectPlugins(string $repoRoot): array
+    public static function collectPlugins(string $repoRoot, ?string $pluginRoot = null): array
     {
-        $report = self::build($repoRoot, write: true);
+        $report = self::build($repoRoot, write: true, pluginRoot: $pluginRoot);
 
         return [
             'result' => $report['result'],
@@ -315,7 +315,7 @@ final class ContractBuild
     }
 
     /**
-     * 收集宿主契约 + server/plugin 下片段；插件词干表与路由入口清单一并算出。
+     * 收集宿主契约 + 指定插件目录下片段；插件词干表与路由入口清单一并算出。
      * @return array{
      *   docs: array<string, ParsedDoc>,
      *   plugin_stems: array<string, string>,
@@ -325,7 +325,7 @@ final class ContractBuild
      *   warnings: list<string>,
      * }
      */
-    private static function collect(string $repoRoot, string $serverRoot): array
+    private static function collect(string $repoRoot, string $serverRoot, string $pluginRoot): array
     {
         $docs = [];
         $stems = [];
@@ -339,7 +339,11 @@ final class ContractBuild
             $problems[] = $problem;
         }
 
-        $pluginRoot = $serverRoot . '/plugin';
+        // sandadmin 是宿主自包含业务插件：无论生命周期本次扫描哪个插件根，
+        // 宿主自身路由入口都必须保留在装载清单里。
+        if (is_file($serverRoot . '/plugin/sandadmin/config/route.php')) {
+            $routeEntries[] = 'plugin/sandadmin/config/route.php';
+        }
         $apps = is_dir($pluginRoot) ? glob($pluginRoot . '/*', GLOB_ONLYDIR) : [];
         if ($apps === false) {
             $apps = [];
@@ -348,15 +352,11 @@ final class ContractBuild
         foreach ($apps as $appDir) {
             $app = basename($appDir);
             if ($app === 'sandadmin') {
-                // sandadmin 是宿主自包含业务插件：contract/openapi.yaml 是宿主契约副本，
-                // 不作为插件片段解析；但它的配置目录必须进路由装载清单。
-                if (is_file($appDir . '/config/route.php')) {
-                    $routeEntries[] = "plugin/{$app}/config/route.php";
-                }
                 continue;
             }
+            $routeFile = $appDir . '/config/route.php';
+            $routeEntry = self::relativePath($serverRoot, $routeFile);
             $fragment = $appDir . '/contract/openapi.yaml';
-            $legacyRoute = $appDir . '/config/route.php';
             if (is_file($fragment)) {
                 $docs[$app] = ContractDoc::parse($fragment, $app);
                 $stems[$app] = self::pluginStem($app);
@@ -364,17 +364,17 @@ final class ContractBuild
                     $problems[] = $problem;
                 }
                 // 契约插件入口是生成的薄壳 route.php（转发到 route.generated.php）
-                $routeEntries[] = "plugin/{$app}/config/route.php";
+                $routeEntries[] = $routeEntry;
                 continue;
             }
-            if (is_file($legacyRoute)) {
+            if (is_file($routeFile)) {
                 // 无契约片段的插件回退旧机制，记录 warning 让清单可审计
-                $routeEntries[] = "plugin/{$app}/config/route.php";
+                $routeEntries[] = $routeEntry;
                 $warnings[] = "插件 {$app} 无契约片段，路由走旧机制（config/route.php）";
             }
         }
 
-        $sources = SourceHash::sourcesOf($repoRoot, $serverRoot);
+        $sources = SourceHash::sourcesOf($repoRoot, $serverRoot, $pluginRoot);
         // 只把解析到的片段计入哈希；目录存在但无 openapi.yaml 的目录不入参
         $kept = [];
         foreach ($sources as $rel => $abs) {
@@ -397,14 +397,14 @@ final class ContractBuild
     // 构建器不感知 dev 哨兵，那条是 dev 链门禁自己的职责。
 
     /**
-     * @param array<string, string> $artifacts 相对路径 => 期望内容
-     * @return list<string> 不一致（或缺失）的相对路径
+     * @param array<string, string> $artifacts 产物路径（仓内相对、仓外绝对）=> 期望内容
+     * @return list<string> 不一致（或缺失）的产物路径
      */
     private static function compareArtifacts(string $repoRoot, array $artifacts): array
     {
         $stale = [];
         foreach ($artifacts as $rel => $expected) {
-            $absolute = $repoRoot . '/' . $rel;
+            $absolute = self::artifactAbsolute($repoRoot, $rel);
             $actual = is_file($absolute) ? file_get_contents($absolute) : false;
             if ($actual === false || $actual !== $expected) {
                 $stale[] = $rel;
@@ -442,6 +442,51 @@ final class ContractBuild
         }
 
         return $orphans;
+    }
+
+    private static function normalizePath(string $path): string
+    {
+        $path = str_replace('\\', '/', $path);
+
+        return $path === '/' ? $path : rtrim($path, '/');
+    }
+
+    /** 产物表默认用仓内相对路径；自定义插件根在仓外时保留绝对目标。 */
+    private static function artifactKey(string $repoRoot, string $absolute): string
+    {
+        $repoRoot = self::normalizePath($repoRoot);
+        $absolute = self::normalizePath($absolute);
+        $prefix = $repoRoot === '/' ? '/' : $repoRoot . '/';
+        if (str_starts_with($absolute, $prefix)) {
+            return substr($absolute, strlen($prefix));
+        }
+
+        return $absolute;
+    }
+
+    private static function artifactAbsolute(string $repoRoot, string $key): string
+    {
+        if (str_starts_with($key, '/')) {
+            return $key;
+        }
+
+        return self::normalizePath($repoRoot) . '/' . $key;
+    }
+
+    /** 生成给 server 根拼接使用的相对路径；默认插件根下结果仍是 plugin/<app>/...。 */
+    private static function relativePath(string $fromDir, string $toPath): string
+    {
+        $fromParts = array_values(array_filter(explode('/', self::normalizePath($fromDir)), static fn(string $part): bool => $part !== ''));
+        $toParts = array_values(array_filter(explode('/', self::normalizePath($toPath)), static fn(string $part): bool => $part !== ''));
+        $common = 0;
+        $limit = min(count($fromParts), count($toParts));
+        while ($common < $limit && $fromParts[$common] === $toParts[$common]) {
+            ++$common;
+        }
+        $up = count($fromParts) - $common;
+        $down = implode('/', array_slice($toParts, $common));
+
+        return str_repeat('../', $up) . $down;
     }
 
     private static function writeFile(string $absolute, string $content): void

@@ -299,6 +299,39 @@ final class PackageJournalTest extends TestCase
         self::assertSame('stay', file_get_contents($target . '/keep.txt'));
     }
 
+    public function testLegacyUncommittedUninstallRestoresBackupAndClosesWhenLedgerStillInstalled(): void
+    {
+        foreach (['disabled', 'enabled'] as $state) {
+            $root = $this->dir . '/' . $state;
+            $work = $root . '/work';
+            $plugin = $root . '/plugin/sand-hello';
+            $backup = $work . '/backup-x';
+            mkdir($backup, 0755, true);
+            file_put_contents($backup . '/v.txt', 'old');
+            $registry = new FakePluginRegistry();
+            $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+            if ($state === 'enabled') {
+                $registry->recordEnable('sand-hello');
+            }
+            $this->writeJournal($work, 'uninstall-legacy', [
+                'kind' => 'uninstall',
+                'app' => 'sand-hello',
+                'steps' => ['removed'],
+                'staged' => null,
+                'backup' => $backup,
+                'plugin' => $plugin,
+            ]);
+
+            $notes = (new PackageJournal($work, $root . '/plugin', $registry))->recoverPending();
+
+            self::assertFileExists($plugin . '/v.txt');
+            self::assertDirectoryDoesNotExist($backup);
+            self::assertFileDoesNotExist($work . '/uninstall-legacy.json');
+            self::assertSame($state, $registry->stateOf('sand-hello'));
+            self::assertStringContainsString('按当前账本已装状态收口', implode("\n", $notes));
+        }
+    }
+
     public function testLegacyUnregisteredJournalCannotDeleteUnboundRunningDirectory(): void
     {
         // 旧版日志缺少安装身份；即使账本已卸载，也无法证明现有目录属于旧代。
