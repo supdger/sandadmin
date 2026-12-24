@@ -279,6 +279,8 @@ echo "PASS 发布包安装命令保留预检分流与非零退出码"
 php "$ROOT/tools/check-dev-refs.php" --dir "$SRC"
 # 前端产物已并入 server/public，免登录入口断言对全包再扫一遍
 php "$ROOT/tools/check-no-dev-login.php" --dir "$SRC"
+# 最终真实装载生产路由表：开发登录、开发 MCP、演示路由必须零注册
+php "$ROOT/tools/check-production-routes.php" "$SRC"
 
 echo "== 9/9 自检：生产启动守卫路径（ProductionDebugGuard）"
 php -r '

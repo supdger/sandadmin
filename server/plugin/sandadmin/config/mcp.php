@@ -9,6 +9,10 @@ declare(strict_types=1);
  */
 return [
     'dev' => [
+        // 这些环境标识一律硬关闭开发 MCP；配置只能扩大拒绝面，不能重新放开生产
+        'deny_envs' => ['prod', 'production'],
+        // 写档/高危档默认不挂出；开发机确需执行时显式设 SAND_MCP_WRITE_ENABLED=true
+        'write_enabled' => filter_var(env('SAND_MCP_WRITE_ENABLED', false), FILTER_VALIDATE_BOOLEAN),
         // 每凭据每分钟允许进入协议层的请求数（鉴权之后的总闸）
         'credential_limit' => 60,
         // 每凭据每工具每分钟的调用上限

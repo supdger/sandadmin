@@ -192,6 +192,9 @@ export function MenuFormSheet({
   };
 
   const submit = async () => {
+    if (pending) {
+      return;
+    }
     const found = validate();
     setErrors(found);
     if (Object.keys(found).length > 0) {
@@ -253,7 +256,7 @@ export function MenuFormSheet({
 
   /** 把这个节点的自定义覆盖层清回内置值。 */
   const restoreDefault = async () => {
-    if (!node) return;
+    if (!node || pending) return;
     setPending(true);
     setSubmitError(null);
     try {
@@ -340,7 +343,7 @@ export function MenuFormSheet({
             error={submitError}
             fallback={
               <Typography.Text type="danger">
-                {adminErrorMessage(submitError, t('menus.loadFailed'))}
+                {adminErrorMessage(submitError, t('common:errors.system.message'))}
               </Typography.Text>
             }
           />
