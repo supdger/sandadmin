@@ -80,8 +80,8 @@ declare(strict_types=1);
 
 require getcwd() . '/vendor/autoload.php';
 if (class_exists(Dotenv\Dotenv::class) && is_file(getcwd() . '/.env')) {
-    if (method_exists(Dotenv\Dotenv::class, 'createUnsafeImmutable')) {
-        Dotenv\Dotenv::createUnsafeImmutable(getcwd())->load();
+    if (method_exists(Dotenv\Dotenv::class, 'createUnsafeMutable')) {
+        Dotenv\Dotenv::createUnsafeMutable(getcwd())->load();
     } else {
         Dotenv\Dotenv::createMutable(getcwd())->load();
     }

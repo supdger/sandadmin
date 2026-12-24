@@ -115,7 +115,16 @@ fi
 # 实例升级收口走制品内脚本：显式插件清单等效于账本读出的集合，避免 e2e 依赖数据库；
 # 仍完整覆盖宿主新文件 + 实例插件集合重编、外部签名、验签与原子激活。
 cp -R "$ROOT/server/plugin/sandadmin/tests/Fixtures/plugin/sand-hello" "$SERVER/plugin/sand-hello"
-(cd "$TMP/deploy/sandadmin-e2e" && bash tools/upgrade-assembly.sh \
+cat >"$SERVER/.env" <<'ENV'
+DB_HOST=127.0.0.1
+DB_PORT=5432
+DB_NAME=sand_e2e
+DB_USER=sand_e2e
+DB_PASSWORD=
+SANDADMIN_WEB_WORKERS=1
+SAND_DB_TOTAL_CONNECTIONS=32
+ENV
+(cd "$TMP/deploy/sandadmin-e2e" && SAND_DB_TOTAL_CONNECTIONS=99 bash tools/upgrade-assembly.sh \
     --signing-command "$TMP/assembly-signer" --signing-key-id official-e2e \
     --managed-plugins sand-hello --release-id rel_instance_upgrade_e2e)
 upgraded_release="$(php -r '$m = json_decode((string) file_get_contents($argv[1]), true); echo is_array($m) ? ($m["release_id"] ?? "") : "";' \
@@ -161,6 +170,9 @@ still_release="$(php -r '$m = json_decode((string) file_get_contents($argv[1]), 
 upgraded_set_mode="$(php -r '$d = json_decode((string) file_get_contents($argv[1]), true); echo is_array($d) ? ($d["plugin_set_mode"] ?? "") : "";' \
     "$SERVER/config/plugin/sandadmin/assembly/releases/rel_instance_upgrade_e2e/assembly-manifest.json")"
 [ "$upgraded_set_mode" = "instance" ] || fail "实例装配升级后 plugin_set_mode 不是 instance"
+upgraded_max_connections="$(php -r '$d = json_decode((string) file_get_contents($argv[1]), true); echo is_array($d) && is_int($d["max_connections"] ?? null) ? $d["max_connections"] : "";' \
+    "$SERVER/config/plugin/sandadmin/assembly/releases/rel_instance_upgrade_e2e/assembly-manifest.json")"
+[ "$upgraded_max_connections" = "32" ] || fail "实例升级没有按 .env 的运行期优先级读取连接容量"
 [ "$(stat -c '%a' "$SERVER/config/plugin/sandadmin/assembly/.publish")" = "755" ] \
     || fail "实例升级后的 .publish 租约目录不是 0755"
 echo "PASS 实例插件装配升级：外部签名、验签、原子激活与租约权限通过"
