@@ -347,8 +347,55 @@ final class RoleService
         $rawVersion = $body['base_version'];
         $baseVersion = is_numeric($rawVersion) ? (int) $rawVersion : -1;
         $submittedCodes = $this->submittedCodeList($body);
-        foreach ($submittedCodes as $code) {
-            if (!$actor->can($code)) {
+        $knownCodes = $this->knownPermissionCodes();
+        $affected = 0;
+        $overreach = false;
+        try {
+            $this->connection->transactional(function () use ($id, $scope, $deptIds, $submittedCodes, $knownCodes, $baseVersion, $actor, $requestId, $ip, $device, &$affected, &$overreach): void {
+                $updated = $this->connection->executeStatement(
+                    'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP'
+                    . ' WHERE id = :id AND authz_version = :base_version',
+                    ['scope' => $scope, 'id' => $id, 'base_version' => $baseVersion],
+                );
+                if ($updated !== 1) {
+                    throw OrgException::stale();
+                }
+                $row = $this->requireRow($id);
+                $this->assertWritable($row);
+                $name = OrgSql::str($row['name'] ?? null);
+                $existingCodes = $this->assignedPermissionCodes($id);
+                $codes = $this->codeList($submittedCodes, $existingCodes, $knownCodes);
+                foreach ($codes as $code) {
+                    if (!$actor->can($code)) {
+                        $overreach = true;
+                        throw OrgException::denied();
+                    }
+                }
+                $this->guardSelfLockout($id, $codes, $actor);
+                $legacyCodes = [];
+                foreach ($existingCodes as $code) {
+                    if (!isset($knownCodes[$code]) && !in_array($code, PermissionRegistry::CODES, true)) {
+                        $legacyCodes[] = $code;
+                    }
+                }
+                $storedCodes = array_values(array_unique(array_merge($codes, $legacyCodes)));
+                $this->connection->executeStatement('DELETE FROM sand_system_role_permission WHERE role_id = ?', [$id]);
+                foreach ($storedCodes as $code) {
+                    $this->connection->insert('sand_system_role_permission', ['role_id' => $id, 'permission_code' => $code]);
+                }
+                $this->connection->executeStatement('DELETE FROM sand_system_role_dept WHERE role_id = ?', [$id]);
+                foreach ($deptIds as $deptId) {
+                    $this->connection->insert('sand_system_role_dept', ['role_id' => $id, 'dept_id' => $deptId]);
+                }
+                $this->revokeHolderSessions($id);
+                $affected = OrgSql::int($this->connection->fetchOne(
+                    'SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = ?',
+                    [$id],
+                ));
+                $this->audit->record($actor, 'role', 'update', '保存了角色' . $name . '的权限', 'role', (string) $id, $name, $requestId, $ip, $device);
+            });
+        } catch (OrgException $error) {
+            if ($overreach) {
                 $this->audit->record(
                     $actor,
                     'role',
@@ -363,48 +410,9 @@ final class RoleService
                     null,
                     false,
                 );
-                throw OrgException::denied();
             }
+            throw $error;
         }
-        $knownCodes = $this->knownPermissionCodes();
-        $affected = 0;
-        $this->connection->transactional(function () use ($id, $scope, $deptIds, $submittedCodes, $knownCodes, $baseVersion, $actor, $requestId, $ip, $device, &$affected): void {
-            $updated = $this->connection->executeStatement(
-                'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP'
-                . ' WHERE id = :id AND authz_version = :base_version',
-                ['scope' => $scope, 'id' => $id, 'base_version' => $baseVersion],
-            );
-            if ($updated !== 1) {
-                throw OrgException::stale();
-            }
-            $row = $this->requireRow($id);
-            $this->assertWritable($row);
-            $name = OrgSql::str($row['name'] ?? null);
-            $existingCodes = $this->assignedPermissionCodes($id);
-            $codes = $this->codeList($submittedCodes, $existingCodes, $knownCodes);
-            $this->guardSelfLockout($id, $codes, $actor);
-            $legacyCodes = [];
-            foreach ($existingCodes as $code) {
-                if (!isset($knownCodes[$code]) && !in_array($code, PermissionRegistry::CODES, true)) {
-                    $legacyCodes[] = $code;
-                }
-            }
-            $storedCodes = array_values(array_unique(array_merge($codes, $legacyCodes)));
-            $this->connection->executeStatement('DELETE FROM sand_system_role_permission WHERE role_id = ?', [$id]);
-            foreach ($storedCodes as $code) {
-                $this->connection->insert('sand_system_role_permission', ['role_id' => $id, 'permission_code' => $code]);
-            }
-            $this->connection->executeStatement('DELETE FROM sand_system_role_dept WHERE role_id = ?', [$id]);
-            foreach ($deptIds as $deptId) {
-                $this->connection->insert('sand_system_role_dept', ['role_id' => $id, 'dept_id' => $deptId]);
-            }
-            $this->revokeHolderSessions($id);
-            $affected = OrgSql::int($this->connection->fetchOne(
-                'SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = ?',
-                [$id],
-            ));
-            $this->audit->record($actor, 'role', 'update', '保存了角色' . $name . '的权限', 'role', (string) $id, $name, $requestId, $ip, $device);
-        });
 
         return ['affected_users' => $affected];
     }

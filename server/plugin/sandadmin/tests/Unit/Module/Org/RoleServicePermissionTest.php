@@ -22,7 +22,7 @@ use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\RoleService;
 use support\Request;
 
-final class CompetingRoleSaveConnection extends Connection
+final class CompetingSaveConnection extends Connection
 {
     private ?\Closure $beforeTransactionHook = null;
 
@@ -188,6 +188,24 @@ final class RoleServicePermissionTest extends TestCase
         }
     }
 
+    public function testSavePermissionsValidatesUnknownGrantBeforeActorPermissionCheck(): void
+    {
+        $roleId = $this->addRole('未知授权角色');
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [PermissionRegistry::ROLE_PERMISSION_UPDATE]);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => ['sand_old:page:write'],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-unknown-before-authz', '127.0.0.1', 'phpunit');
+            self::fail('未知权限应先按输入错误拒绝');
+        } catch (OrgException $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('VALIDATION_FAILED', $error->errorCode);
+        }
+    }
+
     public function testSavePermissionsRevokesHiddenHostGrantAndKeepsPluginGrant(): void
     {
         $roleId = $this->addRole('清理文件角色');
@@ -240,8 +258,8 @@ final class RoleServicePermissionTest extends TestCase
     public function testSavePermissionsRejectsConcurrentOverwriteWithoutRestoringRevokedHostGrant(): void
     {
         $this->connection->close();
-        $connection = $this->newConnection(CompetingRoleSaveConnection::class);
-        self::assertInstanceOf(CompetingRoleSaveConnection::class, $connection);
+        $connection = $this->newConnection(CompetingSaveConnection::class);
+        self::assertInstanceOf(CompetingSaveConnection::class, $connection);
         $this->connection = $connection;
         $this->createSchema($connection);
         $roleId = $this->addRole('并发授权角色');
