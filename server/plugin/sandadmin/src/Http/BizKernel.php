@@ -115,7 +115,7 @@ final readonly class BizKernel
             new PostService($connection, $audit, $keys),
             new DictService($connection, $audit, $keys),
             new MenuService($connection, $audit, $keys),
-            self::principal($connection),
+            self::principal($connection, $registry),
             $registry,
             $plugins,
             $executionCatalog,
@@ -169,8 +169,12 @@ final readonly class BizKernel
         }
     }
 
-    private static function principal(Connection $connection): PrincipalProvider
+    private static function principal(Connection $connection, ?ConnectionRegistry $registry): PrincipalProvider
     {
-        return PrincipalFactory::create($connection);
+        // 会话校验绑定主库物理会话（与写侧同一账本，不新增物理连接）；
+        // 无注册表的手工装配退回业务连接自身。
+        $strong = $registry instanceof ConnectionRegistry ? $registry->hostDatabase()->dbal() : null;
+
+        return PrincipalFactory::create($connection, $strong);
     }
 }

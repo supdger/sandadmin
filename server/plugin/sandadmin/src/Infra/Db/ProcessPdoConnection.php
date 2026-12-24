@@ -9,7 +9,7 @@ namespace Sandadmin\Infra\Db;
 
 use Doctrine\DBAL\Driver\Connection as ConnectionInterface;
 use Doctrine\DBAL\Driver\PDO\Exception;
-use Doctrine\DBAL\Driver\PDO\Result;
+use Doctrine\DBAL\Driver\Result as ResultInterface;
 use Doctrine\DBAL\Driver\Statement as StatementInterface;
 use Sandadmin\Infra\Db\Observation\ObservingPdoStatement;
 
@@ -34,13 +34,17 @@ final class ProcessPdoConnection implements ConnectionInterface
                 throw new \PDOException('数据库预处理失败');
             }
 
-            return new ProcessPdoStatement($statement, $this->database, $this->database->generation());
+            return new ProcessPdoStatement(
+                $this->database->leaseStatement($statement),
+                $this->database,
+                $this->database->generation(),
+            );
         } catch (\PDOException $error) {
             throw $this->convert($error);
         }
     }
 
-    public function query(string $sql): Result
+    public function query(string $sql): ResultInterface
     {
         $started = microtime(true);
         try {
@@ -49,7 +53,7 @@ final class ProcessPdoConnection implements ConnectionInterface
                 throw new \PDOException('数据库查询失败');
             }
 
-            return new Result($statement);
+            return new ProcessPdoResult($this->database->leaseStatement($statement));
         } catch (\PDOException $error) {
             throw $this->convert($error);
         } finally {

@@ -24,6 +24,22 @@ use Symfony\Component\Console\Question\Question;
 #[AsCommand('sand:install', '单机最小化一键初始化')]
 final class SandInstallCommand extends Command
 {
+    /**
+     * 数据库连接、初始化锁与安装态探测收口为可注入步骤；生产不传，命令级测试
+     * 用替身覆盖重配置分支，不依赖真实数据库。
+     *
+     * @param (\Closure(array<string, string>): \PDO)|null $databaseConnector
+     * @param (\Closure(\PDO): bool)|null $initLockProbe
+     * @param (\Closure(\PDO): ?bool)|null $installationProbe
+     */
+    public function __construct(
+        private readonly ?\Closure $databaseConnector = null,
+        private readonly ?\Closure $initLockProbe = null,
+        private readonly ?\Closure $installationProbe = null,
+    ) {
+        parent::__construct();
+    }
+
     protected function configure(): void
     {
         $this
@@ -67,12 +83,14 @@ final class SandInstallCommand extends Command
             $envFile = InstallEnvironment::envPath();
             $reconfigure = (bool) $input->getOption('reconfigure');
             $writeEnv = false;
+            $existingEnv = [];
             if (is_file($envFile) && !$reconfigure) {
                 $output->writeln('PASS 发现现有 server/.env，原样使用；要重写请加 --reconfigure');
                 $env = InstallEnvironment::parseEnvFile($envFile);
             } else {
                 $database = $this->databaseAnswers($input, $output);
                 try {
+                    $existingEnv = is_file($envFile) ? InstallEnvironment::parseEnvFile($envFile) : [];
                     $env = InstallEnvironment::reconfigureEnv($envFile, $database);
                 } catch (\Throwable $error) {
                     $output->writeln('<error>FAIL 读取现有 server/.env 失败：' . $error->getMessage() . '。为避免覆盖既有密钥，已中止重配置。</error>');
@@ -100,15 +118,27 @@ final class SandInstallCommand extends Command
             }
 
             try {
-                $pdo = InstallEnvironment::connectDatabase($env);
+                $pdo = $this->connectTarget($env);
                 $pdo->query('SELECT 1');
-                if (!SetupCoordinator::tryAcquire($pdo)) {
+                if (!$this->acquireInitLock($pdo)) {
                     $output->writeln('<error>FAIL 另一个实例正在初始化这套数据库；等它结束后再重跑。</error>');
                     return Command::FAILURE;
                 }
                 $databaseLockPdo = $pdo;
-                $targetInstalled = SetupCoordinator::installationCompleted($pdo);
+                $targetInstalled = $this->probeInstallation($pdo);
                 if ($targetInstalled === true) {
+                    // 同库换账号：连接、锁与安装态都已确认，只原子重写配置，
+                    // 不跑迁移、不建管理员、不动 install.lock 与 setup token。
+                    if ($reconfigure && self::isSameDatabase($existingEnv, $env)) {
+                        try {
+                            InstallEnvironment::writeEnvFile($env);
+                        } catch (\Throwable $error) {
+                            $output->writeln('<error>FAIL 写 server/.env 失败：' . $error->getMessage() . '。请检查配置卷写权限；原来的 .env 没被覆盖。</error>');
+                            return Command::FAILURE;
+                        }
+                        $output->writeln('PASS 配置已更新：server/.env 已按新数据库账号重写；目标库已完成安装，未跑迁移、未动管理员与安装锁。');
+                        return Command::SUCCESS;
+                    }
                     $output->writeln('<error>FAIL 目标数据库已经有完成安装的管理员或安装记录，禁止重装。</error>');
                     return Command::FAILURE;
                 }
@@ -222,6 +252,63 @@ final class SandInstallCommand extends Command
             }
             SetupLock::releaseInstalling($installing);
         }
+    }
+
+    /** @param array<string, string> $env */
+    private function connectTarget(#[\SensitiveParameter] array $env): \PDO
+    {
+        if ($this->databaseConnector instanceof \Closure) {
+            return ($this->databaseConnector)($env);
+        }
+
+        return InstallEnvironment::connectDatabase($env);
+    }
+
+    private function acquireInitLock(\PDO $pdo): bool
+    {
+        if ($this->initLockProbe instanceof \Closure) {
+            return ($this->initLockProbe)($pdo);
+        }
+
+        return SetupCoordinator::tryAcquire($pdo);
+    }
+
+    private function probeInstallation(\PDO $pdo): ?bool
+    {
+        if ($this->installationProbe instanceof \Closure) {
+            return ($this->installationProbe)($pdo);
+        }
+
+        return SetupCoordinator::installationCompleted($pdo);
+    }
+
+    /**
+     * 同库判定只比解决定物理目标的四个分项；账号与密码允许不同，换账号正是本分支用途。
+     * 任一侧缺值或值不一致都按异库处理，宁可拒绝也不误判。
+     *
+     * @param array<string, string> $existing
+     * @param array<string, string> $incoming
+     */
+    private static function isSameDatabase(array $existing, #[\SensitiveParameter] array $incoming): bool
+    {
+        foreach (['DB_TYPE', 'DB_HOST', 'DB_PORT', 'DB_NAME'] as $key) {
+            $before = trim($existing[$key] ?? '');
+            $after = trim($incoming[$key] ?? '');
+            if ($before === '' || $after === '') {
+                return false;
+            }
+            if ($key === 'DB_TYPE') {
+                if (InstallEnvironment::normalizeDbType($before) !== InstallEnvironment::normalizeDbType($after)) {
+                    return false;
+                }
+                continue;
+            }
+            if ($before !== $after) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private function basicPreflight(OutputInterface $output): bool

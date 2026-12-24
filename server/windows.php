@@ -73,9 +73,12 @@ function write_process_file($runtimeProcessPath, $processName, $firm): string
 {
     $processParam = $firm ? "plugin.$firm.$processName" : $processName;
     $configParam = $firm ? "config('plugin.$firm.process')['$processName']" : "config('process')['$processName']";
+    // runtime 目录可外置在宿主树外（SANDADMIN_RUNTIME_DIR），脚本里的 autoload
+    // 必须嵌 server 根 vendor 的绝对路径，不能按 __DIR__ 相对层级回推。
+    $autoloadFile = var_export(__DIR__ . '/vendor/autoload.php', true);
     $fileContent = <<<EOF
 <?php
-require_once __DIR__ . '/../../vendor/autoload.php';
+require_once $autoloadFile;
 
 use Workerman\Worker;
 use Workerman\Connection\TcpConnection;
@@ -121,11 +124,12 @@ if ($monitorConfig = config('process.monitor.constructor')) {
 
 function popen_processes($processFiles)
 {
-    $cmd = '"' . PHP_BINARY . '" ' . implode(' ', $processFiles);
+    // 数组命令由 PHP 逐参数转义，server 或 runtime 路径含空格时不需要手工 quoting。
+    $command = array_merge([PHP_BINARY], $processFiles);
     $descriptorspec = [STDIN, STDOUT, STDOUT];
-    $resource = proc_open($cmd, $descriptorspec, $pipes, null, null, ['bypass_shell' => true]);
+    $resource = proc_open($command, $descriptorspec, $pipes, null, null, ['bypass_shell' => true]);
     if (!$resource) {
-        exit("Can not execute $cmd\r\n");
+        exit('Can not execute ' . implode(' ', $command) . "\r\n");
     }
     return $resource;
 }

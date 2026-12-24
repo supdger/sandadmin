@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Setup;
 use PDO;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\DatabaseFailure;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Module\Setup\LockedSessionProvider;
 use Sandadmin\Module\Setup\SetupCoordinator;
@@ -87,11 +88,17 @@ final class SetupLockLossTest extends TestCase
             self::assertFileExists($next . '/runtime/install.lock');
 
             // 旧安装者手里的会话不能被换成新连接继续写。
+            $writeError = null;
             try {
                 (new LockedSessionProvider($session))->connect($this->url)->executeStatement('CREATE TEMPORARY TABLE stale_write (id INT)');
-                self::fail('失锁会话仍可写库');
-            } catch (\Exception) {
+            } catch (\Throwable $error) {
+                $writeError = $error;
             }
+            self::assertNotNull($writeError, '失锁会话仍可写库');
+            self::assertTrue(
+                DatabaseFailure::isConnectionFailure($writeError),
+                '失锁后的写失败必须是连接类失败，实际：' . $writeError::class . ' ' . $writeError->getMessage(),
+            );
         };
         $root = $this->root();
         $service = $this->service(

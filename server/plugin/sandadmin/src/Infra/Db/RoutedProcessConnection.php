@@ -103,6 +103,15 @@ final class RoutedProcessConnection extends PrimaryReadReplicaConnection
         return parent::getNativeConnection();
     }
 
+    /**
+     * 主库物理连接账本：方言元数据等控制面探测只许经它访问主库。
+     * 直接在路由连接上隐式 connect 会命中副本，副本故障会被放大成主库可用也失败。
+     */
+    public function primaryDatabase(): ProcessDatabase
+    {
+        return $this->primaryDatabase;
+    }
+
     protected function performConnect(?string $connectionName = null): DriverConnection
     {
         if (($connectionName ?? 'replica') === 'replica' && !$this->replicaHealthy()) {

@@ -45,6 +45,24 @@ final class PackageTrustBuildTest extends TestCase
         self::assertStringContainsString('$SRC/server/plugin/sandadmin/config/package-trust-root.json', $content);
     }
 
+    public function testReleaseScriptPreservesHostEntryFilesAcrossComposerInstall(): void
+    {
+        $content = file_get_contents(dirname(__DIR__, 6) . '/tools/build-release.sh');
+        self::assertIsString($content);
+        // webman 与 start.php 都是仓内入口，composer 骨架会覆盖；两者都必须先备份、install 后恢复。
+        self::assertStringContainsString('cp -p "$SRC/server/webman" "$WORK/sand-webman"', $content);
+        self::assertStringContainsString('cp -p "$SRC/server/start.php" "$WORK/sand-start.php"', $content);
+        self::assertStringContainsString('cp -p "$WORK/sand-start.php" "$SRC/server/start.php"', $content);
+        $backupPosition = strpos($content, '"$WORK/sand-start.php"');
+        $installPosition = strpos($content, 'cd "$SRC/server" && composer install');
+        $restorePosition = strpos($content, 'cp -p "$WORK/sand-start.php" "$SRC/server/start.php"');
+        self::assertNotFalse($backupPosition);
+        self::assertNotFalse($installPosition);
+        self::assertNotFalse($restorePosition);
+        self::assertLessThan($installPosition, $backupPosition, '备份必须在 composer install 之前');
+        self::assertLessThan($restorePosition, $installPosition, '恢复必须在 composer install 之后');
+    }
+
     public function testTrustRootCheckerAcceptsOfficialAndRejectsTestKey(): void
     {
         $root = dirname(__DIR__, 6);

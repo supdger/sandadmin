@@ -59,6 +59,14 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
 
     private bool $budgetAcquired = false;
 
+    /**
+     * 当前代物理会话存活语句/结果的弱引用清单。弱引用保证语句正常释放后
+     * 不在账本里堆积；丢弃会话时整代作废，外部已持有对象随之失效。
+     *
+     * @var list<\WeakReference<PdoStatementLease>>
+     */
+    private array $statementLeases = [];
+
     /** @var null|\Closure(array<array-key, mixed>, string, DatabaseSessionGeneration, ?SqlObserverInterface, string, bool): \PDO */
     private readonly ?\Closure $connector;
 
@@ -206,6 +214,24 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
     public function generation(): int
     {
         return $this->generation;
+    }
+
+    /**
+     * 把一条裸 PDOStatement 挂进当前代租约账本；DBAL 语句与结果只许持有
+     * 返回的租约，丢弃物理会话时整代作废，裸连接因此能被真正释放。
+     */
+    public function leaseStatement(\PDOStatement $statement): PdoStatementLease
+    {
+        if (count($this->statementLeases) >= 256) {
+            $this->statementLeases = array_values(array_filter(
+                $this->statementLeases,
+                static fn (\WeakReference $reference): bool => $reference->get() instanceof PdoStatementLease,
+            ));
+        }
+        $lease = new PdoStatementLease($statement);
+        $this->statementLeases[] = \WeakReference::create($lease);
+
+        return $lease;
     }
 
     public function isBroken(): bool
@@ -446,6 +472,12 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
 
     private function discard(): void
     {
+        // 先作废整代语句/结果租约再放下 PDO：外部已持有对象立即失效，
+        // 预算释放时点才与物理会话真正被受控释放的时点一致。
+        foreach ($this->statementLeases as $reference) {
+            $reference->get()?->invalidate();
+        }
+        $this->statementLeases = [];
         $hadPhysicalSession = $this->pdo instanceof \PDO;
         if ($hadPhysicalSession) {
             $this->metrics?->increment('sandadmin_db_disconnects_total', ['driver' => $this->driver, 'connection' => $this->connectionName]);
