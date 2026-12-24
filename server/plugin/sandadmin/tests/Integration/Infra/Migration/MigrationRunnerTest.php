@@ -442,7 +442,7 @@ final class MigrationRunnerTest extends TestCase
     public function testAuditorPermissionReconciliationCoversExistingInstances(): void
     {
         $this->resetSchema();
-        $this->runner()->upgrade();
+        $this->runner()->upgrade('0001');
         $this->conn()->insert('sand_system_role', [
             'name' => '只读审计员',
             'code' => 'audit_readonly',
