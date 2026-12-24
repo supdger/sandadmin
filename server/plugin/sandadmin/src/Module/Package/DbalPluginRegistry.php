@@ -23,6 +23,8 @@ final class DbalPluginRegistry implements LifecycleRegistry
 
     private ?bool $ownershipTable = null;
 
+    private ?LifecycleAuditWriter $auditWriter = null;
+
     public function __construct(private readonly Connection $connection)
     {
     }
@@ -393,8 +395,13 @@ final class DbalPluginRegistry implements LifecycleRegistry
     }
 
     /** @param array<string, mixed> $patch */
-    public function transitionState(string $app, PluginState $target, array $patch = [], ?int $expectedStateVersion = null): PluginRecord
-    {
+    public function transitionState(
+        string $app,
+        PluginState $target,
+        array $patch = [],
+        ?int $expectedStateVersion = null,
+        ?LifecycleTask $auditTask = null,
+    ): PluginRecord {
         $existing = $this->pluginRecord($app);
         if ($existing === null) {
             if ($target !== PluginState::Installing) {
@@ -420,7 +427,36 @@ final class DbalPluginRegistry implements LifecycleRegistry
             );
         }
 
-        return $this->saveRecord($this->applyPatch($existing, $target, $patch), $expectedStateVersion ?? $existing->stateVersion);
+        $next = $this->applyPatch($existing, $target, $patch);
+        $stateVersion = $expectedStateVersion ?? $existing->stateVersion;
+        if (!$auditTask instanceof LifecycleTask || !self::auditTransitionMatches($auditTask, $app, $target)) {
+            return $this->saveRecord($next, $stateVersion);
+        }
+
+        /** @var PluginRecord $saved */
+        $saved = $this->connection->transactional(function () use ($next, $stateVersion, $auditTask): PluginRecord {
+            $saved = $this->saveRecord($next, $stateVersion);
+            $this->auditWriter()->recordTerminal($auditTask, LifecycleTask::STATE_SUCCEEDED);
+
+            return $saved;
+        });
+
+        return $saved;
+    }
+
+    private static function auditTransitionMatches(LifecycleTask $task, string $app, PluginState $target): bool
+    {
+        if ($task->targetCode !== $app) {
+            return false;
+        }
+
+        return ($task->kind === 'plugin_enable' && $target === PluginState::Enabled)
+            || ($task->kind === 'plugin_disable' && $target === PluginState::Disabled);
+    }
+
+    private function auditWriter(): LifecycleAuditWriter
+    {
+        return $this->auditWriter ??= new LifecycleAuditWriter($this->connection);
     }
 
     /** @param list<OwnershipRecord> $entries */

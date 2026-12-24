@@ -769,7 +769,7 @@ final class PackageExecutor implements LifecycleClaimExecutor
             return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_FILES_MISSING)], ErrorCodeRegistry::PLUGIN_FILES_MISSING);
         }
         $guard->assertLeaseValid();
-        $next = $this->registry->transitionState($app, PluginState::Enabled, ['desired_state' => PluginState::Enabled, 'last_error_code' => null], $task->expectedStateVersion);
+        $next = $this->registry->transitionState($app, PluginState::Enabled, ['desired_state' => PluginState::Enabled, 'last_error_code' => null], $task->expectedStateVersion, $task);
 
         return $this->okState($app, $next->version, $next->state->value);
     }
@@ -795,7 +795,7 @@ final class PackageExecutor implements LifecycleClaimExecutor
             return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED) . ': ' . implode(',', $blocked)], ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED);
         }
         $guard->assertLeaseValid();
-        $next = $this->registry->transitionState($app, PluginState::Disabled, ['desired_state' => PluginState::Disabled, 'last_error_code' => null], $task->expectedStateVersion);
+        $next = $this->registry->transitionState($app, PluginState::Disabled, ['desired_state' => PluginState::Disabled, 'last_error_code' => null], $task->expectedStateVersion, $task);
 
         return $this->okState($app, $next->version, $next->state->value);
     }

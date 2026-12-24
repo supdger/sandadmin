@@ -218,8 +218,13 @@ final class MemoryPluginRegistry implements LifecycleRegistry
     }
 
     /** @param array<string, mixed> $patch */
-    public function transitionState(string $app, PluginState $target, array $patch = [], ?int $expectedStateVersion = null): PluginRecord
-    {
+    public function transitionState(
+        string $app,
+        PluginState $target,
+        array $patch = [],
+        ?int $expectedStateVersion = null,
+        ?LifecycleTask $auditTask = null,
+    ): PluginRecord {
         $existing = $this->records[$app] ?? null;
         if ($existing === null) {
             if ($target !== PluginState::Installing) {

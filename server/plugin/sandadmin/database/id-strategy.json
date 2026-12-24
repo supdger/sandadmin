@@ -130,7 +130,7 @@
         "Sandadmin\\Module\\Org\\OrgAudit::record",
         "Sandadmin\\Module\\Announcement\\AnnouncementAuditWriter::record",
         "Sandadmin\\Module\\Package\\PackageTrustAudit::recordAdd",
-        "Sandadmin\\Module\\Package\\DbalLifecycleQueue::recordTerminalAudit"
+        "Sandadmin\\Module\\Package\\LifecycleAuditWriter::recordTerminal"
       ],
       "cutover_gate": "leased_floor_with_target_recovery_and_approval"
     },

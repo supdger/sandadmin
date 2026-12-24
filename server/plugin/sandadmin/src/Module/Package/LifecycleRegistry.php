@@ -38,7 +38,13 @@ interface LifecycleRegistry extends PluginRegistry
      *
      * @param array<string, mixed> $patch
      */
-    public function transitionState(string $app, PluginState $target, array $patch = [], ?int $expectedStateVersion = null): PluginRecord;
+    public function transitionState(
+        string $app,
+        PluginState $target,
+        array $patch = [],
+        ?int $expectedStateVersion = null,
+        ?LifecycleTask $auditTask = null,
+    ): PluginRecord;
 
     /**
      * 登记经验证迁移实际创建的数据库对象所有权；若唯一键已被其他插件占用则拒绝。
