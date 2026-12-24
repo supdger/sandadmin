@@ -10,6 +10,11 @@
 /tests/tmp
 /tests/.phpunit.result.cache
 /.phpunit.result.cache
+/public/index.html
+/public/assets/
+/public/favicon.svg
+/public/offline.html
+/public/offline-sw.js
 /.phpunit.cache
 /.phpunit.cache/
 .deptrac.cache

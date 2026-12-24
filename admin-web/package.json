@@ -7,7 +7,7 @@
   "scripts": {
     "collect:plugins": "node scripts/collect-plugin-pages.mjs",
     "dev": "node scripts/collect-plugin-pages.mjs && vite",
-    "build": "node scripts/collect-plugin-pages.mjs && vite build",
+    "build": "node scripts/collect-plugin-pages.mjs && vite build && node scripts/publish-dist.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "eslint .",
     "test": "vitest run",

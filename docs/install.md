@@ -22,12 +22,12 @@ CREATE DATABASE sandadmin OWNER sandadmin;
 源码：
 
 ```bash
-git clone https://github.com/supdger/sandadmin.git
-cd sandadmin
-cd server && composer install --no-dev --optimize-autoloader
-cd ../admin-web && pnpm install --frozen-lockfile && pnpm build
+git clone https://github.com/supdger/sandadmin.git && cd sandadmin
+cd server && composer install --no-dev --optimize-autoloader && cd ../admin-web && pnpm install --frozen-lockfile && pnpm build
 cd ..
 ```
+
+前端构建会把页面自动放入 `server/public`，不需要再手工复制 `admin-web/dist`。
 
 发行 zip：解压后进入目录即可；如果里面已带 `server/vendor/` 和 `admin-web/dist/`，依赖安装与前端构建都跳过。
 
@@ -46,7 +46,9 @@ php start.php start -d
 http://127.0.0.1:8791/install
 ```
 
-按页面提示填三类信息：
+第一次启动时，终端会显示一串一次性安装令牌；它同时也会保存在仅本人可读的 `server/runtime/setup.token`。把它粘贴到安装页。它只是防止别人抢先安装的一次性凭证，装完自动删除，不是业务密钥。
+
+然后按页面提示填三类信息：
 
 1. 数据库类型、地址、端口、库名、账号、密码；生产或跨主机连接按页面提示选 TLS；
 2. 站点对外地址，例如 `http://127.0.0.1:8791` 或 `https://admin.example.com`；

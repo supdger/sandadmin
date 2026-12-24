@@ -80,6 +80,7 @@ rm admin-web/src/mocks
 rm admin-web/src/test
 rm admin-web/src/**/*.test.ts
 rm admin-web/src/**/*.test.tsx
+rm admin-web/scripts/**/*.test.mjs
 rm admin-web/public/mockServiceWorker.js
 rm admin-web/e2e
 rm admin-web/playwright.config.ts
