@@ -142,8 +142,8 @@ final class AssemblyPublisher
             );
             AssemblyManifest::verifyDirectory($currentReleaseDir, $currentVerification);
 
-            $rollbackBackup = null;
-            $currentBackup = null;
+            /** @var array{0: RuntimeArtifactBackup, 1: RuntimeArtifactBackup}|null $runtimeBackups */
+            $runtimeBackups = null;
             $backupFile = $currentReleaseDir . '/runtime-backup.json';
             if (is_file($backupFile)) {
                 $serverRoot = $verification->serverRoot ?? self::inferServerRoot($assemblyRoot);
@@ -156,12 +156,20 @@ final class AssemblyPublisher
                 if (!is_array($decoded)) {
                     throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 运行期产物回退快照不可读或非法');
                 }
-                $rollbackBackup = RuntimeArtifactBackup::fromDocument($repoRoot, $decoded);
+                $document = [];
+                foreach ($decoded as $key => $value) {
+                    if (!is_string($key)) {
+                        throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 运行期产物回退快照字段名非法');
+                    }
+                    $document[$key] = $value;
+                }
+                $rollbackBackup = RuntimeArtifactBackup::fromDocument($repoRoot, $document);
                 $currentBackup = RuntimeArtifactBackup::capture($repoRoot, $rollbackBackup->paths());
+                $runtimeBackups = [$rollbackBackup, $currentBackup];
             }
 
             $releaseDir = self::releaseDir($assemblyRoot, $releaseId);
-            if ($rollbackBackup === null) {
+            if ($runtimeBackups === null) {
                 AssemblyManifest::verifyDirectory($releaseDir, $verification);
             }
             $manifestHash = SourceHash::hashFile($releaseDir . '/' . AssemblyManifest::MANIFEST_FILE);
@@ -175,7 +183,8 @@ final class AssemblyPublisher
                     throw new \RuntimeException('ASSEMBLY_MISMATCH: 回退临界区内当前代次发生变化');
                 }
 
-                if ($rollbackBackup !== null && $currentBackup !== null) {
+                if ($runtimeBackups !== null) {
+                    [$rollbackBackup, $currentBackup] = $runtimeBackups;
                     try {
                         $rollbackBackup->restore();
                         AssemblyManifest::verifyDirectory($releaseDir, $verification);

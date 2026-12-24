@@ -1181,8 +1181,10 @@ PHP;
         ];
     }
 
-    /** @param list<string> $managedPlugins */
-    /** @return array<string, mixed> */
+    /**
+     * @param list<string> $managedPlugins
+     * @return array<string, mixed>
+     */
     private function refreshRuntimeArtifacts(array $managedPlugins): array
     {
         $backup = RuntimeArtifactBackup::capture($this->workRoot, ContractBuild::runtimeArtifactPaths($managedPlugins));
