@@ -495,6 +495,7 @@ function spcCheckStructure(string $pluginDir, array $manifest, array &$errors, b
     foreach ($directories as $database => $relativeDir) {
         $migrationDir = $pluginDir . '/' . $relativeDir;
         if (!is_dir($migrationDir)) {
+            spcError($errors, 'E_MIGRATION', '声明 migrations 的方言目录缺失：' . $relativeDir, $relativeDir);
             continue;
         }
         if (!is_array(spcReadJsonFile($migrationDir . '/schema-contract.json'))) {

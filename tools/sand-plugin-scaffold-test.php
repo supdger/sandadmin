@@ -389,6 +389,14 @@ PHP);
     $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($badDependency), $lines);
     sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_DEPENDENCY_SYNTAX'), '非法依赖区间被拦截', implode("\n", $lines), $pass, $fail);
 
+    $missingDialect = $workDir . '/missing-dialect';
+    mkdir($missingDialect, 0755, true);
+    sstMustRun('cp -a ' . escapeshellarg($demoDir) . '/. ' . escapeshellarg($missingDialect) . '/', '准备缺失方言迁移负例', $pass, $fail);
+    sstRemoveTree($missingDialect . '/database/migrations/mysql');
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($missingDialect), $lines);
+    sstAssert($status !== 0 && str_contains(implode("\n", $lines), '方言目录缺失'), '缺失方言迁移目录被拦截', implode("\n", $lines), $pass, $fail);
+
     $lines = [];
     $status = sstRun($php . ' ' . escapeshellarg($init) . ' --app=sand-system --out=' . escapeshellarg($workDir . '/reserved'), $lines);
     sstAssert($status !== 0, '宿主保留词 slug 被脚手架拒绝', implode("\n", $lines), $pass, $fail);
