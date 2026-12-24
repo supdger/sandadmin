@@ -164,12 +164,24 @@ final class PluginMenuTest extends TestCase
         rmdir($dir);
     }
 
-    public function testHostSidebarHasNoBuiltinAiGroup(): void
+    public function testZeroPluginHostHasNoBuiltinAiEntries(): void
     {
         $items = $this->service()->sidebarItems($this->super);
-
+        $keys = [];
+        foreach ($items as $item) {
+            $keys[] = $item['key'] ?? null;
+        }
+        self::assertSame(['home', 'system'], $keys);
         self::assertNull($this->find($items, 'ai'));
-        self::assertNotNull($this->find($items, 'system'));
+        self::assertNull($this->find($items, 'ai:conversation'));
+        self::assertNull($this->find($items, 'ai:provider'));
+        self::assertNull($this->find($items, 'ai:knowledge'));
+
+        $tree = $this->service()->loadTree(null, null);
+        self::assertNull($this->find($tree['items'], 'ai'));
+        self::assertNull($this->find($tree['items'], 'ai:conversation'));
+        self::assertNull($this->find($tree['items'], 'ai:provider'));
+        self::assertNull($this->find($tree['items'], 'ai:knowledge'));
     }
 
     public function testDeclaredMenusProduceGroupAndPages(): void

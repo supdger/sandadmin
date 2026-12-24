@@ -53,7 +53,9 @@ export function NoticeBanner() {
   if (notices.isPending || !notices.data) {
     return null;
   }
-  const visible = listOrEmpty(notices.data.items);
+  const visible = listOrEmpty(notices.data.items).filter(
+    (notice) => notice.text_key === 'pluginUpgrade' && (!notice.action || notice.action.label_key === 'goUpgrade'),
+  );
   if (visible.length === 0) {
     return null;
   }

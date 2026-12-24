@@ -1,0 +1,74 @@
+{
+  "app": "sand-probe-conflict",
+  "name": "冲突探针",
+  "version": "0.1.0",
+  "license": "MIT",
+  "kernel_api_min": "1.0.0",
+  "kernel_api_max": "1.9.9",
+  "databases": [
+    "pgsql",
+    "mysql"
+  ],
+  "supported_databases": [
+    "pgsql",
+    "mysql"
+  ],
+  "database_requirements": {
+    "pgsql": {
+      "min_version": "15",
+      "extensions": {
+        "required": [],
+        "optional": []
+      }
+    },
+    "mysql": {
+      "min_version": "8.4",
+      "extensions": {
+        "required": [],
+        "optional": []
+      }
+    }
+  },
+  "permissions": [
+    "system:user:read",
+    "sand_probe_conflict:record:read"
+  ],
+  "routes": [
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/plugins/status",
+      "permission": "system:user:read"
+    },
+    {
+      "method": "GET",
+      "path": "/api/admin/v1/plugin/sand-probe-conflict/records",
+      "permission": "sand_probe_conflict:record:read"
+    }
+  ],
+  "menus": [
+    {
+      "key": "home",
+      "path": "/plugin/sand-probe-conflict",
+      "title": "标准探针",
+      "icon": "apps",
+      "permission": "sand_probe_conflict:record:read",
+      "sort": 100
+    }
+  ],
+  "x_n00_migration_fixture": {
+    "transitional": true,
+    "entry": "tests/fixtures/probe-plugins",
+    "release_payload": false
+  },
+  "table_prefix": "sand_probe_conflict_",
+  "namespace": "plugin\\sandprobeconflict\\src",
+  "source_dir": "src",
+  "uninstall": {
+    "data_policy": "retain",
+    "purge_data_default": false
+  },
+  "frontend": {
+    "entry": "plugin-web/sand-probe-conflict",
+    "route_prefix": "/plugin/sand-probe-conflict"
+  }
+}

@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 
 import { AdminApiError } from '@/lib/adminClient';
 import { clearToken, setToken } from '@/lib/authToken';
-import { resetV1Mock } from '@/mocks/handlers/_v1data';
+import { mockRolePermissions, resetV1Mock } from '@/mocks/handlers/_v1data';
 import { getDeptTree, createDept } from './depts';
 import { getMyMenus, getMe } from './me';
 import { getMenuTree, moveMenu, resetMenus } from './menus';
@@ -146,12 +146,34 @@ describe('v1 depts/posts/roles APIs', () => {
     );
     expect(codes).toContain('system:user:create');
     expect(codes).toContain('system:menu:reset');
+    expect(codes.some((code) => code.startsWith('ai:'))).toBe(false);
   });
 
   it('returns SYSTEM_ROLE_READONLY when editing a built-in role', async () => {
     const { updateRole } = await import('./roles');
     const err = await updateRole('role-super', { name: '改名' }).catch((e: unknown) => e);
     expect((err as AdminApiError).code).toBe('SYSTEM_ROLE_READONLY');
+  });
+
+  it('keeps legacy hidden role grants when saving editable permissions', async () => {
+    mockRolePermissions.set('role-ops', {
+      data_scope: 'dept',
+      dept_ids: [],
+      permission_codes: ['system:user:index', 'ai:provider:index', 'sand_old:page:read'],
+      base_version: 1,
+    });
+
+    await saveRolePermissions('role-ops', {
+      data_scope: 'dept',
+      dept_ids: [],
+      permission_codes: ['system:user:index', 'system:user:create'],
+      base_version: 1,
+    });
+
+    const after = await getRolePermissions('role-ops');
+    expect(after.permission_codes).toContain('system:user:create');
+    expect(after.permission_codes).toContain('ai:provider:index');
+    expect(after.permission_codes).toContain('sand_old:page:read');
   });
 
   it('rejects stale role permission writes, then accepts the fresh version', async () => {

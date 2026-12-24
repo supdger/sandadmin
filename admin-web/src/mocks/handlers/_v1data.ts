@@ -354,7 +354,7 @@ export const mockPermissionTree: PermissionGroup[] = [
 
 export function buildMenuTree(): MenuTree {
   return {
-    menu_version: 7,
+    menu_version: 8,
     items: [
       {
         key: 'home',

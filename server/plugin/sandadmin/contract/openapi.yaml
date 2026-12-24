@@ -115,8 +115,8 @@ x-error-catalog:
 
 # ── N00 冻结契约段：插件全生命周期、运行清单、二次验证、清单规范、命名规范、装配代次与历史迁移接管 ──
 # 说明：以下 x-* 扩展段与 components.schemas 构成 N01–N12、S01–S15 的唯一冻结契约；
-# N10 已摘除宿主内置 AI 路由、权限与菜单；插件生命周期目标端点在实现就绪后
-# 由 N11 按 owner_package 从 x-target-paths 正式迁入 paths。
+# 宿主 paths 已切换为纯核心零内置 AI 面；x-target-paths 中的目标新增端点在对应控制器落地后
+# 再正式迁入 paths。
 
 x-plugin-lifecycle:
   contract_version: "1.0.0"

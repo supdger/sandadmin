@@ -34,7 +34,7 @@ export function OnboardingCard() {
     return null;
   }
   const state = onboarding.data;
-  const steps = listOrEmpty(state.steps);
+  const steps = listOrEmpty(state.steps).filter((step) => STEP_LINKS[step.key] !== undefined);
   if (state.done || steps.length === 0) {
     return null;
   }

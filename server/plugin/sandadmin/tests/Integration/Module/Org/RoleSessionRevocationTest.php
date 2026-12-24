@@ -164,6 +164,67 @@ final class RoleSessionRevocationTest extends OrgCase
         );
     }
 
+    public function testPermissionTreeHasNoHostAiEntries(): void
+    {
+        $tree = $this->roles()->permissionTree();
+        foreach ($tree['items'] as $group) {
+            self::assertNotSame('ai', $group['group_key']);
+            self::assertNotSame('SandAI', $group['group_title']);
+            $menus = $group['menus'] ?? null;
+            self::assertIsArray($menus);
+            foreach ($menus as $menu) {
+                self::assertIsArray($menu);
+                $menuKey = $menu['menu_key'] ?? null;
+                self::assertIsString($menuKey);
+                self::assertStringStartsNotWith('ai:', $menuKey);
+                $actions = $menu['actions'] ?? null;
+                self::assertIsArray($actions);
+                foreach ($actions as $action) {
+                    self::assertIsArray($action);
+                    $code = $action['code'] ?? null;
+                    self::assertIsString($code);
+                    self::assertStringStartsNotWith('ai:', $code);
+                }
+            }
+        }
+    }
+
+    public function testSavePermissionsKeepsLegacyPluginGrants(): void
+    {
+        $roleId = $this->addRole('兼容授权角色', 'self');
+        $this->conn->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'ai:provider:index']);
+        $this->conn->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'sand_old:page:read']);
+
+        $this->roles()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_INDEX],
+            'base_version' => 1,
+        ], $this->actor(), 'req-save-legacy-permissions', '127.0.0.1', 'phpunit');
+
+        $codes = $this->conn->fetchFirstColumn(
+            'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ? ORDER BY permission_code',
+            [$roleId],
+        );
+        self::assertSame(['ai:provider:index', 'sand_old:page:read', PermissionRegistry::USER_INDEX], $codes);
+    }
+
+    public function testSavePermissionsRejectsUnknownLegacyGrantNotAlreadyHeld(): void
+    {
+        $roleId = $this->addRole('新增旧码角色', 'self');
+
+        try {
+            $this->roles()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => ['sand_old:page:write'],
+                'base_version' => 1,
+            ], $this->actor(), 'req-save-unknown-legacy', '127.0.0.1', 'phpunit');
+            self::fail('权限树外且角色原本没有的旧权限不能新增');
+        } catch (OrgException $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('VALIDATION_FAILED', $error->errorCode);
+        }
+    }
+
     public function testSetStatusRevokesHolderSessions(): void
     {
         $deptId = $this->addDept('角色启停部门');

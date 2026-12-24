@@ -82,7 +82,7 @@ final class MenuService
     public function sidebarItems(?OrgActor $actor): array
     {
         // 侧栏基础项由契约 x-sidebar-menus 派生（PermissionRegistry::SIDEBAR）；
-        // 插件菜单仍走通用 pluginItems 扩展点追加。
+        // 宿主只保留系统目录，业务插件菜单一律由插件 manifest 声明提供。
         $systemChildren = [];
         foreach (PermissionRegistry::SIDEBAR as $menu) {
             $systemChildren[] = self::sidebarPage($menu['key'], $menu['title'], $menu['icon'], $menu['path']);
@@ -343,7 +343,8 @@ final class MenuService
     private function assemble(): array
     {
         $home = $this->catalogNode('home', 'page', '工作台', 'home', '/');
-        // 目录树同一份侧栏契约派生，与 sidebarItems 保持同序同集
+        // 目录树同一份侧栏契约派生，与 sidebarItems 保持同序同集；
+        // 宿主不内置业务插件目录，插件项只按 manifest 声明进入菜单。
         $systemChildren = [];
         foreach (PermissionRegistry::SIDEBAR as $menu) {
             $systemChildren[] = $this->catalogNode($menu['key'], 'page', $menu['title'], $menu['icon'], $menu['path']);

@@ -79,7 +79,7 @@ export function TrendCharts() {
     );
   };
 
-  const list = listOrEmpty(charts.data?.charts);
+  const list = listOrEmpty(charts.data?.charts).filter((chart) => CHART_TITLES[chart.key] !== undefined);
 
   return (
     <Card
@@ -118,7 +118,7 @@ export function TrendCharts() {
           {list.map((chart) => (
             <div key={chart.key}>
               <Typography.Text strong size="small">
-                {CHART_TITLES[chart.key] ? t(CHART_TITLES[chart.key]) : chart.key}
+                {t(CHART_TITLES[chart.key])}
               </Typography.Text>
               <LineChart chart={chart} />
             </div>

@@ -47,7 +47,7 @@ final class DevTokenVerifier implements CredentialVerifier
     private static function expected(?bool $devBuild): ?string
     {
         $enabled = $devBuild ?? DevBuild::enabled();
-        if (!$enabled) {
+        if (!$enabled || !McpGate::runtimeAllowed()) {
             return null;
         }
         $value = getenv(self::ENV_NAME);

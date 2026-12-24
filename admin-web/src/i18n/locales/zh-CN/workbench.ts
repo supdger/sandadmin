@@ -39,7 +39,6 @@ export default {
   cards: {
     users: { title: '用户', hint: '全部账号' },
     logins: { title: '今天登录', hint: '今天登录过的人数' },
-    workflow_pending: { title: '待处理流程', hint: '还没处理完的流程' },
     error: '这张卡没能加载出来',
   },
 

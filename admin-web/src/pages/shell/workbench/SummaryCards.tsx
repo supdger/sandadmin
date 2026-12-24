@@ -11,13 +11,11 @@ import { listOrEmpty } from './listOrEmpty';
 const CARD_TITLES: Record<string, string> = {
   users: 'cards.users.title',
   logins_today: 'cards.logins.title',
-  workflow_pending: 'cards.workflow_pending.title',
 };
 
 const CARD_HINTS: Record<string, string> = {
   users: 'cards.users.hint',
   logins_today: 'cards.logins.hint',
-  workflow_pending: 'cards.workflow_pending.hint',
 };
 
 const SUB_TONES: Record<string, string> = {

@@ -1,0 +1,23 @@
+{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.5",
+  "serialNumber": "urn:uuid:a12b6303-acb3-4115-84da-7bde5639e4a1",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-01-01T00:00:00Z",
+    "tools": [
+      {
+        "vendor": "SandAdmin",
+        "name": "sand-plugin-init",
+        "version": "1.0.0"
+      }
+    ],
+    "component": {
+      "type": "application",
+      "bom-ref": "pkg:generic/sand-probe@0.1.0",
+      "name": "sand-probe",
+      "version": "0.1.0"
+    }
+  },
+  "components": []
+}
