@@ -62,6 +62,8 @@ const DEV_REF_WHITELIST = [
     '.gitattributes',
     // skill 与说明文档里对 dev 链规则的书面描述，不进入发布包或无代码语义
     '.agents',
+    // docs 整目录由 .gitattributes 标记 export-ignore，不进发布包
+    'docs',
     'CHANGELOG.md',
     'RELEASE-NOTES-0.2.4.md',
     // 发布验收清单登记免登录入口断言本身，属门禁说明文字
@@ -69,6 +71,8 @@ const DEV_REF_WHITELIST = [
     'admin-web/README.md',
     // TypePHP 整改盘点报告，逐条点名开发专用类作保留项说明，纯文档
     'tools/typephp-盘点.md',
+    // 生产路由表核查工具必须点名被禁符号；它随制品用于部署前 fail-closed 校验
+    'tools/check-production-routes.php',
     // 构建插件负责把 mockServiceWorker.js 从产物剔除，属构建工具逻辑
     'admin-web/vite.config.ts',
     // lint 配置的忽略项点名 mock worker 产物文件

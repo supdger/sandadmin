@@ -338,6 +338,11 @@ final class PluginExecutionScope
         return $this->plugins === $registry;
     }
 
+    public function installedVersion(string $pluginCode): ?string
+    {
+        return $this->plugins->installedVersion($pluginCode);
+    }
+
     /** 宿主权威运行状态服务；只读暴露给流式签发链，缺失时一律 fail-closed。 */
     public function runtimeStatus(): ?PluginRuntimeStatusInterface
     {

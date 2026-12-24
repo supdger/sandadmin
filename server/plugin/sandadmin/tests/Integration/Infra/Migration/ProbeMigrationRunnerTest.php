@@ -1,0 +1,170 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Integration\Infra\Migration;
+
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Migration\ManualRecoveryPoint;
+use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationDownPolicy;
+use Sandadmin\Infra\Migration\MigrationRunner;
+
+/**
+ * 探针插件迁移真库闭环：隔离空库升级、回退到 0000、再升级。
+ * 需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的独立空 PostgreSQL 或 MySQL 8.4 库。
+ *
+ * @phpstan-import-type Params from DriverManager
+ */
+final class ProbeMigrationRunnerTest extends TestCase
+{
+    private const APP = 'sand-probe';
+    private const TABLE = 'sand_probe_record';
+
+    private static ?string $url = null;
+    private static ?MigrationDialect $dialect = null;
+    private static ?string $dbname = null;
+
+    private ?Connection $conn = null;
+    private string|false $appEnvBackup = false;
+
+    public static function setUpBeforeClass(): void
+    {
+        $url = getenv('SAND_MIGRATION_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            return;
+        }
+        $params = DatabaseUrlParser::parse($url);
+        $dbname = $params['dbname'] ?? '';
+        if (preg_match('/^[a-z0-9_]+$/', $dbname) !== 1) {
+            self::fail('SAND_MIGRATION_TEST_DB_URL 库名非法');
+        }
+        self::$url = $url;
+        self::$dbname = $dbname;
+        self::$dialect = ($params['driver'] ?? '') === 'pdo_mysql'
+            ? MigrationDialect::Mysql
+            : MigrationDialect::Postgres;
+    }
+
+    public static function tearDownAfterClass(): void
+    {
+        self::$url = null;
+        self::$dialect = null;
+        self::$dbname = null;
+    }
+
+    protected function setUp(): void
+    {
+        if (self::$url === null || self::$dbname === null) {
+            self::fail('需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的空 PostgreSQL 或 MySQL 8.4 临时库');
+        }
+        $this->appEnvBackup = getenv('APP_ENV');
+        putenv('APP_ENV=test');
+        $params = DatabaseUrlParser::parse(self::$url);
+        $params['dbname'] = self::$dbname;
+        $this->conn = DriverManager::getConnection($params);
+    }
+
+    protected function tearDown(): void
+    {
+        putenv($this->appEnvBackup === false ? 'APP_ENV' : 'APP_ENV=' . $this->appEnvBackup);
+        $connection = $this->conn;
+        if ($connection instanceof Connection) {
+            $this->resetSchema();
+            $connection->close();
+            $this->conn = null;
+        }
+    }
+
+    public function testUpgradeRollbackUpgradeCycle(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+
+        $first = $runner->upgrade();
+        self::assertCount(1, $first['executed']);
+        self::assertTrue($this->tableExists(self::TABLE));
+
+        $down = $runner->downgrade(self::APP, '0000');
+        self::assertCount(1, $down['executed']);
+        self::assertSame('0001', $down['executed'][0]['version']);
+        self::assertFalse($this->tableExists(self::TABLE));
+
+        $second = $runner->upgrade();
+        self::assertCount(1, $second['executed']);
+        self::assertTrue($this->tableExists(self::TABLE));
+
+        $status = $runner->status();
+        self::assertSame([], $status['pending']);
+        self::assertCount(1, $status['rows']);
+        self::assertSame('applied', $status['rows'][0]->status);
+    }
+
+    private function runner(): MigrationRunner
+    {
+        self::assertNotNull(self::$dialect);
+        $driver = self::$dialect === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
+        $dir = dirname(__DIR__, 7) . '/tests/fixtures/probe-plugins/' . self::APP . '/database/migrations/' . $driver;
+        $target = MigrationDownPolicy::probeTarget($this->conn(), self::$dialect);
+        $target['purpose'] = 'isolated_migration_test';
+
+        return new MigrationRunner(
+            $this->conn(),
+            MigrationCatalog::load([self::APP => $dir]),
+            new ManualRecoveryPoint('plugin-probe-integration-test'),
+            'phpunit',
+            null,
+            MigrationDownPolicy::forTargets([$target]),
+        );
+    }
+
+    private function conn(): Connection
+    {
+        self::assertInstanceOf(Connection::class, $this->conn);
+
+        return $this->conn;
+    }
+
+    private function resetSchema(): void
+    {
+        self::assertNotNull(self::$dialect);
+        if (self::$dialect === MigrationDialect::Mysql) {
+            $tables = $this->conn()->fetchFirstColumn(
+                'SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()'
+            );
+            $this->conn()->executeStatement('SET FOREIGN_KEY_CHECKS = 0');
+            foreach ($tables as $table) {
+                if (is_string($table) && preg_match('/^[A-Za-z0-9_]+$/', $table) === 1) {
+                    $this->conn()->executeStatement('DROP TABLE IF EXISTS `' . $table . '`');
+                }
+            }
+            $this->conn()->executeStatement('SET FOREIGN_KEY_CHECKS = 1');
+
+            return;
+        }
+        $this->conn()->executeStatement('DROP SCHEMA public CASCADE');
+        $this->conn()->executeStatement('CREATE SCHEMA public');
+    }
+
+    private function tableExists(string $table): bool
+    {
+        self::assertNotNull(self::$dialect);
+        if (self::$dialect === MigrationDialect::Mysql) {
+            $count = $this->conn()->fetchOne(
+                'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = :table',
+                ['table' => $table],
+            );
+
+            return $count === 1 || $count === '1';
+        }
+
+        return is_string($this->conn()->fetchOne('SELECT to_regclass(:t)', ['t' => $table]));
+    }
+}
