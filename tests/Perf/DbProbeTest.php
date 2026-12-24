@@ -24,13 +24,24 @@ final class DbProbeTest extends TestCase
         ], ['127.0.0.1|51001']));
     }
 
-    public function testMysqlLocalhostProcessListMatchesNumericLoopbackClients(): void
+    public function testMysqlLocalhostProcessListMatchesUniqueNumericLoopbackClients(): void
     {
         self::assertSame([11, 12], DbProbe::mysqlWorkerProcessIds([
             ['id' => 11, 'HOST' => 'localhost:51001'],
             ['id' => 12, 'HOST' => 'localhost:51002'],
             ['id' => 13, 'HOST' => 'localhost:51003'],
         ], ['127.0.0.1|51001', '::1|51002']));
+    }
+
+    public function testMysqlAmbiguousLocalhostPortNeverSelectsUnrelatedClients(): void
+    {
+        self::assertSame([], DbProbe::mysqlWorkerProcessIds([
+            ['id' => 11, 'HOST' => 'localhost:51001'],
+            ['id' => 12, 'HOST' => 'localhost:51001'],
+        ], ['127.0.0.1|51001']));
+        self::assertSame([], DbProbe::mysqlWorkerProcessIds([
+            ['id' => 13, 'HOST' => 'localhost:51002'],
+        ], ['127.0.0.1|51002', '::1|51002']));
     }
 
     public function testWorkerClientPortsAreBoundToExactProcessAndRemotePort(): void

@@ -146,6 +146,19 @@ final class DbProbe
     public static function mysqlWorkerProcessIds(array $rows, array $clientKeys): array
     {
         $ids = [];
+        $keysByPort = [];
+        foreach ($clientKeys as $clientKey) {
+            $separator = strrpos((string) $clientKey, '|');
+            if ($separator === false) {
+                continue;
+            }
+            $keyHost = substr((string) $clientKey, 0, $separator);
+            $keyPort = (int) substr((string) $clientKey, $separator + 1);
+            if (in_array($keyHost, ['127.0.0.1', '::1'], true) && $keyPort > 0) {
+                $keysByPort[$keyPort][(string) $clientKey] = true;
+            }
+        }
+        $ambiguousRows = [];
         foreach ($rows as $row) {
             if (!is_array($row) || !is_numeric($row['id'] ?? null) || !is_string($row['HOST'] ?? null)) {
                 continue;
@@ -156,6 +169,10 @@ final class DbProbe
             }
             $clientHost = strtolower(trim(substr($row['HOST'], 0, $separator), "[] \t\n\r\0\x0B"));
             $clientPort = (int) substr($row['HOST'], $separator + 1);
+            if (in_array($clientHost, ['localhost', 'localhost.localdomain'], true)) {
+                $ambiguousRows[$clientPort][] = (int) $row['id'];
+                continue;
+            }
             foreach (self::clientHostAliases($clientHost) as $hostAlias) {
                 if (in_array($hostAlias . '|' . $clientPort, $clientKeys, true)) {
                     $ids[] = (int) $row['id'];
@@ -163,8 +180,14 @@ final class DbProbe
                 }
             }
         }
+        foreach ($ambiguousRows as $clientPort => $rowIds) {
+            $keyCount = count($keysByPort[$clientPort] ?? []);
+            if (count($rowIds) === 1 && $keyCount === 1) {
+                $ids[] = $rowIds[0];
+            }
+        }
 
-        return $ids;
+        return array_values(array_unique($ids));
     }
 
     /** @return list<string> */

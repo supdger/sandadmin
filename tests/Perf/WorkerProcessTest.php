@@ -46,6 +46,13 @@ final class WorkerProcessTest extends TestCase
         self::assertSame([103], array_map(static fn (array $worker): int => $worker['pid'], $workers));
     }
 
+    public function testDualStackWildcardSocketMatchesIpv4Target(): void
+    {
+        $ps = ' 101 201 1000 WorkerMan: worker process  webman http://[::]:8791';
+        $workers = WorkerProcess::parseSnapshotRows($ps, 8791, '127.0.0.1');
+        self::assertSame([101], array_map(static fn (array $worker): int => $worker['pid'], $workers));
+    }
+
     public function testLocalhostSnapshotIncludesBothAddressFamilies(): void
     {
         $ps = implode("\n", [

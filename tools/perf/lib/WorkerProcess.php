@@ -130,7 +130,6 @@ final class WorkerProcess
             return true;
         }
         $targetIsV4 = filter_var($targetHost, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
-        $targetIsV6 = filter_var($targetHost, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
         $targetAmbiguous = self::isLocalhostName($targetHost);
         if (self::isWildcard($socketHost)) {
             if ($socketHost === '*') {
@@ -140,7 +139,7 @@ final class WorkerProcess
                 return $targetIsV4 || $targetAmbiguous;
             }
 
-            return $targetIsV6 || $targetAmbiguous;
+            return true;
         }
         if ($targetAmbiguous && (self::isLocalhostName($socketHost) || self::isLoopbackIp($socketHost))) {
             return true;
