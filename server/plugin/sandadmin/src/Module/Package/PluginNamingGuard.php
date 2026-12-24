@@ -76,11 +76,15 @@ final class PluginNamingGuard
 
     /**
      * 宿主统一计算的业务表前缀，必须与 N02 MigrationOwnershipScope::derivePluginTablePrefix
-     * 对同一插件名导出完全一致：只把连字符转下划线并补结尾下划线（sand-ai -> sand_ai_）。
+     * 对同一插件名导出完全一致：业务对象统一落在 sand_<stem>_ 下；
+     * app 自带 sand- 生态前缀时不重复叠加（sand-ai -> sand_ai_，inventory -> sand_inventory_）。
      */
     public static function expectedTablePrefix(string $app): string
     {
-        return self::stemForApp($app) . '_';
+        $stem = self::stemForApp($app);
+        $stripped = str_starts_with($stem, 'sand_') ? substr($stem, 5) : $stem;
+
+        return 'sand_' . $stripped . '_';
     }
 
     /** 对象名是否落在该插件的宿主推导前缀内；空前缀名与宿主保留前缀一律不许。 */

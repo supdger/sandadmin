@@ -137,6 +137,19 @@ final class PluginPackageManifestTest extends TestCase
         self::assertSame('plugin\\sandprobe\\src', $parsed['manifest']->phpNamespace);
     }
 
+    public function testBareSlugUsesSandTablePrefix(): void
+    {
+        $parsed = PluginPackageManifest::parse($this->manifest([
+            'app' => 'inventory',
+            'namespace' => 'plugin\inventory\src',
+            'table_prefix' => 'sand_inventory_',
+        ]));
+
+        self::assertSame([], $parsed['problems']);
+        self::assertNotNull($parsed['manifest']);
+        self::assertSame('sand_inventory_', $parsed['manifest']->tablePrefix);
+    }
+
     public function testNamespaceAndTablePrefixEnforced(): void
     {
         $valid = PluginPackageManifest::parse($this->manifest([

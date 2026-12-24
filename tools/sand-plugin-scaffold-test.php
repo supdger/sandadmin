@@ -229,6 +229,24 @@ try {
     );
     sstAssert(is_dir($mysqlDir . '/database/migrations/mysql') && !file_exists($mysqlDir . '/database/migrations/pgsql/0001_create_record.sql'), '仅 MySQL 骨架不含 PG 迁移', 'PG 迁移未被裁剪', $pass, $fail);
 
+    $bareDir = $workDir . '/bare/inventory';
+    $bareZip = $workDir . '/inventory-0.1.0.zip';
+    sstMustRun(
+        $php . ' ' . escapeshellarg($init) . ' --app=inventory --db=pgsql --out=' . escapeshellarg($workDir . '/bare') . ' --zip=' . escapeshellarg($bareZip),
+        '裸 slug 插件骨架可生成并打包',
+        $pass,
+        $fail,
+    );
+    $bareManifest = sstJsonFile($bareDir . '/manifest.json');
+    sstAssert(
+        is_array($bareManifest) && ($bareManifest['table_prefix'] ?? null) === 'sand_inventory_',
+        '裸 slug 使用宿主统一 sand_ 表前缀',
+        is_array($bareManifest) ? (string) ($bareManifest['table_prefix'] ?? 'missing') : 'manifest 无法解析',
+        $pass,
+        $fail,
+    );
+    sstMustRun($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($bareDir), '裸 slug 骨架校验 PASS', $pass, $fail);
+
     $zipNames = sstZipNames($demoZip);
     sstAssert(
         in_array('manifest.json', $zipNames, true)
@@ -282,6 +300,10 @@ PHP);
     $status = sstRun($php . ' ' . escapeshellarg($admissionScript) . ' ' . escapeshellarg($repoRoot) . ' ' . escapeshellarg($demoZip), $lines);
     $admission = sstJsonOutput($lines);
     sstAssert($status === 0 && is_array($admission) && ($admission['ok'] ?? false) === true, '生成 ZIP 通过主干真实包准入', implode("\n", $lines), $pass, $fail);
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($admissionScript) . ' ' . escapeshellarg($repoRoot) . ' ' . escapeshellarg($bareZip), $lines);
+    $bareAdmission = sstJsonOutput($lines);
+    sstAssert($status === 0 && is_array($bareAdmission) && ($bareAdmission['ok'] ?? false) === true, '裸 slug ZIP 通过主干真实包准入', implode("\n", $lines), $pass, $fail);
 
     $checkoutDir = $workDir . '/checkout';
     mkdir($checkoutDir, 0755, true);
