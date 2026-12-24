@@ -1,5 +1,5 @@
 <?php
-// 用法：php tests/security/ProductionDebugTest.php（在 server/ 下；无需 vendor）
+// 用法：php tests/security/ProductionDebugTest.php（在 server/ 下；只注册类加载，不加载 Composer 文件级 helper）
 declare(strict_types=1);
 
 namespace Webman {
@@ -30,8 +30,22 @@ namespace {
 
     function base_path(bool $returnPhar = true): string
     {
-        return __DIR__;
+        return dirname(__DIR__, 4);
     }
+
+    spl_autoload_register(static function (string $class): void {
+        $prefix = 'Sandadmin\\';
+        if (str_starts_with($class, $prefix)) {
+            $file = dirname(__DIR__, 2) . '/src/' . str_replace('\\', '/', substr($class, strlen($prefix))) . '.php';
+            if (is_file($file)) {
+                require $file;
+            }
+            return;
+        }
+        if ($class === 'Webman\\Config') {
+            require dirname(__DIR__, 4) . '/vendor/workerman/webman-framework/src/Config.php';
+        }
+    });
 
     require __DIR__ . '/../../src/Bootstrap/Stderr.php';
     require __DIR__ . '/../../src/Bootstrap/ProductionDebugGuard.php';

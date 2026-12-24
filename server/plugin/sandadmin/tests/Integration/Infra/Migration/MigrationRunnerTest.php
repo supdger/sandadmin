@@ -995,6 +995,7 @@ final class MigrationRunnerTest extends TestCase
 
     private function resetSchema(): void
     {
+        $this->terminateOtherSessions();
         if (self::dialect() === MigrationDialect::Mysql) {
             // 已获授权的独立空库只清理本夹具数据库内对象，不 CREATE/DROP DATABASE。
             $tables = $this->conn()->fetchFirstColumn(
@@ -1012,6 +1013,41 @@ final class MigrationRunnerTest extends TestCase
         }
         $this->conn()->executeStatement('DROP SCHEMA public CASCADE');
         $this->conn()->executeStatement('CREATE SCHEMA public');
+    }
+
+    /**
+     * 共享隔离库在每个用例开始前必须真的没有其他会话；刚关闭的 PHP/PDO 会话在数据库侧
+     * 退净有异步窗口，不能让它被 0008/0009 down 的真实消费者门禁误判成外部占用。
+     */
+    private function terminateOtherSessions(): void
+    {
+        if (self::dialect() === MigrationDialect::Mysql) {
+            $ids = $this->conn()->fetchFirstColumn(
+                'SELECT ID FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND DB = DATABASE()',
+            );
+            foreach ($ids as $id) {
+                if (!is_int($id) && !(is_string($id) && ctype_digit($id))) {
+                    self::fail('MySQL 会话标识返回了非整数值');
+                }
+                $this->conn()->executeStatement('KILL ' . (int) $id);
+            }
+        } else {
+            $this->conn()->executeStatement(
+                'SELECT pg_terminate_backend(pid) FROM pg_stat_activity'
+                . ' WHERE pid <> pg_backend_pid() AND datname = current_database()',
+            );
+        }
+
+        $sql = self::dialect() === MigrationDialect::Mysql
+            ? 'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND DB = DATABASE()'
+            : 'SELECT COUNT(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database()';
+        for ($attempt = 0; $attempt < 20; $attempt++) {
+            if ($this->countRows($sql) === 0) {
+                return;
+            }
+            usleep(50000);
+        }
+        self::fail('隔离迁移测试库仍有未退净的其他数据库会话');
     }
 
     private function installLegacyBaseline(): void

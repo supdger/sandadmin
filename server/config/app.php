@@ -15,7 +15,11 @@ declare(strict_types=1);
  * @license   http://www.opensource.org/licenses/mit-license.php MIT License
  */
 
+use Sandadmin\Infra\AssemblyConfig;
 use support\Request;
+
+// 各启动入口都最先执行 app.php，因此在这里拦住未经装配校验的启动。
+AssemblyConfig::assertMounted(base_path());
 
 return [
     // 默认关闭；仅开发机在 .env 设 APP_DEBUG=true。APP_ENV=production 时开启会拒绝启动（Sandadmin\Bootstrap\ProductionDebugGuard）。
