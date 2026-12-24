@@ -117,10 +117,16 @@ final class PackageOpsDialectTest extends TestCase
             });
 
         $sudo = $this->sudoService();
-        $token = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', '1.0.0', null, []);
+        $browserPayload = [
+            'target_version' => '1.0.0',
+            'zip' => '/tmp/browser-controlled.zip',
+            'allow_unsigned' => true,
+            'signature' => '/tmp/browser-controlled.sig',
+        ];
+        $token = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', '1.0.0', null, $browserPayload);
         $ops = new PackageOps($connection, null, $this->devManifest, null, $sudo);
 
-        $accepted = $ops->install('sand-ai', $this->actor(), 'req-pg', '127.0.0.1', $token, 'sess-1', 2, null, '1.0.0', []);
+        $accepted = $ops->install('sand-ai', $this->actor(), 'req-pg', '127.0.0.1', $token, 'sess-1', 2, null, '1.0.0', $browserPayload);
 
         self::assertSame(200, $accepted['status']);
         $data = $accepted['body']['data'] ?? null;
@@ -130,6 +136,12 @@ final class PackageOpsDialectTest extends TestCase
         self::assertIsArray($executed);
         self::assertSame(0, $executed['params']['purge'] ?? null);
         self::assertSame(2, $executed['params']['authz_version'] ?? null);
+        $executorPayload = json_decode((string) ($executed['params']['payload'] ?? ''), true);
+        self::assertIsArray($executorPayload);
+        self::assertSame(SudoScope::hashPayload($browserPayload), $executorPayload['request_hash'] ?? null);
+        self::assertArrayNotHasKey('zip', $executorPayload);
+        self::assertArrayNotHasKey('allow_unsigned', $executorPayload);
+        self::assertArrayNotHasKey('signature', $executorPayload);
         self::assertStringContainsString('CAST(:items AS', $executed['sql']);
         self::assertStringEndsWith('"public_id"', $executed['sql']);
     }

@@ -1075,8 +1075,8 @@ final class PackageOps
                 );
             }
 
-            $executorPayload = $payload;
-            $executorPayload['request_hash'] = $requestHash;
+            // 请求体只参与 sudo/幂等摘要；执行器选项必须由服务端按受信来源重建，浏览器不得注入 zip、签名或验签开关。
+            $executorPayload = ['request_hash' => $requestHash];
             if ($packageHash !== null) {
                 $executorPayload['sha256'] = $packageHash;
             }
