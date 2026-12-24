@@ -1,0 +1,58 @@
+我会按授权只在临时克隆中处理：先由执行子代理完成合并、验证、推送和清理；我负责核对它交回的证据与最终结果。
+
+执行报告显示已推送且远端 SHA 与汇报一致。因为这是含安全语义的共享分支合并，我再派一个未参与实现的独立验收子代理，从远端重新克隆核对提交结构、关键安全内容和门禁证据，避免只凭执行者自述收口。
+
+完成。PR #277 分支已与最新 `origin/main` 合并并推送，独立验收结论为 **PASS**。
+
+## 结果
+
+- 分支：`docs/1x-oss-release-and-prod-baseline-1222`
+- 最新提交：`8fd7e4f05c8e5e582173fc13d0b74179683aca26`
+- 合并父提交：
+  - 分支侧：`d0a228a15c76a55bc279536e2cb5fcf3460ce61c`
+  - main 侧：`0f5b310f9f6ab9b14ce22bf1f8bdc3885a3ba570`
+- 已使用 `git commit -s`，提交含 `Signed-off-by: supdger <supdger@163.com>`
+- 已普通推送到原分支；未新建 PR，未 force-push，未碰 `/Users/code`
+- 临时克隆目录已清理
+- 完整报告：[RESULT.md](file:///Users/supdger/agent-work/assistant/84-swe-resolve-277-conflict-1223/RESULT.md)
+- pre-merge 完整日志：[premerge-fast.log](file:///Users/supdger/agent-work/assistant/84-swe-resolve-277-conflict-1223/premerge-fast.log)
+
+## 实测验证
+
+独立验收子代理从远端重新克隆后完整重跑：
+
+- `php tools/check-production-baseline.php`：退出码 0，PASS
+- `bash tools/pre-merge.sh --fast`：退出码 0，全部门禁通过
+  - 前端：142 个测试文件，636 通过、2 跳过
+  - PHPUnit：2012 tests / 12750 assertions
+  - PHPStan、deptrac、命名自查、生产基线、compose 渲染等 24 步全过
+- `git diff --check 0f5b310f HEAD`：退出码 0，无输出
+
+## 关键安全内容核对
+
+已确认保留：
+
+- #277 P1a：`SECURITY.md` 无残余 `/uploads/` 直出指引，仅保留禁止直出口径
+- #277 P1b：`SizeRotatingFileHandler::closeStaleStream()` 内 `clearstatcache(true, $this->url);`
+- #277 P1c：`docker-compose.prod.yml` 中 `MYSQL_PWD="$${MYSQL_PASSWORD}"` 双美元转义原样保留
+- main 安全加固：
+  - PG 非超管权限：`NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS`
+  - 默认回环绑定，无 `0.0.0.0` 暴露
+  - 生产制品、strip-dev、编译标记均在
+  - nginx 安全响应头与 WebSocket 反代未丢失
+
+## 说明
+
+执行者为保持 `docs/deploy/` 副本与 `deploy/` 权威模板一致，额外向两份权威 nginx 模板补了禁直出警示**注释**；独立验收确认这些变更只有注释，没有 nginx 行为变化。`troubleshooting.md` 中旧的“`/uploads/` 可选直出”表述被收敛为禁止直出，验收认定这是正确冲突解决，因为该旧表述与 #277 修复及合并后的 `DEPLOYMENT.md` 强制禁令直接矛盾。
+
+## 模型记录
+
+- 主 Agent：SWE-2.1 High / High
+- 子 Agent：dv-implementer = SWE-2.1 High → `generation_model=swe-2-1-high`；dv-verifier = SWE-2.1 High → `generation_model=swe-2-1-high`
+
+## 任务记录
+
+- 已修改：远端分支 `docs/1x-oss-release-and-prod-baseline-1222` 增加合并提交；本地任务目录新增 `RESULT.md`、`premerge-fast.log`
+- 已验证：生产基线、pre-merge fast、`git diff --check`、三项 P1、main 安全加固、提交双亲与 signoff、远端 SHA，均由独立验收重跑/核对通过
+- 已提交/已部署：已提交并推送；未部署
+- 未完成：无
