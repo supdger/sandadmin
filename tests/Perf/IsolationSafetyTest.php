@@ -130,9 +130,11 @@ final class IsolationSafetyTest extends TestCase
                 'REDIS_CACHE_PORT=6379',
                 '',
             ]));
-            $run = perfRunCommand($this->chaosCommand($fixture), $fixture['env']);
+            $env = $fixture['env'];
+            $env['FAKE_DOCKER_SINGLE_REDIS_PORT'] = '6379';
+            $run = perfRunCommand($this->chaosCommand($fixture), $env);
             self::assertSame(1, $run['code'], $run['output']);
-            self::assertStringNotContainsString('容器发布端口', $run['output']);
+            self::assertStringNotContainsString('容器发布地址或端口', $run['output']);
             $dockerLog = is_file($fixture['docker_log']) ? (string) file_get_contents($fixture['docker_log']) : '';
             self::assertStringContainsString('stop fake-container-id', $dockerLog);
             self::assertStringNotContainsString('stop sand-perf-ci-redis', $dockerLog);
@@ -353,6 +355,7 @@ final class IsolationSafetyTest extends TestCase
         $v4 = $line('127.0.0.1', $mine);
 
         self::assertTrue($owned($v4, '127.0.0.1'));
+        self::assertTrue($owned($line('*', $mine), '::1'));
         self::assertTrue($owned($v4 . $line('[::1]', $mine), 'localhost'));
         foreach ([$line('[::1]', $other), $line('[::]', $other), $line('[::1]', '')] as $foreignV6) {
             self::assertFalse($owned($v4 . $foreignV6, 'localhost'), $foreignV6);
@@ -470,6 +473,8 @@ case "${1:-}" in
     STATE_PID="${FAKE_DOCKER_CGROUP_PID:-0}"
     if [ "$NETWORK_MODE" = "host" ]; then
       PORTS_JSON='{}'
+    elif [ -n "${FAKE_DOCKER_SINGLE_REDIS_PORT:-}" ]; then
+      PORTS_JSON="{\"6379/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"$FAKE_DOCKER_SINGLE_REDIS_PORT\"}],\"5432/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"5432\"}]}"
     else
       PORTS_JSON="{\"6379/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"6379\"},{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"6390\"}],\"5432/tcp\":[{\"HostIp\":\"$HOST_IP\",\"HostPort\":\"5432\"}]}"
     fi

@@ -428,21 +428,17 @@ final class IsolationGuard
         $ports = is_array($container['NetworkSettings']['Ports'] ?? null) ? $container['NetworkSettings']['Ports'] : [];
         $bindings = is_array($ports[$containerPort . '/tcp'] ?? null) ? $ports[$containerPort . '/tcp'] : [];
         foreach ($endpoints as $endpoint) {
-            $matched = false;
             foreach ($bindings as $binding) {
                 if (!is_array($binding)) {
                     continue;
                 }
                 if ((int) ($binding['HostPort'] ?? 0) === $endpoint['port']
                     && self::endpointHostMatches((string) ($binding['HostIp'] ?? ''), $endpoint['host'])) {
-                    $matched = true;
-                    break;
+                    return;
                 }
             }
-            if (!$matched) {
-                throw new \RuntimeException('容器发布地址或端口与隔离实例 server/.env 目标不一致');
-            }
         }
+        throw new \RuntimeException('容器发布地址或端口与隔离实例 server/.env 目标不一致');
     }
 
     /** host 网络没有端口发布表，必须反查监听 socket 的宿主进程确实属于该容器；查不清一律拒绝。 */
@@ -452,16 +448,26 @@ final class IsolationGuard
         if ($containerId === '') {
             throw new \RuntimeException('host 网络容器缺少 Id，端口归属无法核验，拒绝故障注入');
         }
-        $raw = shell_exec('ss -ltnpH 2>/dev/null');
-        if (!is_string($raw) || trim($raw) === '') {
+        $rawV4 = shell_exec('ss -4 -ltnpH 2>/dev/null');
+        $rawV6 = shell_exec('ss -6 -ltnpH 2>/dev/null');
+        if ((!is_string($rawV4) || trim($rawV4) === '') && (!is_string($rawV6) || trim($rawV6) === '')) {
             throw new \RuntimeException('无法读取 host 网络监听进程，端口归属无法核验，拒绝故障注入');
         }
         $containerPid = (int) ($container['State']['Pid'] ?? 0);
         foreach ($endpoints as $endpoint) {
-            if (!self::containerHostPortOwned($raw, $endpoint['host'], $endpoint['port'], $containerId, $containerPid)) {
-                throw new \RuntimeException('host 网络容器端口归属无法确认属于该隔离实例，拒绝故障注入');
+            $host = self::hostIdentity($endpoint['host']);
+            if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false) {
+                $raw = is_string($rawV4) ? $rawV4 : '';
+            } elseif (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false) {
+                $raw = is_string($rawV6) ? $rawV6 : '';
+            } else {
+                $raw = (is_string($rawV4) ? $rawV4 : '') . "\n" . (is_string($rawV6) ? $rawV6 : '');
+            }
+            if (self::containerHostPortOwned($raw, $endpoint['host'], $endpoint['port'], $containerId, $containerPid)) {
+                return;
             }
         }
+        throw new \RuntimeException('host 网络容器端口归属无法确认属于该隔离实例，拒绝故障注入');
     }
 
     private static function containerHostPortOwned(string $ssOutput, string $endpointHost, int $endpointPort, string $containerId, int $containerPid): bool
@@ -542,7 +548,10 @@ final class IsolationGuard
         $endpointIsV4 = filter_var($endpoint, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
         $endpointIsV6 = filter_var($endpoint, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) !== false;
         $endpointAmbiguous = in_array($endpoint, ['localhost', 'localhost.localdomain'], true);
-        if (in_array($listenerHost, ['*', '0.0.0.0'], true)) {
+        if ($listenerHost === '*') {
+            return true;
+        }
+        if ($listenerHost === '0.0.0.0') {
             return $endpointIsV4 || $endpointAmbiguous;
         }
         if ($listenerHost === '::') {
