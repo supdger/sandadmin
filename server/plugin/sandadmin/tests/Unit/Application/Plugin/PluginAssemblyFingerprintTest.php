@@ -146,6 +146,55 @@ final class PluginAssemblyFingerprintTest extends TestCase
         self::assertNotSame($oldCatalog->releaseId(), $newCatalog->releaseId(), '任务处理器实现变化必须改变装配代次');
     }
 
+    public function testArrayCallbackSubclassIdentityChangesReleaseId(): void
+    {
+        $file = $this->dir . '/copy-a/handler.php';
+        file_put_contents($file, <<<'PHP'
+        <?php
+        class FingerprintCallbackParent
+        {
+            public function run(): string
+            {
+                return $this->value();
+            }
+
+            protected function value(): string
+            {
+                return 'parent';
+            }
+        }
+        class FingerprintCallbackFirst extends FingerprintCallbackParent
+        {
+        }
+        class FingerprintCallbackSecond extends FingerprintCallbackParent
+        {
+            protected function value(): string
+            {
+                return 'second';
+            }
+        }
+        return [new FingerprintCallbackFirst(), new FingerprintCallbackSecond()];
+        PHP);
+        $handlers = require_once $file;
+        self::assertIsArray($handlers);
+        [$firstHandler, $secondHandler] = $handlers;
+        self::assertIsObject($firstHandler);
+        self::assertIsObject($secondHandler);
+
+        $firstCallback = [$firstHandler, 'run'];
+        $secondCallback = [$secondHandler, 'run'];
+        self::assertIsCallable($firstCallback);
+        self::assertIsCallable($secondCallback);
+        $firstBindings = ['inventory.files' => ['plugin' => 'inventory', 'handler' => $firstCallback]];
+        $secondBindings = ['inventory.files' => ['plugin' => 'inventory', 'handler' => $secondCallback]];
+        $firstCatalog = new PluginExecutionCatalog([], [], $firstBindings);
+        $secondCatalog = new PluginExecutionCatalog([], [], $secondBindings);
+
+        self::assertSame('parent', $firstCallback());
+        self::assertSame('second', $secondCallback());
+        self::assertNotSame($firstCatalog->releaseId(), $secondCatalog->releaseId(), '数组回调的实际类身份必须纳入装配代次');
+    }
+
     #[DataProvider('releaseReadCases')]
     public function testCallbackFileReplacementCannotChangeExistingAssemblyRelease(bool $readBeforeReplacement): void
     {

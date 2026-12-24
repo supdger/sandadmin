@@ -414,6 +414,19 @@ final readonly class PluginExecutionCatalog
         return $kind . ':' . (is_string($digest) ? $digest : 'unreadable') . ':' . $lines;
     }
 
+    private static function callbackTargetFingerprint(object|string $target): string
+    {
+        $class = is_object($target) ? $target::class : $target;
+        if (!class_exists($class)) {
+            return (is_object($target) ? 'object:' : 'class:') . $class;
+        }
+        try {
+            return self::reflectionFingerprint('callback-class:' . $class, new \ReflectionClass($class));
+        } catch (\ReflectionException) {
+            return 'class:' . $class;
+        }
+    }
+
     /**
      * 装配时按文件内容哈希 + 行号计算处理器指纹：同一制品复制到不同目录代次一致，
      * 新装配读取的文件内容变化（含无关段落）会改变代次，与部署制品的整包替换口径一致。
@@ -439,9 +452,11 @@ final readonly class PluginExecutionCatalog
             $target = $handler[0];
             $method = $handler[1];
             try {
-                return self::reflectionFingerprint('callback', new \ReflectionMethod($target, (string) $method));
+                $methodFingerprint = self::reflectionFingerprint('callback', new \ReflectionMethod($target, (string) $method));
+
+                return $methodFingerprint . '|' . self::callbackTargetFingerprint($target);
             } catch (\ReflectionException) {
-                $targetText = is_object($target) ? 'object:' . $target::class : 'class:' . (string) $target;
+                $targetText = is_object($target) ? 'object:' . $target::class : 'class:' . $target;
 
                 return $targetText . '::' . (string) $method;
             }
