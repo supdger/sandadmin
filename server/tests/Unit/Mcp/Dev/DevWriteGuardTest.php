@@ -486,6 +486,24 @@ final class DevWriteGuardTest extends TestCase
         $this->assertOriginalLedger($state, $path);
     }
 
+    public function testParentMoveOrReplacementDuringFinalCommitReviewDoesNotPublishTargetAnywhere(): void
+    {
+        foreach (['parent-move-final', 'parent-replace-final'] as $action) {
+            [$root, $state, $path, $executionId] = $this->registeredUpdate();
+            self::assertSame(
+                'WRITE_PATH_BOUNDARY_CHANGED',
+                $this->runInterleavedWrite($root, $state, $path, $executionId, $action),
+            );
+
+            $parent = dirname($root . '/' . $path);
+            $movedParent = $parent . '-moved';
+            $file = basename($path);
+            self::assertFileDoesNotExist($parent . '/' . $file);
+            self::assertSame('original generated content', file_get_contents($movedParent . '/' . $file));
+            $this->assertOriginalLedger($state, $path);
+        }
+    }
+
     public function testHardLinkedExistingTargetIsNeverModified(): void
     {
         [$root, $state, $path, $executionId] = $this->registeredUpdate();
@@ -702,10 +720,37 @@ function flock($handle, int $operation): bool
     return $locked;
 }
 
+function fstat($handle): array|false
+{
+    $stat = \fstat($handle);
+    $arguments = $GLOBALS['argv'];
+    $target = $arguments[2] . '/' . $arguments[5];
+    $parent = dirname($target);
+    static $parentChecks = 0;
+    static $mutated = false;
+    if (stream_get_meta_data($handle)['uri'] === $parent) {
+        $parentChecks++;
+    }
+    if (
+        !$mutated
+        && in_array($arguments[6], ['parent-move-final', 'parent-replace-final'], true)
+        && stream_get_meta_data($handle)['uri'] === $parent
+        && $parentChecks === 7
+    ) {
+        // 第七次父目录句柄复核正是原子替换前最后一次路径绑定检查。
+        $mutated = true;
+        rename($parent, $parent . '-moved');
+        if ($arguments[6] === 'parent-replace-final') {
+            mkdir($parent);
+        }
+    }
+    return $stat;
+}
+
 function fwrite($handle, string $data): int|false
 {
     $arguments = $GLOBALS['argv'];
-    if ($arguments[6] === 'short-write' && $data === 'candidate content' && stream_get_meta_data($handle)['uri'] === $arguments[2] . '/' . $arguments[5]) {
+    if ($arguments[6] === 'short-write' && $data === 'candidate content' && str_contains(stream_get_meta_data($handle)['uri'], '/.sand-dev-write-')) {
         return \fwrite($handle, substr($data, 0, 3));
     }
     return \fwrite($handle, $data);
