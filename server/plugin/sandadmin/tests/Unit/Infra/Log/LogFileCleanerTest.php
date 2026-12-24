@@ -55,6 +55,7 @@ final class LogFileCleanerTest extends TestCase
     {
         $today = new DateTimeImmutable('2026-11-17');
         $this->writeLog('app-2026-10-17.log');  // 31 天前：days=30 过期
+        $this->writeLog('app-2026-10-17.000001.log'); // 同日的容量分段归档：同样过期
         $this->writeLog('app-2026-10-18.log');  // 边界日：恰好 30 天前，保留
         $this->writeLog('app-2026-11-16.log');  // 留存期内
         $this->writeLog('app.log');             // 活动文件
@@ -67,8 +68,9 @@ final class LogFileCleanerTest extends TestCase
         $rows = (new LogFileCleaner())->clean($policy, $today);
 
         self::assertCount(1, $rows);
-        self::assertSame(1, $rows[0]['deleted_count']);
+        self::assertSame(2, $rows[0]['deleted_count']);
         self::assertFileDoesNotExist($this->dir . '/app-2026-10-17.log');
+        self::assertFileDoesNotExist($this->dir . '/app-2026-10-17.000001.log');
         self::assertFileExists($this->dir . '/app-2026-10-18.log');
         self::assertFileExists($this->dir . '/app-2026-11-16.log');
         self::assertFileExists($this->dir . '/app.log');

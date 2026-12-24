@@ -8,6 +8,14 @@
 
 本段用于登记已合并但尚未进入正式 release 的用户可见变化；发布时移动到新版本号下。
 
+### Added
+
+- 补齐 1.x 开源发行与生产部署文档：README 5 分钟本机跑通、生产部署手册、安全边界说明、宿主机 logrotate 示例，以及带容器日志上限、数据库 TLS 初始化、外部 `.env`/runtime 挂载和 MySQL binlog 过期配置的 `docker-compose.prod.yml` 参考编排。
+
+### Changed
+
+- 生产部署文档与 Nginx/宝塔模板统一改用发行包内 `server/public` 作为静态根，明确 `admin-web/` 只是源码目录、生产编译制品不在生产安装或升级插件。
+
 ## [0.2.4] - 2026-11-16
 
 ### Security

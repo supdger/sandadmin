@@ -20,6 +20,8 @@ use Workerman\Timer;
 final class LogRetentionWorker
 {
     private const INTERVAL_SECONDS = 86400;
+    private const STDOUT_CAP_INTERVAL_SECONDS = 1;
+    private const STDOUT_MAX_BYTES = 50 * 1024 * 1024;
 
     public function onWorkerStart(object $worker): void
     {
@@ -27,9 +29,26 @@ final class LogRetentionWorker
             throw new RuntimeException('LogRetentionWorker 需要 Workerman\\Timer，请在 webman 进程内启动');
         }
         $this->sweep();
+        $this->trimStdout();
         Timer::add(self::INTERVAL_SECONDS, function (): void {
             $this->sweep();
         });
+        Timer::add(self::STDOUT_CAP_INTERVAL_SECONDS, function (): void {
+            $this->trimStdout();
+        });
+    }
+
+    private function trimStdout(): void
+    {
+        try {
+            $serverConfig = config('server', []);
+            $stdoutFile = is_array($serverConfig) ? ($serverConfig['stdout_file'] ?? null) : null;
+            if (is_string($stdoutFile) && $stdoutFile !== '' && !str_contains($stdoutFile, '://')) {
+                StdoutLogCap::trimIfOversized($stdoutFile, self::STDOUT_MAX_BYTES);
+            }
+        } catch (Throwable $error) {
+            error_log('stdout 容量修剪异常 ' . $error::class . ': ' . $error->getMessage());
+        }
     }
 
     private function sweep(): void

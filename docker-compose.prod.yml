@@ -1,0 +1,202 @@
+# SandAdmin 1.x 生产 Docker 参考编排。
+# 使用前必读 docs/deploy-production.md：先准备编译制品、空数据库、外部运行目录和外部 .env 主文件；
+# 三个数据库 profile 只能选择一个，不要同时启动。
+#
+# 硬基线：每个容器都必须保留 json-file 的 max-size/max-file 上限。
+# 删掉这两行会让容器日志无限增长，可能写满磁盘。
+
+x-logging: &sand-logging
+  driver: json-file
+  options:
+    max-size: "50m"
+    max-file: "5"
+
+services:
+  # 为内置数据库 profile 生成部署专属的本地 CA 与服务端证书。
+  # 证书只覆盖 Docker 服务名 postgres17/postgres15/mysql84；外部数据库必须由运维方自己签发 CA。
+  sandadmin-db-tls-init:
+    profiles: ["pgsql17", "pgsql15", "mysql84"]
+    build:
+      context: ./docker/prod
+    image: sandadmin-php-runtime:local
+    user: "0:0"
+    init: true
+    read_only: true
+    command: ["/bin/sh", "/usr/local/bin/init-db-tls.sh"]
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./docker/prod/init-db-tls.sh:/usr/local/bin/init-db-tls.sh:ro
+      - ${SAND_DB_TLS_DIR:?set SAND_DB_TLS_DIR to a persistent database TLS directory}:/tls-out
+    restart: "no"
+    logging: *sand-logging
+
+  # 首次安装专用：一次性执行 CLI 安装，不启动网页安装端口，也不会生成网页安装令牌。
+  # 它可写制品目录，因为安装器需要原子写入 server/.env；安装完成后把 .env 复制到外部主文件，
+  # 再把制品内副本清空为空挂载点。正式运行用下面的 sandadmin。
+  sandadmin-setup:
+    profiles: ["setup"]
+    build:
+      context: ./docker/prod
+    image: sandadmin-php-runtime:local
+    user: "33:33"
+    init: true
+    read_only: true
+    working_dir: /opt/sandadmin/server
+    # profile 内变量不能用 `:?` 强制插值：Compose 在过滤 profile 前就会展开它们，
+    # 会让未启用的数据库/安装变量挡住正式应用启动。首装入口脚本会在真正执行前逐项检查。
+    command: ["/bin/sh", "/usr/local/bin/setup-install.sh"]
+    environment:
+      SAND_DB_TYPE: ${SAND_DB_TYPE:-}
+      SAND_DB_HOST: ${SAND_DB_HOST:-}
+      SAND_DB_PORT: ${SAND_DB_PORT:-}
+      SAND_DB_NAME: ${SAND_DB_NAME:-sandadmin}
+      SAND_DB_USER: ${SAND_DB_USER:-sandadmin}
+      SAND_ADMIN_USERNAME: ${SAND_ADMIN_USERNAME:-admin}
+      SAND_ADMIN_PHONE: ${SAND_ADMIN_PHONE:-13900001111}
+      SAND_ADMIN_NICKNAME: ${SAND_ADMIN_NICKNAME:-系统管理员}
+      SAND_INSTALL_DB_PASSWORD: ${SAND_DB_PASSWORD:-}
+      SAND_INSTALL_ADMIN_PASSWORD: ${SAND_ADMIN_PASSWORD:-}
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./docker/prod/setup-install.sh:/usr/local/bin/setup-install.sh:ro
+      - ./docker/prod/setup-db-wait.php:/usr/local/bin/setup-db-wait.php:ro
+      - ${SANDADMIN_RELEASE_DIR:?set SANDADMIN_RELEASE_DIR to the unpacked release directory}:/opt/sandadmin:rw
+      - ${SANDADMIN_RUNTIME_DIR:?set SANDADMIN_RUNTIME_DIR to a persistent runtime directory}:/opt/sandadmin/server/runtime:rw
+      - ${SAND_DB_TLS_DIR}/app:/run/db-tls:ro
+    restart: "no"
+    logging: *sand-logging
+
+  # 正式运行：制品整树只读；只有 server/runtime 是可写状态目录。
+  # .env 从制品外的持久主文件只读挂载，因此切换 current 到新版制品不会丢生产配置。
+  # 制品内必须保留一个空 .env 文件作为嵌套挂载点；Docker 不能在只读 rootfs 里补它。
+  # 编译制品不在生产安装/升级/卸载插件，因此运行期不需要写 server/plugin。
+  sandadmin:
+    build:
+      context: ./docker/prod
+    image: sandadmin-php-runtime:local
+    user: "33:33"
+    init: true
+    read_only: true
+    working_dir: /opt/sandadmin/server
+    command: ["php", "start.php", "start"]
+    ports:
+      - "127.0.0.1:8791:8791"
+    tmpfs:
+      - /tmp
+    volumes:
+      - ${SANDADMIN_RELEASE_DIR:?set SANDADMIN_RELEASE_DIR to the unpacked release directory}:/opt/sandadmin:ro
+      - ${SANDADMIN_RUNTIME_DIR:?set SANDADMIN_RUNTIME_DIR to a persistent runtime directory}:/opt/sandadmin/server/runtime:rw
+      - ${SANDADMIN_ENV_FILE:?set SANDADMIN_ENV_FILE to a persistent env file}:/opt/sandadmin/server/.env:ro
+      - ${SAND_DB_TLS_DIR}/app:/run/db-tls:ro
+      - ${SAND_IDGEN_WITNESS_TLS_DIR:-/srv/sandadmin/idgen-witness}:/run/idgen-witness:ro
+    healthcheck:
+      test: ["CMD", "php", "-r", "exit(@file_get_contents('http://127.0.0.1:8791/health/live') === false ? 1 : 0);"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    stop_grace_period: 40s
+    restart: unless-stopped
+    logging: *sand-logging
+
+  # 数据库密码也用 `:-` 而不是 `:?`；未启用 profile 不能挡住其他部署。
+  # 对应 profile 真正启动时，首装脚本会先检查；数据库初始化日志也会明确暴露缺失配置。
+  postgres17:
+    profiles: ["pgsql17"]
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: ${SAND_DB_NAME:-sandadmin}
+      POSTGRES_USER: ${SAND_DB_USER:-sandadmin}
+      POSTGRES_PASSWORD: ${SAND_DB_PASSWORD:-}
+    command:
+      - "-c"
+      - "ssl=on"
+      - "-c"
+      - "ssl_cert_file=/run/db-tls/server.crt"
+      - "-c"
+      - "ssl_key_file=/run/db-tls/server.key"
+    depends_on:
+      sandadmin-db-tls-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres17-data:/var/lib/postgresql/data
+      - ${SAND_DB_TLS_DIR}/postgres:/run/db-tls:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-sandadmin} -d $${POSTGRES_DB:-sandadmin}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    logging: *sand-logging
+
+  postgres15:
+    profiles: ["pgsql15"]
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: ${SAND_DB_NAME:-sandadmin}
+      POSTGRES_USER: ${SAND_DB_USER:-sandadmin}
+      POSTGRES_PASSWORD: ${SAND_DB_PASSWORD:-}
+    command:
+      - "-c"
+      - "ssl=on"
+      - "-c"
+      - "ssl_cert_file=/run/db-tls/server.crt"
+      - "-c"
+      - "ssl_key_file=/run/db-tls/server.key"
+    depends_on:
+      sandadmin-db-tls-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - postgres15-data:/var/lib/postgresql/data
+      - ${SAND_DB_TLS_DIR}/postgres:/run/db-tls:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-sandadmin} -d $${POSTGRES_DB:-sandadmin}"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+    restart: unless-stopped
+    logging: *sand-logging
+
+  mysql84:
+    profiles: ["mysql84"]
+    image: mysql:8.4
+    environment:
+      MYSQL_DATABASE: ${SAND_DB_NAME:-sandadmin}
+      MYSQL_USER: ${SAND_DB_USER:-sandadmin}
+      MYSQL_PASSWORD: ${SAND_DB_PASSWORD:-}
+      MYSQL_ROOT_PASSWORD: ${SAND_DB_ROOT_PASSWORD:-}
+    command:
+      - --binlog_expire_logs_seconds=604800
+      - --max_binlog_size=100M
+      - --require_secure_transport=ON
+      - --ssl_ca=/run/db-tls/ca.crt
+      - --ssl_cert=/run/db-tls/server.crt
+      - --ssl_key=/run/db-tls/server.key
+    depends_on:
+      sandadmin-db-tls-init:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:3306:3306"
+    volumes:
+      - mysql84-data:/var/lib/mysql
+      - ${SAND_DB_TLS_DIR}/mysql:/run/db-tls:ro
+    healthcheck:
+      # MYSQL_PWD 只作为该次客户端进程环境传入，不出现在命令行参数里。
+      test: ["CMD-SHELL", 'MYSQL_PWD="$${MYSQL_PASSWORD}" mysql --protocol=TCP -h127.0.0.1 "--user=$${MYSQL_USER}" --ssl-mode=REQUIRED -e "SELECT 1" >/dev/null']
+      interval: 10s
+      timeout: 5s
+      retries: 18
+      start_period: 20s
+    restart: unless-stopped
+    logging: *sand-logging
+
+volumes:
+  postgres17-data:
+  postgres15-data:
+  mysql84-data:
