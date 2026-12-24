@@ -18,6 +18,7 @@ final class AuthLoginException extends \RuntimeException
         string $message,
         public readonly array $fields = [],
         public readonly int $httpStatus = 401,
+        public readonly ?int $retryAfterSeconds = null,
     ) {
         parent::__construct($message);
     }

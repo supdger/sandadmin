@@ -67,9 +67,10 @@ final class FileKit
                 'image/svg+xml',
                 'application/pdf',
                 'text/plain',
+                'text/csv',
                 'application/zip',
             ],
-            allowedExtensions: ['png', 'jpg', 'jpeg', 'svg', 'pdf', 'txt', 'zip'],
+            allowedExtensions: ['png', 'jpg', 'jpeg', 'svg', 'pdf', 'txt', 'csv', 'zip'],
         );
     }
 

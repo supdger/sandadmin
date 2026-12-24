@@ -63,11 +63,12 @@ final class HttpMetricsTest extends TestCase
     public static function highRiskPaths(): array
     {
         return [
-            // 与 BusinessCatalog ToolTier::HighRisk 四项对齐（路径参数取具体值）
+            // 与 BusinessCatalog ToolTier::HighRisk 对齐（路径参数取具体值）
             ['/api/admin/v1/users/export'],
             ['/api/admin/v1/users/42/reset-password'],
             ['/api/admin/v1/users/42/roles'],
             ['/api/admin/v1/roles/7/permissions'],
+            ['/api/admin/v1/roles/7/status'],
             // 既有认证与安全路径归组不得倒退
             ['/api/admin/v1/auth/mfa/verify'],
             ['/api/admin/v1/sudo/confirm'],

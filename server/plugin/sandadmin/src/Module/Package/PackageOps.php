@@ -10,12 +10,16 @@ namespace Sandadmin\Module\Package;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Plugin\PluginResidue;
+use Sandadmin\Module\Auth\SudoService;
 use Sandadmin\Module\Org\OrgActor;
+use Sandadmin\Module\Org\OrgAudit;
+use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\UserExportFile;
 
@@ -377,6 +381,32 @@ final class PackageOps
         );
         if ($busy !== false && $busy !== null) {
             return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_BUSY, '刚才已经有别的安装或升级开始了，做完后再试', [], $requestId);
+        }
+        try {
+            (new SudoService($this->connection, new OrgAudit($this->connection)))->assertActive($actor);
+        } catch (OrgException $error) {
+            if ($error->errorCode === ErrorCodeRegistry::SUDO_REQUIRED) {
+                try {
+                    (new OrgAudit($this->connection))->record(
+                        $actor,
+                        'security',
+                        'sudo-required',
+                        ErrorText::detail('audit_sudo_denied'),
+                        $update ? 'system' : 'plugin',
+                        $update ? 'host' : 'package',
+                        ErrorText::detail($update ? 'audit_system_update_label' : 'audit_plugin_operation_label'),
+                        $requestId,
+                        null,
+                        null,
+                        ['result' => 'denied', 'code' => $error->errorCode],
+                        false,
+                    );
+                } catch (\Throwable $auditError) {
+                    error_log('高危操作 sudo 拒绝审计失败 ' . $auditError::class . ': ' . $auditError->getMessage());
+                }
+            }
+
+            return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
         }
 
         return null;

@@ -30,8 +30,14 @@ describe('eventBus', () => {
     });
     const handler = vi.fn();
     const unsubscribe = onAppEvent('sudo:required', handler);
-    eventBus.emit('sudo:required', { error });
-    expect(handler).toHaveBeenCalledWith({ error });
+    const payload = {
+      error,
+      accept: vi.fn(),
+      retry: vi.fn(async () => undefined),
+      cancel: vi.fn(),
+    };
+    eventBus.emit('sudo:required', payload);
+    expect(handler).toHaveBeenCalledWith(payload);
     unsubscribe();
   });
 });

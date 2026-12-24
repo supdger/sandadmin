@@ -72,9 +72,9 @@ final class PackageOpsDialectTest extends TestCase
     public function testInstallPostgresqlUsesDialectInsert(): void
     {
         $connection = $this->mockConnection(false);
-        $connection->expects($this->exactly(2))
+        $connection->expects($this->exactly(3))
             ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, false);
+            ->willReturnOnConsecutiveCalls(false, 1, false);
         $result = $this->createMock(Result::class);
         $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
         $executed = null;
@@ -103,9 +103,9 @@ final class PackageOpsDialectTest extends TestCase
     public function testUpgradeAllPostgresqlBindsItemsAsJsonText(): void
     {
         $connection = $this->mockConnection(false);
-        $connection->expects($this->exactly(3))
+        $connection->expects($this->exactly(4))
             ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, '1.0.0', false);
+            ->willReturnOnConsecutiveCalls(false, 1, '1.0.0', false);
         $result = $this->createMock(Result::class);
         $result->method('fetchAssociative')->willReturn(['public_id' => self::PUBLIC_ID]);
         $executed = null;
@@ -131,9 +131,9 @@ final class PackageOpsDialectTest extends TestCase
     public function testUninstallMysqlReadsPublicIdBackByAutoId(): void
     {
         $connection = $this->mockConnection(true);
-        $connection->expects($this->exactly(3))
+        $connection->expects($this->exactly(4))
             ->method('fetchOne')
-            ->willReturnOnConsecutiveCalls(false, '1.0.0', '1.0.0');
+            ->willReturnOnConsecutiveCalls(false, 1, '1.0.0', '1.0.0');
         $insert = null;
         $connection->expects($this->once())
             ->method('executeStatement')
@@ -316,7 +316,7 @@ final class PackageOpsDialectTest extends TestCase
 
     private function actor(): OrgActor
     {
-        return new OrgActor(7, '超管', null, true, ['*']);
+        return new OrgActor(7, '超管', null, true, ['*'], 99);
     }
 
     private function storeInTemporaryRoot(Connection $connection): int

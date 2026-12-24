@@ -18,6 +18,15 @@ export default {
     description: '这里还没有内容',
   },
 
+  sudo: {
+    title: '再确认一次身份',
+    description: '这是一项高危操作。请输入当前账号密码，通过后系统会自动继续刚才的操作。',
+    password: '当前密码',
+    confirm: '确认并继续',
+    cancel: '取消',
+    failed: '身份确认没有通过，请检查密码后再试',
+  },
+
   errors: {
     network: {
       message: '网络好像断了，请检查网络后再试',

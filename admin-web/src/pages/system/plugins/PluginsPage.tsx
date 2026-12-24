@@ -28,7 +28,6 @@ import {
   installPlugin,
   listInstalledPlugins,
   listMarketPlugins,
-  sha256HexBytes,
   uninstallPlugin,
   upgradeAllPlugins,
   upgradePlugin,
@@ -37,7 +36,6 @@ import {
   type PluginDatabaseDriver,
   PLUGIN_ERROR_CODES,
   type PluginMarketItem,
-  type SudoOperation,
 } from '@/api/v1/plugins';
 import { Empty } from '@/components/Empty';
 import { ErrorState } from '@/components/ErrorState';
@@ -46,7 +44,6 @@ import { useMe } from '@/hooks/useMe';
 import { isAdminApiError } from '@/lib/adminClient';
 import { adminErrorMessage } from '@/lib/adminError';
 import { isBusyError, isPermissionRevoked, showPermissionRevoked } from '../lifecycleShared';
-import { SudoConfirmModal, type SudoChallengeTarget } from './SudoConfirmModal';
 import {
   compatibilityOf,
   isPluginEnabled,
@@ -105,30 +102,6 @@ function menuNames(provides: Record<string, unknown> | null): string[] {
   return names;
 }
 
-function sudoOperationOf(kind: ActionKind): SudoOperation | null {
-  switch (kind) {
-    case 'install':
-      return 'plugin_install';
-    case 'upgrade':
-      return 'plugin_upgrade';
-    case 'enable':
-      return 'plugin_enable';
-    case 'disable':
-      return 'plugin_disable';
-    case 'uninstall':
-      return 'plugin_uninstall';
-    case 'upload':
-      return 'plugin_install';
-    default:
-      return null;
-  }
-}
-
-function requestBodyOf(kind: ActionKind): unknown {
-  if (kind === 'uninstall') return { purge_data: false };
-  return {};
-}
-
 function databaseLabel(driver: PluginDatabaseDriver, t: (key: string) => string): string {
   return driver === 'pgsql' ? t('database.pgsql') : t('database.mysql');
 }
@@ -174,8 +147,6 @@ export function PluginsPage() {
   const [pendingAction, setPendingAction] = useState<PluginAction | null>(null);
   const [submittingAction, setSubmittingAction] = useState<PluginAction | null>(null);
   const [blockedName, setBlockedName] = useState<string | null>(null);
-  const [sudoTarget, setSudoTarget] = useState<SudoChallengeTarget | null>(null);
-  const [sudoAction, setSudoAction] = useState<PluginAction | null>(null);
   const handledRequest = useRef<string | null>(null);
   const uploadInput = useRef<HTMLInputElement | null>(null);
 
@@ -240,7 +211,7 @@ export function PluginsPage() {
     : externalBusyItem
       ? t('progress.busyOther', { name: externalBusyItem.name })
       : null;
-  const busy = busyText !== null || submittingAction !== null || sudoTarget !== null;
+  const busy = busyText !== null || submittingAction !== null;
   const hasExternalBusy = externalBusyItem !== undefined;
 
   useEffect(() => {
@@ -278,33 +249,8 @@ export function PluginsPage() {
   const canPackageOps = isSuper && opsEnabled && !compiled;
   const canToggle = isSuper && runtime.isSuccess;
 
-  const openSudo = async (action: PluginAction) => {
-    const operationName = sudoOperationOf(action.kind);
-    if (!operationName) {
-      Toast.error(t('operationUnavailable'));
-      return;
-    }
-    let packageSha256: string | null = null;
-    let requestBody = requestBodyOf(action.kind);
-    if (action.kind === 'upload' && action.file) {
-      packageSha256 = await sha256HexBytes(await action.file.arrayBuffer());
-      requestBody = { mode: 'install', package_sha256: packageSha256 };
-    }
-    setSudoAction(action);
-    setSudoTarget({
-      operation: operationName,
-      pluginCode: action.code,
-      pluginName: action.name,
-      actionLabel: t(`actions.${action.kind}`),
-      targetVersion: action.targetVersion ?? null,
-      packageSha256,
-      requestBody,
-    });
-  };
-
-  const handleSubmitError = (error: unknown, action: PluginAction) => {
+  const handleSubmitError = (error: unknown) => {
     if (isAdminApiError(error) && error.code === PLUGIN_ERROR_CODES.SUDO_REQUIRED) {
-      void openSudo(action);
       return;
     }
     if (isBusyError(error)) {
@@ -327,33 +273,32 @@ export function PluginsPage() {
     Toast.error(adminErrorMessage(error, t('loadFailed')));
   };
 
-  const executeAction = async (action: PluginAction, sudoToken?: string) => {
+  const executeAction = async (action: PluginAction) => {
     setPendingAction(action);
     setSubmittingAction(action);
     try {
-      const options = sudoToken ? { sudoToken } : undefined;
       let acceptedId: string;
       if (action.kind === 'install') {
-        acceptedId = (await installPlugin(action.code, options)).request_id;
+        acceptedId = (await installPlugin(action.code)).request_id;
       } else if (action.kind === 'upgrade') {
-        acceptedId = (await upgradePlugin(action.code, options)).request_id;
+        acceptedId = (await upgradePlugin(action.code)).request_id;
       } else if (action.kind === 'enable') {
-        acceptedId = (await enablePlugin(action.code, {}, options)).request_id;
+        acceptedId = (await enablePlugin(action.code)).request_id;
       } else if (action.kind === 'disable') {
-        acceptedId = (await disablePlugin(action.code, {}, options)).request_id;
+        acceptedId = (await disablePlugin(action.code)).request_id;
       } else if (action.kind === 'uninstall') {
-        acceptedId = (await uninstallPlugin(action.code, options)).request_id;
+        acceptedId = (await uninstallPlugin(action.code)).request_id;
       } else if (action.kind === 'upgrade_all') {
-        acceptedId = (await upgradeAllPlugins(options)).request_id;
+        acceptedId = (await upgradeAllPlugins()).request_id;
       } else if (action.file) {
-        acceptedId = (await uploadPluginPackage(action.file, 'install', options)).request_id;
+        acceptedId = (await uploadPluginPackage(action.file, 'install')).request_id;
       } else {
         return;
       }
       handledRequest.current = null;
       setRequestId(acceptedId);
     } catch (error) {
-      handleSubmitError(error, action);
+      handleSubmitError(error);
     } finally {
       setSubmittingAction(null);
     }
@@ -946,22 +891,6 @@ export function PluginsPage() {
           {busyText ?? tl('busy')}
         </Typography.Paragraph>
       </Modal>
-
-      <SudoConfirmModal
-        key={sudoTarget ? `${sudoTarget.operation}:${sudoTarget.pluginCode}` : 'sudo-closed'}
-        visible={sudoTarget !== null}
-        target={sudoTarget}
-        onCancel={() => {
-          setSudoTarget(null);
-          setSudoAction(null);
-        }}
-        onVerified={(sudoToken) => {
-          const action = sudoAction;
-          setSudoTarget(null);
-          setSudoAction(null);
-          if (action) void executeAction(action, sudoToken);
-        }}
-      />
     </div>
   );
 }

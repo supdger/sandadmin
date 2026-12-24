@@ -22,6 +22,11 @@ return [
         'verify_ip_limit' => 20,
         'ip_window_seconds' => 60,
     ],
+    // sudo 已登录但仍是密码猜测面；按账号共享计数，成功与否都占用确认次数。
+    'sudo' => [
+        'account_limit' => 10,
+        'account_window_seconds' => 600,
+    ],
     // 普通公开端点（当前是开发登录可用性探测）计数失败不能反过来拖垮端点。
     'public' => [
         'ip_limit' => 20,

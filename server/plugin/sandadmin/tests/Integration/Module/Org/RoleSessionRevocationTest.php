@@ -74,6 +74,41 @@ final class RoleSessionRevocationTest extends OrgCase
         self::assertSame(2, $this->authzVersion($userId));
     }
 
+    public function testUserUpdateRoleChangeRequiresSudo(): void
+    {
+        $deptId = $this->addDept('用户换角色sudo部门');
+        $userId = $this->addUser($deptId, '13800018007', '被换角色用户');
+        $oldRoleId = $this->addRole('换角色前普通角色', 'self');
+        $nextRoleId = $this->addRole('换角色后普通角色', 'self');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $oldRoleId]);
+
+        $operatorDeptId = $this->addDept('未验证操作者部门');
+        $operatorId = $this->addUser($operatorDeptId, '13800018008', '未验证操作者');
+        $this->conn->executeStatement('UPDATE sand_system_user SET is_super = true, is_admin = true WHERE id = ?', [$operatorId]);
+        $operator = new OrgActor($operatorId, '未验证操作者', null, true, ['*']);
+
+        try {
+            $this->users()->update($userId, [
+                'nickname' => '被换角色用户',
+                'phone' => '13800018007',
+                'dept_id' => $deptId,
+                'role_ids' => [$nextRoleId],
+            ], $operator, 'req-update-role-sudo-missing', '127.0.0.1', 'phpunit');
+            self::fail('普通角色之间调整也必须先完成二次验证');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('SUDO_REQUIRED', $error->errorCode);
+        }
+
+        self::assertSame([$oldRoleId], array_map(
+            static fn (mixed $roleId): int => OrgSql::int($roleId),
+            $this->conn->fetchFirstColumn(
+                'SELECT role_id FROM sand_system_user_role WHERE user_id = ?',
+                [$userId],
+            ),
+        ));
+    }
+
     public function testSavePermissionsRevokesHolderSessions(): void
     {
         $deptId = $this->addDept('权限会话部门');
@@ -121,10 +156,13 @@ final class RoleSessionRevocationTest extends OrgCase
         self::assertTrue(in_array($audit['succeeded'], [false, 0, '0'], true));
         self::assertSame('拒绝了角色受限授权角色的越级权限保存', $audit['action_text']);
 
-        $ownedActor = new OrgActor(0, '受限管理员', null, false, [
+        $ownedDeptId = $this->addDept('受限授权部门');
+        $ownedUserId = $this->addUser($ownedDeptId, '13800018007', '受限管理员');
+        $ownedSessionId = $this->addSudoSession($ownedUserId);
+        $ownedActor = new OrgActor($ownedUserId, '受限管理员', null, false, [
             PermissionRegistry::ROLE_PERMISSION_UPDATE,
             PermissionRegistry::USER_INDEX,
-        ]);
+        ], $ownedSessionId);
         $result = $this->roles()->savePermissions($roleId, [
             'data_scope' => 'self',
             'permission_codes' => [PermissionRegistry::USER_INDEX],
@@ -225,7 +263,27 @@ final class RoleSessionRevocationTest extends OrgCase
 
     private function actor(): OrgActor
     {
-        return new OrgActor(0, '测试账号', null, true, ['*']);
+        $suffix = (string) random_int(10000000, 99999999);
+        $deptId = $this->addDept('操作者部门' . $suffix);
+        $userId = $this->addUser($deptId, '138' . $suffix, '测试账号');
+        $this->conn->executeStatement('UPDATE sand_system_user SET is_super = true, is_admin = true WHERE id = ?', [$userId]);
+        $sessionId = $this->addSudoSession($userId);
+
+        return new OrgActor($userId, '测试账号', null, true, ['*'], $sessionId);
+    }
+
+    private function addSudoSession(int $userId): int
+    {
+        $this->conn->insert('sand_system_session', [
+            'user_id' => $userId,
+            'token_hash' => hash('sha256', bin2hex(random_bytes(32))),
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => gmdate('Y-m-d H:i:s', time() + 86400),
+            'sudo_until_time' => gmdate('Y-m-d H:i:s', time() + 600),
+        ]);
+
+        return (int) $this->conn->lastInsertId();
     }
 
     private function addSession(int $userId, string $token): void

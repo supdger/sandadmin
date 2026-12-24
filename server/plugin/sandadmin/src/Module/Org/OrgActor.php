@@ -17,6 +17,7 @@ final readonly class OrgActor
         public ?int $deptId,
         public bool $isSuper,
         public array $permissions,
+        public ?int $sessionId = null,
     ) {
     }
 

@@ -108,7 +108,7 @@ final class OrgFlowTest extends TestCase
     {
         IntegrationSnowflakeFactory::ensureRuntime();
         self::wipe();
-        $this->actor = new OrgActor(0, '测试账号', null, true, ['*']);
+        $this->actor = $this->newSudoActor('flowroot', '13700009901', '测试账号');
     }
 
     public function testUserRenameRereadAndDuplicates(): void
@@ -888,7 +888,47 @@ final class OrgFlowTest extends TestCase
             'role_ids' => [$role['id']],
         ], $this->actor, 'req-' . $username . '-u', '127.0.0.1', null);
 
-        return new OrgActor(OrgSql::int($user['id']), $nickname, null, true, ['*']);
+        $ownerId = OrgSql::int($user['id']);
+        $sessionId = $this->addSudoSession($ownerId);
+
+        return new OrgActor($ownerId, $nickname, null, true, ['*'], $sessionId);
+    }
+
+    private function newSudoActor(string $username, string $phone, string $nickname): OrgActor
+    {
+        self::$conn->insert('sand_system_dept', [
+            'name' => '根操作者部门',
+            'status' => 1,
+        ]);
+        $deptId = (int) self::$conn->lastInsertId();
+        self::$conn->insert('sand_system_user', [
+            'username' => $username,
+            'phone' => $phone,
+            'nickname' => $nickname,
+            'password_hash' => password_hash('temp-pass-1', PASSWORD_ARGON2ID),
+            'dept_id' => $deptId,
+            'is_super' => true,
+            'is_admin' => true,
+            'status' => 1,
+        ]);
+        $userId = (int) self::$conn->lastInsertId();
+        $sessionId = $this->addSudoSession($userId);
+
+        return new OrgActor($userId, $nickname, $deptId, true, ['*'], $sessionId);
+    }
+
+    private function addSudoSession(int $userId): int
+    {
+        self::$conn->insert('sand_system_session', [
+            'user_id' => $userId,
+            'token_hash' => hash('sha256', bin2hex(random_bytes(32))),
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => gmdate('Y-m-d H:i:s', time() + 86400),
+            'sudo_until_time' => gmdate('Y-m-d H:i:s', time() + 600),
+        ]);
+
+        return (int) self::$conn->lastInsertId();
     }
 
     /** @param callable(): void $work */
@@ -936,7 +976,7 @@ final class OrgFlowTest extends TestCase
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '13700009%'");
         self::$conn->executeStatement("DELETE FROM sand_system_role WHERE name LIKE '甲测%' OR name LIKE '幂等%'");
         self::$conn->executeStatement("DELETE FROM sand_system_post WHERE name LIKE '甲测%' OR name LIKE '幂等%'");
-        self::$conn->executeStatement("DELETE FROM sand_system_dept WHERE name LIKE '甲测%' OR name LIKE '幂等%'");
+        self::$conn->executeStatement("DELETE FROM sand_system_dept WHERE name LIKE '甲测%' OR name LIKE '幂等%' OR name = '根操作者部门'");
         self::$conn->executeStatement("DELETE FROM sand_system_dict_type WHERE name LIKE '甲测%' OR name LIKE '幂等%'");
         self::$conn->executeStatement("DELETE FROM sand_system_schedule WHERE code LIKE 'host.biz-a%'");
         self::$conn->executeStatement("DELETE FROM sand_system_audit_log WHERE actor_name = '测试账号' OR actor_name = '幂等操作人'");

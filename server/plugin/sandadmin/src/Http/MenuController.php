@@ -104,6 +104,7 @@ final class MenuController
                 throw OrgException::unauthenticated();
             }
             if (!$actor->can($permission)) {
+                PermissionDenialAudit::record($kernel, $actor, $permission, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
                 throw OrgException::denied();
             }
 

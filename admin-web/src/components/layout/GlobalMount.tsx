@@ -1,6 +1,7 @@
 import { useGlobalUi, closeSettings } from './globalUi';
 import { ScreenLock } from './ScreenLock';
 import { SettingsPanel } from './SettingsPanel';
+import { SudoPromptModal } from './SudoPromptModal';
 
 /**
  * 全局件统一挂载点：设置面板、锁屏罩层这类与路由无关的全局
@@ -11,6 +12,7 @@ export function GlobalMount() {
   return (
     <>
       <SettingsPanel open={settingsOpen} onClose={closeSettings} />
+      <SudoPromptModal />
       {screenLocked ? <ScreenLock /> : null}
     </>
   );

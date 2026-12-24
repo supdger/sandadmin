@@ -385,6 +385,21 @@ export default [
     return failAuthV1(401, 'LOGIN_FAILED', '用户名或密码不正确');
   }),
 
+  http.post(`${v1AuthBase}/sudo/confirm`, async ({ request }) => {
+    const user = mockUserForRequest(request);
+    const body = (await request.json()) as { password?: string };
+    if (!user) {
+      return failAuthV1(401, 'UNAUTHENTICATED', '登录状态已失效，请重新登录');
+    }
+    if (user.password === undefined || body.password !== user.password) {
+      return failAuthV1(401, 'CREDENTIAL_INVALID', '密码不正确，请检查后再试');
+    }
+    return okAuthV1({
+      sudo_until_time: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
+      expires_in: 600,
+    });
+  }),
+
   http.post(`${v1AuthBase}/auth/logout`, () => {
     sessionUser = undefined;
     globalThis.localStorage?.removeItem(MOCK_SESSION_STORAGE_KEY);
