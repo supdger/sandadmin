@@ -351,6 +351,19 @@ describe('adminClient', () => {
     unsubscribe();
   });
 
+  it('does not emit session:expired for a wrong sudo password', async () => {
+    const handler = vi.fn();
+    const unsubscribe = onAppEvent('session:expired', handler);
+    server.use(
+      http.post(`${base}/test/wrong-sudo-password`, () =>
+        fail(401, { code: 'CREDENTIAL_INVALID', message: '密码不对，请重新输入' }),
+      ),
+    );
+    await adminPost('/test/wrong-sudo-password', {}).catch(() => undefined);
+    expect(handler).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
   it('emits sudo:required when the contract returns SUDO_REQUIRED', async () => {
     const handler = vi.fn();
     const unsubscribe = onAppEvent('sudo:required', handler);

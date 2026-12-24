@@ -196,7 +196,7 @@ function readRetryAfter(res: Response): number | undefined {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
 }
 
-/** 401 分流用的契约错误码；HTTP 401 本身也按会话失效处理。 */
+/** 只有这两个契约码代表会话本身失效；sudo 密码错误是表单内业务错误。 */
 const SESSION_EXPIRED_CODES = new Set(['UNAUTHENTICATED', 'SESSION_EXPIRED']);
 
 /**
@@ -204,7 +204,7 @@ const SESSION_EXPIRED_CODES = new Set(['UNAUTHENTICATED', 'SESSION_EXPIRED']);
  * 503+Retry-After 不在此列——它是要重试的临时故障，不当登出。
  */
 function dispatchAdminError(error: AdminApiError): void {
-  if (error.httpStatus === 401 || SESSION_EXPIRED_CODES.has(error.code)) {
+  if (SESSION_EXPIRED_CODES.has(error.code)) {
     eventBus.emit('session:expired', { message: error.message });
   }
 }

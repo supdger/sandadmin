@@ -5,7 +5,7 @@ import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import '@/i18n/i18n';
 import { env } from '@/config/env';
@@ -15,6 +15,7 @@ import { server } from '@/mocks/server';
 import { resetLifecycleMock } from '@/mocks/handlers/lifecycle';
 import { resetV1Mock } from '@/mocks/handlers/_v1data';
 import { SudoPromptModal } from '@/components/layout/SudoPromptModal';
+import { bindGlobalEvents } from '@/app/globalEvents';
 import { PluginsPage } from './PluginsPage';
 
 const v1 = `${env.apiBaseUrl}/admin/v1`;
@@ -343,6 +344,63 @@ describe('PluginsPage', () => {
     await waitFor(() => expect(disableCalls).toBe(2));
     expect(confirmBody).toEqual({ password });
     expect(await screen.findByText(/已停用「流程审批」/)).toBeInTheDocument();
+  });
+
+  it('二次验证密码输错时留在弹窗，改对后继续原操作', async () => {
+    mockPluginApi([
+      plugin({ code: 'flow', name: '流程审批', state: 'enabled', installed: true }),
+    ]);
+    const wrongPassword = crypto.randomUUID();
+    const password = crypto.randomUUID();
+    const router = {
+      state: { location: { pathname: '/system/plugins', search: '' } },
+      navigate: vi.fn(),
+    };
+    const unbind = bindGlobalEvents(router, new QueryClient());
+    let disableCalls = 0;
+    let confirmCalls = 0;
+    server.use(
+      http.post(`${v1}/plugins/flow/disable`, () => {
+        disableCalls += 1;
+        if (disableCalls === 1) {
+          return fail(403, 'SUDO_REQUIRED', '这项高危操作需要先完成二次验证');
+        }
+        return ok({ request_id: 'req-disable', state: 'queued' });
+      }),
+      http.post(`${v1}/sudo/confirm`, async ({ request }) => {
+        confirmCalls += 1;
+        const body = await request.json() as Record<string, unknown>;
+        if (confirmCalls === 1) {
+          expect(body).toEqual({ password: wrongPassword });
+          return fail(401, 'CREDENTIAL_INVALID', '密码不对，请重新输入');
+        }
+        expect(body).toEqual({ password });
+        return ok({ sudo_until_time: '2026-12-21T00:10:00+08:00', expires_in: 600 });
+      }),
+    );
+    mockLifecycle({ kind: 'plugin_disable', target_code: 'flow' });
+    renderPage();
+
+    await screen.findByText('流程审批');
+    await userEvent.click(await within(cardOf('flow')).findByRole('button', { name: '停用' }));
+    const passwordInput = await screen.findByPlaceholderText('当前密码');
+    await userEvent.type(passwordInput, wrongPassword);
+    await userEvent.click(within(screen.getByRole('dialog', { name: '再确认一次身份' })).getByLabelText('confirm'));
+
+    expect(await screen.findByText('密码不对，请重新输入')).toBeInTheDocument();
+    expect(router.navigate).not.toHaveBeenCalled();
+    expect(screen.getByRole('dialog', { name: '再确认一次身份' })).toBeInTheDocument();
+    expect(disableCalls).toBe(1);
+
+    await userEvent.clear(passwordInput);
+    await userEvent.type(passwordInput, password);
+    await userEvent.click(within(screen.getByRole('dialog', { name: '再确认一次身份' })).getByLabelText('confirm'));
+
+    await waitFor(() => expect(disableCalls).toBe(2));
+    expect(confirmCalls).toBe(2);
+    expect(await screen.findByText(/已停用「流程审批」/)).toBeInTheDocument();
+    expect(router.navigate).not.toHaveBeenCalled();
+    unbind();
   });
 
   it('卸载确认明确保留业务数据且没有删表选项，提交 purge_data=false', async () => {
