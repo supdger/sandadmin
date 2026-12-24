@@ -457,6 +457,7 @@ export async function adminUpload<T>(
   try {
     const headers: Record<string, string> = {
       Accept: 'application/json',
+      ...(options?.headers ?? {}),
       'Idempotency-Key': options?.idempotencyKey ?? crypto.randomUUID(),
     };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;

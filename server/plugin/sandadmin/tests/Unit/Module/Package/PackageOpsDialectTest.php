@@ -116,10 +116,10 @@ final class PackageOpsDialectTest extends TestCase
             });
 
         $sudo = $this->sudoService();
-        $token = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', '1.0.0', null, ['plugin_code' => 'sand-ai', 'target_version' => '1.0.0']);
+        $token = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', '1.0.0', null, []);
         $ops = new PackageOps($connection, null, $this->devManifest, null, $sudo);
 
-        $accepted = $ops->install('sand-ai', $this->actor(), 'req-pg', '127.0.0.1', $token, 'sess-1', 2, null, '1.0.0');
+        $accepted = $ops->install('sand-ai', $this->actor(), 'req-pg', '127.0.0.1', $token, 'sess-1', 2, null, '1.0.0', []);
 
         self::assertSame(200, $accepted['status']);
         $data = $accepted['body']['data'] ?? null;
@@ -153,7 +153,7 @@ final class PackageOpsDialectTest extends TestCase
         $connection->expects($this->once())->method('executeQuery')->willReturn($result);
 
         $sudo = $this->sudoService();
-        $token = $this->issueToken($sudo, SudoOperation::PluginUninstall, 'sand-ai', null, null, ['plugin_code' => 'sand-ai', 'purge_data' => false]);
+        $token = $this->issueToken($sudo, SudoOperation::PluginUninstall, 'sand-ai', null, null, ['purge_data' => false]);
         $ops = new PackageOps($connection, null, $this->devManifest, null, $sudo);
 
         $accepted = $ops->uninstall('sand-ai', false, $this->actor(), 'req-mysql', '127.0.0.1', $token, 'sess-1', 2);
@@ -172,7 +172,7 @@ final class PackageOpsDialectTest extends TestCase
             'target_code' => 'sand-ai',
             'to_version' => '1.0.0',
             'package_sha256' => null,
-            'request_hash' => SudoScope::hashPayload(['plugin_code' => 'sand-ai', 'target_version' => '1.0.0']),
+            'request_hash' => SudoScope::hashPayload(['target_version' => '1.0.0']),
             'state' => 'queued',
         ]);
 
@@ -180,7 +180,7 @@ final class PackageOpsDialectTest extends TestCase
         $ops = new PackageOps($connection, null, $this->devManifest, null, $sudo);
 
         // 同键同体 → 重放原申请
-        $tokenSame = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', '1.0.0', null, ['plugin_code' => 'sand-ai', 'target_version' => '1.0.0']);
+        $tokenSame = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', '1.0.0', null, ['target_version' => '1.0.0']);
         $replayed = $ops->install('sand-ai', $this->actor(), 'req-idem-1', '127.0.0.1', $tokenSame, 'sess-1', 2, 'idem-key-1', '1.0.0');
         self::assertSame(200, $replayed['status']);
         $replayedBody = $replayed['body']['data'] ?? null;
@@ -188,7 +188,7 @@ final class PackageOpsDialectTest extends TestCase
         self::assertSame(self::PUBLIC_ID, $replayedBody['request_id'] ?? null);
 
         // 同键异体 → 409 IDEMPOTENCY_KEY_REUSED
-        $tokenDiff = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', '2.0.0', null, ['plugin_code' => 'sand-ai', 'target_version' => '2.0.0']);
+        $tokenDiff = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', '2.0.0', null, ['target_version' => '2.0.0']);
         $conflict = $ops->install('sand-ai', $this->actor(), 'req-idem-2', '127.0.0.1', $tokenDiff, 'sess-1', 2, 'idem-key-1', '2.0.0');
         self::assertSame(409, $conflict['status']);
         self::assertSame(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, $conflict['body']['code']);
@@ -200,7 +200,7 @@ final class PackageOpsDialectTest extends TestCase
         $connection->expects($this->once())->method('fetchOne')->willReturn(1);
 
         $sudo = $this->sudoService();
-        $token = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', null, null, ['plugin_code' => 'sand-ai', 'target_version' => null]);
+        $token = $this->issueToken($sudo, SudoOperation::PluginInstall, 'sand-ai', null, null, []);
         $ops = new PackageOps($connection, null, $this->devManifest, null, $sudo);
 
         $busy = $ops->install('sand-ai', $this->actor(), 'req-busy', '127.0.0.1', $token, 'sess-1', 2);
@@ -285,7 +285,7 @@ final class PackageOpsDialectTest extends TestCase
                 'sand-ai',
                 '1.0.0',
                 $hash,
-                ['plugin_code' => 'sand-ai', 'target_version' => '1.0.0', 'package_sha256' => $hash],
+                ['mode' => 'install', 'plugin_code' => 'sand-ai', 'package_sha256' => $hash],
             );
             $ops = new PackageOps(
                 $connection,

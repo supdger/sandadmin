@@ -54,6 +54,7 @@ final class PackageController
             $authzVersion,
             $idempotencyKey,
             $targetVersion,
+            $body,
         ));
     }
 
@@ -72,6 +73,7 @@ final class PackageController
             $authzVersion,
             $idempotencyKey,
             $targetVersion,
+            $body,
         ));
     }
 
@@ -92,6 +94,7 @@ final class PackageController
             $idempotencyKey,
             $expectedVersion,
             $reason,
+            $body,
         ));
     }
 
@@ -112,6 +115,7 @@ final class PackageController
             $idempotencyKey,
             $expectedVersion,
             $reason,
+            $body,
         ));
     }
 
@@ -131,6 +135,7 @@ final class PackageController
             $sessionId,
             $authzVersion,
             $idempotencyKey,
+            $body,
         ));
     }
 

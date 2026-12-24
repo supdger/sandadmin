@@ -223,7 +223,11 @@ final class PackageOps
         );
     }
 
-    /** @return array{status: int, body: array<string, mixed>} */
+    /**
+     * @param array<string, mixed>|null $requestPayload
+     *
+     * @return array{status: int, body: array<string, mixed>}
+     */
     public function install(
         string $code,
         OrgActor $actor,
@@ -234,11 +238,12 @@ final class PackageOps
         int $authzVersion = 1,
         ?string $idempotencyKey = null,
         ?string $targetVersion = null,
+        ?array $requestPayload = null,
     ): array {
         if (preg_match(self::PLUGIN_CODE_PATTERN, $code) !== 1) {
             return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), [], $requestId);
         }
-        $payload = ['plugin_code' => $code, 'target_version' => $targetVersion];
+        $payload = $requestPayload ?? ($targetVersion === null ? [] : ['target_version' => $targetVersion]);
         $denied = $this->guardWrite(
             $actor,
             SudoOperation::PluginInstall,
@@ -286,7 +291,11 @@ final class PackageOps
         );
     }
 
-    /** @return array{status: int, body: array<string, mixed>} */
+    /**
+     * @param array<string, mixed>|null $requestPayload
+     *
+     * @return array{status: int, body: array<string, mixed>}
+     */
     public function upgrade(
         string $code,
         OrgActor $actor,
@@ -297,11 +306,12 @@ final class PackageOps
         int $authzVersion = 1,
         ?string $idempotencyKey = null,
         ?string $targetVersion = null,
+        ?array $requestPayload = null,
     ): array {
         if (preg_match(self::PLUGIN_CODE_PATTERN, $code) !== 1) {
             return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), [], $requestId);
         }
-        $payload = ['plugin_code' => $code, 'target_version' => $targetVersion];
+        $payload = $requestPayload ?? ($targetVersion === null ? [] : ['target_version' => $targetVersion]);
         $denied = $this->guardWrite(
             $actor,
             SudoOperation::PluginUpgrade,
@@ -356,6 +366,8 @@ final class PackageOps
     /**
      * 启用已安装插件（源码态与生产编译态均受控开放，要求超管+内网+sudo+幂等）。
      *
+     * @param array<string, mixed>|null $requestPayload
+     *
      * @return array{status: int, body: array<string, mixed>}
      */
     public function enable(
@@ -369,11 +381,12 @@ final class PackageOps
         ?string $idempotencyKey = null,
         ?int $expectedStateVersion = null,
         string $reason = '',
+        ?array $requestPayload = null,
     ): array {
         if (preg_match(self::PLUGIN_CODE_PATTERN, $code) !== 1) {
             return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), [], $requestId);
         }
-        $payload = ['expected_state_version' => $expectedStateVersion, 'reason' => $reason];
+        $payload = $requestPayload ?? self::stateChangeRequestPayload($expectedStateVersion, $reason);
         $denied = $this->guardWrite(
             $actor,
             SudoOperation::PluginEnable,
@@ -436,6 +449,8 @@ final class PackageOps
     /**
      * 停用已启用插件（源码态与生产编译态均受控开放，要求超管+内网+sudo+幂等）。
      *
+     * @param array<string, mixed>|null $requestPayload
+     *
      * @return array{status: int, body: array<string, mixed>}
      */
     public function disable(
@@ -449,11 +464,12 @@ final class PackageOps
         ?string $idempotencyKey = null,
         ?int $expectedStateVersion = null,
         string $reason = '',
+        ?array $requestPayload = null,
     ): array {
         if (preg_match(self::PLUGIN_CODE_PATTERN, $code) !== 1) {
             return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), [], $requestId);
         }
-        $payload = ['expected_state_version' => $expectedStateVersion, 'reason' => $reason];
+        $payload = $requestPayload ?? self::stateChangeRequestPayload($expectedStateVersion, $reason);
         $denied = $this->guardWrite(
             $actor,
             SudoOperation::PluginDisable,
@@ -513,6 +529,8 @@ final class PackageOps
     /**
      * 卸载插件：D03 红线绝不开放删表入口，purge=true 一律 422 PLUGIN_PURGE_FORBIDDEN。
      *
+     * @param array<string, mixed>|null $requestPayload
+     *
      * @return array{status: int, body: array<string, mixed>}
      */
     public function uninstall(
@@ -525,6 +543,7 @@ final class PackageOps
         string $sessionId = '',
         int $authzVersion = 1,
         ?string $idempotencyKey = null,
+        ?array $requestPayload = null,
     ): array {
         if ($purge) {
             return ApiOutcome::fail(
@@ -538,7 +557,7 @@ final class PackageOps
         if (preg_match(self::PLUGIN_CODE_PATTERN, $code) !== 1) {
             return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), [], $requestId);
         }
-        $payload = ['plugin_code' => $code, 'purge_data' => false];
+        $payload = $requestPayload ?? ['purge_data' => false];
         $denied = $this->guardWrite(
             $actor,
             SudoOperation::PluginUninstall,
@@ -606,7 +625,7 @@ final class PackageOps
             '*',
             null,
             null,
-            SudoScope::hashPayload(['action' => 'upgrade_all']),
+            SudoScope::hashPayload([]),
             $clientIp,
             $sudoToken,
             $sessionId,
@@ -672,8 +691,8 @@ final class PackageOps
 
         $packageHash = $staged['sha256'];
         $payload = [
+            'mode' => 'install',
             'plugin_code' => $pluginCode,
-            'target_version' => $targetVersion,
             'package_sha256' => $packageHash,
         ];
         $sudoDenied = $this->bindSudo(
@@ -1379,6 +1398,20 @@ final class PackageOps
         );
 
         return is_string($version) ? $version : null;
+    }
+
+    /** @return array<string, mixed> */
+    private static function stateChangeRequestPayload(?int $expectedStateVersion, string $reason): array
+    {
+        $payload = [];
+        if ($expectedStateVersion !== null) {
+            $payload['expected_state_version'] = $expectedStateVersion;
+        }
+        if ($reason !== '') {
+            $payload['reason'] = $reason;
+        }
+
+        return $payload;
     }
 
     private function resolveQuarantine(): PackageQuarantine

@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { clearToken, setToken } from '@/lib/authToken';
 import {
   canonicalJson,
+  uploadPluginPackage,
   normalizePluginOperation,
   type PluginMarketItem,
   type PluginsOverview,
@@ -30,9 +32,51 @@ function marketItem(patch: Partial<PluginMarketItem>): PluginMarketItem {
   };
 }
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+  clearToken();
+});
+
 describe('plugins API contract helpers', () => {
   it('canonicalJson 对对象键排序，同一请求体得到稳定摘要输入', () => {
     expect(canonicalJson({ b: 1, a: { d: true, c: 'x' } })).toBe('{"a":{"c":"x","d":true},"b":1}');
+  });
+
+
+  it('uploadPluginPackage 把插件编码放进 multipart 请求并带 sudo 头', async () => {
+    setToken('mock-admin-token');
+    let seen: Record<string, unknown> = {};
+    vi.stubGlobal('fetch', vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      const form = init?.body as FormData;
+      const headers = new Headers(init?.headers);
+      seen = {
+        mode: form.get('mode'),
+        plugin_code: form.get('plugin_code'),
+        has_file: form.get('package') instanceof File,
+        sudo: headers.get('x-sudo-token'),
+      };
+      return new Response(JSON.stringify({
+        code: 'OK',
+        message: '操作成功',
+        data: { request_id: 'req-upload' },
+        request_id: 'test',
+      }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }));
+
+    const accepted = await uploadPluginPackage(
+      new File(['zip-bytes'], 'sand-ai.zip'),
+      'install',
+      'sand-ai',
+      { sudoToken: 'sudo-upload' },
+    );
+
+    expect(accepted.request_id).toBe('req-upload');
+    expect(seen).toEqual({
+      mode: 'install',
+      plugin_code: 'sand-ai',
+      has_file: true,
+      sudo: 'sudo-upload',
+    });
   });
 
   it('normalizePluginOperation 识别 N00 LifecycleRequestRecord', () => {

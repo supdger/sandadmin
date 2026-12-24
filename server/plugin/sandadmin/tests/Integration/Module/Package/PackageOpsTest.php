@@ -219,7 +219,7 @@ final class PackageOpsTest extends TestCase
     /** @return array{status: int, body: array<string, mixed>} */
     private function installWithSudo(string $code, ?string $targetVersion, string $idempotencyKey): array
     {
-        $payload = ['plugin_code' => $code, 'target_version' => $targetVersion];
+        $payload = $targetVersion === null ? [] : ['target_version' => $targetVersion];
         $token = $this->sudoToken(SudoOperation::PluginInstall, $code, $payload, $targetVersion);
 
         return $this->ops->install(
@@ -238,7 +238,7 @@ final class PackageOpsTest extends TestCase
     /** @return array{status: int, body: array<string, mixed>} */
     private function upgradeWithSudo(string $code, ?string $targetVersion, string $requestId, ?string $idempotencyKey = null): array
     {
-        $payload = ['plugin_code' => $code, 'target_version' => $targetVersion];
+        $payload = $targetVersion === null ? [] : ['target_version' => $targetVersion];
         $token = $this->sudoToken(SudoOperation::PluginUpgrade, $code, $payload, $targetVersion);
 
         return $this->ops->upgrade(
@@ -257,7 +257,13 @@ final class PackageOpsTest extends TestCase
     /** @return array{status: int, body: array<string, mixed>} */
     private function enableWithSudo(string $code, string $idempotencyKey, ?int $expectedStateVersion = null, string $reason = ''): array
     {
-        $payload = ['expected_state_version' => $expectedStateVersion, 'reason' => $reason];
+        $payload = [];
+        if ($expectedStateVersion !== null) {
+            $payload['expected_state_version'] = $expectedStateVersion;
+        }
+        if ($reason !== '') {
+            $payload['reason'] = $reason;
+        }
         $token = $this->sudoToken(SudoOperation::PluginEnable, $code, $payload);
 
         return $this->ops->enable(
@@ -277,7 +283,7 @@ final class PackageOpsTest extends TestCase
     /** @return array{status: int, body: array<string, mixed>} */
     private function uninstallWithSudo(string $code, string $requestId): array
     {
-        $payload = ['plugin_code' => $code, 'purge_data' => false];
+        $payload = ['purge_data' => false];
         $token = $this->sudoToken(SudoOperation::PluginUninstall, $code, $payload);
 
         return $this->ops->uninstall(
@@ -493,7 +499,7 @@ final class PackageOpsTest extends TestCase
     public function testUpgradeAllWithoutRealUpgradeEvidence(): void
     {
         $this->opsOn();
-        $token = $this->sudoToken(SudoOperation::PluginUpgrade, '*', ['action' => 'upgrade_all']);
+        $token = $this->sudoToken(SudoOperation::PluginUpgrade, '*', []);
         $denied = $this->ops->upgradeAll(
             $this->super,
             'req-14',
@@ -527,7 +533,7 @@ final class PackageOpsTest extends TestCase
         $this->opsOn();
         $bytes = "PK\x03\x04" . str_repeat('quarantine-me', 32);
         $packageHash = hash('sha256', $bytes);
-        $payload = ['plugin_code' => 'flow', 'target_version' => null, 'package_sha256' => $packageHash];
+        $payload = ['mode' => 'install', 'plugin_code' => 'flow', 'package_sha256' => $packageHash];
         $token = $this->sudoToken(SudoOperation::PluginInstall, 'flow', $payload, null, $packageHash);
 
         $accepted = $this->ops->upload(

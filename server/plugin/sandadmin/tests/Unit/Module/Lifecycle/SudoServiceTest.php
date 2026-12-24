@@ -176,6 +176,17 @@ final class SudoServiceTest extends TestCase
         self::assertFalse(DatabaseSudoVerifier::verifyTotp($secret, '000000', $at));
     }
 
+    public function testPayloadHashUsesBrowserCanonicalJsonShape(): void
+    {
+        self::assertSame(hash('sha256', '{}'), SudoScope::hashPayload([]));
+
+        $canonical = '{"a":{"c":"x","d":true},"b":1}';
+        self::assertSame(
+            hash('sha256', $canonical),
+            SudoScope::hashPayload(['b' => 1, 'a' => ['d' => true, 'c' => 'x']]),
+        );
+    }
+
     /** @param callable(): \DateTimeImmutable $clock */
     private function makeService(callable $clock, int $ttl = 300): SudoService
     {

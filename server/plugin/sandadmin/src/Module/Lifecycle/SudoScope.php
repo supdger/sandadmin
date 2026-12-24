@@ -32,7 +32,8 @@ final readonly class SudoScope
     public static function hashPayload(array $payload): string
     {
         $sorted = self::sortRecursive($payload);
-        $encoded = json_encode($sorted, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        // 空请求体在 JSON 里是对象 {}，不是数组 []；浏览器与后端必须共用同一规范化形状。
+        $encoded = json_encode($sorted === [] ? new \stdClass() : $sorted, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
 
         return hash('sha256', is_string($encoded) ? $encoded : '{}');
     }

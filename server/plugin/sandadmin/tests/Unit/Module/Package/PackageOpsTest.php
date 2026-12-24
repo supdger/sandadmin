@@ -221,7 +221,7 @@ final class PackageOpsTest extends TestCase
             pluginCode: 'sand-ai',
             targetVersion: null,
             packageHash: null,
-            requestHash: SudoScope::hashPayload(['plugin_code' => 'sand-ai', 'target_version' => null]),
+            requestHash: SudoScope::hashPayload([]),
         );
         $challenge = $sudo->createChallenge($scope);
         $approval = $sudo->verifyChallenge($challenge['challenge_id'], 'password', 'ok-pass', 7, 'sess-1', 2);
