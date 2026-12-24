@@ -81,7 +81,7 @@ try {
         $php . ' ' . escapeshellarg($init) . ' sand-demo --with-ai --dir=' . escapeshellarg($pluginDir),
         '插件骨架生成',
     );
-    foreach (['manifest.json', 'src/AiExtension.php', 'config/route.php', 'database/migrations/0001_create_record.sql', 'tests/ExampleTest.php'] as $relative) {
+    foreach (['manifest.json', 'src/AiExtension.php', 'config/ai.php', 'config/route.php', 'database/migrations/0001_create_record.sql', 'tests/ExampleTest.php'] as $relative) {
         if (!is_file($pluginDir . '/' . $relative)) {
             throw new RuntimeException('生成结果缺少：' . $relative);
         }
@@ -90,12 +90,51 @@ try {
     if (!is_string($controller) || !str_contains($controller, "'code' => 'OK'") || !str_contains($controller, "'request_id' => \$requestId")) {
         throw new RuntimeException('示例接口成功信封不符合 1.x 契约');
     }
+    if (!str_contains($controller, "->can('sand_demo:record:read')")) {
+        throw new RuntimeException('示例接口缺少声明权限的实际判定');
+    }
 
     foreach (phpFiles($pluginDir) as $file) {
         mustPass($php . ' -l ' . escapeshellarg($file), 'php -l ' . basename($file));
     }
     mustPass($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), '插件合规体检');
     mustPass($php . ' ' . escapeshellarg($pluginDir . '/tests/ExampleTest.php'), '生成插件自测');
+
+    $hostAutoload = dirname(__DIR__) . '/server/vendor/autoload.php';
+    if (!is_file($hostAutoload)) {
+        throw new RuntimeException('缺少宿主依赖，无法校验 SandAI 扩展骨架：server/vendor/autoload.php');
+    }
+    require_once $hostAutoload;
+    require_once $pluginDir . '/src/autoload.php';
+    $aiConfig = require $pluginDir . '/config/ai.php';
+    if (!is_array($aiConfig)) {
+        throw new RuntimeException('生成的 SandAI 配置必须返回数组');
+    }
+    $catalog = Sandadmin\Module\Ai\AiExtensionCatalog::fromPluginConfig(['sand-demo' => ['ai' => $aiConfig]]);
+    $extension = $catalog->extensions[0] ?? null;
+    if (!$extension instanceof Sandadmin\Domain\Ai\AiExtension) {
+        throw new RuntimeException('生成的 SandAI 配置未能装载扩展实例');
+    }
+    $tools = new Sandadmin\Domain\Ai\AiToolRegistry();
+    $agents = new Sandadmin\Domain\Ai\AiAgentRegistry($tools);
+    $knowledge = new Sandadmin\Domain\Ai\AiKnowledgeRegistry();
+    $registrar = new Sandadmin\Domain\Ai\AiExtensionRegistrar($extension->pluginCode());
+    $extension->register($registrar);
+    $registrar->commit($tools, $agents, $knowledge);
+    if ($tools->get('sand_demo_record_search')?->permission !== 'sand_demo:record:read'
+        || $agents->get('sand_demo.assistant')?->permission !== 'sand_demo:record:read') {
+        throw new RuntimeException('生成的 SandAI 工具与 Agent 权限码未对齐插件权限域');
+    }
+
+    $longPluginDir = $root . '/sand-document-management-workflow';
+    $lines = [];
+    $status = runCommand(
+        $php . ' ' . escapeshellarg($init) . ' sand-document-management-workflow --with-ai --dir=' . escapeshellarg($longPluginDir),
+        $lines,
+    );
+    if ($status === 0 || file_exists($longPluginDir)) {
+        throw new RuntimeException('超长 SandAI 插件词干未被生成器拦截');
+    }
 
     $manifestFile = $pluginDir . '/manifest.json';
     $manifestRaw = file_get_contents($manifestFile);

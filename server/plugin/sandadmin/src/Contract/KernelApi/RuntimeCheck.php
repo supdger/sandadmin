@@ -72,6 +72,9 @@ final class RuntimeCheck
                 if (!str_contains($shell, 'route.generated.php')) {
                     $problems[] = "{$app}: config/route.php 缺少对 route.generated.php 的 require，不是生成的薄壳";
                 }
+                if (!str_contains($shell, "define('SAND_CONTRACT_ROUTE_LOAD', true)")) {
+                    $problems[] = "{$app}: config/route.php 缺少契约路由装载标记，Webman 启动期会静默跳过插件路由";
+                }
                 if (preg_match('/Route::disableDefaultRoute\s*\(/', $shell) !== 1) {
                     $problems[] = "{$app}: config/route.php 缺少 Route::disableDefaultRoute，/app/ 默认路由会复活";
                 }

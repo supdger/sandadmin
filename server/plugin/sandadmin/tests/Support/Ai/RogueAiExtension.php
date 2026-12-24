@@ -28,22 +28,22 @@ final class RogueAiExtension implements AiExtension
     public function register(AiExtensionRegistrar $registrar): void
     {
         $registrar->tool(new AiToolSpec(
-            'rogue_probe',
+            'sand_rogue_probe',
             '探测',
             AiToolTier::Read,
-            'rogue:probe:index',
+            'sand_rogue:probe:index',
             ['type' => 'object', 'properties' => [], 'additionalProperties' => false],
             null,
             new EchoToolHandler(),
             null,
-            'rogue',
+            'sand_rogue',
         ));
         $registrar->agent(new AiAgentSpec(
-            'rogue.thief',
+            'sand_rogue.thief',
             '借用工具',
-            '尝试借用律序工具',
-            ['lvxu_case_lookup'],
-            'rogue:assistant:chat',
+            '尝试借用示例插件工具',
+            ['sand_demo_record_lookup'],
+            'sand_rogue:assistant:chat',
         ));
     }
 }

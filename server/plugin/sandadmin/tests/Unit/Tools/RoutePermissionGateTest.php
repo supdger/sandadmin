@@ -63,6 +63,48 @@ final class RoutePermissionGateTest extends TestCase
         self::assertFalse(hasReadyProbeCall('$probe->respond($report, $message);'));
     }
 
+    public function testPluginHttpEntryShapeRecognizedOnlyForPluginGeneratedRoutes(): void
+    {
+        $route = "Route::get('/api/admin/v1/plugin/sand-sample/notes', PluginHttpEntry::callback('GET', '/api/admin/v1/plugin/sand-sample/notes', 'plugin\\\\sample\\\\app\\\\controller\\\\NoteController::index'));";
+
+        self::assertTrue(routeShapeIsValid($route, true));
+        self::assertFalse(routeShapeIsValid($route, false));
+        self::assertCount(1, routeCallSites('<?php ' . $route));
+    }
+
+    public function testControllerArrayShapeRejectedInPluginGeneratedRoutes(): void
+    {
+        $route = "Route::get('/api/admin/v1/plugin/sand-sample/notes', [NoteController::class, 'index']);";
+
+        self::assertTrue(routeShapeIsValid($route, false));
+        self::assertFalse(routeShapeIsValid($route, true));
+    }
+
+    public function testGeneratedRouteSourceSeparatesHostAndSamplePlugin(): void
+    {
+        self::assertSame('host', generatedRouteSource('server/plugin/sandadmin/config/route.generated.php'));
+        self::assertSame('sand-sample', generatedRouteSource('server/plugin/sand-sample/config/route.generated.php'));
+    }
+
+    public function testWrittenNamespacedHandlerUnescapesBeforeContractComparison(): void
+    {
+        self::assertSame(
+            'plugin\\sandhello\\app\\controller\\NoteController::index',
+            unescapePhpString('plugin\\\\sandhello\\\\app\\\\controller\\\\NoteController::index'),
+        );
+    }
+
+    public function testFixtureGeneratedPluginRoutesKeepEntryShape(): void
+    {
+        $source = file_get_contents(dirname(__DIR__, 6) . '/server/plugin/sandadmin/tests/Fixtures/plugin/sand-hello/config/route.generated.php');
+        self::assertIsString($source);
+        $sites = routeCallSites($source);
+        self::assertCount(2, $sites);
+        foreach ($sites as $site) {
+            self::assertTrue(routeShapeIsValid(substr($source, $site['offset']), true));
+        }
+    }
+
     public function testHealthControllerLiveCarriesProbeEvidence(): void
     {
         // 真实接线回归：handler 源码必须含门禁可识别的调用形态

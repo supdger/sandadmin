@@ -41,16 +41,16 @@ final class CollectPluginsTest extends TestCase
         self::assertFileExists($repo . '/server/plugin/sand-hello/config/route.generated.php');
     }
 
-    public function testZeroRouteFragmentStillWritesPluginRouteShell(): void
+    public function testZeroRouteFragmentWritesSelfLoadingPluginRouteShell(): void
     {
         $repo = $this->makeRepo();
-        $this->writeFragment($repo, 'sand-empty', <<<'YAML'
+        $this->writeFragment($repo, 'sand-sample', <<<'YAML'
             openapi: 3.1.0
-            info: {title: empty, version: "0.1"}
+            info: {title: sample, version: "0.1"}
             x-permission-tree:
               - group_key: plugin
                 group_title: 插件能力
-                menu_key: sand_empty:page
+                menu_key: sand_sample:page
                 title: 空路由示例
                 actions:
                   - {action: read, label: 查看}
@@ -60,11 +60,86 @@ final class CollectPluginsTest extends TestCase
         $report = ContractBuild::collectPlugins($repo);
 
         self::assertSame('ok', $report['result'], implode("\n", $report['warnings']));
-        self::assertFileExists($repo . '/server/plugin/sand-empty/config/route.php');
-        self::assertFileExists($repo . '/server/plugin/sand-empty/config/route.generated.php');
+        $shellFile = $repo . '/server/plugin/sand-sample/config/route.php';
+        self::assertFileExists($shellFile);
+        self::assertFileExists($repo . '/server/plugin/sand-sample/config/route.generated.php');
+        $shell = file_get_contents($shellFile);
+        self::assertIsString($shell);
+        $marker = strpos($shell, "define('SAND_CONTRACT_ROUTE_LOAD', true)");
+        $require = strpos($shell, "require __DIR__ . '/route.generated.php';");
+        self::assertIsInt($marker);
+        self::assertIsInt($require);
+        self::assertTrue($marker < $require, '插件薄壳必须先打开契约路由装载标记再引入生成表');
         $list = file_get_contents($repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
         self::assertIsString($list);
-        self::assertStringContainsString('plugin/sand-empty/config/route.php', $list);
+        self::assertStringContainsString('plugin/sand-sample/config/route.php', $list);
+    }
+
+    public function testForeignPermissionTreeDomainIsRejected(): void
+    {
+        $repo = $this->makeRepo();
+        $this->writeFragment($repo, 'sand-sample', <<<'YAML'
+            openapi: 3.1.0
+            info: {title: sample, version: "0.1"}
+            x-permission-tree:
+              - group_key: plugin
+                group_title: 插件能力
+                menu_key: other:page
+                title: 越权示例
+                actions:
+                  - {action: read, label: 查看}
+            paths: {}
+            YAML);
+
+        $report = ContractBuild::collectPlugins($repo);
+
+        self::assertSame('failed', $report['result']);
+        $text = implode("\n", $report['warnings']);
+        self::assertStringContainsString('other:page', $text);
+        self::assertStringContainsString('sand_sample:', $text);
+        self::assertFileDoesNotExist($repo . '/server/plugin/sand-sample/config/route.php');
+    }
+
+    public function testForeignRoutePermissionDomainIsRejected(): void
+    {
+        $repo = $this->makeRepo();
+        $this->writeFragment($repo, 'sand-sample', <<<'YAML'
+            openapi: 3.1.0
+            info: {title: sample, version: "0.1"}
+            paths:
+              /api/admin/v1/plugin/sand-sample/records:
+                get:
+                  operationId: sandSampleRecordsIndex
+                  x-handler: 'Sample\Http\RecordController::index'
+                  x-permission: sample:record:read
+                  responses: {'200': {description: ok}}
+            YAML);
+
+        $report = ContractBuild::collectPlugins($repo);
+
+        self::assertSame('failed', $report['result']);
+        $text = implode("\n", $report['warnings']);
+        self::assertStringContainsString('sample:record:read', $text);
+        self::assertStringContainsString('sand_sample:', $text);
+    }
+
+    public function testNormalizedPluginPermissionDomainCollisionIsRejected(): void
+    {
+        $repo = $this->makeRepo();
+        foreach (['sand-sample', 'sand_sample'] as $app) {
+            $this->writeFragment($repo, $app, <<<'YAML'
+                openapi: 3.1.0
+                info: {title: sample, version: "0.1"}
+                paths: {}
+                YAML);
+        }
+
+        $report = ContractBuild::collectPlugins($repo);
+
+        self::assertSame('failed', $report['result']);
+        $text = implode("\n", $report['warnings']);
+        self::assertStringContainsString('插件权限域 sand_sample 冲突', $text);
+        self::assertStringContainsString('sand-sample 与 sand_sample', $text);
     }
 
     public function testConflictFailsBeforeAnyArtifact(): void

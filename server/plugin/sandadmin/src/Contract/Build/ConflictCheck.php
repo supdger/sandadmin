@@ -7,13 +7,15 @@ declare(strict_types=1);
 
 namespace Sandadmin\Contract\Build;
 
+use Sandadmin\Domain\Plugin\ExtensionRules;
+
 /**
  * 跨文件冲突检查。收集期把宿主与插件片段合并后跑这七条，
  * 任一命中都记为冲突并中止构建：
  *   1. path + method 撞；
  *   2. operationId 撞；
- *   3. 权限码域违规（插件只许 sand_<词干>: 域）；
- *   4. MCP 工具名撞（插件工具必须 sand_<词干>_ 前缀）；
+ *   3. 权限码域违规（插件只许声明归一后的 sand_<词干>: 域）；
+ *   4. MCP 工具名撞（插件工具必须带归一后的 sand_<词干>_ 前缀）；
  *   5. 错误码重复声明（插件只许声明本域新增码）；
  *   6. x-error-codes 引用未登记的错误码；
  *   7. public/authenticated 接口挂 write/high_risk 档 MCP 工具。
@@ -27,12 +29,22 @@ final class ConflictCheck
 {
     /**
      * @param array<string, ParsedDoc> $docs 来源标签 => 解析结果
-     * @param array<string, string> $pluginStems 插件 app => 词干（sand-foo => foo）
+     * @param array<string, string> $pluginStems 插件 app => 词干；键识别插件来源，权限域按同一归一规则计算
      * @return list<string> 冲突描述，空数组表示零冲突
      */
     public static function check(array $docs, array $pluginStems): array
     {
         $conflicts = [];
+
+        $domainOwners = [];
+        foreach (array_keys($pluginStems) as $app) {
+            $domain = ExtensionRules::pluginPermissionDomain($app);
+            if (isset($domainOwners[$domain])) {
+                $conflicts[] = "插件权限域 {$domain} 冲突：{$domainOwners[$domain]} 与 {$app} 归一后相同";
+            } else {
+                $domainOwners[$domain] = $app;
+            }
+        }
 
         $routeOwners = [];
         $operationOwners = [];
@@ -44,7 +56,8 @@ final class ConflictCheck
         $refs = [];
 
         foreach ($docs as $source => $doc) {
-            $stem = $pluginStems[$source] ?? null;
+            $isPlugin = array_key_exists($source, $pluginStems);
+            $permissionDomain = $isPlugin ? ExtensionRules::pluginPermissionDomain($source) : null;
 
             foreach ($doc['operations'] as $op) {
                 $routeKey = $op['method'] . ' ' . $op['path'];
@@ -60,10 +73,10 @@ final class ConflictCheck
                         $operationOwners[$op['operation_id']] = $source;
                     }
                 }
-                if ($stem !== null) {
+                if ($permissionDomain !== null) {
                     foreach ($op['permission_codes'] as $code) {
-                        if (!str_starts_with($code, "sand_{$stem}:")) {
-                            $conflicts[] = "权限码 {$code} 冲突：插件 {$source} 只许声明 sand_{$stem}: 域";
+                        if (!str_starts_with($code, $permissionDomain . ':')) {
+                            $conflicts[] = "权限码 {$code} 冲突：插件 {$source} 只许声明 {$permissionDomain}: 域";
                         }
                     }
                 }
@@ -77,10 +90,15 @@ final class ConflictCheck
                 }
             }
 
-            if ($stem !== null) {
+            if ($permissionDomain !== null) {
                 foreach ($doc['permissions'] as $code => $title) {
-                    if (!str_starts_with($code, "sand_{$stem}:")) {
-                        $conflicts[] = "权限码 {$code} 冲突：插件 {$source} 只许声明 sand_{$stem}: 域";
+                    if (!str_starts_with($code, $permissionDomain . ':')) {
+                        $conflicts[] = "权限码 {$code} 冲突：插件 {$source} 只许声明 {$permissionDomain}: 域";
+                    }
+                }
+                foreach ($doc['tree'] as $node) {
+                    if (!str_starts_with($node['menu_key'], $permissionDomain . ':')) {
+                        $conflicts[] = "权限树菜单 {$node['menu_key']} 冲突：插件 {$source} 只许声明 {$permissionDomain}: 域";
                     }
                 }
             }
@@ -91,11 +109,11 @@ final class ConflictCheck
                 } else {
                     $toolOwners[$tool['name']] = $source;
                 }
-                if ($stem !== null && !str_starts_with($tool['name'], "sand_{$stem}_")) {
-                    $conflicts[] = "MCP 工具名 {$tool['name']} 冲突：插件 {$source} 的工具必须带 sand_{$stem}_ 前缀";
+                if ($permissionDomain !== null && !str_starts_with($tool['name'], $permissionDomain . '_')) {
+                    $conflicts[] = "MCP 工具名 {$tool['name']} 冲突：插件 {$source} 的工具必须带 {$permissionDomain}_ 前缀";
                 }
-                if ($stem !== null && !str_starts_with($tool['permission'], "sand_{$stem}:")) {
-                    $conflicts[] = "权限码 {$tool['permission']} 冲突：插件 {$source} 只许声明 sand_{$stem}: 域";
+                if ($permissionDomain !== null && !str_starts_with($tool['permission'], $permissionDomain . ':')) {
+                    $conflicts[] = "权限码 {$tool['permission']} 冲突：插件 {$source} 只许声明 {$permissionDomain}: 域";
                 }
             }
             foreach ($doc['operations'] as $op) {
@@ -109,8 +127,8 @@ final class ConflictCheck
                     } else {
                         $toolOwners[$tool['name']] = $source;
                     }
-                    if ($stem !== null && !str_starts_with($tool['name'], "sand_{$stem}_")) {
-                        $conflicts[] = "MCP 工具名 {$tool['name']} 冲突：插件 {$source} 的工具必须带 sand_{$stem}_ 前缀";
+                    if ($permissionDomain !== null && !str_starts_with($tool['name'], $permissionDomain . '_')) {
+                        $conflicts[] = "MCP 工具名 {$tool['name']} 冲突：插件 {$source} 的工具必须带 {$permissionDomain}_ 前缀";
                     }
                 }
             }

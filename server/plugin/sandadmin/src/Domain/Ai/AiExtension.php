@@ -17,7 +17,10 @@ namespace Sandadmin\Domain\Ai;
  */
 interface AiExtension
 {
-    /** 插件标识，小写蛇形；工具名、权限码域、Agent 标识都必须以它开头。 */
+    /**
+     * 插件标识；可写 app 连字符、词干或 sand_ 蛇形，宿主统一归一为 sand_<词干>。
+     * 工具名、权限码域、Agent 标识共用该插件域。
+     */
     public function pluginCode(): string;
 
     public function register(AiExtensionRegistrar $registrar): void;

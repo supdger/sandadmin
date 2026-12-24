@@ -39,7 +39,7 @@ use Sandadmin\Module\Ai\AiModuleException;
 use Sandadmin\Module\Ai\AiModuleFactory;
 use Sandadmin\Module\Ai\AiProviderRepository;
 use Sandadmin\Module\Ai\AiProviderService;
-use Sandadmin\Tests\Support\Ai\LvxuAiExtension;
+use Sandadmin\Tests\Support\Ai\DemoAiExtension;
 use Sandadmin\Tests\Support\Ai\MemoryKnowledgeCatalog;
 use Sandadmin\Tests\Support\Ai\MemoryKnowledgeProvider;
 use Sandadmin\Tests\Support\Ai\MemoryToolAudit;
@@ -73,8 +73,8 @@ final class AiSecurityRegressionTest extends TestCase
         $actorId = $this->seedSqliteActor($conn, false, [
             'ai:knowledge:index',
             'ai:knowledge:search',
-            'lvxu:assistant:chat',
-            'lvxu:case:index',
+            'sand_demo:assistant:chat',
+            'sand_demo:record:index',
         ]);
         $unscopedId = $this->seedSqliteActor($conn, false, [
             'ai:knowledge:index',
@@ -82,14 +82,14 @@ final class AiSecurityRegressionTest extends TestCase
             'ai:conversation:chat',
         ]);
 
-        [$factory, $audit] = $this->factoryWithLvxuExtension($conn);
-        $statute = $factory->knowledge->createCollection(1, 'lvxu:statute', 'civil_code', '民法典 13812345678 lawyer@example.com');
+        [$factory, $audit] = $this->factoryWithDemoExtension($conn);
+        $statute = $factory->knowledge->createCollection(1, 'sand_demo:statute', 'civil_code', '民法典 13812345678 lawyer@example.com');
         $payroll = $factory->knowledge->createCollection(1, 'hr:payroll', 'salary', '薪资制度');
         $factory->knowledge->upsertDocument(1, $statute->id, new AiKnowledgeDocument(
             'art-1',
             '侵权责任',
             '当事人电话 13812345678 邮箱 lawyer@example.com 密钥 sk-live-secret9999 侵权责任条款。',
-            '/lvxu/statute/art-1',
+            '/sand_demo/statute/art-1',
         ));
         $factory->knowledge->upsertDocument(1, $payroll->id, new AiKnowledgeDocument(
             'pay-1',
@@ -101,7 +101,7 @@ final class AiSecurityRegressionTest extends TestCase
         $contexts = new RequestContextStore();
         $controller = new AiAdminController($factory, $contexts, new SessionPrincipalProvider($conn, null, $contexts));
 
-        // 1. 仅持有 lvxu:assistant:chat 的用户列举集合时，只能看到 lvxu:* 交集，经 AiRedactor 脱敏并落 ok 审计，严禁泄露 hr:payroll
+        // 1. 仅持有 sand_demo:assistant:chat 的用户列举集合时，只能看到 sand_demo:* 交集，经 AiRedactor 脱敏并落 ok 审计，严禁泄露 hr:payroll
         $contexts->set(new RequestContext(new AuthenticatedUser((string) $actorId, 1), 'req-collections-ok'));
         $collectionsRes = $controller->knowledgeCollectionsIndex($this->httpRequest('GET', '/api/admin/v1/ai/knowledge/collections'));
         self::assertSame(200, $collectionsRes->getStatusCode());
@@ -117,7 +117,7 @@ final class AiSecurityRegressionTest extends TestCase
         self::assertCount(1, $items);
         $firstItem = $items[0] ?? null;
         self::assertIsArray($firstItem);
-        self::assertSame('lvxu:statute', $firstItem['scope'] ?? null);
+        self::assertSame('sand_demo:statute', $firstItem['scope'] ?? null);
         self::assertCount(1, $audit->events());
         self::assertSame('knowledge_collections', $audit->events()[0]->tool);
         self::assertSame('succeeded', $audit->events()[0]->state);
@@ -142,9 +142,9 @@ final class AiSecurityRegressionTest extends TestCase
         self::assertSame('rejected', $audit->events()[2]->state);
         self::assertSame('PERMISSION_DENIED', $audit->events()[2]->errorCode);
 
-        // 4. 合法作用域 lvxu:statute 检索成功，结果经 AiRedactor 脱敏并落 ok 审计
+        // 4. 合法作用域 sand_demo:statute 检索成功，结果经 AiRedactor 脱敏并落 ok 审计
         $okSearchRes = $controller->knowledgeSearch($this->httpRequest('POST', '/api/admin/v1/ai/knowledge/search', [
-            'scope' => 'lvxu:statute',
+            'scope' => 'sand_demo:statute',
             'query' => '侵权责任',
         ]));
         self::assertSame(200, $okSearchRes->getStatusCode());
@@ -165,7 +165,7 @@ final class AiSecurityRegressionTest extends TestCase
         self::assertSame('knowledge_collections', $audit->events()[4]->tool);
         self::assertSame('rejected', $audit->events()[4]->state);
         $noScopeSearch = $controller->knowledgeSearch($this->httpRequest('POST', '/api/admin/v1/ai/knowledge/search', [
-            'scope' => 'lvxu:statute',
+            'scope' => 'sand_demo:statute',
             'query' => '侵权',
         ]));
         self::assertSame(403, $noScopeSearch->getStatusCode());
@@ -173,13 +173,13 @@ final class AiSecurityRegressionTest extends TestCase
         self::assertCount(6, $audit->events());
         self::assertSame('rejected', $audit->events()[5]->state);
 
-        // 6. 插件通过 AiExtension 注册的领域权限码（lvxu:case:index）能被 DatabasePermissionProbe 自然识别
+        // 6. 插件通过 AiExtension 注册的领域权限码（sand_demo:record:index）能被 DatabasePermissionProbe 自然识别
         $toolOutcome = $factory->sandbox->invoke(
-            new AiToolContext(1, $actorId, 'req-lvxu-tool', 'lvxu.case_assistant', ['lvxu:statute', 'lvxu:case']),
-            'lvxu_case_lookup',
-            ['case_no' => '2026-001'],
+            new AiToolContext(1, $actorId, 'req-sand_demo-tool', 'sand_demo.assistant', ['sand_demo:statute', 'sand_demo:record']),
+            'sand_demo_record_lookup',
+            ['record_no' => '2026-001'],
         );
-        self::assertTrue($toolOutcome->succeeded(), '插件权限码 lvxu:case:index 必须无需修改宿主即被 SandAI 权限探针识别');
+        self::assertTrue($toolOutcome->succeeded(), '插件权限码 sand_demo:record:index 必须无需修改宿主即被 SandAI 权限探针识别');
         self::assertSame(AiRedactor::PLACEHOLDER, $toolOutcome->output['party_name'] ?? null);
         self::assertSame(AiRedactor::PLACEHOLDER, $toolOutcome->output['client_phone'] ?? null);
     }
@@ -192,10 +192,10 @@ final class AiSecurityRegressionTest extends TestCase
             'ai:conversation:chat',
             'ai:knowledge:index',
             'ai:knowledge:search',
-            'lvxu:assistant:chat',
-            'lvxu:case:index',
+            'sand_demo:assistant:chat',
+            'sand_demo:record:index',
         ]);
-        [$factory] = $this->factoryWithLvxuExtension($conn);
+        [$factory] = $this->factoryWithDemoExtension($conn);
         $contexts = new RequestContextStore();
         $controller = new AiAdminController($factory, $contexts, new SessionPrincipalProvider($conn, null, $contexts));
 
@@ -216,7 +216,7 @@ final class AiSecurityRegressionTest extends TestCase
         $probe = new DatabasePermissionProbe($conn);
         self::assertFalse($probe->inOrg(1, $blockedId));
         self::assertFalse($probe->hasPermission(1, $blockedId, 'ai:provider:index'));
-        self::assertFalse($probe->hasPermission(1, $blockedId, 'lvxu:case:index'));
+        self::assertFalse($probe->hasPermission(1, $blockedId, 'sand_demo:record:index'));
     }
 
     public function testControllerAuthenticatesFromSessionCookieWithoutPrepopulatedContext(): void
@@ -224,7 +224,7 @@ final class AiSecurityRegressionTest extends TestCase
         $conn = $this->sqliteAuthConnection();
         $normalActorId = $this->seedSqliteActor($conn, false, ['ai:provider:index']);
         $blockedId = $this->seedSqliteActor($conn, true, ['ai:provider:index']);
-        [$factory] = $this->factoryWithLvxuExtension($conn);
+        [$factory] = $this->factoryWithDemoExtension($conn);
         $contexts = new RequestContextStore();
         $authenticator = new class ($normalActorId, $blockedId) implements Authenticator {
             public function __construct(private readonly int $normalId, private readonly int $mustChangeId)
@@ -335,7 +335,7 @@ final class AiSecurityRegressionTest extends TestCase
     }
 
     /** @return array{AiModuleFactory, MemoryToolAudit} */
-    private function factoryWithLvxuExtension(Connection $conn): array
+    private function factoryWithDemoExtension(Connection $conn): array
     {
         $clock = new FixedClock();
         $ids = new SequenceIdSource(1);
@@ -350,7 +350,7 @@ final class AiSecurityRegressionTest extends TestCase
         AiBuiltinTools::register($tools, $conn, $knowledge);
         $agents = new AiAgentRegistry($tools);
         $agents->register(AiBuiltinTools::defaultAgent());
-        (new AiExtensionCatalog([new LvxuAiExtension()]))->apply($tools, $agents, $engines);
+        (new AiExtensionCatalog([new DemoAiExtension()]))->apply($tools, $agents, $engines);
         $permissions = new DatabasePermissionProbe($conn);
         $redactor = new AiRedactor();
         $audit = new MemoryToolAudit();

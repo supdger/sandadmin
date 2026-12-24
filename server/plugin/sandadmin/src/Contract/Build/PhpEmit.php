@@ -253,6 +253,8 @@ final class PhpEmit
         $lines[] = '';
         $lines[] = 'use Webman\Route;';
         $lines[] = '';
+        $lines[] = '// 直挂入口不经 Webman plugin 子目录扫描，薄壳在装载回调内自行打开契约路由。';
+        $lines[] = "defined('SAND_CONTRACT_ROUTE_LOAD') || define('SAND_CONTRACT_ROUTE_LOAD', true);";
         $lines[] = "require __DIR__ . '/route.generated.php';";
         $lines[] = '';
         $lines[] = 'Route::disableDefaultRoute(' . var_export($pluginName, true) . ');';
