@@ -138,7 +138,6 @@ final class AssemblyPublisher
                 expectedPlugins: null,
                 requireSignature: $verification->requireSignature,
                 expectedBuildKind: $verification->expectedBuildKind,
-                serverRoot: $verification->serverRoot,
             );
             AssemblyManifest::verifyDirectory($currentReleaseDir, $currentVerification);
 
