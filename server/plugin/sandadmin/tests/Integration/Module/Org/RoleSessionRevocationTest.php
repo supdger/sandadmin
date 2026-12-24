@@ -168,22 +168,21 @@ final class RoleSessionRevocationTest extends OrgCase
     {
         $tree = $this->roles()->permissionTree();
         foreach ($tree['items'] as $group) {
-            self::assertNotSame('ai', $group['group_key']);
-            self::assertNotSame('SandAI', $group['group_title']);
+            self::assertContains($group['group_key'], ['org', 'system', 'data']);
             $menus = $group['menus'] ?? null;
             self::assertIsArray($menus);
             foreach ($menus as $menu) {
                 self::assertIsArray($menu);
                 $menuKey = $menu['menu_key'] ?? null;
                 self::assertIsString($menuKey);
-                self::assertStringStartsNotWith('ai:', $menuKey);
+                self::assertStringStartsWith('system:', $menuKey);
                 $actions = $menu['actions'] ?? null;
                 self::assertIsArray($actions);
                 foreach ($actions as $action) {
                     self::assertIsArray($action);
                     $code = $action['code'] ?? null;
                     self::assertIsString($code);
-                    self::assertStringStartsNotWith('ai:', $code);
+                    self::assertStringStartsWith('system:', $code);
                 }
             }
         }
@@ -192,7 +191,7 @@ final class RoleSessionRevocationTest extends OrgCase
     public function testSavePermissionsKeepsLegacyPluginGrants(): void
     {
         $roleId = $this->addRole('兼容授权角色', 'self');
-        $this->conn->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'ai:provider:index']);
+        $this->conn->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'legacy_provider:page:read']);
         $this->conn->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'sand_old:page:read']);
 
         $this->roles()->savePermissions($roleId, [
@@ -205,7 +204,7 @@ final class RoleSessionRevocationTest extends OrgCase
             'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ? ORDER BY permission_code',
             [$roleId],
         );
-        self::assertSame(['ai:provider:index', 'sand_old:page:read', PermissionRegistry::USER_INDEX], $codes);
+        self::assertSame(['legacy_provider:page:read', 'sand_old:page:read', PermissionRegistry::USER_INDEX], $codes);
     }
 
     public function testSavePermissionsRejectsUnknownLegacyGrantNotAlreadyHeld(): void

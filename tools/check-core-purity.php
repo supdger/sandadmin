@@ -358,14 +358,6 @@ function purityIsAiWhitelist(string $rel): bool
     return in_array($rel, ['contract/openapi.yaml', 'contract/api-conventions.md'], true);
 }
 
-/** 回归测试里的历史标识只是断言证据，不进入运行载荷，不按业务残留计。 */
-function purityIsRegressionTestFile(string $rel): bool
-{
-    $name = basename($rel);
-    return preg_match('/\.(?:test|spec)\.[tj]sx?$/', $name) === 1
-        || str_contains($rel, '/tests/');
-}
-
 /**
  * 扫描 SandAI 业务态残留与前端硬编码插件入口。
  *
@@ -414,8 +406,7 @@ function purityScanAiResidue(string $root, array $files, array &$violations): in
             continue;
         }
         $scanned++;
-        $regressionTestFile = purityIsRegressionTestFile($rel);
-        if (!$regressionTestFile && preg_match('#/(?:Domain|Module|Infra)/Ai(?:/|$)#', $rel) === 1) {
+        if (preg_match('#/(?:Domain|Module|Infra)/Ai(?:/|$)#', $rel) === 1) {
             purityAdd($violations, 'AI_PATH_RESIDUE', 'sandai_zero_residue', '核心目录仍含 Domain/Module/Infra 的 Ai 业务代码路径', $rel);
         }
         $content = file_get_contents($full);
@@ -426,26 +417,26 @@ function purityScanAiResidue(string $root, array $files, array &$violations): in
         $lines = explode("\n", $content);
         foreach ($lines as $index => $line) {
             $lineNumber = $index + 1;
-            if (!$regressionTestFile && preg_match('/\b(?:Domain|Module|Infra)\\\\Ai(?:\\\\|;)/', $line) === 1) {
+            if (preg_match('/\b(?:Domain|Module|Infra)\\\\Ai(?:\\\\|;)/', $line) === 1) {
                 purityAdd($violations, 'AI_NAMESPACE_RESIDUE', 'sandai_zero_residue', '仍引用内核 Ai 分层命名空间', $rel, $lineNumber);
             }
-            if (!$regressionTestFile && preg_match('/\bsand_ai_[a-z0-9_]+\b/', $line) === 1) {
+            if (preg_match('/\bsand_ai_[a-z0-9_]+\b/', $line) === 1) {
                 purityAdd($violations, 'AI_TABLE_REFERENCE', 'sandai_zero_residue', '核心业务文件仍直接引用 sand_ai_* 表', $rel, $lineNumber);
             }
-            if (!$regressionTestFile && preg_match('/\bsand_ai\.[a-z0-9_.-]+/', $line) === 1) {
+            if (preg_match('/\bsand_ai\.[a-z0-9_.-]+/', $line) === 1) {
                 purityAdd($violations, 'AI_EXTENSION_RESIDUE', 'frontend_menu_purity', '默认扩展槽或配置仍引用 sand_ai 扩展点', $rel, $lineNumber);
             }
-            if (!$regressionTestFile && preg_match('/\bai:[a-z0-9_*:-]+/', $line) === 1) {
+            if (preg_match('/\bai:[a-z0-9_*:-]+/', $line) === 1) {
                 purityAdd($violations, 'AI_PERMISSION_RESIDUE', 'sandai_zero_residue', '权限、菜单或配置仍保留 ai:* 域', $rel, $lineNumber);
             }
             $quotedAiRoute = preg_match('#["\'`]/api/admin/v1/ai(?:/|["\'`])#', $line) === 1
                 || preg_match('#["\'`]/ai(?:/|["\'`])#', $line) === 1
                 || preg_match('/\bpath\s*:\s*["\']ai(?:\/|["\'])/', $line) === 1
                 || preg_match('#(?:^|[\s:=(\["\'])/(?:api/admin/v1/)?ai(?:/|$)#', $line) === 1;
-            if (!$regressionTestFile && $quotedAiRoute) {
+            if ($quotedAiRoute) {
                 purityAdd($violations, 'AI_ROUTE_RESIDUE', 'sandai_zero_residue', '路由或前端页面仍保留 AI 入口', $rel, $lineNumber);
             }
-            if (!$regressionTestFile && preg_match('/\b(?:menu|name|key|label|path)\b[^\n]*["\']ai["\']/i', $line) === 1) {
+            if (preg_match('/\b(?:menu|name|key|label|path)\b[^\n]*["\']ai["\']/i', $line) === 1) {
                 purityAdd($violations, 'AI_MENU_RESIDUE', 'frontend_menu_purity', '默认菜单或前端导航仍保留 AI 菜单项', $rel, $lineNumber);
             }
             $pluginDeadlinkExempt = str_starts_with($rel, 'admin-web/src/plugins/') || str_starts_with($rel, 'admin-web/src/' . 'mocks/');
