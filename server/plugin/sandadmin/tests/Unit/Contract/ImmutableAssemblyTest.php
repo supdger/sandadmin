@@ -689,6 +689,13 @@ YAML);
         $this->assertFileDoesNotExist($marker);
     }
 
+    public function testFreshDeploymentDoesNotRejectSignedInstancePluginsBeforeLedgerExists(): void
+    {
+        $method = new \ReflectionMethod(\Sandadmin\Bootstrap\ContractIntegrityGuard::class, 'expectedPlugins');
+
+        $this->assertNull($method->invoke(null, $this->workRoot . '/server'));
+    }
+
     public function testHostBaselineRequiresInstanceRebuildForInstalledPlugins(): void
     {
         $assemblyRoot = $this->workRoot . '/assembly';

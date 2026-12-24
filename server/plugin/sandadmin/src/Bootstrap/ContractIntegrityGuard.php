@@ -98,18 +98,19 @@ final class ContractIntegrityGuard implements Bootstrap
     }
 
     /**
-     * 权威受管插件集合。首装前（无安装锁）可能还没有配置或安装账本，
-     * 此时期望零插件；已落安装锁的实例读不到账本一律拒启。
+     * 权威受管插件集合。首装前还没有安装账本，已签名制品声明的实例插件集合
+     * 就是唯一权威；返回 null 表示不按外部账本另做集合比对。落安装锁后，
+     * 账本必须与装配逐项一致，读不到一律拒启。
      *
-     * @return list<string>
+     * @return list<string>|null
      */
-    private static function expectedPlugins(string $serverRoot): array
+    private static function expectedPlugins(string $serverRoot): ?array
     {
         $setup = new SetupService($serverRoot);
-        if ($setup->hasInstallLock()) {
-            return AssemblyPluginSetProvider::installedPlugins();
+        if (!$setup->hasInstallLock()) {
+            return null;
         }
 
-        return $setup->hasExistingConfig() ? AssemblyPluginSetProvider::installedPlugins(ledgerOptional: true) : [];
+        return AssemblyPluginSetProvider::installedPlugins();
     }
 }
