@@ -11,8 +11,8 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\DeferredPluginRegistry;
-use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Plugin\PluginAssemblyInitializer;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Application\Stream\StreamSession;
@@ -192,6 +192,29 @@ final readonly class BizKernel
         }
     }
 
+    /** 当前冻结的执行登记表；仅路由与主体绑定数据，不是能力。 */
+    public function frozenCatalog(): PluginExecutionCatalog
+    {
+        return $this->registry?->executionCatalog() ?? PluginExecutionCatalog::empty();
+    }
+
+    /**
+     * 正式插件 SSE 开流入口：执行域取本注册表唯一实例，身份由 StreamSupervisor
+     * 从认证上下文现场签发；调用方只能指定插件与写出端。
+     */
+    public function openPluginStream(
+        StreamSupervisor $supervisor,
+        string $pluginCode,
+        StreamWriterInterface $writer,
+    ): StreamSession {
+        if (!$this->registry instanceof ConnectionRegistry) {
+            throw new ConnectionAccessException('stream kernel is not bound to a connection registry');
+        }
+        $this->registry->resolveExecutionCatalog($this->executionCatalog);
+
+        return $supervisor->openPlugin($pluginCode, $writer, $this->registry->resolvePluginScope($this->plugins));
+    }
+
     /** @param array{status: int, body: array<string, mixed>} $outcome */
     private static function response(array $outcome): Response
     {
@@ -237,29 +260,6 @@ final readonly class BizKernel
         if (!$allowed) {
             throw OrgException::denied();
         }
-    }
-
-    /** 当前冻结的执行登记表；仅路由与主体绑定数据，不是能力。 */
-    public function frozenCatalog(): PluginExecutionCatalog
-    {
-        return $this->registry?->executionCatalog() ?? PluginExecutionCatalog::empty();
-    }
-
-    /**
-     * 正式插件 SSE 开流入口：执行域取本注册表唯一实例，身份由 StreamSupervisor
-     * 从认证上下文现场签发；调用方只能指定插件与写出端。
-     */
-    public function openPluginStream(
-        StreamSupervisor $supervisor,
-        string $pluginCode,
-        StreamWriterInterface $writer,
-    ): StreamSession {
-        if (!$this->registry instanceof ConnectionRegistry) {
-            throw new ConnectionAccessException('stream kernel is not bound to a connection registry');
-        }
-        $this->registry->resolveExecutionCatalog($this->executionCatalog);
-
-        return $supervisor->openPlugin($pluginCode, $writer, $this->registry->resolvePluginScope($this->plugins));
     }
 
     private static function principal(Connection $connection): PrincipalProvider

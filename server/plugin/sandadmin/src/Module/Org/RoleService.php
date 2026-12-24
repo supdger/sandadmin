@@ -435,7 +435,6 @@ final class RoleService
             });
         } catch (OrgException $error) {
             if ($overreach) {
-
                 $this->audit->record(
                     $actor,
                     'role',

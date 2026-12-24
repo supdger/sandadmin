@@ -209,11 +209,87 @@ final class TaskExecutorTest extends TestCase
         self::assertNotNull($failed->finishTime);
     }
 
+    public function testInPlaceCallbackUpgradeLeavesTaskForNewCliAssembly(): void
+    {
+        $file = sys_get_temp_dir() . '/sand-task-upgrade-' . bin2hex(random_bytes(6)) . '.php';
+        $ledger = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+        $handlerFor = static fn (\Closure $callback) => new class($callback) implements \Sandadmin\Task\PluginTaskHandler {
+            public bool $entered = false;
+
+            /** @param \Closure(): string $callback */
+            public function __construct(private readonly \Closure $callback)
+            {
+            }
+
+            public function handle(TaskRun $task, TaskProgress $progress): ?array
+            {
+                throw new \LogicException('插件任务必须经 handleForPlugin 注入身份执行');
+            }
+
+            public function handleForPlugin(
+                TaskRun $task,
+                TaskProgress $progress,
+                \Sandadmin\Infra\Db\Connection\PluginConnectionIdentity $plugin,
+            ): array {
+                $this->entered = true;
+
+                return ['generation' => ($this->callback)()];
+            }
+        };
+        try {
+            file_put_contents($file, "<?php return static fn (): string => 'old';\n");
+            $oldCallback = require $file;
+            self::assertInstanceOf(\Closure::class, $oldCallback);
+            $oldCatalog = new \Sandadmin\Application\Plugin\PluginExecutionCatalog(
+                [],
+                ['plugin.job' => 'inventory'],
+                ['inventory.files' => ['plugin' => 'inventory', 'handler' => $oldCallback]],
+            );
+            $oldHandler = $handlerFor($oldCallback);
+            $oldExecutor = $this->pluginExecutor($oldHandler, null, $oldCatalog, $ledger);
+
+            file_put_contents($file, "<?php return static fn (): string => 'new';\n");
+            $newCallback = require $file;
+            self::assertInstanceOf(\Closure::class, $newCallback);
+            $newCatalog = new \Sandadmin\Application\Plugin\PluginExecutionCatalog(
+                [],
+                ['plugin.job' => 'inventory'],
+                ['inventory.files' => ['plugin' => 'inventory', 'handler' => $newCallback]],
+            );
+            $newHandler = $handlerFor($newCallback);
+            $newExecutor = $this->pluginExecutor($newHandler, null, $newCatalog, $ledger);
+            $ledger->enable('inventory', '1.0.0', $newCatalog->releaseId());
+            $task = $this->dispatcher->dispatch('plugin.job', [], 7);
+
+            $released = $oldExecutor->tick();
+            self::assertNotNull($released);
+            self::assertSame(TaskState::Queued, $released->state, '旧 CLI 装配必须把任务放回队列');
+            self::assertSame(0, $released->attempt);
+            self::assertNull($released->lockedBy);
+            self::assertFalse($oldHandler->entered, '旧 CLI 装配不得进入旧回调');
+
+            $done = $newExecutor->tick();
+            self::assertNotNull($done);
+            self::assertSame($task->publicId, $done->publicId);
+            self::assertSame(TaskState::Succeeded, $done->state);
+            self::assertSame(['generation' => 'new'], $done->result);
+            self::assertTrue($newHandler->entered);
+        } finally {
+            @unlink($file);
+        }
+    }
+
     /**
      * 装配真实插件任务链路：冻结登记表/任务工厂进连接注册表，权威账本按给定
      * 装配代次启用 inventory；$releaseId 传 null 表示对齐本进程冻结代次。
+     * 显式传入的共享账本由调用方发布代次，装配不得替调用方改写权威状态。
      */
-    private function pluginExecutor(\Sandadmin\Task\PluginTaskHandler $handler, ?string $releaseId): TaskExecutor
+    private function pluginExecutor(
+        \Sandadmin\Task\PluginTaskHandler $handler,
+        ?string $releaseId,
+        ?\Sandadmin\Application\Plugin\PluginExecutionCatalog $catalog = null,
+        ?\Sandadmin\Tests\Support\AuthoritativePluginLedger $ledger = null,
+    ): TaskExecutor
     {
         $registry = \Sandadmin\Infra\Db\Connection\ConnectionRegistry::fromDatabaseConfig([
             'connections' => ['default' => ['write' => [
@@ -237,7 +313,7 @@ final class TaskExecutorTest extends TestCase
             ]],
         ]);
         $factory = new MappedTaskHandlerFactory(['plugin.job' => $handler], ['plugin.job' => 'inventory']);
-        $catalog = new \Sandadmin\Application\Plugin\PluginExecutionCatalog([], ['plugin.job' => 'inventory']);
+        $catalog ??= new \Sandadmin\Application\Plugin\PluginExecutionCatalog([], ['plugin.job' => 'inventory']);
         // 与生产 TaskRuntime::fromRegistry 同一装配序列：登记表与任务工厂首次绑定即冻结。
         $bindAssembly = \Closure::bind(
             static function () use ($registry, $catalog, $factory): void {
@@ -249,8 +325,10 @@ final class TaskExecutorTest extends TestCase
         );
         self::assertInstanceOf(\Closure::class, $bindAssembly);
         $bindAssembly();
-        $ledger = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
-        $ledger->enable('inventory', '1.0.0', $releaseId ?? $catalog->releaseId());
+        if ($ledger === null) {
+            $ledger = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+            $ledger->enable('inventory', '1.0.0', $releaseId ?? $catalog->releaseId());
+        }
 
         return new TaskExecutor(
             $this->store,

@@ -27,7 +27,6 @@ use Sandadmin\Application\Plugin\PluginHttpInvokerInterface;
 use Sandadmin\Application\Plugin\PluginStateWriter;
 use Sandadmin\Infra\Db\Connection\DeferredPluginRegistry;
 use Sandadmin\Module\Org\OrgActor;
-
 use Sandadmin\Task\MappedTaskHandlerFactory;
 use Sandadmin\Task\PluginTaskHandler;
 use Sandadmin\Task\TaskProgress;
@@ -457,7 +456,6 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             // 权威活动代次发布到本测试自建登记表代次，合法对照路径才具备执行资格。
             $stateWriter->publishAssemblyRelease($catalog->releaseId());
             $kernel = BizKernel::fromRegistry($registry, $plugins, $catalog, IntegrationFixedPrincipalProvider::authorized());
-
             $controlResponse = $kernel->dispatchPluginHttp(
                 'GET',
                 '/inventory/ping',
