@@ -427,6 +427,7 @@ final class RoleService
                     $this->connection->insert('sand_system_role_dept', ['role_id' => $id, 'dept_id' => $deptId]);
                 }
                 $this->revokeHolderSessions($id);
+                $this->refreshHolderAdminFlags($id);
                 $affected = OrgSql::int($this->connection->fetchOne(
                     'SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = ?',
                     [$id],
