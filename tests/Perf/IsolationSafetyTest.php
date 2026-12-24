@@ -209,6 +209,7 @@ final class IsolationSafetyTest extends TestCase
             $env['FAKE_SS_HOST_LISTENER'] = '1';
             $env['FAKE_SS_HOST_PORT'] = '6399';
             $env['FAKE_SS_HOST_PID'] = (string) getmypid();
+            $this->installFakeSs($fixture);
             $run = perfRunCommand($this->chaosCommand($fixture), $env);
             self::assertSame(1, $run['code'], $run['output']);
             self::assertStringNotContainsString('端口归属无法', $run['output']);
@@ -237,6 +238,7 @@ final class IsolationSafetyTest extends TestCase
             $env['FAKE_DOCKER_NETWORK_MODE'] = 'host';
             $env['FAKE_DOCKER_CGROUP_PID'] = (string) getmypid();
             $env['FAKE_SS_HOST_LISTENER'] = '0';
+            $this->installFakeSs($fixture);
             $run = perfRunCommand($this->chaosCommand($fixture), $env);
             self::assertSame(1, $run['code'], $run['output']);
             self::assertStringContainsString('host 网络', $run['output']);
@@ -412,6 +414,96 @@ final class IsolationSafetyTest extends TestCase
         }
     }
 
+    public function testTitleOnlyFakeWorkerWithoutListeningSocketIsRejectedBeforeHttpRequest(): void
+    {
+        $occupied = @stream_socket_client('tcp://127.0.0.1:8791', $errno, $error, 0.4);
+        if (is_resource($occupied)) {
+            fclose($occupied);
+            self::fail('127.0.0.1:8791 已被其他实例占用');
+        }
+        $root = perfRepoRoot();
+        $base = sys_get_temp_dir() . '/sand-perf-title-only-' . bin2hex(random_bytes(4));
+        $serverRoot = $base . '/server';
+        mkdir($serverRoot, 0775, true);
+        file_put_contents($serverRoot . '/.sand-perf-isolation', "ci-test\n");
+        file_put_contents($serverRoot . '/.env', "DB_HOST=127.0.0.1\nDB_PORT=5432\nDB_NAME=sand_test\n");
+        // 假 worker 只伪造进程标题，并不真正监听 8791。
+        file_put_contents($serverRoot . '/start.php', <<<'PHP'
+<?php
+$child = pcntl_fork();
+if ($child === 0) {
+    cli_set_process_title('WorkerMan: worker process  webman http://127.0.0.1:8791');
+    while (true) { sleep(1); }
+}
+cli_set_process_title('WorkerMan: master process  start_file=' . realpath(__FILE__));
+if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
+    pcntl_async_signals(true);
+    pcntl_signal(SIGTERM, static function () use ($child): void {
+        if ($child > 0 && function_exists('posix_kill')) { @posix_kill($child, SIGTERM); }
+        exit(0);
+    });
+}
+while (true) { sleep(1); }
+PHP);
+        $http = proc_open(
+            [PHP_BINARY, '-S', '127.0.0.1:8791', $root . '/tools/perf/fixture/selftest-server.php'],
+            [0 => ['pipe', 'r'], 1 => ['file', $base . '/http.log', 'a'], 2 => ['file', $base . '/http.log', 'a']],
+            $httpPipes,
+        );
+        self::assertIsResource($http);
+        $master = proc_open(
+            [PHP_BINARY, 'start.php'],
+            [0 => ['pipe', 'r'], 1 => ['file', $base . '/master.log', 'a'], 2 => ['file', $base . '/master.log', 'a']],
+            $masterPipes,
+            $serverRoot,
+        );
+        self::assertIsResource($master);
+        try {
+            $ready = false;
+            for ($i = 0; $i < 30; $i++) {
+                $resp = HttpClient::request('GET', 'http://127.0.0.1:8791/health/live', [], null, 0.4);
+                if ($resp['status'] === 200) {
+                    $ready = true;
+                    break;
+                }
+                usleep(100000);
+            }
+            self::assertTrue($ready);
+            $workers = [];
+            for ($i = 0; $i < 20; $i++) {
+                $workers = WorkerProcess::snapshot(8791, '127.0.0.1');
+                if ($workers !== []) {
+                    break;
+                }
+                usleep(100000);
+            }
+            self::assertNotSame([], $workers);
+
+            $this->expectException(\RuntimeException::class);
+            $this->expectExceptionMessage('不属于已核验 Webman master');
+            IsolationGuard::verifyRun('http://127.0.0.1:8791', $serverRoot, 'ci-test');
+        } finally {
+            $masterPid = (int) proc_get_status($master)['pid'];
+            $workerPids = [];
+            foreach (WorkerProcess::snapshot(8791) as $worker) {
+                if ($worker['ppid'] === $masterPid) {
+                    $workerPids[] = $worker['pid'];
+                }
+            }
+            foreach ([$master, $http] as $proc) {
+                proc_terminate($proc);
+                proc_close($proc);
+            }
+            usleep(100000);
+            foreach ($workerPids as $pid) {
+                if (function_exists('posix_kill')) {
+                    @posix_kill($pid, SIGTERM);
+                }
+            }
+            perfRemoveTree($base);
+        }
+    }
+
     /** @return list<string> */
     private function chaosCommand(array $fixture): array
     {
@@ -475,23 +567,7 @@ final class IsolationSafetyTest extends TestCase
             'REDIS_PORT=6379',
             '',
         ]));
-        file_put_contents($serverRoot . '/start.php', <<<'PHP'
-<?php
-$child = pcntl_fork();
-if ($child === 0) {
-    cli_set_process_title('WorkerMan: worker process  webman http://127.0.0.1:8791');
-    while (true) { sleep(1); }
-}
-cli_set_process_title('WorkerMan: master process  start_file=' . realpath(__FILE__));
-if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
-    pcntl_async_signals(true);
-    pcntl_signal(SIGTERM, static function () use ($child): void {
-        if ($child > 0 && function_exists('posix_kill')) { @posix_kill($child, SIGTERM); }
-        exit(0);
-    });
-}
-while (true) { sleep(1); }
-PHP);
+        file_put_contents($serverRoot . '/start.php', perfFixtureStartPhp(8791));
         $readyFile = $base . '/ready-state';
         file_put_contents($readyFile, $readyState);
         $dockerLog = $base . '/docker.log';
@@ -528,39 +604,24 @@ esac
 exit 0
 BASH);
         chmod($fakeBin . '/docker', 0755);
-        file_put_contents($fakeBin . '/ss', <<<'BASH'
-#!/usr/bin/env bash
-if [ "${FAKE_SS_HOST_LISTENER:-0}" = "1" ]; then
-  printf 'LISTEN 0 128 127.0.0.1:%s 0.0.0.0:* users:(("php",pid=%s,fd=3))\n' "${FAKE_SS_HOST_PORT:-6399}" "${FAKE_SS_HOST_PID:-1}"
-fi
-exit 0
-BASH);
-        chmod($fakeBin . '/ss', 0755);
 
-        $serverLog = $base . '/fixture-server.log';
-        $http = proc_open(
-            [PHP_BINARY, '-S', '127.0.0.1:8791', $root . '/tools/perf/fixture/selftest-server.php'],
-            [0 => ['pipe', 'r'], 1 => ['file', $serverLog, 'a'], 2 => ['file', $serverLog, 'a']],
-            $httpPipes,
-            null,
-            ['SAND_PERF_FIXTURE_READY_FILE' => $readyFile, 'PATH' => (string) getenv('PATH')],
-        );
-        self::assertIsResource($http);
         $master = proc_open(
             [PHP_BINARY, 'start.php'],
             [0 => ['pipe', 'r'], 1 => ['file', $base . '/master.log', 'a'], 2 => ['file', $base . '/master.log', 'a']],
             $masterPipes,
             $serverRoot,
+            ['SAND_PERF_FIXTURE_READY_FILE' => $readyFile, 'PATH' => (string) getenv('PATH')],
         );
         self::assertIsResource($master);
         $fixture = [
             'base' => $base,
+            'fake_bin' => $fakeBin,
             'server_root' => $serverRoot,
             'output' => $output,
             'ready_file' => $readyFile,
             'docker_log' => $dockerLog,
-            'http' => $http,
             'master' => $master,
+            'worker_pid' => 0,
             'env' => [
                 'PATH' => $fakeBin . ':' . (string) getenv('PATH'),
                 'FAKE_DOCKER_LOG' => $dockerLog,
@@ -587,12 +648,38 @@ BASH);
                 usleep(100000);
             }
             self::assertNotSame([], $workers, 'fixture Webman worker 未就绪');
+            $fixture['worker_pid'] = (int) $workers[0]['pid'];
         } catch (\Throwable $error) {
             $this->stopIsolationFixture($fixture);
             throw $error;
         }
 
         return $fixture;
+    }
+
+    /** 仅为 host-network 容器测试安装假 ss，同时保留夹具 8791 真实 worker 监听条目。 */
+    private function installFakeSs(array $fixture): void
+    {
+        $workerPid = (int) ($fixture['worker_pid'] ?? 0);
+        $script = <<<'BASH'
+#!/usr/bin/env bash
+IS_V4=0
+for arg in "$@"; do
+  if [ "$arg" = "-4" ]; then
+    IS_V4=1
+  fi
+done
+if [ "$IS_V4" = "1" ]; then
+  printf 'LISTEN 0 128 127.0.0.1:8791 0.0.0.0:* users:(("php",pid=%s,fd=4))\n' "__WORKER_PID__"
+  if [ "${FAKE_SS_HOST_LISTENER:-0}" = "1" ]; then
+    printf 'LISTEN 0 128 127.0.0.1:%s 0.0.0.0:* users:(("php",pid=%s,fd=3))\n' "${FAKE_SS_HOST_PORT:-6399}" "${FAKE_SS_HOST_PID:-1}"
+  fi
+fi
+exit 0
+BASH;
+        $path = (string) $fixture['fake_bin'] . '/ss';
+        file_put_contents($path, str_replace('__WORKER_PID__', (string) $workerPid, $script));
+        chmod($path, 0755);
     }
 
     /** @param array<string,mixed> $fixture */

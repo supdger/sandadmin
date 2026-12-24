@@ -187,7 +187,8 @@ final class IsolationGuard
     private static function assertWorkerInstance(string $baseUrl, string $serverRoot): array
     {
         $endpoint = self::endpoint($baseUrl);
-        $workers = WorkerProcess::snapshot($endpoint['port'], WorkerProcess::hostFromUrl($baseUrl));
+        $targetHost = WorkerProcess::hostFromUrl($baseUrl);
+        $workers = WorkerProcess::snapshot($endpoint['port'], $targetHost);
         if ($workers === []) {
             throw new \RuntimeException('8791 上找不到与 base-url 匹配的本机 Webman worker，拒绝把请求发给未核验实例');
         }
@@ -200,6 +201,14 @@ final class IsolationGuard
         if (!self::masterMatchesServerRoot($ppid, $serverRoot)) {
             throw new \RuntimeException('8791 Webman master 不属于传入 server-root 的隔离实例');
         }
+        $workerPids = array_values(array_map(static fn (array $worker): int => (int) $worker['pid'], $workers));
+        WorkerProcess::assertTargetSocketOwnership(
+            WorkerProcess::listeningSockets($endpoint['port']),
+            $targetHost,
+            $endpoint['port'],
+            $ppid,
+            $workerPids,
+        );
         if (!WorkerProcess::processMatchesFingerprint($ppid, $masterIdentity)) {
             throw new \RuntimeException('8791 Webman master 在核验期间发生替换，拒绝继续');
         }

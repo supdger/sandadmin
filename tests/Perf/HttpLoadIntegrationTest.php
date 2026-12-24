@@ -49,34 +49,12 @@ final class HttpLoadIntegrationTest extends TestCase
         self::assertIsResource($socket, '8791 隔离测试端口被占用：' . $error);
         fclose($socket);
 
-        $serverLog = sys_get_temp_dir() . '/sand-perf-fixture-' . $port . '.log';
-        $process = proc_open(
-            [PHP_BINARY, '-S', '127.0.0.1:' . $port, $root . '/tools/perf/fixture/selftest-server.php'],
-            [0 => ['pipe', 'r'], 1 => ['file', $serverLog, 'a'], 2 => ['file', $serverLog, 'a']],
-            $pipes,
-        );
-        self::assertIsResource($process);
         $fixtureBase = sys_get_temp_dir() . '/sand-perf-http-load-fixture-' . bin2hex(random_bytes(4));
         $fixtureServerRoot = $fixtureBase . '/server';
         mkdir($fixtureServerRoot, 0775, true);
         file_put_contents($fixtureServerRoot . '/.sand-perf-isolation', "ci-test\n");
         file_put_contents($fixtureServerRoot . '/.env', "DB_HOST=127.0.0.1\nDB_PORT=5432\nDB_NAME=sand_test\n");
-        file_put_contents($fixtureServerRoot . '/start.php', <<<'PHP'
-<?php
-$child = pcntl_fork();
-if ($child === 0) {
-    cli_set_process_title('WorkerMan: worker process  webman http://127.0.0.1:8791');
-    while (true) { sleep(1); }
-}
-if (function_exists('pcntl_async_signals') && function_exists('pcntl_signal')) {
-    pcntl_async_signals(true);
-    pcntl_signal(SIGTERM, static function () use ($child): void {
-        if ($child > 0 && function_exists('posix_kill')) { @posix_kill($child, SIGTERM); }
-        exit(0);
-    });
-}
-while (true) { sleep(1); }
-PHP);
+        file_put_contents($fixtureServerRoot . '/start.php', perfFixtureStartPhp($port));
         $master = proc_open(
             [PHP_BINARY, 'start.php'],
             [0 => ['pipe', 'r'], 1 => ['file', $fixtureBase . '/master.log', 'a'], 2 => ['file', $fixtureBase . '/master.log', 'a']],
@@ -159,8 +137,6 @@ PHP);
             self::assertGreaterThan(0, $redirectResult['errors']);
             self::assertGreaterThan(0, $redirectResult['operations']['redirect_out']['errors']);
         } finally {
-            proc_terminate($process);
-            proc_close($process);
             proc_terminate($master);
             proc_close($master);
             usleep(100000);
@@ -177,7 +153,6 @@ PHP);
             @unlink($planFile);
             @unlink($resultFile);
             @unlink($redirectResultFile);
-            @unlink($serverLog);
         }
     }
 }

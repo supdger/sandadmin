@@ -46,6 +46,9 @@ final class WhitelistCommand
     /** @return array{code:int,output:list<string>} */
     public static function webmanReload(string $serverRoot, int $masterPid, string $masterIdentity): array
     {
+        if ($masterPid < 1) {
+            throw new \InvalidArgumentException('master PID 非法，拒绝 reload');
+        }
         $root = realpath($serverRoot);
         if (!is_string($root) || !is_file($root . '/start.php')) {
             throw new \InvalidArgumentException('server-root 缺少 start.php');
@@ -60,7 +63,18 @@ final class WhitelistCommand
             throw new \RuntimeException('reload PID 文件指向的 master 启动身份已变化，拒绝 reload');
         }
 
-        return self::run(['php', 'start.php', 'reload', '-g'], $root);
+        // Workerman reload -g 等价于向 master 发送 SIGUSR2；直接绑定已核验 PID 发信号，避免子命令重读被替换的 PID 文件。
+        if (function_exists('posix_kill') && defined('SIGUSR2')) {
+            if (@posix_kill($masterPid, SIGUSR2)) {
+                return ['code' => 0, 'output' => ['已向已核验 Webman master PID ' . $masterPid . ' 发送 SIGUSR2 优雅 reload 信号']];
+            }
+            $errno = function_exists('posix_get_last_error') ? posix_get_last_error() : 0;
+            $reason = function_exists('posix_strerror') ? posix_strerror($errno) : ('errno=' . $errno);
+
+            return ['code' => 1, 'output' => ['向已核验 Webman master PID ' . $masterPid . ' 发送 SIGUSR2 失败：' . $reason]];
+        }
+
+        return self::run(['kill', '-USR2', (string) $masterPid]);
     }
 
     public static function assertContainerName(string $name): void
