@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Application\Plugin;
 
 use PHPUnit\Framework\TestCase;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 
 /**
@@ -99,5 +100,38 @@ final class PluginAssemblyFingerprintTest extends TestCase
         $catalogB = new PluginExecutionCatalog([$binding]);
 
         self::assertNotSame($catalogA->releaseId(), $catalogB->releaseId(), 'HTTP 权限变化必须改变装配代次');
+    }
+
+    #[DataProvider('releaseReadCases')]
+    public function testCallbackFileReplacementCannotChangeExistingAssemblyRelease(bool $readBeforeReplacement): void
+    {
+        $file = $this->dir . '/copy-a/handler.php';
+        file_put_contents($file, "<?php return static fn (): string => 'old';\n");
+        $oldHandler = require $file;
+        self::assertInstanceOf(\Closure::class, $oldHandler);
+        $bindings = ['inventory.files' => ['plugin' => 'inventory', 'handler' => $oldHandler]];
+        $referenceCatalog = new PluginExecutionCatalog([], [], $bindings, $bindings);
+        $oldRelease = $referenceCatalog->releaseId();
+        $oldCatalog = new PluginExecutionCatalog([], [], $bindings, $bindings);
+        if ($readBeforeReplacement) {
+            self::assertSame($oldRelease, $oldCatalog->releaseId());
+        }
+
+        file_put_contents($file, "<?php return static fn (): string => 'new';\n");
+        $newHandler = require $file;
+        self::assertInstanceOf(\Closure::class, $newHandler);
+        $newBindings = ['inventory.files' => ['plugin' => 'inventory', 'handler' => $newHandler]];
+        $newCatalog = new PluginExecutionCatalog([], [], $newBindings, $newBindings);
+
+        self::assertSame('old', $oldHandler(), '原地替换不会替换 Worker 内存中的旧闭包');
+        self::assertSame('new', $newHandler());
+        self::assertNotSame($oldRelease, $newCatalog->releaseId());
+        self::assertSame($oldRelease, $oldCatalog->releaseId(), '首次读取前后，已装配的旧闭包都必须冻结旧代次');
+    }
+
+    /** @return array<string, array{bool}> */
+    public static function releaseReadCases(): array
+    {
+        return ['already read' => [true], 'never read' => [false]];
     }
 }

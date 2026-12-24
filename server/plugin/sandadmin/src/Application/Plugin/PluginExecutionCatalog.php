@@ -31,6 +31,8 @@ final readonly class PluginExecutionCatalog
     /** @var array<string, string> 开放为 SSE 入口的流式操作键 => 宿主登记的开流权限 */
     private array $streamPermissions;
 
+    private string $frozenReleaseId;
+
     /**
      * @param list<array{method: string, path: string, handler: string, plugin: string, invoker?: mixed, permission_kind?: mixed, permission_codes?: mixed}> $httpBindings
      * @param array<string, string> $taskBindings 任务类型 => 插件标识
@@ -100,6 +102,7 @@ final readonly class PluginExecutionCatalog
         }
         ksort($streamPermissions);
         $this->streamPermissions = $streamPermissions;
+        $this->frozenReleaseId = $this->calculateReleaseId();
     }
 
     public static function empty(): self
@@ -301,10 +304,18 @@ final readonly class PluginExecutionCatalog
     }
 
     /**
-     * 当前冻结装配代次。覆盖 HTTP、任务、文件与流式四段绑定；闭包按定义文件内容哈希
-     * 加行号参与摘要，同一制品跨进程代次一致，内容任何变化都会改变代次。
+     * 构造时冻结的装配代次；读取不再检查回调或磁盘，原地替换制品不会提升旧装配代次。
      */
     public function releaseId(): string
+    {
+        return $this->frozenReleaseId;
+    }
+
+    /**
+     * 装配时覆盖 HTTP、任务、文件与流式四段绑定；闭包按定义文件内容哈希
+     * 加行号参与摘要，同一制品跨进程代次一致，制品内容变化由新装配生成新代次。
+     */
+    private function calculateReleaseId(): string
     {
         $http = [];
         foreach ($this->httpRoutes as $route => $binding) {
@@ -355,8 +366,8 @@ final readonly class PluginExecutionCatalog
     }
 
     /**
-     * 闭包指纹按文件内容哈希 + 行号计算：同一制品复制到不同目录代次一致，
-     * 文件内容任何变化（含无关段落）都会改变代次，与部署制品的整包替换口径一致。
+     * 装配时按文件内容哈希 + 行号计算闭包指纹：同一制品复制到不同目录代次一致，
+     * 新装配读取的文件内容变化（含无关段落）会改变代次，与部署制品的整包替换口径一致。
      *
      * @param callable $handler
      */

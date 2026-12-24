@@ -978,6 +978,74 @@ final class ConnectionRegistryTest extends TestCase
         self::assertSame('plugin_orders', $response->rawBody());
     }
 
+    public function testInPlaceCallbackUpgradeRejectsOldWebAssemblyAndRunsNewCallback(): void
+    {
+        $file = sys_get_temp_dir() . '/sand-web-upgrade-' . bin2hex(random_bytes(6)) . '.php';
+        $ledger = new \Sandadmin\Tests\Support\AuthoritativePluginLedger();
+        $assemble = static function (\Closure $callback) use ($ledger): array {
+            $invoker = new class($callback) implements PluginHttpInvokerInterface {
+                public int $calls = 0;
+
+                /** @param \Closure(): string $callback */
+                public function __construct(private readonly \Closure $callback)
+                {
+                }
+
+                public function invoke(
+                    string $handlerKey,
+                    Request $request,
+                    PluginConnectionIdentity $identity,
+                    ConnectionRegistry $registry,
+                    array $routeParams = [],
+                ): Response {
+                    $this->calls++;
+
+                    return new Response(200, [], ($this->callback)());
+                }
+            };
+            $catalog = new PluginExecutionCatalog([[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => self::INVENTORY_HANDLER,
+                'plugin' => 'inventory',
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:ping:read'],
+                'invoker' => $invoker,
+            ]], [], ['inventory.files' => ['plugin' => 'inventory', 'handler' => $callback]]);
+            $kernel = BizKernel::fromRegistry(
+                ConnectionRegistry::fromDatabaseConfig(self::databaseConfig()),
+                $ledger,
+                $catalog,
+                new FixedPrincipalProvider(new OrgActor(1, 'tester', null, false, ['sand_inventory:ping:read'])),
+            );
+
+            return [$catalog, $kernel, $invoker];
+        };
+        try {
+            file_put_contents($file, "<?php return static fn (): string => 'old';\n");
+            $oldCallback = require $file;
+            self::assertInstanceOf(\Closure::class, $oldCallback);
+            [$oldCatalog, $oldKernel, $oldInvoker] = $assemble($oldCallback);
+            $ledger->enable('inventory', '1.0.0', $oldCatalog->releaseId());
+            self::assertSame('old', $oldKernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request())->rawBody());
+
+            file_put_contents($file, "<?php return static fn (): string => 'new';\n");
+            $newCallback = require $file;
+            self::assertInstanceOf(\Closure::class, $newCallback);
+            [$newCatalog, $newKernel] = $assemble($newCallback);
+            $ledger->enable('inventory', '1.0.0', $newCatalog->releaseId());
+            try {
+                $oldKernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
+                self::fail('原地升级后旧 Web 装配必须按代次拒绝');
+            } catch (\Sandadmin\Domain\Plugin\PluginDisabledException) {
+                self::assertSame(1, $oldInvoker->calls, '旧回调不得在新代次发布后再次执行');
+            }
+            self::assertSame('new', $newKernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request())->rawBody());
+        } finally {
+            @unlink($file);
+        }
+    }
+
     public function testHttpControllerReturningNonResponseIsRejectedAndIdentityRevoked(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
