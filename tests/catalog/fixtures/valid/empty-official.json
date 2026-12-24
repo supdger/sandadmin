@@ -1,0 +1,45 @@
+{
+  "schema_version": "1.0.0",
+  "contract": {
+    "status": "frozen_n00",
+    "catalog_format": "sandadmin.plugin-catalog/1",
+    "kernel_api_version": "1.0.0",
+    "manifest_contract_version": "1.0.0",
+    "updated_time": "2026-12-21T00:00:00Z",
+    "revision": 1
+  },
+  "distribution": {
+    "trusted_sources": [
+      {
+        "id": "github-release",
+        "type": "github_release",
+        "host": "github.com",
+        "download_url_template": "https://github.com/{repository}/releases/download/{release_tag}/{file_name}"
+      }
+    ],
+    "signature": {
+      "required": true,
+      "algorithm": "ed25519",
+      "detached": true,
+      "key_source": "kernel_compiled_keyring",
+      "trusted_key_ids": []
+    }
+  },
+  "database_policy": {
+    "supported_drivers": [
+      "pgsql",
+      "mysql"
+    ],
+    "minimum_versions": {
+      "pgsql": "15.0",
+      "mysql": "8.4"
+    }
+  },
+  "retirement_policy": {
+    "deprecated_marker": "deprecated 表示仍在目录中提供但不再推荐新装；已安装实例可继续使用并收到升级或替换建议。",
+    "retired_marker": "retired 表示停止对新安装开放，仅保留历史元数据用于已安装实例识别、升级决策和迁移指引。",
+    "installed_data_rule": "退役或下线不删除任何业务数据、迁移账本、权限授权历史或审计记录；清理只能走独立离线维护流程。",
+    "notice_required": "凡标记 deprecated 或 retired 的条目必须提供普通管理员可直接阅读的原因、影响和下一步建议，不得只给错误码。"
+  },
+  "plugins": []
+}

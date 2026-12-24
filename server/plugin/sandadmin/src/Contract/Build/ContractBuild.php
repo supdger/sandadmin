@@ -97,6 +97,8 @@ final class ContractBuild
                         'method' => strtoupper($op['method']),
                         'path' => $op['path'],
                         'handler' => $op['handler'],
+                        'permission_kind' => $op['permission_kind'],
+                        'permission_codes' => $op['permission_codes'],
                     ];
                 }
             }

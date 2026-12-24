@@ -3,7 +3,7 @@
 先按顺序看三项：后端进程、端口、错误日志。
 
 ```bash
-cd /opt/sandadmin/current/server   # 宝塔通常是 /www/wwwroot/sandadmin/server
+cd /var/www/sandadmin/current/server   # 宝塔通常是 /www/wwwroot/sandadmin/current/server
 php start.php status
 ss -ltnp | grep 8791
 tail -n 80 runtime/logs/workerman.log
@@ -13,7 +13,7 @@ tail -n 80 runtime/logs/workerman.log
 
 | 现象 | 先查 | 处理 |
 | --- | --- | --- |
-| 浏览器 502 Bad Gateway | `ss -ltnp \| grep 8791` 无结果 | 后端没启动或已退出；进 `server/` 执行 `php start.php start -d`，再看 `runtime/logs/workerman.log` |
+| 浏览器 502 Bad Gateway | `ss -ltnp \| grep 8791` 无结果 | 后端没启动或已退出；进 `current/server/` 执行 `php start.php start -d`，再看 `runtime/logs/workerman.log` |
 | 启动提示端口占用 | `ss -ltnp \| grep 8791` | 已有进程占用；确认是否重复启动，或改 `.env` 的 `SANDADMIN_SERVER_PORT` 并同步改 Nginx |
 | `php start.php status` 显示异常 | `runtime/webman.pid` 与真实进程不一致 | 先 `php start.php stop`，确认无残留进程后再启动；不要手工删 pid 当作修复 |
 | 域名打开是 Nginx 默认页 | 当前域名没命中站点 `server_name` | 改站点域名，或把访问域名加入 `server_name` 后 `nginx -t && systemctl reload nginx` |
@@ -44,10 +44,10 @@ tail -n 80 runtime/logs/workerman.log
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| 首页白屏 | `root` 没指到发行包 `server/public` | 检查 `server/public/index.html` 是否存在；不要把 `root` 指到 `admin-web/` 源码目录 |
+| 首页白屏 | `root` 没指到 `current/server/public`，或发行制品不完整 | 检查 `current/server/public/index.html` 是否存在；生产只重新安装发行制品，不在服务器构建前端 |
 | 刷新子页面 404 | 没配 SPA 回退 | `location / { try_files $uri $uri/ /index.html; }` |
-| `/assets/` 404 | `server/public` 不完整或路径指错 | 重新放置完整发行包，不要只拷贝 `index.html` |
-| 在生产包里找 `admin-web/dist` | 发行包已把前端产物并入 `server/public` 并移除 `admin-web/dist` | 改用 `server/public`；只有源码构建时才有临时的 `admin-web/dist` |
+| `/assets/` 404 | `current/server/public` 不完整或路径指错 | 重新安装完整发行制品，不要只拷贝 `index.html` |
+| 在生产包里找 `admin-web/dist` | 发行制品已把前端产物并入 `server/public` 并移除 `admin-web/dist` | 改用 `server/public`；只有源码构建时才有临时的 `admin-web/dist` |
 | `/uploads/` 404 | 生产模板不再提供上传目录公开直出 | 这是预期行为；附件走 `/api/admin/v1/files/{file_id}/download`，由后端鉴权 |
 | 上传文件能绕过登录直接访问 | 错误把 `server/runtime/files` 做了公开 alias | 立即删除该 alias 并 reload Nginx；上传目录不能公开暴露 |
 
