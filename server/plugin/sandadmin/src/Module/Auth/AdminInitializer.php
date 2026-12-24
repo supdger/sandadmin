@@ -202,18 +202,6 @@ final class AdminInitializer
             PermissionRegistry::TASK_INDEX,
             PermissionRegistry::FILE_INDEX,
             PermissionRegistry::FILE_DELETE,
-            PermissionRegistry::AI_CONVERSATION_INDEX,
-            PermissionRegistry::AI_CONVERSATION_CREATE,
-            PermissionRegistry::AI_CONVERSATION_UPDATE,
-            PermissionRegistry::AI_CONVERSATION_DELETE,
-            PermissionRegistry::AI_CONVERSATION_CHAT,
-            PermissionRegistry::AI_PROVIDER_INDEX,
-            PermissionRegistry::AI_KNOWLEDGE_INDEX,
-            PermissionRegistry::AI_KNOWLEDGE_SEARCH,
-            PermissionRegistry::AI_ORG_INDEX,
-            PermissionRegistry::AI_TASK_INDEX,
-            PermissionRegistry::AI_HEALTH_INDEX,
-            PermissionRegistry::AI_AUDIT_INDEX,
         ];
     }
 
@@ -232,10 +220,6 @@ final class AdminInitializer
             PermissionRegistry::UPDATE_INDEX,
             PermissionRegistry::TASK_INDEX,
             PermissionRegistry::FILE_INDEX,
-            PermissionRegistry::AI_ORG_INDEX,
-            PermissionRegistry::AI_TASK_INDEX,
-            PermissionRegistry::AI_HEALTH_INDEX,
-            PermissionRegistry::AI_AUDIT_INDEX,
         ];
     }
 

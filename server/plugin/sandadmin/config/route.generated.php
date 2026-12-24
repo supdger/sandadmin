@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:28fd834192feb5e659c4960a0df32ffb45804d855dc80fb89cce356ffe8e9bfb
+// 源哈希: sha256:fa07a6492c08167b5c0c796668b8962e86b4e99434b6cdfdf5ca825b8567b3ae
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -25,7 +25,6 @@ use Sandadmin\Http\PackageController;
 use Sandadmin\Http\SetupController;
 use Sandadmin\Http\TaskController;
 use Sandadmin\Http\UpdateProbeController;
-use Sandadmin\Module\Ai\AiAdminController;
 use Webman\Route;
 
 // Config::loadFromDir 会按 *.php 误包本表（只排除基名 route.php）：
@@ -36,21 +35,6 @@ if (!defined('SAND_CONTRACT_ROUTE_LOAD')) {
     return [];
 }
 
-Route::get('/api/admin/v1/ai/providers', [AiAdminController::class, 'providersIndex']);
-Route::post('/api/admin/v1/ai/providers', [AiAdminController::class, 'providersStore']);
-Route::get('/api/admin/v1/ai/providers/enabled', [AiAdminController::class, 'providerOptionsIndex']);
-Route::put('/api/admin/v1/ai/providers/{provider_id}', [AiAdminController::class, 'providersUpdate']);
-Route::delete('/api/admin/v1/ai/providers/{provider_id}', [AiAdminController::class, 'providersDestroy']);
-Route::post('/api/admin/v1/ai/providers/{provider_id}/test', [AiAdminController::class, 'providersTest']);
-Route::get('/api/admin/v1/ai/agents', [AiAdminController::class, 'agentsIndex']);
-Route::get('/api/admin/v1/ai/knowledge/collections', [AiAdminController::class, 'knowledgeCollectionsIndex']);
-Route::post('/api/admin/v1/ai/knowledge/search', [AiAdminController::class, 'knowledgeSearch']);
-Route::get('/api/admin/v1/ai/conversations', [AiAdminController::class, 'conversationsIndex']);
-Route::post('/api/admin/v1/ai/conversations', [AiAdminController::class, 'conversationsStore']);
-Route::post('/api/admin/v1/ai/conversations/stream', [AiAdminController::class, 'conversationsStream']);
-Route::put('/api/admin/v1/ai/conversations/{conversation_id}', [AiAdminController::class, 'conversationsUpdate']);
-Route::delete('/api/admin/v1/ai/conversations/{conversation_id}', [AiAdminController::class, 'conversationsDestroy']);
-Route::get('/api/admin/v1/ai/conversations/{conversation_id}/messages', [AiAdminController::class, 'conversationsMessages']);
 Route::get('/health/live', [HealthController::class, 'live']);
 Route::get('/health/ready', [HealthController::class, 'ready']);
 Route::get('/health/release', [HealthController::class, 'release']);
