@@ -19,7 +19,7 @@ final readonly class PluginExecutionCatalog
     /** @var array<string, array{handler: string, plugin: string, invoker: ?PluginHttpInvokerInterface, permission_kind: string, permission_codes: list<string>}> */
     private array $httpRoutes;
 
-    /** @var array<string, string> */
+    /** @var array<string, array{plugin: string, handler: string|null}> */
     private array $taskTypes;
 
     /** @var array<string, array{plugin: string, handler: callable}> */
@@ -35,7 +35,7 @@ final readonly class PluginExecutionCatalog
 
     /**
      * @param list<array{method: string, path: string, handler: string, plugin: string, invoker?: mixed, permission_kind?: mixed, permission_codes?: mixed}> $httpBindings
-     * @param array<string, string> $taskBindings 任务类型 => 插件标识
+     * @param array<string, mixed> $taskBindings 任务类型 => 插件标识，或宿主登记的 plugin+handler 绑定
      * @param array<array-key, mixed> $fileUsageBindings 文件用途键 => 宿主登记的 plugin+handler 绑定
      * @param array<array-key, mixed> $streamOperationBindings 流式短期操作键 => 宿主登记的 plugin+handler 绑定
      */
@@ -78,11 +78,24 @@ final readonly class PluginExecutionCatalog
         }
 
         $taskTypes = [];
-        foreach ($taskBindings as $type => $plugin) {
+        foreach ($taskBindings as $type => $binding) {
             if (preg_match('/^[a-z][a-z0-9_.]{0,63}$/', (string) $type) !== 1) {
                 throw new \InvalidArgumentException('invalid plugin task type');
             }
-            $taskTypes[(string) $type] = self::pluginCode($plugin, 'task.' . (string) $type);
+            $handlerFingerprint = null;
+            $plugin = $binding;
+            if (is_array($binding)) {
+                $handler = $binding['handler'] ?? null;
+                if (!$handler instanceof PluginTaskHandler) {
+                    throw new \InvalidArgumentException('invalid plugin task handler binding');
+                }
+                $handlerFingerprint = self::objectFingerprint($handler);
+                $plugin = $binding['plugin'] ?? null;
+            }
+            $taskTypes[(string) $type] = [
+                'plugin' => self::pluginCode($plugin, 'task.' . (string) $type),
+                'handler' => $handlerFingerprint,
+            ];
         }
 
         $this->httpRoutes = $httpRoutes;
@@ -113,7 +126,7 @@ final readonly class PluginExecutionCatalog
     /**
      * 读取契约构建产物中的 HTTP 路由主体绑定；产物缺 bindings 字段按空表处理。
      *
-     * @param array<string, string> $taskBindings
+     * @param array<string, mixed> $taskBindings
      * @param array<array-key, mixed> $fileUsageBindings
      * @param array<array-key, mixed> $streamOperationBindings
      */
@@ -167,10 +180,7 @@ final readonly class PluginExecutionCatalog
 
         return self::fromGeneratedFile(
             $generatedFile ?? dirname(__DIR__, 3) . '/config/plugin-routes.generated.json',
-            array_map(
-                static fn (array $binding): string => $binding['plugin'],
-                self::resolveTaskHandlers(is_array($taskConfig) ? $taskConfig : []),
-            ),
+            self::resolveTaskHandlers(is_array($taskConfig) ? $taskConfig : []),
             self::resolveFileUsages(is_array($fileConfig) ? $fileConfig : []),
             self::resolveStreamOperations(is_array($streamConfig) ? $streamConfig : []),
         );
@@ -321,8 +331,12 @@ final readonly class PluginExecutionCatalog
         foreach ($this->httpRoutes as $route => $binding) {
             $http[$route] = [
                 'handler' => $binding['handler'],
+                'handler_impl' => self::methodFingerprint($binding['handler']),
                 'plugin' => $binding['plugin'],
-                'invoker' => $binding['invoker'] === null ? null : $binding['invoker']::class,
+                'invoker' => $binding['invoker'] === null ? null : [
+                    'class' => $binding['invoker']::class,
+                    'impl' => self::objectFingerprint($binding['invoker']),
+                ],
                 'permission_kind' => $binding['permission_kind'],
                 'permission_codes' => $binding['permission_codes'],
             ];
@@ -365,8 +379,43 @@ final readonly class PluginExecutionCatalog
         return $rows;
     }
 
+    /** HTTP 声明的 Class::method 处理器：能反射时按定义文件内容参与代次，未装载时保留稳定身份。 */
+    private static function methodFingerprint(string $handler): string
+    {
+        [$class, $method] = explode('::', $handler, 2);
+        if (!class_exists($class) || !method_exists($class, $method)) {
+            return 'unresolved:' . $handler;
+        }
+        try {
+            return self::reflectionFingerprint('method:' . $handler, new \ReflectionMethod($class, $method));
+        } catch (\ReflectionException) {
+            return 'unresolved:' . $handler;
+        }
+    }
+
+    /** 对象处理器按定义文件内容参与代次；同一制品复制到不同目录仍得到同一指纹。 */
+    private static function objectFingerprint(object $object): string
+    {
+        return self::reflectionFingerprint('object:' . $object::class, new \ReflectionClass($object));
+    }
+
+    /** @param \ReflectionClass<object>|\ReflectionFunctionAbstract $reflection */
+    private static function reflectionFingerprint(string $kind, \ReflectionClass|\ReflectionFunctionAbstract $reflection): string
+    {
+        $file = $reflection->getFileName();
+        $start = $reflection->getStartLine();
+        $end = $reflection->getEndLine();
+        $lines = (is_int($start) ? (string) $start : '?') . '-' . (is_int($end) ? (string) $end : '?');
+        if (!is_string($file) || $file === '') {
+            return $kind . ':internal:' . $lines;
+        }
+        $digest = is_file($file) ? hash_file('sha256', $file) : false;
+
+        return $kind . ':' . (is_string($digest) ? $digest : 'unreadable') . ':' . $lines;
+    }
+
     /**
-     * 装配时按文件内容哈希 + 行号计算闭包指纹：同一制品复制到不同目录代次一致，
+     * 装配时按文件内容哈希 + 行号计算处理器指纹：同一制品复制到不同目录代次一致，
      * 新装配读取的文件内容变化（含无关段落）会改变代次，与部署制品的整包替换口径一致。
      *
      * @param callable $handler
@@ -374,25 +423,28 @@ final readonly class PluginExecutionCatalog
     private static function callbackFingerprint(callable $handler): string
     {
         if ($handler instanceof \Closure) {
-            $reflection = new \ReflectionFunction($handler);
-            $file = $reflection->getFileName();
-            $lines = $reflection->getStartLine() . '-' . $reflection->getEndLine();
-            if (!is_string($file) || $file === '') {
-                return 'closure:internal:' . $lines;
-            }
-            $digest = is_file($file) ? hash_file('sha256', $file) : false;
-
-            return 'closure:' . (is_string($digest) ? $digest : 'unreadable') . ':' . $lines;
+            return self::reflectionFingerprint('closure', new \ReflectionFunction($handler));
         }
         if (is_string($handler)) {
-            return 'string:' . $handler;
+            if (self::isHandlerKey($handler)) {
+                return self::methodFingerprint($handler);
+            }
+            try {
+                return self::reflectionFingerprint('function:' . $handler, new \ReflectionFunction($handler));
+            } catch (\ReflectionException) {
+                return 'string:' . $handler;
+            }
         }
         if (is_array($handler)) {
             $target = $handler[0];
             $method = $handler[1];
-            $targetText = is_object($target) ? 'object:' . $target::class : 'class:' . (string) $target;
+            try {
+                return self::reflectionFingerprint('callback', new \ReflectionMethod($target, (string) $method));
+            } catch (\ReflectionException) {
+                $targetText = is_object($target) ? 'object:' . $target::class : 'class:' . (string) $target;
 
-            return $targetText . '::' . (string) $method;
+                return $targetText . '::' . (string) $method;
+            }
         }
 
         return 'unknown';
@@ -441,7 +493,7 @@ final readonly class PluginExecutionCatalog
 
     public function pluginForTask(string $type): ?string
     {
-        return $this->taskTypes[$type] ?? null;
+        return $this->taskTypes[$type]['plugin'] ?? null;
     }
 
     public function pluginForFileUsage(string $usage): ?string

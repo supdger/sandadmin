@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Application\Plugin;
 use PHPUnit\Framework\TestCase;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Task\PluginTaskHandler;
 
 /**
  * 装配代次指纹的目录无关性：同一份制品复制到不同目录必须产出同一 releaseId，
@@ -100,6 +101,49 @@ final class PluginAssemblyFingerprintTest extends TestCase
         $catalogB = new PluginExecutionCatalog([$binding]);
 
         self::assertNotSame($catalogA->releaseId(), $catalogB->releaseId(), 'HTTP 权限变化必须改变装配代次');
+    }
+
+    public function testModifiedHttpHandlerImplementationProducesDifferentReleaseId(): void
+    {
+        $file = $this->dir . '/copy-a/handler.php';
+        file_put_contents($file, "<?php final class FingerprintHttpFixture { public function files(): string { return 'old'; } }\n");
+        require_once $file;
+        $binding = [
+            'method' => 'GET',
+            'path' => '/inventory/files',
+            'handler' => 'FingerprintHttpFixture::files',
+            'plugin' => 'inventory',
+            'permission_kind' => 'authenticated',
+            'permission_codes' => [],
+        ];
+        $oldCatalog = new PluginExecutionCatalog([$binding]);
+
+        file_put_contents($file, "<?php final class FingerprintHttpFixture { public function files(): string { return 'new'; } }\n");
+        $newCatalog = new PluginExecutionCatalog([$binding]);
+
+        self::assertNotSame($oldCatalog->releaseId(), $newCatalog->releaseId(), 'HTTP 处理器实现变化必须改变装配代次');
+    }
+
+    public function testModifiedTaskHandlerImplementationProducesDifferentReleaseId(): void
+    {
+        $file = $this->dir . '/copy-a/handler.php';
+        $source = static function (string $return): string {
+            return '<?php final class FingerprintTaskFixture implements \\Sandadmin\\Task\\PluginTaskHandler {'
+                . ' public function handle(\\Sandadmin\\Task\\TaskRun $task, \\Sandadmin\\Task\\TaskProgress $progress): ?array { return null; }'
+                . ' public function handleForPlugin(\\Sandadmin\\Task\\TaskRun $task, \\Sandadmin\\Task\\TaskProgress $progress, \\Sandadmin\\Infra\\Db\\Connection\\PluginConnectionIdentity $plugin): ?array { return [\'' . $return . '\']; }'
+                . " }\nreturn new FingerprintTaskFixture();\n";
+        };
+        file_put_contents($file, $source('old'));
+        $handler = require_once $file;
+        self::assertInstanceOf(PluginTaskHandler::class, $handler);
+        $binding = ['inventory.sync' => ['plugin' => 'inventory', 'handler' => $handler]];
+        $oldCatalog = new PluginExecutionCatalog([], $binding);
+
+        file_put_contents($file, $source('new'));
+        $newCatalog = new PluginExecutionCatalog([], $binding);
+
+        self::assertSame('inventory', $oldCatalog->pluginForTask('inventory.sync'));
+        self::assertNotSame($oldCatalog->releaseId(), $newCatalog->releaseId(), '任务处理器实现变化必须改变装配代次');
     }
 
     #[DataProvider('releaseReadCases')]
