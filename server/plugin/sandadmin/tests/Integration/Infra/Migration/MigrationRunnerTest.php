@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Infra\Migration;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
@@ -436,6 +437,48 @@ final class MigrationRunnerTest extends TestCase
         ));
     }
 
+
+    public function testCommandUpgradeReconcilesAuditorPermissionsWithoutPendingMigrations(): void
+    {
+        $this->resetSchema();
+        $this->runner()->upgrade();
+        $this->conn()->insert('sand_system_role', [
+            'name' => '只读审计员',
+            'code' => 'audit_readonly',
+            'remark' => '存量实例',
+            'data_scope' => 'all',
+            'is_system' => true,
+            'is_super' => false,
+            'status' => 1,
+        ]);
+        $roleId = $this->conn()->fetchOne("SELECT id FROM sand_system_role WHERE code = 'audit_readonly'");
+        self::assertIsNumeric($roleId);
+        $this->conn()->insert('sand_system_role_permission', [
+            'role_id' => (int) $roleId,
+            'permission_code' => 'system:user:index',
+        ]);
+
+        ob_start();
+        try {
+            $exit = MigrationCommand::execute(
+                ['migrate.php', 'up', '--dsn=' . (string) self::$url, '--recovery-point=integration-auditor-reconcile'],
+                dirname(__DIR__, 6),
+            );
+        } finally {
+            $output = ob_get_clean();
+        }
+
+        self::assertSame(0, $exit);
+        self::assertIsString($output);
+        self::assertStringContainsString('内置审计员权限对账完成', $output);
+        self::assertSame(
+            [PermissionRegistry::AUDIT_LOG_INDEX, PermissionRegistry::LOGIN_LOG_INDEX, 'system:user:index'],
+            $this->conn()->fetchFirstColumn(
+                'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ? ORDER BY permission_code',
+                [(int) $roleId],
+            ),
+        );
+    }
 
     public function testSqlDoneFinalizeMatchesDialectReceiptContract(): void
     {
