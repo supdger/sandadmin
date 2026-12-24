@@ -13,7 +13,7 @@ use Sandadmin\Infra\File\SafeFs;
 
 /**
  * 离线包安装/升级/卸载执行器（CLI 通道）。顺序：构建闸 → Ed25519 验签
- * → 检查 zip → 安装闸 → journal → 解包暂存 → 落位 → 迁移执行 → 记账本 → 契约收集。
+ * → 检查 zip → 安装闸 → journal → 解包暂存 → 落位 → 契约预检 → 迁移执行 → 记账本 → 契约收集。
  * 验签在解包前，拒绝零副作用；失败回滚，进程中断由 journal 恢复。
  * signature_verified 真验签通过才为 true，未签名放行（仅未编译版 +
  * 显式 allowUnsigned）为 false。buildManifest 是构建清单路径，缺失或
@@ -254,7 +254,7 @@ final class PackageExecutor
 
     /**
      * 顺序：编译闸 → 隔离复制 → 副本验签 → 副本 inspect → 安装闸 → journal
-     * → 副本解包暂存 → 落位 → 记账 → 契约收集 → 清隔离目录。
+     * → 副本解包暂存 → 落位 → 契约预检 → 迁移 → 记账 → 契约收集 → 清隔离目录。
      * TOCTOU 消解：zip 先流式拷入本操作独占的 iso-<hex> 隔离目录，之后
      * 验签/检查/解包只操作隔离副本，原路径不再使用；验签失败零载荷写入，
      * 隔离副本随清理回收，清理失败如实进 problems 不吞掉。
@@ -370,6 +370,12 @@ final class PackageExecutor
             }
             SafeFs::moveGuarded($staged, $pluginPath, [$this->workDir], [$this->pluginDir]);
             $journal->mark($id, 'placed');
+            $stage = 'collect';
+            $precheck = ContractBuild::validatePlugins($this->repoRoot);
+            if ($precheck['result'] !== 'ok') {
+                $pending = array_merge($precheck['problems'], $precheck['conflicts']);
+                throw new \RuntimeException('插件契约收集未通过');
+            }
             $stage = 'migrate';
             if ($manifest->migrations !== null && $this->migrationExecutor !== null) {
                 $this->migrationExecutor->apply($manifest, $pluginPath);

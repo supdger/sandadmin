@@ -355,6 +355,22 @@ final class PackageExecutorTest extends TestCase
         $this->assertNoSideEffects('sand-hello');
     }
 
+    public function testContractConflictHappensBeforeMigration(): void
+    {
+        $migrations = new FakeMigrationExecutor();
+        $zip = $this->controlledMigrationZip('hello-conflict-before-migration', [
+            'plugin/sand-hello/contract/openapi.yaml' => self::CONFLICT_YAML,
+        ]);
+
+        $result = $this->executor(migrationExecutor: $migrations)->install($zip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('collect', $result['stage']);
+        self::assertSame([], $migrations->appliedPayloadRoots);
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+        self::assertNull($this->registry->installedVersion('sand-hello'));
+    }
+
     public function testInstallTwiceRejected(): void
     {
         $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
@@ -1113,8 +1129,11 @@ final class PackageExecutorTest extends TestCase
         return $file;
     }
 
-    /** 打一份声明了受控迁移且契约完整的 sand-hello 测试包。 */
-    private function controlledMigrationZip(string $name): string
+    /**
+     * 打一份声明了受控迁移且契约完整的 sand-hello 测试包。
+     * @param array<string, string> $extra
+     */
+    private function controlledMigrationZip(string $name, array $extra = []): string
     {
         $upSql = <<<'SQL'
             -- target_version: 0.1.0
@@ -1145,11 +1164,11 @@ final class PackageExecutorTest extends TestCase
                 'namespace' => 'sand-hello',
                 'directories' => ['pgsql' => 'database/migrations'],
             ],
-        ]), [
+        ]), array_merge([
             'plugin/sand-hello/database/migrations/schema-contract.json' => $contract,
             'plugin/sand-hello/database/migrations/0001_create_item.sql' => $upSql,
             'plugin/sand-hello/database/migrations/0001_create_item.down.sql' => $downSql,
-        ]);
+        ], $extra));
 
         return $file;
     }
