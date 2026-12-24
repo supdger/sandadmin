@@ -104,6 +104,10 @@ export function resolveDropMove(args: {
   if (dragged.type === 'group' && targetParentKey !== null) {
     return { ok: false, reason: 'depth' };
   }
+  // 编辑器只维护前两层；嵌套插件分组不能再当“放入”落点。
+  if (effectiveZone === 'into' && targetRow.depth === 1) {
+    return { ok: false, reason: 'depth' };
+  }
   // 分组不能装下自己（它的子行解析出来的父键就是它自己）。
   if (targetParentKey === dragKey) {
     return { ok: false, reason: 'self' };

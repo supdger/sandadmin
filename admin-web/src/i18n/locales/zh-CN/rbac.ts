@@ -42,6 +42,9 @@ export default {
       saveAndSet: '保存并设置权限',
       saveOnly: '先保存，以后再设',
       saving: '保存中…',
+      highRiskTitle: '确认改写高权限角色吗？',
+      highRiskContent: '这个角色带有用户或角色管理权限。保存后，使用这个角色的人会按新状态生效。',
+      highRiskConfirm: '确认保存',
     },
     copyModal: {
       title: '复制角色',
@@ -107,6 +110,9 @@ export default {
     selectedCount: '已选 {{count}} 项',
     cancel: '取消',
     save: '保存',
+    highRiskTitle: '确认调整角色权限吗？',
+    highRiskContent: '这次保存会改变角色权限或数据范围，用这个角色的人会马上按新权限使用。请确认已经核对。',
+    highRiskConfirm: '确认保存',
     saving: '保存中…',
     toastSaved: '已保存「{{name}}」的权限',
     toastSavedUsers: '已保存「{{name}}」的权限，用这个角色的 {{count}} 个人马上生效',
@@ -190,7 +196,7 @@ export default {
       deleteLinkBody: '删除后左侧菜单里不再有这个链接，不能恢复。',
       deleteGroupTitle: '删除「{{name}}」？',
       deleteGroupBody:
-        '里面的 {{count}} 个菜单会自动移回它们原来的分组；你加的外部链接会一起删除。此操作不能撤销。',
+        '里面还有 {{count}} 个菜单。先把它们移走或删除，才能删这个分组。',
       deleteGroupEmptyBody: '删除后不能恢复。',
       resetTitle: '把菜单恢复成默认的样子？',
       resetBody:

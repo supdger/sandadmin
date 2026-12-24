@@ -13,6 +13,9 @@ import {
 import { FIELD_NAME_WIDTH } from '@/components/fieldWidth';
 import { useFormIdempotencyKey } from '@/hooks/useFormIdempotencyKey';
 import { adminErrorMessage } from '@/lib/adminError';
+import { isAdminApiError } from '@/lib/adminClient';
+
+const TYPE_CODE_PATTERN = /^[a-z][a-z0-9_.-]{1,63}$/;
 
 export interface DictTypeModalProps {
   visible: boolean;
@@ -27,8 +30,10 @@ export function DictTypeModal({ visible, type, onClose, onSaved }: DictTypeModal
   const { t } = useTranslation('dict');
   const queryClient = useQueryClient();
   const [name, setName] = useState(type?.name ?? '');
+  const [code, setCode] = useState(type?.code ?? '');
   const [remark, setRemark] = useState(type?.remark ?? '');
   const [nameError, setNameError] = useState<string | null>(null);
+  const [codeError, setCodeError] = useState<string | null>(null);
 
   const editing = type !== null;
   const submitKey = useFormIdempotencyKey(visible && !editing);
@@ -45,6 +50,10 @@ export function DictTypeModal({ visible, type, onClose, onSaved }: DictTypeModal
       onClose();
     },
     onError: (error) => {
+      if (isAdminApiError(error)) {
+        setNameError(error.fields?.name?.[0] ?? null);
+        setCodeError(error.fields?.code?.[0] ?? null);
+      }
       Toast.error(adminErrorMessage(error, t('typeModal.saveFailed')));
     },
   });
@@ -58,8 +67,18 @@ export function DictTypeModal({ visible, type, onClose, onSaved }: DictTypeModal
       setNameError(t('typeModal.nameRequired'));
       return;
     }
+    const trimmedCode = code.trim();
+    if (!editing && trimmedCode && !TYPE_CODE_PATTERN.test(trimmedCode)) {
+      setCodeError(t('typeModal.codeInvalid'));
+      return;
+    }
     setNameError(null);
-    save.mutate({ name: trimmed, remark: remark.trim() || null });
+    setCodeError(null);
+    save.mutate({
+      name: trimmed,
+      code: editing || !trimmedCode ? undefined : trimmedCode,
+      remark: remark.trim() || null,
+    });
   };
 
   return (
@@ -86,13 +105,40 @@ export function DictTypeModal({ visible, type, onClose, onSaved }: DictTypeModal
             maxLength={20}
             showClear
             placeholder={t('typeModal.namePlaceholder')}
-            onChange={setName}
+            onChange={(v) => {
+              setName(v);
+              if (nameError) setNameError(null);
+            }}
           />
           {nameError ? (
             <Typography.Text type="danger" size="small">
               {nameError}
             </Typography.Text>
           ) : null}
+        </div>
+        <div className="flex flex-col gap-1">
+          <Typography.Text strong>{t('typeModal.code')}</Typography.Text>
+          <Input
+            style={{ width: FIELD_NAME_WIDTH }}
+            value={code}
+            maxLength={64}
+            showClear={!editing}
+            disabled={editing}
+            placeholder={t(editing ? 'typeModal.codeLockedPlaceholder' : 'typeModal.codePlaceholder')}
+            onChange={(v) => {
+              setCode(v);
+              if (codeError) setCodeError(null);
+            }}
+          />
+          {codeError ? (
+            <Typography.Text type="danger" size="small">
+              {codeError}
+            </Typography.Text>
+          ) : (
+            <Typography.Text type="tertiary" size="small">
+              {t(editing ? 'typeModal.codeLockedHint' : 'typeModal.codeHint')}
+            </Typography.Text>
+          )}
         </div>
         <div className="flex flex-col gap-1">
           <Typography.Text strong>{t('typeModal.remark')}</Typography.Text>

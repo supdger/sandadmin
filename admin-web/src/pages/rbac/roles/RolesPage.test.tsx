@@ -151,6 +151,26 @@ describe('RolesPage', () => {
     });
   });
 
+  it('only offers enabled roles when choosing a replacement before delete', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    const opsRow = (await screen.findByText('运营专员')).closest('tr')!;
+    await userEvent.click(within(opsRow).getByRole('button', { name: '更多' }));
+    await userEvent.click(await screen.findByText('删除'));
+
+    expect(await screen.findByText('还有 4 个人在用这个角色，先给他们换一个：')).toBeInTheDocument();
+    const select = document.querySelector('.semi-modal .semi-select');
+    expect(select).not.toBeNull();
+    await userEvent.click(select as HTMLElement);
+    await waitFor(() => {
+      expect(document.querySelector('.semi-select-option')).not.toBeNull();
+    });
+    const options = Array.from(document.querySelectorAll('.semi-select-option')).map((node) => node.textContent ?? '');
+    expect(options.some((text) => text.includes('技术负责人'))).toBe(true);
+    expect(options.some((text) => text.includes('只读访客'))).toBe(false);
+  });
+
   it('shows the unified system notice when the list request fails', async () => {
     setToken('mock-admin-token');
     renderPage('/system/role?keyword=__error__');

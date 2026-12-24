@@ -58,7 +58,7 @@ final class OrgController
     public function usersDestroy(Request $request, string $user_id): Response
     {
         return $this->run($request, PermissionRegistry::USER_DELETE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($user_id): array {
-            $kernel->users->remove(OrgInput::pathId($user_id, 'user_id'), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+            $kernel->users->remove(OrgInput::pathId($user_id, 'user_id'), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), $this->confirmed($request));
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -68,7 +68,7 @@ final class OrgController
     {
         return $this->run($request, PermissionRegistry::USER_UPDATE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($user_id): array {
             $body = $this->body($request);
-            $kernel->users->setStatus(OrgInput::pathId($user_id, 'user_id'), OrgInput::status($body), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+            $kernel->users->setStatus(OrgInput::pathId($user_id, 'user_id'), OrgInput::status($body), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), ($body['confirm'] ?? null) === true);
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -96,7 +96,7 @@ final class OrgController
             if (!is_string($password)) {
                 throw OrgException::invalid(['password' => ['请填写临时密码']]);
             }
-            $kernel->users->resetPassword(OrgInput::pathId($user_id, 'user_id'), $password, $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+            $kernel->users->resetPassword(OrgInput::pathId($user_id, 'user_id'), $password, $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), ($this->body($request)['confirm'] ?? null) === true);
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -105,7 +105,8 @@ final class OrgController
     public function usersRoles(Request $request, string $user_id): Response
     {
         return $this->run($request, PermissionRegistry::USER_ASSIGN_ROLE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($user_id): array {
-            $kernel->users->assignRoles(OrgInput::pathId($user_id, 'user_id'), OrgInput::idList($this->body($request), 'role_ids', true), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+            $body = $this->body($request);
+            $kernel->users->assignRoles(OrgInput::pathId($user_id, 'user_id'), OrgInput::idList($body, 'role_ids', true), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), ($body['confirm'] ?? null) === true);
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -139,7 +140,14 @@ final class OrgController
         return $this->run($request, PermissionRegistry::DEPT_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
             unset($actor);
             $query = $this->query($request);
-            $keyword = is_string($query['keyword'] ?? null) ? $query['keyword'] : null;
+            $rawKeyword = $query['keyword'] ?? null;
+            if ($rawKeyword !== null && !is_string($rawKeyword)) {
+                throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_invalid')]]);
+            }
+            $keyword = is_string($rawKeyword) ? trim($rawKeyword) : null;
+            if (is_string($keyword) && mb_strlen($keyword) > 64) {
+                throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_max_64')]]);
+            }
             $status = match ($query['status'] ?? null) {
                 'enabled' => 1,
                 'disabled' => 2,
@@ -197,7 +205,7 @@ final class OrgController
 
     public function rolesDestroy(Request $request, string $role_id): Response
     {
-        return $this->run($request, PermissionRegistry::ROLE_DELETE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->roles->remove(OrgInput::pathId($role_id, 'role_id'), $this->replacementRoleId($request), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request)), $requestId));
+        return $this->run($request, PermissionRegistry::ROLE_DELETE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->roles->remove(OrgInput::pathId($role_id, 'role_id'), $this->replacementRoleId($request), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), $this->confirmed($request)), $requestId));
     }
 
     public function rolesCopy(Request $request, string $role_id): Response
@@ -208,7 +216,7 @@ final class OrgController
     public function rolesStatus(Request $request, string $role_id): Response
     {
         return $this->run($request, PermissionRegistry::ROLE_UPDATE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($role_id): array {
-            $kernel->roles->setStatus(OrgInput::pathId($role_id, 'role_id'), OrgInput::status($this->body($request)), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+            $kernel->roles->setStatus(OrgInput::pathId($role_id, 'role_id'), OrgInput::status($this->body($request)), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), ($this->body($request)['confirm'] ?? null) === true);
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -315,6 +323,14 @@ final class OrgController
         }
 
         return $actor;
+    }
+
+    private function confirmed(Request $request): bool
+    {
+        $body = $this->body($request)['confirm'] ?? null;
+        $query = $this->query($request)['confirm'] ?? null;
+
+        return $body === true || $query === true || $query === 'true' || $query === '1';
     }
 
     /** @return array<string, mixed> */

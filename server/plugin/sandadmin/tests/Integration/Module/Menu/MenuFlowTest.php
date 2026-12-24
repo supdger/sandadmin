@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Menu;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Menu\MenuException;
@@ -113,6 +114,167 @@ final class MenuFlowTest extends TestCase
         )));
     }
 
+    public function testMoveUsesInsertionIndexAndKeepsSiblingOrderUnique(): void
+    {
+        $group = self::$kernel->menus->createGroup(
+            ['title' => '测排序组'],
+            $this->actor,
+            'req-sort-group',
+            '127.0.0.1',
+            null,
+            null,
+        );
+        $keys = [];
+        foreach (['测排序甲', '测排序乙', '测排序丙'] as $index => $title) {
+            $link = self::$kernel->menus->createLink(
+                ['title' => $title, 'url' => 'https://example.com/' . $index, 'parent_key' => $group['key']],
+                $this->actor,
+                'req-sort-' . $index,
+                '127.0.0.1',
+                null,
+                null,
+            );
+            $keys[$title] = $link['key'];
+        }
+
+        self::$kernel->menus->moveNode(
+            $keys['测排序丙'],
+            ['parent_key' => $group['key'], 'index' => 0],
+            $this->actor,
+            'req-sort-move',
+            '127.0.0.1',
+            null,
+        );
+
+        $rows = self::$conn->fetchAllAssociative(
+            'SELECT title, sort FROM sand_system_menu_custom WHERE parent_key = ? ORDER BY sort, menu_key',
+            [$group['key']],
+        );
+        self::assertSame(['测排序丙', '测排序甲', '测排序乙'], array_map(static fn (array $row): string => OrgSql::str($row['title'] ?? null), $rows));
+        self::assertSame([1, 2, 3], array_map(static fn (array $row): int => OrgSql::int($row['sort'] ?? null), $rows));
+    }
+
+    public function testMoveCustomRootUsesMergedTreePosition(): void
+    {
+        $group = self::$kernel->menus->createGroup(
+            ['title' => '测根分组'],
+            $this->actor,
+            'req-root-sort-group',
+            '127.0.0.1',
+            null,
+            null,
+        );
+
+        self::$kernel->menus->moveNode(
+            $group['key'],
+            ['parent_key' => null, 'index' => 2],
+            $this->actor,
+            'req-root-sort-move',
+            '127.0.0.1',
+            null,
+        );
+
+        $keys = self::rootKeys(self::$kernel->menus->loadTree(null, null)['items']);
+        self::assertSame(['home', 'system', $group['key']], array_slice($keys, 0, 3));
+        self::assertSame(
+            2,
+            OrgSql::int(self::$conn->fetchOne("SELECT COUNT(*) FROM sand_system_menu_override WHERE menu_key IN ('home', 'system') AND sort IS NOT NULL")),
+            '两个内置根节点都应写入排序覆盖',
+        );
+
+        self::$kernel->menus->moveNode(
+            $group['key'],
+            ['parent_key' => null, 'index' => 1],
+            $this->actor,
+            'req-root-sort-back',
+            '127.0.0.1',
+            null,
+        );
+        $keys = self::rootKeys(self::$kernel->menus->loadTree(null, null)['items']);
+        self::assertSame(['home', $group['key'], 'system'], array_slice($keys, 0, 3));
+    }
+
+    public function testMoveCatalogGroupAndPageArePersisted(): void
+    {
+        $group = self::$kernel->menus->createGroup(
+            ['title' => '测目录落点'],
+            $this->actor,
+            'req-catalog-target-group',
+            '127.0.0.1',
+            null,
+            null,
+        );
+        self::$kernel->menus->moveNode(
+            'system',
+            ['parent_key' => null, 'index' => 2],
+            $this->actor,
+            'req-catalog-root-move',
+            '127.0.0.1',
+            null,
+        );
+        self::assertSame(['home', $group['key'], 'system'], array_slice(self::rootKeys(self::$kernel->menus->loadTree(null, null)['items']), 0, 3));
+
+        self::$kernel->menus->moveNode(
+            'system:user',
+            ['parent_key' => $group['key'], 'index' => 0],
+            $this->actor,
+            'req-catalog-page-move',
+            '127.0.0.1',
+            null,
+        );
+        $tree = self::$kernel->menus->loadTree(null, null)['items'];
+        self::assertSame('system:user', self::firstChildKey($tree, $group['key']));
+        self::assertSame($group['key'], OrgSql::str(self::$conn->fetchOne(
+            "SELECT parent_key FROM sand_system_menu_override WHERE menu_key = 'system:user'",
+        )));
+
+        self::$kernel->menus->moveNode(
+            'system:user',
+            ['parent_key' => 'system', 'index' => 0],
+            $this->actor,
+            'req-catalog-page-back',
+            '127.0.0.1',
+            null,
+        );
+        $parent = self::$conn->fetchOne("SELECT parent_key FROM sand_system_menu_override WHERE menu_key = 'system:user'");
+        self::assertTrue($parent === null || $parent === '');
+        self::assertSame('system:user', self::firstChildKey(self::$kernel->menus->loadTree(null, null)['items'], 'system'));
+    }
+
+    public function testNewLinkAfterCatalogReorderStaysLast(): void
+    {
+        self::$kernel->menus->moveNode(
+            'system:user',
+            ['parent_key' => 'system', 'index' => 1],
+            $this->actor,
+            'req-new-after-reorder-move',
+            '127.0.0.1',
+            null,
+        );
+        $link = self::$kernel->menus->createLink(
+            ['title' => '测新链接', 'url' => 'https://example.com/new', 'parent_key' => 'system'],
+            $this->actor,
+            'req-new-after-reorder-link',
+            '127.0.0.1',
+            null,
+            null,
+        );
+
+        $tree = self::$kernel->menus->loadTree(null, null)['items'];
+        foreach ($tree as $item) {
+            if (OrgSql::str($item['key'] ?? null) !== 'system') {
+                continue;
+            }
+            $children = $item['children'] ?? [];
+            self::assertIsArray($children);
+            $last = $children[count($children) - 1] ?? null;
+            self::assertIsArray($last);
+            self::assertSame($link['key'], OrgSql::str($last['key'] ?? null));
+            return;
+        }
+        self::fail('未找到系统分组');
+    }
+
     public function testRenameChecksBaseVersion(): void
     {
         $group = self::$kernel->menus->createGroup(
@@ -207,6 +369,137 @@ final class MenuFlowTest extends TestCase
         $this->assertContains('用户管理', $titles);
     }
 
+    public function testMovedPageDisappearsWithHiddenCustomGroupInSidebar(): void
+    {
+        $group = self::$kernel->menus->createGroup(
+            ['title' => '测隐藏组'],
+            $this->actor,
+            'req-hidden-move-group',
+            '127.0.0.1',
+            null,
+            null,
+        );
+        self::$kernel->menus->moveNode(
+            'system:user',
+            ['parent_key' => $group['key'], 'index' => 0],
+            $this->actor,
+            'req-hidden-move-page',
+            '127.0.0.1',
+            null,
+        );
+        self::$kernel->menus->updateNode(
+            $group['key'],
+            ['visible' => false],
+            $this->actor,
+            'req-hidden-move-hide',
+            '127.0.0.1',
+            null,
+        );
+
+        $titles = self::sidebarTitles(self::$kernel->menus->mergeSidebar(self::sidebarItems()));
+        self::assertNotContains('用户管理', $titles);
+    }
+
+    public function testSharedMenuVersionLockSerializesEitherCommitOrder(): void
+    {
+        // 先完成一次普通菜单写，确保 menu.version 行存在；随后用两条真实连接验证
+        // 同一行锁在两种提交顺序下都能串行化。集成矩阵分别在 PG 与 MySQL 跑本用例。
+        $seed = self::$kernel->menus->createGroup(
+            ['title' => '测锁种子'],
+            $this->actor,
+            'req-menu-lock-seed',
+            '127.0.0.1',
+            null,
+            null,
+        );
+        self::$kernel->menus->removeNode($seed['key'], $this->actor, 'req-menu-lock-seed-delete', '127.0.0.1', null);
+
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $other = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        try {
+            foreach ([true, false] as $mainFirst) {
+                $winner = $mainFirst ? self::$conn : $other;
+                $loser = $mainFirst ? $other : self::$conn;
+                $winner->beginTransaction();
+                self::lockMenuVersionRow($winner);
+                $loser->beginTransaction();
+                self::shortLockTimeout($loser);
+                $blocked = false;
+                try {
+                    self::lockMenuVersionRow($loser);
+                } catch (\Throwable) {
+                    $blocked = true;
+                }
+                if ($loser->isTransactionActive()) {
+                    $loser->rollBack();
+                }
+                $winner->commit();
+                self::assertTrue($blocked, '并发第二条连接必须等第一条提交后才能拿到 menu.version 行锁');
+
+                $loser->beginTransaction();
+                self::lockMenuVersionRow($loser);
+                $loser->commit();
+            }
+        } finally {
+            if (self::$conn->isTransactionActive()) {
+                self::$conn->rollBack();
+            }
+            if ($other->isTransactionActive()) {
+                $other->rollBack();
+            }
+            $other->close();
+        }
+    }
+
+    private static function lockMenuVersionRow(Connection $connection): void
+    {
+        $key = SqlDialect::fromConnection($connection)->identifier('key');
+        $connection->fetchOne("SELECT value FROM sand_system_setting WHERE {$key} = 'menu.version' FOR UPDATE");
+    }
+
+    private static function shortLockTimeout(Connection $connection): void
+    {
+        if (SqlDialect::fromConnection($connection)->isMysql()) {
+            $connection->executeStatement('SET SESSION innodb_lock_wait_timeout = 1');
+            return;
+        }
+        $connection->executeStatement("SET LOCAL lock_timeout = '150ms'");
+    }
+
+    /**
+     * @param list<array<string, mixed>> $items
+     *
+     * @return list<string>
+     */
+    private static function rootKeys(array $items): array
+    {
+        $keys = [];
+        foreach ($items as $item) {
+            $keys[] = OrgSql::str($item['key'] ?? null);
+        }
+
+        return $keys;
+    }
+
+    /** @param list<array<string, mixed>> $items */
+    private static function firstChildKey(array $items, string $parentKey): string
+    {
+        foreach ($items as $item) {
+            if (OrgSql::str($item['key'] ?? null) !== $parentKey) {
+                continue;
+            }
+            $children = $item['children'] ?? [];
+            if (!is_array($children) || $children === [] || !is_array($children[0])) {
+                return '';
+            }
+
+            return OrgSql::str($children[0]['key'] ?? null);
+        }
+
+        return '';
+    }
+
     /**
      * 与 MeController::items 同构的最小侧栏清单。
      *
@@ -265,7 +558,7 @@ final class MenuFlowTest extends TestCase
     private static function wipe(): void
     {
         self::$conn->executeStatement("DELETE FROM sand_system_menu_custom WHERE menu_key LIKE 'custom:%' OR title LIKE '测%' OR title LIKE '坏%'");
-        self::$conn->executeStatement("DELETE FROM sand_system_menu_override WHERE title LIKE '测%' OR menu_key = 'system:plugin'");
+        self::$conn->executeStatement('DELETE FROM sand_system_menu_override');
         self::$conn->executeStatement("DELETE FROM sand_system_audit_log WHERE module = 'menu' AND actor_name = '测试账号'");
     }
 }

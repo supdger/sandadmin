@@ -51,7 +51,6 @@ interface DeptOption {
   key: string;
   value: string;
   label: string;
-  disabled?: boolean;
   children?: DeptOption[];
 }
 
@@ -60,7 +59,8 @@ function toDeptOptions(depts: Dept[]): DeptOption[] {
     key: dept.id,
     value: dept.id,
     label: dept.name,
-    disabled: dept.status !== 'enabled',
+    // 数据范围决定“能不能看见这些部门的数据”，不是给部门分配成员；
+    // 停用部门里的人仍在系统中，不能因为部门停用就再也选不到它。
     children: dept.children?.length ? toDeptOptions(dept.children) : undefined,
   }));
 }
@@ -178,12 +178,13 @@ export function RolePermissionPage() {
   };
 
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (confirmed: boolean) =>
       saveRolePermissions(roleId, {
         data_scope: permScope,
         dept_ids: permScope === 'custom' ? deptIds : [],
         permission_codes: Array.from(selected).filter((code) => treeCodes.has(code)),
         base_version: baseVersion,
+        ...(confirmed ? { confirm: true } : {}),
       }),
     onSuccess: (result) => {
       Toast.success(
@@ -196,7 +197,17 @@ export function RolePermissionPage() {
       );
       refreshPermissions();
     },
-    onError: (error) => {
+    onError: (error, confirmed) => {
+      if (!confirmed && isAdminApiError(error) && error.code === 'SUDO_REQUIRED') {
+        confirmAction({
+          title: t('permission.highRiskTitle'),
+          content: t('permission.highRiskContent'),
+          okText: t('permission.highRiskConfirm'),
+          cancelText: t('common.thinkAgain'),
+          onOk: () => save.mutate(true),
+        });
+        return;
+      }
       if (isAdminApiError(error) && error.code === 'STALE_VERSION') {
         Toast.warning(t('permission.staleVersion'));
         setResetSeed((count) => count + 1);
@@ -299,13 +310,14 @@ export function RolePermissionPage() {
             }
           >
             <Radio.Group
-              type="button"
+              type="card"
+              className="w-full"
               value={permScope}
               disabled={readonly}
               onChange={(e) => setPermScope(e.target.value as PermScope)}
             >
               {SCOPE_ORDER.map((scope) => (
-                <Radio key={scope} value={scope}>
+                <Radio key={scope} value={scope} className="min-w-44 flex-1">
                   <div className="flex flex-col">
                     <Typography.Text>
                       {t(`permission.scopeOptions.${scope}.label`)}
@@ -370,7 +382,7 @@ export function RolePermissionPage() {
               theme="solid"
               disabled={readonly || customInvalid || !dirty}
               loading={save.isPending}
-              onClick={() => save.mutate()}
+              onClick={() => save.mutate(false)}
             >
               {save.isPending ? t('permission.saving') : t('permission.save')}
             </Button>

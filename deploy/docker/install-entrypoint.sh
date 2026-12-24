@@ -6,6 +6,17 @@ set -eu
 cd /var/www/html
 umask 077
 
+run_admin_reconcile() {
+  set +e
+  php webman sand:reconcile-admin
+  reconcile_code=$?
+  set -e
+  if [ "$reconcile_code" -ne 0 ]; then
+    echo "FAIL 内置管理角色权限对账未完成（退出码 $reconcile_code）；已阻断新版后端启动。修好数据库后重跑 Compose 升级。" >&2
+    exit "$reconcile_code"
+  fi
+}
+
 if [ -f runtime/install.lock ]; then
   echo "发现已有安装锁：先检查是否有待执行迁移；迁移未完成前 server 不会启动。"
   set +e
@@ -20,7 +31,8 @@ if [ -f runtime/install.lock ]; then
   fi
   if ! printf '%s
 ' "$migration_status" | grep -q '^待执行：'; then
-    echo "PASS 无待执行迁移，允许 server 启动并等待 /health/ready。"
+    run_admin_reconcile
+    echo "PASS 无待执行迁移，内置管理角色权限已按当前制品对账，允许 server 启动并等待 /health/ready。"
     exit 0
   fi
   if [ -z "${SAND_UPGRADE_RECOVERY_POINT:-}" ]; then
@@ -36,7 +48,8 @@ if [ -f runtime/install.lock ]; then
     echo "FAIL 升级迁移未完成（退出码 $migration_code）；已阻断新版后端启动。修好数据库或按迁移诊断结案后重跑 Compose 升级，不要跳过迁移。" >&2
     exit "$migration_code"
   fi
-  echo "PASS 升级增量迁移完成，允许 server 启动并等待 /health/ready。"
+  run_admin_reconcile
+  echo "PASS 升级增量迁移与内置管理角色权限对账完成，允许 server 启动并等待 /health/ready。"
   exit 0
 fi
 

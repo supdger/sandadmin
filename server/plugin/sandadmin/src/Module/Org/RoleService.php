@@ -7,8 +7,10 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Org;
 
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Db\SqlDialect;
 
@@ -42,14 +44,18 @@ final class RoleService
      */
     public function search(array $query): array
     {
-        $page = is_numeric($query['page'] ?? null) ? max(1, (int) $query['page']) : 1;
-        $pageSize = is_numeric($query['page_size'] ?? null) ? (int) $query['page_size'] : 20;
-        if ($pageSize < 1 || $pageSize > 100) {
-            throw OrgException::invalid(['page_size' => ['每页条数要在 1 到 100 之间']]);
-        }
+        $page = $this->positiveQueryInt($query['page'] ?? null, 'page', 1, 1000000);
+        $pageSize = $this->positiveQueryInt($query['page_size'] ?? null, 'page_size', 20, 100);
         $where = ['1=1'];
         $params = [];
-        $keyword = is_string($query['keyword'] ?? null) ? trim($query['keyword']) : '';
+        $rawKeyword = $query['keyword'] ?? null;
+        if ($rawKeyword !== null && !is_string($rawKeyword)) {
+            throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_invalid')]]);
+        }
+        $keyword = is_string($rawKeyword) ? trim($rawKeyword) : '';
+        if (mb_strlen($keyword) > 64) {
+            throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_max_64')]]);
+        }
         if ($keyword !== '') {
             $dialect = $this->dialect();
             $where[] = $dialect->likeInsensitive('name', ':kw');
@@ -93,12 +99,13 @@ final class RoleService
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
                 $inserted = $this->dialect()->insertAndReturn(
                     $this->connection,
-                    'INSERT INTO sand_system_role (name, code, remark, status, created_by, updated_by)'
-                    . ' VALUES (:name, :code, :remark, :status, :by, :by)',
+                    'INSERT INTO sand_system_role (name, code, remark, data_scope, status, created_by, updated_by)'
+                    . ' VALUES (:name, :code, :remark, :scope, :status, :by, :by)',
                     [
                         'name' => $draft['name'],
                         'code' => 'role_' . bin2hex(random_bytes(8)),
                         'remark' => $draft['remark'],
+                        'scope' => $actor->isSuper ? 'dept_and_child' : 'self',
                         'status' => $draft['status'],
                         'by' => $actor->writerId(),
                     ],
@@ -128,13 +135,17 @@ final class RoleService
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
         $statusChanged = $draft['status'] !== OrgSql::int($before['status'] ?? 1);
         try {
-            $this->connection->transactional(function () use ($id, $draft, $actor, $before, $statusChanged, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $draft, $body, $actor, $before, $statusChanged, $requestId, $ip, $device): void {
+                $authority = new OrgAuthority($this->connection);
+                $authority->assertRoleWriteWithin($actor, $id);
+                $authority->assertConfirmed($authority->roleIdsHighRisk([$id]), $body['confirm'] ?? null);
                 $this->connection->executeStatement(
                     'UPDATE sand_system_role SET name = :name, remark = :remark, status = :status, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                     ['name' => $draft['name'], 'remark' => $draft['remark'], 'status' => $draft['status'], 'by' => $actor->writerId(), 'id' => $id],
                 );
                 if ($statusChanged) {
                     $this->revokeHolderSessions($id);
+                    $this->refreshHolderAdminFlags($id);
                 }
                 $this->audit->record(
                     $actor,
@@ -169,14 +180,21 @@ final class RoleService
      *
      * @return array{moved_count: int, replacement_role_name: string|null}
      */
-    public function remove(int $id, ?int $replacementRoleId, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
+    public function remove(int $id, ?int $replacementRoleId, OrgActor $actor, string $requestId, ?string $ip, ?string $device, bool $confirmed = false): array
     {
         $row = $this->requireRow($id);
         $this->assertWritable($row);
         $name = OrgSql::str($row['name'] ?? null);
         $moved = 0;
         $replacementName = null;
-        $this->connection->transactional(function () use ($id, $replacementRoleId, $actor, $name, $requestId, $ip, $device, &$moved, &$replacementName): void {
+        $this->connection->transactional(function () use ($id, $replacementRoleId, $actor, $confirmed, $name, $requestId, $ip, $device, &$moved, &$replacementName): void {
+            $authority = new OrgAuthority($this->connection);
+            $authority->assertRoleWriteWithin($actor, $id);
+            if ($replacementRoleId !== null && $replacementRoleId > 0) {
+                $authority->assertRoleWriteWithin($actor, $replacementRoleId);
+            }
+            $replacementRisk = $replacementRoleId !== null && $replacementRoleId > 0 && $authority->roleIdsHighRisk([$replacementRoleId]);
+            $authority->assertConfirmed($authority->roleIdsHighRisk([$id]) || $replacementRisk, $confirmed);
             $holders = $this->connection->fetchFirstColumn(
                 'SELECT ur.user_id FROM sand_system_user_role ur'
                 . ' JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL'
@@ -200,6 +218,12 @@ final class RoleService
                     );
                 }
                 $replacement = $this->requireRow($replacementRoleId);
+                if (OrgSql::int($replacement['status'] ?? 1) !== 1) {
+                    throw OrgException::invalid(
+                        ['replacement_role_id' => [ErrorText::detail('role_replacement_disabled')]],
+                        ErrorText::detail('role_replacement_disabled'),
+                    );
+                }
                 $replacementName = OrgSql::str($replacement['name'] ?? null);
                 $this->connection->executeStatement(
                     'INSERT INTO sand_system_user_role (user_id, role_id)'
@@ -214,6 +238,7 @@ final class RoleService
                 $this->revokeHolderSessions($id);
             }
             $this->connection->executeStatement('DELETE FROM sand_system_role WHERE id = ?', [$id]);
+            $this->refreshAdminFlags($userIds);
             $detail = $replacementName === null ? '删除了角色' . $name : '删除了角色' . $name . '，' . $moved . '个人换成了' . $replacementName;
             $this->audit->record($actor, 'role', 'delete', $detail, 'role', (string) $id, $name, $requestId, $ip, $device);
         });
@@ -234,7 +259,10 @@ final class RoleService
             throw OrgException::invalid(['name' => ['名称最多 20 个字']]);
         }
         try {
-            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.copy.' . $id, $body, function () use ($id, $source, $name, $actor, $requestId, $ip, $device): array {
+            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.copy.' . $id, $body, function () use ($id, $source, $body, $name, $actor, $requestId, $ip, $device): array {
+                $authority = new OrgAuthority($this->connection);
+                $authority->assertRoleWriteWithin($actor, $id);
+                $authority->assertConfirmed($authority->roleIdsHighRisk([$id]), $body['confirm'] ?? null);
                 $copiedRow = $this->dialect()->insertAndReturn(
                     $this->connection,
                     'INSERT INTO sand_system_role (name, code, remark, data_scope, status, created_by, updated_by)'
@@ -269,19 +297,23 @@ final class RoleService
         }
     }
 
-    public function setStatus(int $id, int $status, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    public function setStatus(int $id, int $status, OrgActor $actor, string $requestId, ?string $ip, ?string $device, bool $confirmed = false): void
     {
         $row = $this->requireRow($id);
         $this->assertWritable($row);
         $name = OrgSql::str($row['name'] ?? null);
         $statusChanged = $status !== OrgSql::int($row['status'] ?? 1);
-        $this->connection->transactional(function () use ($id, $status, $actor, $name, $statusChanged, $requestId, $ip, $device): void {
+        $this->connection->transactional(function () use ($id, $status, $actor, $confirmed, $name, $statusChanged, $requestId, $ip, $device): void {
+            $authority = new OrgAuthority($this->connection);
+            $authority->assertRoleWriteWithin($actor, $id);
+            $authority->assertConfirmed($authority->roleIdsHighRisk([$id]), $confirmed);
             $this->connection->executeStatement(
                 'UPDATE sand_system_role SET status = :status, update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 ['status' => $status, 'id' => $id],
             );
             if ($statusChanged) {
                 $this->revokeHolderSessions($id);
+                $this->refreshHolderAdminFlags($id);
             }
             $verb = $status === 2 ? '停用了角色' : '启用了角色';
             $this->audit->record($actor, 'role', 'update', $verb . $name, 'role', (string) $id, $name, $requestId, $ip, $device);
@@ -348,21 +380,29 @@ final class RoleService
         $baseVersion = is_numeric($rawVersion) ? (int) $rawVersion : -1;
         $submittedCodes = $this->submittedCodeList($body);
         $knownCodes = $this->knownPermissionCodes();
+        $effectiveDeptIds = $scope === 'custom' ? $deptIds : [];
         $affected = 0;
         $overreach = false;
         try {
-            $this->connection->transactional(function () use ($id, $scope, $deptIds, $submittedCodes, $knownCodes, $baseVersion, $actor, $requestId, $ip, $device, &$affected, &$overreach): void {
+            $this->connection->transactional(function () use ($id, $scope, $effectiveDeptIds, $submittedCodes, $knownCodes, $baseVersion, $body, $actor, $requestId, $ip, $device, &$affected, &$overreach): void {
                 $row = $this->requireRow($id);
                 $this->assertWritable($row);
                 $name = OrgSql::str($row['name'] ?? null);
                 $existingCodes = $this->assignedPermissionCodes($id);
                 $codes = $this->codeList($submittedCodes, $existingCodes, $knownCodes);
-                foreach ($codes as $code) {
+                if ($scope === 'custom') {
+                    $this->assertDeptIdsExist($effectiveDeptIds);
+                }
+                foreach (array_values(array_unique(array_merge($existingCodes, $codes))) as $code) {
                     if (!$actor->can($code)) {
                         $overreach = true;
                         throw OrgException::denied();
                     }
                 }
+                $authority = new OrgAuthority($this->connection);
+                $authority->assertRoleWriteWithin($actor, $id, $codes, $scope, $effectiveDeptIds);
+                $proposedRisk = $authority->definitionHighRisk($authority->proposedDefinition(false, $codes, $scope, $effectiveDeptIds));
+                $authority->assertConfirmed($authority->roleIdsHighRisk([$id]) || $proposedRisk, $body['confirm'] ?? null);
                 $this->guardSelfLockout($id, $codes, $actor);
                 $updated = $this->connection->executeStatement(
                     'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP'
@@ -384,10 +424,11 @@ final class RoleService
                     $this->connection->insert('sand_system_role_permission', ['role_id' => $id, 'permission_code' => $code]);
                 }
                 $this->connection->executeStatement('DELETE FROM sand_system_role_dept WHERE role_id = ?', [$id]);
-                foreach ($deptIds as $deptId) {
+                foreach ($effectiveDeptIds as $deptId) {
                     $this->connection->insert('sand_system_role_dept', ['role_id' => $id, 'dept_id' => $deptId]);
                 }
                 $this->revokeHolderSessions($id);
+                $this->refreshHolderAdminFlags($id);
                 $affected = OrgSql::int($this->connection->fetchOne(
                     'SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = ?',
                     [$id],
@@ -536,6 +577,21 @@ final class RoleService
         ];
     }
 
+    /** @param list<int> $deptIds */
+    private function assertDeptIdsExist(array $deptIds): void
+    {
+        $unique = array_values(array_unique($deptIds));
+        if ($unique === []) {
+            return;
+        }
+        $found = OrgSql::int($this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_dept WHERE id IN (' . implode(',', $unique) . ')',
+        ));
+        if ($found !== count($unique)) {
+            throw OrgException::invalid(['dept_ids' => [ErrorText::detail('role_scope_dept_missing')]]);
+        }
+    }
+
     /** @return list<string> */
     private function assignedPermissionCodes(int $roleId): array
     {
@@ -622,6 +678,66 @@ final class RoleService
         }
 
         return $submittedCodes;
+    }
+
+    private function positiveQueryInt(mixed $raw, string $field, int $default, int $max): int
+    {
+        if ($raw === null || $raw === '') {
+            return $default;
+        }
+        $value = null;
+        if (is_int($raw)) {
+            $value = $raw;
+        } elseif (is_string($raw) && preg_match('/^\d+$/', $raw) === 1) {
+            $value = (int) $raw;
+        }
+        if ($value === null || $value < 1 || $value > $max) {
+            $message = $field === 'page_size' ? '每页条数要在 1 到 100 之间' : ErrorText::detail('page_invalid');
+            throw OrgException::invalid([$field => [$message]]);
+        }
+
+        return $value;
+    }
+
+    private function refreshHolderAdminFlags(int $roleId): void
+    {
+        $ids = [];
+        foreach ($this->connection->iterateColumn(
+            'SELECT user_id FROM sand_system_user_role WHERE role_id = ?',
+            [$roleId],
+        ) as $userId) {
+            if (is_numeric($userId)) {
+                $ids[] = (int) $userId;
+            }
+        }
+        $this->refreshAdminFlags($ids);
+    }
+
+    /**
+     * 角色权限或启停变化后重算持有人的管理员物化标记；否则 session 空闲分档
+     * 要到下次人工编辑用户才会跟上真实权限。
+     *
+     * @param list<int> $userIds
+     */
+    private function refreshAdminFlags(array $userIds): void
+    {
+        $userIds = array_values(array_unique(array_filter($userIds, static fn (int $id): bool => $id > 0)));
+        if ($userIds === []) {
+            return;
+        }
+        $adminCodes = implode(', ', array_map(static fn (string $code): string => "'" . $code . "'", PermissionRegistry::ADMIN_CODES));
+        $this->connection->executeStatement(
+            'UPDATE sand_system_user SET is_admin = CASE WHEN EXISTS ('
+            . 'SELECT 1 FROM sand_system_user_role ur'
+            . ' JOIN sand_system_role r ON r.id = ur.role_id AND r.status = 1'
+            . ' LEFT JOIN sand_system_role_permission rp ON rp.role_id = r.id'
+            . ' WHERE ur.user_id = sand_system_user.id'
+            . ' AND (r.is_super OR rp.permission_code IN (' . $adminCodes . '))'
+            . ') THEN TRUE ELSE FALSE END, update_time = CURRENT_TIMESTAMP'
+            . ' WHERE id IN (:ids)',
+            ['ids' => $userIds],
+            ['ids' => ArrayParameterType::INTEGER],
+        );
     }
 
     private function revokeHolderSessions(int $roleId): void

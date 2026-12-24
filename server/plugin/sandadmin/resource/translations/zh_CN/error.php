@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:e6f5d3f07556da5f8be3bb400f84fefd107cc8ea17c05c360a86daa87f953591
+// 源哈希: sha256:16dd60502b5677fa3e88446fdc32f48f36c875f9b9642624199e206ca3076f95
 // 生成器: contract-build v1
 
 // 错误码默认文案（domain=error）。key 是错误码小写蛇形。
@@ -25,7 +25,7 @@ return [
     'dept_not_found' => '部门不存在',
     'dept_required' => '请选择这个角色能查看的部门',
     'dict_item_taken' => '这个选项已经存在了',
-    'dict_type_taken' => '这个分组名称已经存在了',
+    'dict_type_taken' => '这个分组已经存在了',
     'file_not_found' => '文件不存在',
     'file_too_large' => '文件超过 100MB 上限',
     'file_type_not_allowed' => '这种文件类型不支持上传',

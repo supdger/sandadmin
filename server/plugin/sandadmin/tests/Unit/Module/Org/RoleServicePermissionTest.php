@@ -77,7 +77,7 @@ final class RoleServicePermissionTest extends TestCase
         $connection->executeStatement('CREATE TABLE sand_system_role_permission (role_id INTEGER NOT NULL, permission_code VARCHAR(128) NOT NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_role_dept (role_id INTEGER NOT NULL, dept_id INTEGER NOT NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_user_role (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL)');
-        $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, delete_time DATETIME NULL, authz_version INTEGER NOT NULL DEFAULT 1, update_time DATETIME NULL, nickname VARCHAR(20) NOT NULL DEFAULT \'\', dept_id INTEGER NULL, is_super BOOLEAN NOT NULL DEFAULT 0, must_change_password BOOLEAN NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 1)');
+        $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, delete_time DATETIME NULL, authz_version INTEGER NOT NULL DEFAULT 1, update_time DATETIME NULL, nickname VARCHAR(20) NOT NULL DEFAULT \'\', dept_id INTEGER NULL, is_super BOOLEAN NOT NULL DEFAULT 0, is_admin BOOLEAN NOT NULL DEFAULT 0, must_change_password BOOLEAN NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 1)');
         $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, revoked_time DATETIME NULL, revoked_reason VARCHAR(32) NULL)');
         $connection->executeStatement(
             'CREATE TABLE sand_system_audit_log ('
@@ -281,6 +281,78 @@ final class RoleServicePermissionTest extends TestCase
         self::assertIsArray($audit);
         self::assertSame('拒绝了角色过期授权角色的越级权限保存', $audit['action_text']);
         self::assertEquals(2, $this->connection->fetchOne('SELECT authz_version FROM sand_system_role WHERE id = ?', [$roleId]));
+    }
+
+    public function testSavePermissionsRejectsProposedScopeOutsideActorAuthority(): void
+    {
+        $roleId = $this->addRole('数据范围角色');
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [
+            PermissionRegistry::ROLE_PERMISSION_UPDATE,
+            PermissionRegistry::USER_INDEX,
+        ]);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'all',
+                'permission_codes' => [PermissionRegistry::USER_INDEX],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-scope-denied', '127.0.0.1', 'phpunit');
+            self::fail('操作人没有 all 数据范围时不能把角色扩到 all');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+    }
+
+    public function testSavePermissionsRejectsCurrentScopeOutsideActorAuthorityEvenWhenNarrowing(): void
+    {
+        $roleId = $this->addRole('高范围角色');
+        $this->connection->executeStatement('UPDATE sand_system_role SET data_scope = \'all\' WHERE id = ?', [$roleId]);
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [
+            PermissionRegistry::ROLE_PERMISSION_UPDATE,
+            PermissionRegistry::USER_INDEX,
+        ]);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::USER_INDEX],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-current-scope-denied', '127.0.0.1', 'phpunit');
+            self::fail('目标当前范围超出操作人边界时，即使收窄也不能改写');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+    }
+
+    public function testSavePermissionsHighRiskAdminGrantRequiresExplicitConfirmation(): void
+    {
+        $roleId = $this->addRole('高危授权角色');
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::USER_CREATE],
+                'base_version' => 1,
+            ], $this->actor(), 'req-save-needs-confirm', '127.0.0.1', 'phpunit');
+            self::fail('管理员高危授权缺少二次确认必须拒绝');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('SUDO_REQUIRED', $error->errorCode);
+        }
+
+        $this->service()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_CREATE],
+            'base_version' => 1,
+            'confirm' => true,
+        ], $this->actor(), 'req-save-confirmed', '127.0.0.1', 'phpunit');
+
+        self::assertSame(
+            [PermissionRegistry::USER_CREATE],
+            $this->connection->fetchFirstColumn('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$roleId]),
+        );
     }
 
     public function testSavePermissionsRejectsConcurrentOverwriteWithoutRestoringRevokedLegacyGrant(): void

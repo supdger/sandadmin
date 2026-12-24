@@ -67,7 +67,7 @@ printf '%s
   exit 1
 }
 
-# 同版本重启没有待执行迁移时，不要求重复提供恢复点，也不应假装执行升级。
+# 同版本重启没有待执行迁移时，不要求重复提供恢复点，也不应假装执行升级；但仍幂等对账内置角色权限。
 : > "$TMP/fixture/actions.log"
 output=$(UPGRADE_TEST_PENDING=0 SAND_UPGRADE_RECOVERY_POINT= run_entrypoint 2>&1)
 printf '%s
@@ -82,6 +82,11 @@ if grep -q -- 'migrate.php up --recovery-point' "$TMP/fixture/actions.log"; then
   cat "$TMP/fixture/actions.log" >&2
   exit 1
 fi
+grep -q -- 'webman sand:reconcile-admin' "$TMP/fixture/actions.log" || {
+  echo 'FAIL 无待执行迁移时未执行内置角色权限对账' >&2
+  cat "$TMP/fixture/actions.log" >&2
+  exit 1
+}
 
 : > "$TMP/fixture/actions.log"
 export UPGRADE_TEST_PENDING=1
@@ -108,7 +113,7 @@ grep -q -- 'migrate.php up --recovery-point=compose-backup-1' "$TMP/fixture/acti
 
 export UPGRADE_TEST_FAIL_ONCE=0
 output=$(run_entrypoint 2>&1)
-printf '%s\n' "$output" | grep -q 'PASS 升级增量迁移完成' || {
+printf '%s\n' "$output" | grep -q 'PASS 升级增量迁移与内置管理角色权限对账完成' || {
   echo 'FAIL 安全重试未通过' >&2
   printf '%s\n' "$output" >&2
   exit 1

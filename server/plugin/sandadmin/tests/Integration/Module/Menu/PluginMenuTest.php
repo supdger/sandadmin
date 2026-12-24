@@ -27,7 +27,7 @@ final class PluginMenuTest extends TestCase
 {
     private const FIXTURES = __DIR__ . '/../../../Fixtures/plugin';
     private const TMP = __DIR__ . '/../../../tmp/menu-plugin';
-    private const PLUGIN_CODES = ['sand-hello', 'sand-ghost', 'sand-bad', 'sand-closed'];
+    private const PLUGIN_CODES = ['sand-hello', 'sand-ghost', 'sand-bad', 'sand-closed', 'aaa', 'acme', 'bbb', 'user'];
 
     private static Connection $conn;
     private OrgActor $super;
@@ -54,15 +54,18 @@ final class PluginMenuTest extends TestCase
     private static function wipe(): void
     {
         self::$conn->executeStatement(
-            'DELETE FROM sand_system_plugin WHERE code IN (?, ?, ?, ?)',
+            'DELETE FROM sand_system_plugin WHERE code IN (' . implode(',', array_fill(0, count(self::PLUGIN_CODES), '?')) . ')',
             self::PLUGIN_CODES,
         );
+        self::$conn->executeStatement('DELETE FROM sand_system_menu_override');
+        self::$conn->executeStatement("DELETE FROM sand_system_menu_custom WHERE title LIKE '测%'");
+        self::$conn->executeStatement("DELETE FROM sand_system_audit_log WHERE module = 'menu' AND actor_name = '超管'");
     }
 
     protected function setUp(): void
     {
         self::wipe();
-        $this->super = new OrgActor(1, '超管', null, true, ['*']);
+        $this->super = new OrgActor(0, '超管', null, true, ['*']);
         self::clearDir(self::TMP);
         mkdir(self::TMP, 0777, true);
     }
@@ -210,6 +213,59 @@ final class PluginMenuTest extends TestCase
         self::assertSame('/plugin/sand-hello/more/about', $about['path']);
     }
 
+    public function testPageCannotMoveIntoNestedPluginGroup(): void
+    {
+        $this->install('sand-hello', '你好插件');
+
+        try {
+            $this->service()->moveNode(
+                'system:user',
+                ['parent_key' => 'plugin:sand-hello:more', 'index' => 0],
+                $this->super,
+                'req-nested-plugin-move',
+                '127.0.0.1',
+                null,
+            );
+            self::fail('嵌套插件分组不能作为移动落点');
+        } catch (\Sandadmin\Module\Menu\MenuException $error) {
+            self::assertSame(422, $error->status);
+        }
+
+        self::assertSame(0, \Sandadmin\Module\Org\OrgSql::int(self::$conn->fetchOne(
+            "SELECT COUNT(*) FROM sand_system_menu_override WHERE menu_key = 'system:user'",
+        )));
+    }
+
+    public function testUninstalledPluginOverrideDoesNotBlockCustomGroupDelete(): void
+    {
+        $this->install('sand-hello', '你好插件');
+        $service = $this->service();
+        $group = $service->createGroup(
+            ['title' => '测插件遗留'],
+            $this->super,
+            'req-plugin-stale-group',
+            '127.0.0.1',
+            null,
+            null,
+        );
+        $service->moveNode(
+            'plugin:sand-hello:home',
+            ['parent_key' => $group['key'], 'index' => 0],
+            $this->super,
+            'req-plugin-stale-move',
+            '127.0.0.1',
+            null,
+        );
+        self::$conn->update('sand_system_plugin', ['state' => 'uninstalled'], ['code' => 'sand-hello']);
+
+        $service->removeNode($group['key'], $this->super, 'req-plugin-stale-delete', '127.0.0.1', null);
+
+        self::assertSame(0, \Sandadmin\Module\Org\OrgSql::int(self::$conn->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_menu_custom WHERE menu_key = ?',
+            [$group['key']],
+        )));
+    }
+
     public function testUndeclaredPluginKeepsSinglePage(): void
     {
         $this->install('sand-ghost', '幽灵插件');
@@ -253,6 +309,25 @@ final class PluginMenuTest extends TestCase
         self::assertSame('sand_hello:page:read', $home['permission']);
     }
 
+    public function testSystemSidebarItemsFollowIndexPermissions(): void
+    {
+        $viewer = new OrgActor(4, '系统查看者', null, false, ['system:user:index', 'system:login-log:index']);
+        $items = $this->service()->sidebarItems($viewer);
+
+        $user = $this->node($items, 'system:user');
+        self::assertSame('system:user:index', $user['permission']);
+        $loginLog = $this->node($items, 'system:login-log');
+        self::assertSame('system:login-log:index', $loginLog['permission']);
+        self::assertNull($this->find($items, 'system:dept'));
+        self::assertNull($this->find($items, 'system:audit-log'));
+        self::assertNull($this->find($items, 'ai:provider'));
+
+        $guest = new OrgActor(5, '无系统权限', null, false, []);
+        $guestItems = $this->service()->sidebarItems($guest);
+        self::assertNull($this->find($guestItems, 'system:user'));
+        self::assertNull($this->find($guestItems, 'system'));
+    }
+
     public function testEmptyGroupDroppedWhenAllChildrenFiltered(): void
     {
         mkdir(self::TMP . '/sand-closed', 0777, true);
@@ -289,5 +364,25 @@ final class PluginMenuTest extends TestCase
         $system = $this->node($items, 'system');
         self::assertNotNull($this->find([$system], 'plugin:sand-hello'));
         self::assertNotNull($this->find([$system], 'system:plugin'));
+    }
+
+    public function testCatalogNodeCanBeRenamedAndHidden(): void
+    {
+        try {
+            $this->service()->updateNode('system:user', [
+                'title' => '模型商',
+                'visible' => false,
+            ], $this->super, 'req-catalog-menu-override', '127.0.0.1', 'phpunit');
+
+            $tree = $this->service()->loadTree(null, null);
+            $provider = $this->node($tree['items'], 'system:user');
+            self::assertSame('模型商', $provider['title']);
+            self::assertSame(false, $provider['visible']);
+
+            $sidebar = $this->service()->mergeSidebar($this->service()->sidebarItems($this->super));
+            self::assertNull($this->find($sidebar, 'system:user'));
+        } finally {
+            self::$conn->executeStatement('DELETE FROM sand_system_menu_override WHERE menu_key = ?', ['system:user']);
+        }
     }
 }

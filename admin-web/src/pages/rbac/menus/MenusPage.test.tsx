@@ -3,7 +3,7 @@ import '@douyinfe/semi-ui/react19-adapter';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { http, HttpResponse } from 'msw';
+import { delay, http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -76,6 +76,26 @@ describe('MenusPage', () => {
     // 插件页默认隐藏——行仍在列表里，只是开关是关的。
     expect(within(table).getByText('数据看板')).toBeInTheDocument();
     expect(screen.getByText('菜单预览')).toBeInTheDocument();
+  });
+
+  it('shows a skeleton instead of an empty state while the first tree request is pending', async () => {
+    setToken('mock-admin-token');
+    server.use(
+      http.get(`${v1}/menus/tree`, async () => {
+        await delay(100);
+        return HttpResponse.json({
+          code: 'OK',
+          data: { menu_version: 7, items: [] },
+          request_id: 'test',
+        });
+      }),
+    );
+    renderPage();
+
+    await waitFor(() => {
+      expect(document.querySelector('.semi-skeleton')).not.toBeNull();
+    });
+    expect(screen.queryByText('暂无数据')).not.toBeInTheDocument();
   });
 
   it('writes keyword and source filters through the URL query', async () => {
@@ -163,6 +183,22 @@ describe('MenusPage', () => {
     const switches = document.querySelectorAll('.semi-switch input[type="checkbox"]');
     expect(switches.length).toBeGreaterThan(0);
     switches.forEach((sw) => expect(sw).toBeDisabled());
+  });
+
+  it('hides reorder controls while the tree is filtered', async () => {
+    setToken('mock-admin-token');
+    renderPage('/system/menu?keyword=%E5%B8%AE%E5%8A%A9');
+    const table = await tableRegion();
+    expect(within(table).getByText('帮助文档')).toBeInTheDocument();
+
+    expect(document.querySelector('[draggable="true"]')).toBeNull();
+    const linkRow = within(table).getByText('帮助文档').closest('tr')!;
+    await userEvent.click(
+      within(linkRow).getByRole('button', { name: '更多' }),
+    );
+    expect(screen.queryByText('上移')).not.toBeInTheDocument();
+    expect(screen.queryByText('下移')).not.toBeInTheDocument();
+    expect(screen.queryByText('移动到分组')).not.toBeInTheDocument();
   });
 
   it('moves a menu up through the row actions and offers undo', async () => {

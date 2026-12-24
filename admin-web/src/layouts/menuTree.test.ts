@@ -18,7 +18,7 @@ const pluginPage: MyMenuNode = {
   plugin: 'sand-hello',
 };
 
-function page(key: string, path: string): MyMenuNode {
+function page(key: string, path: string, permission?: string): MyMenuNode {
   return {
     key,
     type: 'page',
@@ -26,6 +26,7 @@ function page(key: string, path: string): MyMenuNode {
     icon: null,
     path,
     url: null,
+    permission,
   };
 }
 
@@ -45,7 +46,7 @@ describe('resolveMenuTitle', () => {
 });
 
 describe('filterMenuTree', () => {
-  it('按查看权限隐藏宿主系统菜单', () => {
+  it('按节点携带的查看权限隐藏系统菜单', () => {
     const group: MyMenuNode = {
       key: 'system',
       type: 'group',
@@ -53,16 +54,17 @@ describe('filterMenuTree', () => {
       icon: 'setting',
       path: null,
       url: null,
-      children: [page('system:user', '/system/user'), page('system:role', '/system/role')],
+      children: [
+        page('system:user', '/system/user', 'system:user:index'),
+        page('system:role', '/system/role', 'system:role:index'),
+        page('system:login-log', '/system/logs/login', 'system:login-log:index'),
+      ],
     };
 
-    const filtered = filterMenuTree([group], ['system:user:index']);
-    expect(filtered[0]?.children?.map((item) => item.key)).toEqual(['system:user']);
-
-    const withAll = filterMenuTree([group], ['system:user:index', 'system:role:index']);
-    expect(withAll[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'system:role']);
-
-    expect(filterMenuTree([group], ['*'])[0]?.children).toHaveLength(2);
+    const filtered = filterMenuTree([group], ['system:user:index', 'system:login-log:index']);
+    expect(filtered[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'system:login-log']);
+    expect(filterMenuTree([group], ['*'])[0]?.children).toHaveLength(3);
+    expect(filterMenuTree([group], [])).toEqual([]);
   });
 
   it('不猜插件菜单权限，未知插件入口原样保留', () => {
@@ -72,27 +74,12 @@ describe('filterMenuTree', () => {
   });
 
   it('对已不属于宿主的页面菜单 fail-closed，避免空权限或 * 放行出死链', () => {
-    const legacyGroup: MyMenuNode = {
-      key: 'ai',
-      type: 'group',
-      title: '旧分组',
-      icon: 'star',
-      path: null,
-      url: null,
-      children: [
-        page('ai:conversation', '/ai/workbench'),
-        page('ai:provider', '/system/ai/providers'),
-        page('legacy:removed', '/legacy/removed'),
-      ],
-    };
-
-    expect(filterMenuTree([legacyGroup], ['*'])).toEqual([]);
-    expect(
-      filterMenuTree(
-        [page('home', '/'), page('preferences', '/preferences'), page('ai:knowledge', '/ai/knowledge')],
-        [],
-      ),
-    ).toEqual([expect.objectContaining({ key: 'home' }), expect.objectContaining({ key: 'preferences' })]);
+    const legacy = page('legacy:removed', '/legacy/removed');
+    expect(filterMenuTree([legacy], ['*'])).toEqual([]);
+    expect(filterMenuTree([page('home', '/'), page('preferences', '/preferences'), legacy], [])).toEqual([
+      expect.objectContaining({ key: 'home' }),
+      expect.objectContaining({ key: 'preferences' }),
+    ]);
   });
 });
 

@@ -13,7 +13,7 @@ export interface DictTypeSource {
 export interface DictType {
   id: Id;
   name: string;
-  /** 系统自动生成的组标识，接口返回但界面不展示。 */
+  /** 选项组编码；新建时可指定，创建后不再修改。 */
   code: string;
   remark: string | null;
   is_system: boolean;
@@ -31,7 +31,7 @@ export interface DictItem {
   id: Id;
   type_id: Id;
   label: string;
-  /** 系统自动生成的存储值，界面不展示。 */
+  /** 选项编码；新建时可指定，创建后不再修改。 */
   value: string;
   color: string | null;
   is_default: boolean;
@@ -45,11 +45,13 @@ export interface DictItem {
 
 export interface DictTypeWrite {
   name: string;
+  code?: string | null;
   remark?: string | null;
 }
 
 export interface DictItemWrite {
   label: string;
+  value?: string | null;
   color?: string | null;
   is_default?: boolean;
   status?: UserStatus;

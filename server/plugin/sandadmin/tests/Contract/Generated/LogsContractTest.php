@@ -1,0 +1,62 @@
+<?php
+
+declare(strict_types=1);
+
+// <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
+// 改了会在契约一致性门禁（tools/contract-build --check）被打回。
+// 源: contract/openapi.yaml
+// 源哈希: sha256:16dd60502b5677fa3e88446fdc32f48f36c875f9b9642624199e206ca3076f95
+// 生成器: contract-build v1
+
+namespace Sandadmin\Tests\Contract\Generated;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Tests\Contract\ContractAssertions;
+
+/** 机械断言：路由注册、权限声明、错误码登记必跑；成功路径不假绿。 */
+final class LogsContractTest extends TestCase
+{
+    /** @return list<array{0: string, 1: string, 2: string}> */
+    public static function operationProvider(): array
+    {
+        return [
+            ['loginLogsIndex', 'GET', '/api/admin/v1/login-logs'],
+            ['auditLogsIndex', 'GET', '/api/admin/v1/audit-logs'],
+            ['auditLogsModuleOptions', 'GET', '/api/admin/v1/audit-logs/module-options'],
+        ];
+    }
+
+    #[DataProvider('operationProvider')]
+    public function testRoutesRegistered(string $operationId, string $method, string $path): void
+    {
+        ContractAssertions::assertRouteRegistered($method, $path, $operationId);
+    }
+
+    public function testPermissionsDeclared(): void
+    {
+        $codes = [
+            'system:login-log:index',
+            'system:audit-log:index',
+        ];
+        // array_diff 断言在空清单时也产生断言（防 risky）
+        self::assertSame([], array_diff($codes, PermissionRegistry::CODES),
+            '存在未进注册表的权限码');
+    }
+
+    public function testErrorCodesRegistered(): void
+    {
+        $codes = [
+        ];
+        self::assertSame([], array_diff($codes, ErrorCodeRegistry::ALL),
+            '存在未进注册表的错误码');
+    }
+
+    #[DataProvider('operationProvider')]
+    public function testSuccessPath(string $operationId, string $method, string $path): void
+    {
+        self::markTestIncomplete("TODO(契约测试): {$operationId} {$method} {$path} 成功路径待补夹具");
+    }
+}

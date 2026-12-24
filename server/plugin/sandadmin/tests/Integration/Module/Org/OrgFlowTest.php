@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Org;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Http\ScheduleHttp;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
@@ -109,6 +110,30 @@ final class OrgFlowTest extends TestCase
         IntegrationSnowflakeFactory::ensureRuntime();
         self::wipe();
         $this->actor = new OrgActor(0, '测试账号', null, true, ['*']);
+    }
+
+    public function testScopedAdminCanConfigureCreatedRoleWithinOwnScope(): void
+    {
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [
+            PermissionRegistry::ROLE_CREATE,
+            PermissionRegistry::ROLE_PERMISSION_UPDATE,
+            PermissionRegistry::USER_INDEX,
+        ]);
+
+        $created = self::$kernel->roles->create(['name' => '受限新角色'], $limitedActor, 'req-scoped-role-create', '127.0.0.1', null);
+        self::assertSame('self', $created['data_scope']);
+        $roleId = OrgSql::int($created['id']);
+
+        self::$kernel->roles->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_INDEX],
+            'base_version' => 1,
+        ], $limitedActor, 'req-scoped-role-save', '127.0.0.1', null);
+
+        self::assertSame(
+            [PermissionRegistry::USER_INDEX],
+            self::$conn->fetchFirstColumn('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$roleId]),
+        );
     }
 
     public function testUserRenameRereadAndDuplicates(): void
@@ -373,19 +398,49 @@ final class OrgFlowTest extends TestCase
         );
         $this->assertSame('disabled', $postKept['status']);
 
+        $userDept = self::$kernel->depts->create(
+            ['name' => '甲测保留部门'],
+            $this->actor,
+            'req-st-d3',
+            '127.0.0.1',
+            null,
+        );
+        $userRole = self::$kernel->roles->create(
+            ['name' => '甲测保留角色'],
+            $this->actor,
+            'req-st-r3',
+            '127.0.0.1',
+            null,
+        );
         $user = self::$kernel->users->create([
             'nickname' => '甲测停用用户',
             'phone' => '13700009021',
             'password' => 'temp-pass-1',
-            'dept_id' => $dept['id'],
-            'role_ids' => [$role['id']],
+            'dept_id' => $userDept['id'],
+            'role_ids' => [$userRole['id']],
             'status' => 'disabled',
         ], $this->actor, 'req-st-u1', '127.0.0.1', null);
+        self::$kernel->depts->update(
+            OrgSql::int($userDept['id']),
+            ['name' => '甲测保留部门', 'status' => 'disabled'],
+            $this->actor,
+            'req-st-d4',
+            '127.0.0.1',
+            null,
+        );
+        self::$kernel->roles->update(
+            OrgSql::int($userRole['id']),
+            ['name' => '甲测保留角色', 'status' => 'disabled'],
+            $this->actor,
+            'req-st-r4',
+            '127.0.0.1',
+            null,
+        );
         $userKept = self::$kernel->users->update(OrgSql::int($user['id']), [
             'nickname' => '甲测停用用户改',
             'phone' => '13700009021',
-            'dept_id' => $dept['id'],
-            'role_ids' => [$role['id']],
+            'dept_id' => $userDept['id'],
+            'role_ids' => [$userRole['id']],
         ], $this->actor, 'req-st-u2', '127.0.0.1', null);
         $this->assertSame('disabled', $userKept['status']);
 

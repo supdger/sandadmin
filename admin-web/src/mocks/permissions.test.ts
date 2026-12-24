@@ -33,6 +33,8 @@ describe('mock demo account permissions', () => {
         'system:post:index',
         'system:role:index',
         'system:menu:index',
+        'system:login-log:index',
+        'system:audit-log:index',
         'system:dict:index',
         'system:file:index',
         'system:announcement:index',

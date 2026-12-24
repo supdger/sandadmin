@@ -7,7 +7,10 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Module\Org;
 
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
 use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
@@ -25,6 +28,71 @@ final class RoleSessionRevocationTest extends OrgCase
     {
         parent::setUp();
         IntegrationSnowflakeFactory::ensureRuntime();
+    }
+
+    public function testActiveSuperUserLockSerializesEitherCommitOrder(): void
+    {
+        $deptId = $this->addDept('超管锁部门');
+        $first = $this->addUser($deptId, '13800018021', '第一名超管');
+        $second = $this->addUser($deptId, '13800018022', '第二名超管');
+        $dialect = SqlDialect::fromConnection($this->conn);
+        foreach ([$first, $second] as $userId) {
+            $this->conn->update('sand_system_user', ['is_super' => $dialect->booleanValue(true)], ['id' => $userId]);
+        }
+
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $other = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        try {
+            foreach ([true, false] as $mainFirst) {
+                $winner = $mainFirst ? $this->conn : $other;
+                $loser = $mainFirst ? $other : $this->conn;
+                $winner->beginTransaction();
+                $this->lockActiveSupers($winner);
+                $loser->beginTransaction();
+                $this->shortLockTimeout($loser);
+                $blocked = false;
+                try {
+                    $this->lockActiveSupers($loser);
+                } catch (\Throwable) {
+                    $blocked = true;
+                }
+                if ($loser->isTransactionActive()) {
+                    $loser->rollBack();
+                }
+                $winner->commit();
+                self::assertTrue($blocked, '并发第二条连接必须等第一条提交后才能重核活跃超管集合');
+
+                $loser->beginTransaction();
+                self::assertCount(2, $this->lockActiveSupers($loser));
+                $loser->commit();
+            }
+        } finally {
+            if ($this->conn->isTransactionActive()) {
+                $this->conn->rollBack();
+            }
+            if ($other->isTransactionActive()) {
+                $other->rollBack();
+            }
+            $other->close();
+        }
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function lockActiveSupers(Connection $connection): array
+    {
+        return $connection->fetchAllAssociative(
+            'SELECT id FROM sand_system_user WHERE is_super AND status = 1 AND delete_time IS NULL ORDER BY id FOR UPDATE',
+        );
+    }
+
+    private function shortLockTimeout(Connection $connection): void
+    {
+        if (SqlDialect::fromConnection($connection)->isMysql()) {
+            $connection->executeStatement('SET SESSION innodb_lock_wait_timeout = 1');
+            return;
+        }
+        $connection->executeStatement("SET LOCAL lock_timeout = '150ms'");
     }
 
     public function testAssignRolesRevokesTargetSessions(): void
@@ -88,6 +156,7 @@ final class RoleSessionRevocationTest extends OrgCase
             'data_scope' => 'self',
             'permission_codes' => [PermissionRegistry::USER_CREATE],
             'base_version' => 1,
+            'confirm' => true,
         ], $this->actor(), 'req-save-permissions', '127.0.0.1', 'phpunit');
 
         self::assertSame(1, $result['affected_users']);
@@ -213,6 +282,166 @@ final class RoleSessionRevocationTest extends OrgCase
         self::assertSame(2, $this->authzVersion($userId));
     }
 
+    public function testSavePermissionsRefreshesHolderAdminFlag(): void
+    {
+        $deptId = $this->addDept('管理员标记部门');
+        $userId = $this->addUser($deptId, '13800018007', '管理员标记持有人');
+        $roleId = $this->addRole('管理员标记角色', 'self');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
+
+        self::assertFalse($this->isAdmin($userId));
+        $this->roles()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_CREATE],
+            'base_version' => 1,
+            'confirm' => true,
+        ], $this->actor(), 'req-admin-flag-on', '127.0.0.1', 'phpunit');
+        self::assertTrue($this->isAdmin($userId));
+
+        $this->roles()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_INDEX],
+            'base_version' => 2,
+            'confirm' => true,
+        ], $this->actor(), 'req-admin-flag-off', '127.0.0.1', 'phpunit');
+        self::assertFalse($this->isAdmin($userId));
+    }
+
+    public function testDisabledRoleDoesNotExposePermissionsInUserDetail(): void
+    {
+        $deptId = $this->addDept('停用角色权限部门');
+        $userId = $this->addUser($deptId, '13800018008', '停用角色权限用户');
+        $roleId = $this->addRole('停用权限角色', 'self');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
+        $this->conn->insert('sand_system_role_permission', [
+            'role_id' => $roleId,
+            'permission_code' => PermissionRegistry::USER_CREATE,
+        ]);
+
+        $before = $this->users()->show($userId);
+        $beforePermissions = $before['permissions'];
+        self::assertIsArray($beforePermissions);
+        self::assertContains(PermissionRegistry::USER_CREATE, $beforePermissions);
+        self::assertFalse($this->isAdmin($userId));
+
+        $this->roles()->setStatus($roleId, 2, $this->actor(), 'req-disable-permission-role', '127.0.0.1', 'phpunit', true);
+        $after = $this->users()->show($userId);
+        $afterPermissions = $after['permissions'];
+        self::assertIsArray($afterPermissions);
+        self::assertNotContains(PermissionRegistry::USER_CREATE, $afterPermissions);
+        self::assertFalse($this->isAdmin($userId));
+    }
+
+    public function testDisabledOrgItemsCannotBeNewlyAssignedButExistingCanRemain(): void
+    {
+        $deptId = $this->addDept('原停用部门');
+        $otherDeptId = $this->addDept('新停用部门');
+        $this->conn->insert('sand_system_post', ['name' => '原停用岗位']);
+        $postId = (int) $this->conn->lastInsertId();
+        $this->conn->insert('sand_system_post', ['name' => '新停用岗位']);
+        $otherPostId = (int) $this->conn->lastInsertId();
+        $userId = $this->addUser($deptId, '13800018009', '停用引用用户');
+        $this->conn->executeStatement('UPDATE sand_system_user SET post_id = ? WHERE id = ?', [$postId, $userId]);
+        $keptRoleId = $this->addRole('已挂停用角色', 'self');
+        $otherRoleId = $this->addRole('未挂停用角色', 'self');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $keptRoleId]);
+        foreach ([$deptId, $otherDeptId] as $id) {
+            $this->conn->executeStatement('UPDATE sand_system_dept SET status = 2 WHERE id = ?', [$id]);
+        }
+        foreach ([$postId, $otherPostId] as $id) {
+            $this->conn->executeStatement('UPDATE sand_system_post SET status = 2 WHERE id = ?', [$id]);
+        }
+        foreach ([$keptRoleId, $otherRoleId] as $id) {
+            $this->conn->executeStatement('UPDATE sand_system_role SET status = 2 WHERE id = ?', [$id]);
+        }
+
+        $this->users()->update($userId, [
+            'nickname' => '停用引用用户',
+            'phone' => '13800018009',
+            'dept_id' => $deptId,
+            'post_id' => $postId,
+            'role_ids' => [$keptRoleId],
+        ], $this->actor(), 'req-keep-disabled-refs', '127.0.0.1', 'phpunit');
+
+        foreach ([
+            [['dept_id' => $otherDeptId], 'dept_id'],
+            [['post_id' => $otherPostId], 'post_id'],
+            [['role_ids' => [$keptRoleId, $otherRoleId]], 'role_ids'],
+        ] as [$patch, $field]) {
+            $body = [
+                'nickname' => '停用引用用户',
+                'phone' => '13800018009',
+                'dept_id' => $deptId,
+                'post_id' => $postId,
+                'role_ids' => [$keptRoleId],
+            ];
+            foreach ($patch as $key => $value) {
+                $body[$key] = $value;
+            }
+            try {
+                $this->users()->update($userId, $body, $this->actor(), 'req-disabled-' . $field, '127.0.0.1', 'phpunit');
+                self::fail('新分配停用组织项必须被拒绝');
+            } catch (OrgException $error) {
+                self::assertArrayHasKey($field, $error->fields);
+            }
+        }
+
+        try {
+            $this->users()->create([
+                'nickname' => '新建停用引用',
+                'phone' => '13800018010',
+                'password' => 'Valid-Passw0rd!',
+                'dept_id' => $deptId,
+                'role_ids' => [$keptRoleId],
+            ], $this->actor(), 'req-create-disabled-refs', '127.0.0.1', 'phpunit');
+            self::fail('新建用户不能直接用停用部门或角色');
+        } catch (OrgException $error) {
+            self::assertArrayHasKey('dept_id', $error->fields);
+        }
+    }
+
+    public function testSavePermissionsValidatesAndNormalizesCustomDepts(): void
+    {
+        $roleId = $this->addRole('数据范围校验角色', 'self');
+        try {
+            $this->roles()->savePermissions($roleId, [
+                'data_scope' => 'custom',
+                'dept_ids' => [999999],
+                'permission_codes' => [PermissionRegistry::USER_INDEX],
+                'base_version' => 1,
+            ], $this->actor(), 'req-missing-scope-dept', '127.0.0.1', 'phpunit');
+            self::fail('指定部门不存在时必须按字段错误拒绝');
+        } catch (OrgException $error) {
+            self::assertArrayHasKey('dept_ids', $error->fields);
+        }
+
+        $deptId = $this->addDept('被忽略范围部门');
+        $this->roles()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'dept_ids' => [$deptId],
+            'permission_codes' => [PermissionRegistry::USER_INDEX],
+            'base_version' => 1,
+        ], $this->actor(), 'req-ignore-scope-dept', '127.0.0.1', 'phpunit');
+        self::assertSame([], $this->roleDeptIds($roleId));
+    }
+
+    public function testDeleteRoleRejectsDisabledReplacement(): void
+    {
+        $deptId = $this->addDept('删角色替班部门');
+        $userId = $this->addUser($deptId, '13800018011', '替班持有人');
+        $deleteRoleId = $this->addRole('待删角色', 'self');
+        $replacementRoleId = $this->addRole('停用替班角色', 'self');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $deleteRoleId]);
+        $this->conn->executeStatement('UPDATE sand_system_role SET status = 2 WHERE id = ?', [$replacementRoleId]);
+
+        try {
+            $this->roles()->remove($deleteRoleId, $replacementRoleId, $this->actor(), 'req-disabled-replacement', '127.0.0.1', 'phpunit');
+            self::fail('停用角色不能接手被删角色的用户');
+        } catch (OrgException $error) {
+            self::assertArrayHasKey('replacement_role_id', $error->fields);
+        }
+    }
+
     private function users(): UserService
     {
         return new UserService($this->conn, new OrgAudit($this->conn), new OrgIdempotency(null));
@@ -246,6 +475,13 @@ final class RoleSessionRevocationTest extends OrgCase
         );
 
         return is_string($reason) ? $reason : null;
+    }
+
+    private function isAdmin(int $userId): bool
+    {
+        $value = $this->conn->fetchOne('SELECT is_admin FROM sand_system_user WHERE id = ?', [$userId]);
+
+        return in_array($value, [true, 1, '1', 't'], true);
     }
 
     private function authzVersion(int $userId): int

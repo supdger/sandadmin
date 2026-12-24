@@ -56,10 +56,11 @@ rm -f release-artifact.sh
 2. 停止当前服务，阻断升级期间流量；
 3. 原子切换 `current` 到新版制品；
 4. 执行 `migrate.php up --recovery-point=<备份或快照编号>`；
-5. 启动新版；
-6. 等待 `/health/ready` 返回就绪。
+5. 执行 `sand:reconcile-admin` 幂等对账内置管理角色权限；
+6. 启动新版；
+7. 等待 `/health/ready` 返回就绪。
 
-迁移失败时脚本原样返回迁移退出码，服务保持停止，新版不会接流量。修好数据库，或按 `migrate.php diagnose/reconcile` 输出结案后，重跑同一条 upgrade 命令即可；已经解包的制品会重新校验并复用。`/health/ready` 失败时脚本会再次停止服务，修好以后同样重跑原命令。不要绕过脚本手工 `start`，也不要先恢复 Nginx 流量再补迁移。
+迁移或权限对账失败时脚本原样返回对应退出码，服务保持停止，新版不会接流量。修好数据库，或按 `migrate.php diagnose/reconcile` 输出结案后，重跑同一条 upgrade 命令即可；已经解包的制品会重新校验并复用，权限对账可安全重复执行。`/health/ready` 失败时脚本会再次停止服务，修好以后同样重跑原命令。不要绕过脚本手工 `start`，也不要先恢复 Nginx 流量再补迁移和对账。
 
 ## 升级后验收
 

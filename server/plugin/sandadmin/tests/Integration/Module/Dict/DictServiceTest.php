@@ -223,6 +223,16 @@ final class DictServiceTest extends TestCase
         self::assertSame('cksvc关键词甲', $own[0]['name']);
     }
 
+    public function testListTypesKeywordAlsoMatchesCode(): void
+    {
+        $type = $this->addType('按编码找');
+        $code = OrgSql::str($type['code'] ?? null);
+
+        $items = self::rows($this->dicts->listTypes($code)['items']);
+        self::assertCount(1, $items);
+        self::assertSame($code, $items[0]['code']);
+    }
+
     public function testListTypesCountsItems(): void
     {
         $type = $this->addType('乙组');
@@ -287,6 +297,34 @@ final class DictServiceTest extends TestCase
         self::assertSame('create', $audit['action']);
         self::assertSame('dict_type', $audit['target_type']);
         self::assertSame((string) self::$actorId, OrgSql::str($audit['actor_id'] ?? null));
+    }
+
+    public function testCreateTypeKeepsExplicitCodeAndReportsDuplicateField(): void
+    {
+        $created = $this->dicts->createType(
+            ['name' => 'cksvc编码组', 'code' => 'cksvc_customer_source'],
+            $this->actor,
+            'cksvc_req_code1',
+            null,
+            null,
+        );
+        self::assertSame('cksvc_customer_source', $created['code']);
+
+        try {
+            $this->dicts->createType(
+                ['name' => 'cksvc另一个编码组', 'code' => 'cksvc_customer_source'],
+                $this->actor,
+                'cksvc_req_code2',
+                null,
+                null,
+            );
+            self::fail('重复编码应被拒绝');
+        } catch (DictException $e) {
+            self::assertSame(409, $e->status);
+            self::assertArrayHasKey('code', $e->fields);
+            self::assertArrayNotHasKey('name', $e->fields);
+            self::assertSame('这个分组编码已经存在了', $e->fields['code'][0] ?? null);
+        }
     }
 
     public function testUpdateTypeChangesNameAndRemark(): void
@@ -359,6 +397,63 @@ final class DictServiceTest extends TestCase
         self::assertSame('enabled', $item['status']);
         self::assertFalse($item['is_default']);
         self::assertFalse($item['used']);
+    }
+
+    public function testCreateItemKeepsExplicitValueAndReportsDuplicateField(): void
+    {
+        $type = $this->addType('编码选项组');
+        $typeId = OrgSql::int($type['id'] ?? null);
+        $created = $this->dicts->createItem(
+            $typeId,
+            ['label' => 'cksvc展会', 'value' => 'exhibition'],
+            $this->actor,
+            'cksvc_req_value1',
+            null,
+            null,
+        );
+        self::assertSame('exhibition', $created['value']);
+
+        $legacy = $this->dicts->createItem(
+            $typeId,
+            ['label' => 'cksvc旧编码', 'value' => '_legacy'],
+            $this->actor,
+            'cksvc_req_value_legacy',
+            null,
+            null,
+        );
+        self::assertSame('_legacy', $legacy['value']);
+
+        try {
+            $this->dicts->createItem(
+                $typeId,
+                ['label' => 'cksvc展会别名', 'value' => 'exhibition'],
+                $this->actor,
+                'cksvc_req_value2',
+                null,
+                null,
+            );
+            self::fail('重复选项编码应被拒绝');
+        } catch (DictException $e) {
+            self::assertSame(409, $e->status);
+            self::assertArrayHasKey('value', $e->fields);
+            self::assertArrayNotHasKey('label', $e->fields);
+            self::assertSame('这个选项编码已经存在了', $e->fields['value'][0] ?? null);
+        }
+
+        try {
+            $this->dicts->createItem(
+                $typeId,
+                ['label' => 'cksvc展会', 'value' => 'other'],
+                $this->actor,
+                'cksvc_req_value3',
+                null,
+                null,
+            );
+            self::fail('重复选项名称应被拒绝');
+        } catch (DictException $e) {
+            self::assertSame(409, $e->status);
+            self::assertArrayHasKey('label', $e->fields);
+        }
     }
 
     public function testCreateItemValidatesInput(): void

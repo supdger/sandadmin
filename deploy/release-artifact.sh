@@ -236,6 +236,18 @@ if [ "$MIGRATION_CODE" -ne 0 ]; then
 fi
 echo "PASS 迁移完成"
 
+echo "== 对账内置管理角色权限"
+set +e
+(cd "$RELEASE_DIR/server" && "$PHP_BIN" webman sand:reconcile-admin)
+RECONCILE_CODE=$?
+set -e
+if [ "$RECONCILE_CODE" -ne 0 ]; then
+  echo "FAIL 内置管理角色权限对账未完成（退出码 $RECONCILE_CODE）；服务保持停止，新版不会接流量。" >&2
+  echo "安全重试：修好数据库后重跑同一条 upgrade 命令；对账是幂等步骤。" >&2
+  exit "$RECONCILE_CODE"
+fi
+echo "PASS 内置管理角色权限对账完成"
+
 echo "== 启动新版并等待 /health/ready"
 if ! start_service "$RELEASE_DIR"; then
   echo "FAIL 新版启动失败；请查看日志，未确认就绪前不要恢复外部流量入口。" >&2

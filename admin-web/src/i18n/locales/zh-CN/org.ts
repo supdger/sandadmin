@@ -141,6 +141,9 @@ export default {
       discard: '放弃修改',
       keepEditing: '继续编辑',
       dirtyHint: '有改动还没保存',
+      highRiskTitle: '确认调整高权限角色吗？',
+      highRiskContent: '这次保存会新增、移除或改写带用户/角色管理权限的角色。请确认已经核对目标账号和角色。',
+      highRiskConfirm: '确认保存',
     },
     reset: {
       title: '重置{{name}}的密码',
