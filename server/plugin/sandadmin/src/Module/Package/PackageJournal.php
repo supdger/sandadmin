@@ -156,7 +156,7 @@ final class PackageJournal
         if ($data['kind'] === 'uninstall') {
             $rollingBack = in_array('rollback', $data['steps'], true);
             $forwardCommitted = in_array('committed', $data['steps'], true);
-            $legacyLedgerCanClose = $this->legacyUninstallCanUseCurrentLedger($data, true);
+            $legacyCanClose = $this->legacyLedgerMatches($data, true);
             if (!$forwardCommitted && !$rollingBack
                 && in_array('unregistered', $data['steps'], true)
                 && $this->authoritativeUninstalled($data['app'])) {
@@ -209,7 +209,7 @@ final class PackageJournal
                 $snapshot = self::decodeSnapshot($data['registry_snapshot'] ?? null);
                 if ($directoryReady) {
                     if ($snapshot === null) {
-                        if ($legacyLedgerCanClose) {
+                        if ($legacyCanClose) {
                             $notes[] = PackageText::message('journal_registry_authoritative_installed', ['app' => $data['app']]);
                         } else {
                             $notes[] = PackageText::message('journal_registry_snapshot_missing');
@@ -394,7 +394,7 @@ final class PackageJournal
             if (!$committed || (!is_dir($data['plugin'] ?? '') && !is_link($data['plugin'] ?? ''))) {
                 return true;
             }
-        } elseif ($this->legacyUninstallCanUseCurrentLedger($data, true)) {
+        } elseif ($this->legacyLedgerMatches($data, true)) {
             // 老版本死在挪走目录之后、卸载落账之前：账本仍是稳定已装态，
             // 备份与缺失目标能对上时按旧语义恢复目录并结案。
             return true;
@@ -412,11 +412,11 @@ final class PackageJournal
     /**
      * 旧版无代次日志只有一个可安全识别的断面：备份还在、目标目录缺失、
      * 账本仍停在稳定已装态，且日志尚未走到 unregistered/committed/rollback。$requireMovedBackup
-     * 用于恢复前的现场核对；恢复过程中 backup 已被挪走，不能再按目录现状重算。
+     * 恢复前核对现场；恢复过程中 backup 已被挪走，不能再按目录现状重算。
      *
      * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} $data
      */
-    private function legacyUninstallCanUseCurrentLedger(array $data, bool $requireMovedBackup): bool
+    private function legacyLedgerMatches(array $data, bool $requireMovedBackup): bool
     {
         if ($this->registry === null || $data['operation_id'] !== null || $data['directory_fingerprint'] !== null) {
             return false;
