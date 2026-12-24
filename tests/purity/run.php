@@ -459,6 +459,58 @@ try {
     );
 
     purityTestCase(
+        '回归测试里的历史 AI 标识不误判业务残留',
+        static function (string $base) use ($cleanCore): string {
+            purityTestCopyTree($cleanCore, $base . '/root');
+            purityTestWrite(
+                $base . '/root/server/plugin/sandadmin/tests/Unit/Module/Menu/MenuServiceTest.php',
+                "<?php\n\nself::assertStringStartsNotWith('ai:', \$code);\nself::assertNull(\$this->find(\$items, 'ai'));\n",
+            );
+            purityTestWrite(
+                $base . '/root/admin-web/src/routes/index.test.tsx',
+                "expect(patterns.some((path) => path === '/ai/workbench')).toBe(false);\n",
+            );
+            return $base . '/root';
+        },
+        $coreScript,
+        ['--root={target}', '--mode=strict', '--json'],
+        1,
+        false,
+        ['DB_SCHEMA_DUMP_MISSING'],
+        static function (array $result): bool {
+            $codes = array_keys($result['json']['summary']['by_code'] ?? []);
+            foreach ($codes as $code) {
+                if (str_starts_with((string) $code, 'AI_')) {
+                    return false;
+                }
+            }
+            return true;
+        },
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
+        '插件目录 gitignore 按登记文本识别',
+        static function (string $base) use ($cleanCore): string {
+            purityTestCopyTree($cleanCore, $base . '/root');
+            purityTestWrite($base . '/root/admin-web/src/plugins/.gitignore', ".managed-manifest.json\n");
+            return $base . '/root';
+        },
+        $coreScript,
+        ['--root={target}', '--mode=strict', '--json'],
+        1,
+        false,
+        ['DB_SCHEMA_DUMP_MISSING'],
+        static function (array $result): bool {
+            $codes = array_keys($result['json']['summary']['by_code'] ?? []);
+            return !in_array('CORE_UNREGISTERED_FILE_TYPE', $codes, true);
+        },
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
         'D01 冻结号段复用被拦截',
         static function (string $base) use ($cleanCore): string {
             purityTestCopyTree($cleanCore, $base . '/root');
