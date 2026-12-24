@@ -169,6 +169,33 @@ final class AdminInitializerTest extends TestCase
         self::assertSame($count, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
     }
 
+    public function testAuditorPermissionReconciliationIsIdempotentAndPreservesHistory(): void
+    {
+        $connection = $this->sqliteConnection();
+        $connection->executeStatement(
+            "INSERT INTO sand_system_role (name, code, remark, data_scope, is_system, is_super, status)"
+            . " VALUES ('只读审计员', 'audit_readonly', '存量实例', 'all', 1, 0, 1)",
+        );
+        $roleId = $connection->fetchOne("SELECT id FROM sand_system_role WHERE code = 'audit_readonly'");
+        self::assertIsNumeric($roleId);
+        $connection->insert('sand_system_role_permission', [
+            'role_id' => (int) $roleId,
+            'permission_code' => 'system:user:index',
+        ]);
+
+        $initializer = new AdminInitializer($connection);
+        $initializer->reconcileAuditorPermissions();
+        $initializer->reconcileAuditorPermissions();
+
+        self::assertSame(
+            ['system:audit-log:index', 'system:login-log:index', 'system:user:index'],
+            $connection->fetchFirstColumn(
+                'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ? ORDER BY permission_code',
+                [(int) $roleId],
+            ),
+        );
+    }
+
     public function testExistingChineseNamedCustomDictTypeIsNotUsedForSystemSeeds(): void
     {
         $connection = $this->sqliteConnection();
