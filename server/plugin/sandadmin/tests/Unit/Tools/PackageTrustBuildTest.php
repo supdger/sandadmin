@@ -45,6 +45,16 @@ final class PackageTrustBuildTest extends TestCase
         self::assertStringContainsString('$SRC/server/plugin/sandadmin/config/package-trust-root.json', $content);
     }
 
+    public function testReleaseSelfCheckMetadataCannotOverwritePublishedFiles(): void
+    {
+        $root = dirname(__DIR__, 6);
+        $content = file_get_contents($root . '/tools/build-release.sh');
+        self::assertIsString($content);
+        self::assertStringContainsString('$DIST/$PKG.self-check.release-manifest.json', $content);
+        self::assertStringContainsString('--version "$VERSION-self-check"', $content);
+        self::assertStringNotContainsString('cp "$RELEASE_MANIFEST" "$DIST/$PKG.release-manifest.json"', $content);
+    }
+
     public function testTrustRootCheckerAcceptsOfficialAndRejectsTestKey(): void
     {
         $root = dirname(__DIR__, 6);
