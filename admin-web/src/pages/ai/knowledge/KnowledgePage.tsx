@@ -16,6 +16,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import type { ColumnProps } from '@douyinfe/semi-ui/lib/es/table/interface';
 
+import { listAiAgents } from '@/api/v1/ai';
 import {
   listKnowledgeCollections,
   searchKnowledge,
@@ -70,20 +71,27 @@ export function KnowledgePage() {
   const [scope, setScope] = useState('');
   const [keyword, setKeyword] = useState('');
 
-  const allCollectionsQuery = useQuery({
-    queryKey: ['v1', 'ai-knowledge-collections', 'all'],
-    queryFn: () => listKnowledgeCollections(),
+  const agentsQuery = useQuery({
+    queryKey: ['v1', 'ai-agents', 'knowledge-scopes'],
+    queryFn: listAiAgents,
   });
+  const scopeOptions = useMemo(
+    () =>
+      Array.from(
+        new Set((agentsQuery.data?.items ?? []).flatMap((agent) => agent.knowledge_scopes)),
+      ).sort(),
+    [agentsQuery.data],
+  );
+  const hasKnowledgeScope = scopeOptions.length > 0;
   const collectionsQuery = useQuery({
     queryKey: ['v1', 'ai-knowledge-collections', scope || 'all'],
     queryFn: () => listKnowledgeCollections(scope || undefined),
+    enabled: hasKnowledgeScope,
   });
 
-  const collections = useMemo(() => collectionsQuery.data?.items ?? [], [collectionsQuery.data]);
-  const scopeSource = allCollectionsQuery.data?.items ?? collections;
-  const scopeOptions = useMemo(
-    () => Array.from(new Set(scopeSource.map((item) => item.scope))).sort(),
-    [scopeSource],
+  const collections = useMemo(
+    () => (hasKnowledgeScope ? collectionsQuery.data?.items ?? [] : []),
+    [collectionsQuery.data, hasKnowledgeScope],
   );
   const filteredCollections = useMemo(() => {
     const text = keyword.trim().toLowerCase();
@@ -108,6 +116,7 @@ export function KnowledgePage() {
   });
 
   const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ['v1', 'ai-agents', 'knowledge-scopes'] });
     void queryClient.invalidateQueries({ queryKey: ['v1', 'ai-knowledge-collections'] });
   };
 
@@ -217,6 +226,9 @@ export function KnowledgePage() {
   ];
 
   const hasCollectionFilter = scope !== '' || keyword.trim() !== '';
+  const collectionsPending = agentsQuery.isPending || (hasKnowledgeScope && collectionsQuery.isPending);
+  const collectionsError = agentsQuery.isError ? agentsQuery.error : collectionsQuery.error;
+  const collectionsFailed = agentsQuery.isError || (hasKnowledgeScope && collectionsQuery.isError);
 
   return (
     <div className="flex flex-col gap-4">
@@ -224,7 +236,11 @@ export function KnowledgePage() {
         title={t('title')}
         subtitle={t('subtitle')}
         extra={
-          <Button icon={<IconRefresh />} loading={collectionsQuery.isFetching} onClick={refresh}>
+          <Button
+            icon={<IconRefresh />}
+            loading={collectionsQuery.isFetching || agentsQuery.isFetching}
+            onClick={refresh}
+          >
             {t('actions.refresh')}
           </Button>
         }
@@ -252,12 +268,12 @@ export function KnowledgePage() {
             />
           </div>
 
-          {collectionsQuery.isPending ? (
+          {collectionsPending ? (
             <Table columns={collectionColumns} dataSource={[]} loading pagination={false} />
-          ) : collectionsQuery.isError && collections.length === 0 ? (
+          ) : collectionsFailed && collections.length === 0 ? (
             <ErrorState
               kind="error"
-              error={collectionsQuery.error}
+              error={collectionsError}
               onRetry={refresh}
               showHome={false}
             />

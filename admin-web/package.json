@@ -12,6 +12,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:smoke": "playwright test",
+    "test:install-release": "node ../tests/e2e/accept-install-release.mjs",
     "preview": "vite preview"
   },
   "dependencies": {
