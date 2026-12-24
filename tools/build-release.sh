@@ -7,10 +7,13 @@
 # server/public → 生成已签名的不可变装配并原子激活 → 自检 → 打 tar.gz。
 #
 #   tools/build-release.sh [版本号] [--self-check] [--package-trust-root <path>]
+#       [--assembly-signing-command <signtool> --assembly-signing-key-id <kid>]
 #       [--assembly-signing-key-file <path> --assembly-signing-key-id <kid>]
 #
-# 编译制品启动时只认已签名的装配，出包必须给装配签名私钥，且 kid 对应公钥在
-# 制品信任根内；私钥只读取、不进包。--self-check 不给私钥时用一次性临时密钥。
+# 编译制品启动时只认已签名的装配。正式出包优先走外部签名命令：构建进程只交
+# 待签载荷，不接触生产私钥本体；kid 对应公钥必须在制品信任根内。
+# --assembly-signing-key-file 只作本地演练/应急兼容入口，私钥只读取、不进包。
+# --self-check 不给签名接口时用一次性临时密钥。
 # --self-check 跑完整剔除链与全部自检断言但不打 tar.gz、不产出制品，
 # 供 CI 快档复用本脚本做发布门禁。
 # 打出的包追加登记进 dist/releases.txt（版本号、包名、sha256、构建时间，
@@ -29,6 +32,7 @@ VERSION=""
 TRUST_ROOT=""
 SIGNING_KEY=""
 SIGNING_KID=""
+SIGNING_COMMAND=""
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --self-check)
@@ -43,12 +47,18 @@ while [ "$#" -gt 0 ]; do
             TRUST_ROOT="$2"
             shift 2
             ;;
-        --assembly-signing-key-file|--assembly-signing-key-id)
+        --assembly-signing-key-file|--assembly-signing-key-id|--assembly-signing-command)
             if [ "$#" -lt 2 ]; then
                 echo "FAIL $1 缺少参数值" >&2
                 exit 2
             fi
-            if [ "$1" = "--assembly-signing-key-file" ]; then SIGNING_KEY="$2"; else SIGNING_KID="$2"; fi
+            if [ "$1" = "--assembly-signing-key-file" ]; then
+                SIGNING_KEY="$2"
+            elif [ "$1" = "--assembly-signing-command" ]; then
+                SIGNING_COMMAND="$2"
+            else
+                SIGNING_KID="$2"
+            fi
             shift 2
             ;;
         *)
@@ -57,9 +67,13 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
-if [ -n "$SIGNING_KEY$SIGNING_KID" ] || [ "$SELF_CHECK" = "0" ]; then
-    if [ ! -f "$SIGNING_KEY" ] || [ -z "$SIGNING_KID" ]; then
-        echo "FAIL 出包需要装配签名私钥：--assembly-signing-key-file <path> --assembly-signing-key-id <kid>" >&2
+if [ -n "$SIGNING_KEY" ] && [ -n "$SIGNING_COMMAND" ]; then
+    echo "FAIL --assembly-signing-key-file 与 --assembly-signing-command 只能二选一" >&2
+    exit 2
+fi
+if [ -n "$SIGNING_KEY$SIGNING_COMMAND" ] || [ -n "$SIGNING_KID" ] || [ "$SELF_CHECK" = "0" ]; then
+    if { [ ! -f "$SIGNING_KEY" ] && [ -z "$SIGNING_COMMAND" ]; } || [ -z "$SIGNING_KID" ]; then
+        echo "FAIL 出包需要装配外部签名接口：--assembly-signing-command <signtool> --assembly-signing-key-id <kid>（本地演练可用 --assembly-signing-key-file）" >&2
         exit 2
     fi
 fi
@@ -132,7 +146,7 @@ rm -rf "$SRC/admin-web/node_modules" "$SRC/admin-web/dist" "$SRC/admin-web/publi
 
 echo "== 6/9 生成已签名的不可变装配并原子激活"
 # 装配绑定宿主文件摘要：必须排在全部剔除、依赖安装与配置落位之后
-if [ -z "$SIGNING_KEY" ]; then
+if [ -z "$SIGNING_KEY" ] && [ -z "$SIGNING_COMMAND" ]; then
     SIGNING_KEY="$WORK/selfcheck.key"
     SIGNING_KID="selfcheck-ephemeral"
     php -r '
@@ -144,8 +158,16 @@ file_put_contents($argv[2], json_encode($trust, JSON_PRETTY_PRINT));
 ' "$SIGNING_KEY" "$SRC/server/plugin/sandadmin/config/package-trust-root.json" "$SIGNING_KID"
 fi
 ASSEMBLY="$SRC/server/config/plugin/sandadmin/assembly"
+ASSEMBLY_SIGN_ARGS=(--signing-key-id "$SIGNING_KID")
+if [ -n "$SIGNING_COMMAND" ]; then
+    ASSEMBLY_SIGN_ARGS+=(--signing-command "$SIGNING_COMMAND")
+else
+    ASSEMBLY_SIGN_ARGS+=(--signing-key-file "$SIGNING_KEY")
+fi
 php "$SRC/tools/contract-build" --assembly "$ASSEMBLY" --build-kind compiled \
-    --signing-key-file "$SIGNING_KEY" --signing-key-id "$SIGNING_KID" --activate
+    --plugin-set-mode host_baseline "${ASSEMBLY_SIGN_ARGS[@]}" --activate
+# 发布租约只是出包临界区状态，不是运行配置；严禁随制品归档。
+rm -rf "$ASSEMBLY/.publish"
 
 echo "== 7/9 自检：清单路径不存在、compiled 构建清单、无开发构建标记、无 .env/密钥残留"
 php "$ROOT/tools/strip-dev.php" "$SRC" --verify
@@ -166,6 +188,11 @@ fi
 # .env 与密钥文件不得残留
 if find "$SRC" \( -name '.env' -o -name '*.key' -o -name '*.pem' \) -print | grep -q .; then
     echo "FAIL 产物含 .env/密钥类文件" >&2
+    exit 1
+fi
+# 装配发布租约目录不得进包；运行期重新发布时才按需重建为 0755。
+if find "$SRC" -type d -name '.publish' -print | grep -q .; then
+    echo "FAIL 产物含 .publish 装配发布租约目录" >&2
     exit 1
 fi
 # 第三方测试文件不得进包（剔除漏网的兜底断言）

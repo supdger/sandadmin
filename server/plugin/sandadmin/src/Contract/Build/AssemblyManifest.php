@@ -14,7 +14,7 @@ use Sandadmin\Contract\SourceHash;
  * 不可变装配清单模型与共享验证器。构建、发布、回退和启动只走这一个入口，
  * 校验成员摘要、Ed25519 受信签名、宿主文件摘要、路由归属、插件集合和连接预算。
  *
- * @phpstan-type ManifestPayload array{contract_version: string, release_id: string, kernel_version: string, kernel_api_version: string, generator_version: string, host_contract_sha256: string, plugin_set_sha256: string, plugin_versions: array<string, string>, plugin_manifest_sha256: array<string, string>, source_hash: string, artifact_paths: list<string>, artifact_sha256: array<string, string>, host_file_sha256: array<string, string>, build_kind: string, max_connections?: int, signature?: array{alg: string, kid: string, sig: string}}
+ * @phpstan-type ManifestPayload array{contract_version: string, release_id: string, kernel_version: string, kernel_api_version: string, generator_version: string, host_contract_sha256: string, plugin_set_sha256: string, plugin_set_mode: string, plugin_versions: array<string, string>, plugin_manifest_sha256: array<string, string>, source_hash: string, artifact_paths: list<string>, artifact_sha256: array<string, string>, host_file_sha256: array<string, string>, build_kind: string, max_connections?: int, signature?: array{alg: string, kid: string, sig: string}}
  */
 final class AssemblyManifest
 {
@@ -278,6 +278,7 @@ final class AssemblyManifest
             'generator_version',
             'host_contract_sha256',
             'plugin_set_sha256',
+            'plugin_set_mode',
             'source_hash',
             'build_kind',
         ];
@@ -297,6 +298,9 @@ final class AssemblyManifest
         }
         if (!in_array($manifest['build_kind'], ['development', 'compiled'], true)) {
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 装配构建形态非法');
+        }
+        if (!in_array($manifest['plugin_set_mode'], ['host_baseline', 'instance'], true)) {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 装配插件集合形态非法');
         }
         foreach (['plugin_versions', 'plugin_manifest_sha256', 'artifact_sha256', 'host_file_sha256'] as $mapField) {
             if (!isset($manifest[$mapField]) || !is_array($manifest[$mapField])) {
@@ -551,11 +555,22 @@ final class AssemblyManifest
     }
 
     /**
+     * 发行基线与实例装配分开判定：基线只允许干净宿主零插件启动；
+     * 实例装配必须与权威安装账本逐项一致，仍禁止静默降级。
+     *
      * @param array<string, mixed> $manifest
      * @param list<string>|null $expectedPlugins
      */
     private static function assertPluginSet(array $manifest, ?array $expectedPlugins): void
     {
+        /** @var array<string, string> $versions */
+        $versions = $manifest['plugin_versions'];
+        $havePlugins = array_keys($versions);
+        sort($havePlugins);
+        $mode = $manifest['plugin_set_mode'];
+        if ($mode === 'host_baseline' && $havePlugins !== []) {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 干净宿主发行基线不得包含插件装配');
+        }
         if ($expectedPlugins === null) {
             return;
         }
@@ -564,10 +579,15 @@ final class AssemblyManifest
             static fn(string $app): bool => $app !== '' && $app !== 'sandadmin',
         )));
         sort($wantPlugins);
-        /** @var array<string, string> $versions */
-        $versions = $manifest['plugin_versions'];
-        $havePlugins = array_keys($versions);
-        sort($havePlugins);
+        if ($mode === 'host_baseline') {
+            if ($wantPlugins !== []) {
+                throw new \RuntimeException(
+                    'ASSEMBLY_INTEGRITY_FAILED: 当前制品是干净宿主发行基线，实例已安装插件；'
+                    . '请先运行 tools/upgrade-assembly.sh 按实例插件账本重编并激活实例装配',
+                );
+            }
+            return;
+        }
         if ($wantPlugins !== $havePlugins) {
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 已声明插件集合与装配清单不一致，禁止静默降级');
         }

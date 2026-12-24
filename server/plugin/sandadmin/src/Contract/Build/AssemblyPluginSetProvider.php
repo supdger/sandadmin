@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Contract\Build;
 
+use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Db\ProcessDatabase;
 
 /** 从权威安装账本读取受管插件集合；读不到时不猜、不扫目录。 */
@@ -23,11 +24,41 @@ final class AssemblyPluginSetProvider
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 无法读取权威插件安装状态');
         }
 
+        return self::installedPluginsInConnection($database->dbal(), $ledgerOptional);
+    }
+
+    /**
+     * 生产升级重编装配专用：按 Webman 同一路径加载宿主配置后复用活动连接，
+     * 包括 URL、离散键、TLS 与连接冲突校验；不回显连接串，失败一律 fail-closed。
+     *
+     * @return list<string>
+     */
+    public static function installedPluginsFromServerRoot(string $serverRoot): array
+    {
+        $configDir = rtrim($serverRoot, '/') . '/config';
+        if (!is_dir($configDir) || is_link($configDir)) {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 数据库运行配置不可读');
+        }
         try {
-            if ($ledgerOptional && !$database->dbal()->createSchemaManager()->tablesExist(['sand_system_plugin'])) {
+            \Webman\Config::clear();
+            \Webman\Config::load($configDir, ['route', 'container']);
+        } catch (\Throwable $error) {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 数据库运行配置不可读', 0, $error);
+        }
+
+        return self::installedPlugins();
+    }
+
+    /**
+     * @return list<string>
+     */
+    public static function installedPluginsInConnection(Connection $connection, bool $ledgerOptional = false): array
+    {
+        try {
+            if ($ledgerOptional && !$connection->createSchemaManager()->tablesExist(['sand_system_plugin'])) {
                 return [];
             }
-            $rows = $database->dbal()->fetchFirstColumn(
+            $rows = $connection->fetchFirstColumn(
                 "SELECT code FROM sand_system_plugin WHERE state = 'installed' ORDER BY code",
             );
         } catch (\Throwable $error) {
@@ -43,4 +74,5 @@ final class AssemblyPluginSetProvider
 
         return array_values(array_unique($plugins));
     }
+
 }

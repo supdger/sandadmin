@@ -25,10 +25,18 @@
   `tools/package-trust-root-check.php` 校验 schema、kid 范围、密钥长度、
   base64、重复项与指纹。该参数是构建期显式输入，不是运行时环境变量，
   也不能放宽验签。
-- 出正式包还必须给 `--assembly-signing-key-file <path>` 和
-  `--assembly-signing-key-id <kid>`：构建用该私钥签署不可变装配并激活
-  `assembly/current.json`，kid 对应公钥须在注入的信任根内；缺任一项不出包。
-  私钥文件只读取、不进包。
+- 出正式包必须给 `--assembly-signing-command <signtool>` 和
+  `--assembly-signing-key-id <kid>`：构建进程只把规范化待签载荷文件和 kid
+  交给外部签名程序，程序 stdout 返回严格 `{ "kid", "alg", "sig" }` JSON
+  信封；宿主随后按信任根完成数学验签并激活 `assembly/current.json`。
+  `<signtool>` 必须是一个可执行程序；KMS 或签名服务需要额外参数时，用
+  部署方受控的包装脚本固定参数，不把签名命令当 shell 文本拼接。
+  kid 对应公钥须在注入的信任根内；缺任一项不出包。生产私钥离线保管或放入
+  HSM/云 KMS，构建进程、CI、应用服务器都不读取私钥本体。
+  `--assembly-signing-key-file` 只保留为本地演练/应急兼容入口，不是正式
+  发布路径；任何私钥文件都不得进入制品。已有插件实例升级时在启动前运行
+  `tools/upgrade-assembly.sh`，按实例插件账本重编 instance 装配并走同一
+  外部签名与验签闭环。
 - 信任根 schema：`version` 固定 1，`keys` 是对象列表，`revoked_kids`
   是 kid 列表；schema 严格闭合，未知字段按损坏处理。每个 key 对象为：
 

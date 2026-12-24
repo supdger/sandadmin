@@ -19,6 +19,7 @@ final class AssemblyConfig
      * @param list<string> $managedPlugins 受管插件 app 集合（空数组表示纯核心零插件）
      * @param array<string, string> $pluginVersions 可选插件版本覆盖（app => version）
      * @param ?int $maxConnections 数据库总连接容量；与 workerProcesses 一起按多进程核对
+     * @param string $pluginSetMode host_baseline 为干净宿主发行基线；instance 为实例账本重编装配
      */
     public function __construct(
         public readonly string $releaseId = '',
@@ -32,12 +33,24 @@ final class AssemblyConfig
         public readonly ?string $signingKey = null,
         public readonly ?string $signingKeyId = null,
         public readonly ?string $trustFile = null,
+        public readonly ?string $signingCommand = null,
+        public readonly string $pluginSetMode = 'instance',
     ) {
         if (!in_array($this->buildKind, ['development', 'compiled'], true)) {
             throw new \RuntimeException('装配构建形态只能是 development 或 compiled');
         }
-        if (($this->signingKey === null) !== ($this->signingKeyId === null)) {
-            throw new \RuntimeException('装配签名私钥与 key id 必须同时提供');
+        if (!in_array($this->pluginSetMode, ['host_baseline', 'instance'], true)) {
+            throw new \RuntimeException('装配插件集合形态只能是 host_baseline 或 instance');
+        }
+        if ($this->pluginSetMode === 'host_baseline' && $this->managedPlugins !== []) {
+            throw new \RuntimeException('干净宿主发行基线必须是零插件装配');
+        }
+        if ($this->signingKey !== null && $this->signingCommand !== null) {
+            throw new \RuntimeException('装配签名私钥与外部签名命令只能二选一');
+        }
+        $hasSigner = $this->signingKey !== null || $this->signingCommand !== null;
+        if ($hasSigner !== ($this->signingKeyId !== null)) {
+            throw new \RuntimeException('装配签名接口与 key id 必须同时提供');
         }
     }
 
@@ -61,7 +74,7 @@ final class AssemblyConfig
         return new AssemblyVerification(
             trustFile: $this->trustFile,
             expectedPlugins: $this->managedPlugins,
-            requireSignature: $this->buildKind === 'compiled' || $this->signingKey !== null,
+            requireSignature: $this->buildKind === 'compiled' || $this->signingKey !== null || $this->signingCommand !== null,
             expectedBuildKind: $this->buildKind,
             maxConnections: $this->maxConnections,
             serverRoot: $serverRoot,

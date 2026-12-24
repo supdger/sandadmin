@@ -38,14 +38,40 @@ file_put_contents($argv[2], json_encode(["version" => 1, "keys" => [["kid" => "o
     "revoked_kids" => []]));
 ' "$TMP/sign.key" "$TMP/trust.json" "$ROOT/server/plugin/sandadmin/src/Module/Package/PackageTrustKey.php"
 
+cat >"$TMP/assembly-signer" <<'PHP'
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+$payload = file_get_contents($argv[1]);
+$key = file_get_contents('__KEY_FILE__');
+if (!is_string($payload) || !is_string($key)) {
+    exit(2);
+}
+$secret = base64_decode(trim($key), true);
+if (!is_string($secret)) {
+    exit(2);
+}
+$signature = sodium_crypto_sign_detached($payload, $secret);
+echo json_encode(['alg' => 'Ed25519', 'kid' => $argv[2], 'sig' => base64_encode($signature)], JSON_UNESCAPED_SLASHES);
+PHP
+sed -i "s|__KEY_FILE__|$TMP/sign.key|g" "$TMP/assembly-signer"
+chmod 0700 "$TMP/assembly-signer"
+
 if bash "$TMP/repo/tools/build-release.sh" e2e --package-trust-root "$TMP/trust.json" >/dev/null 2>&1; then
-    fail "缺装配签名私钥仍然出了包"
+    fail "缺装配签名接口仍然出了包"
 fi
 bash "$TMP/repo/tools/build-release.sh" e2e --package-trust-root "$TMP/trust.json" \
-    --assembly-signing-key-file "$TMP/sign.key" --assembly-signing-key-id official-e2e
+    --assembly-signing-command "$TMP/assembly-signer" --assembly-signing-key-id official-e2e
 mkdir "$TMP/deploy"
 tar -xzf "$TMP/repo/dist/sandadmin-e2e.tar.gz" -C "$TMP/deploy"
 SERVER="$TMP/deploy/sandadmin-e2e/server"
+[ -x "$TMP/deploy/sandadmin-e2e/tools/upgrade-assembly.sh" ] || fail "制品缺少实例装配升级入口"
+[ -f "$TMP/deploy/sandadmin-e2e/tools/contract-build" ] || fail "制品缺少装配重编入口"
+if find "$TMP/deploy/sandadmin-e2e" -type d -name '.publish' -print | grep -q .; then
+    fail "制品归档混入 .publish 发布租约目录"
+fi
 
 release_id="$(php -r 'echo json_decode((string) file_get_contents($argv[1]), true)["release_id"] ?? "";' \
     "$SERVER/config/plugin/sandadmin/assembly/current.json")"
@@ -85,4 +111,20 @@ if [ "${SAND_E2E_INSTALLED:-0}" = "1" ]; then
     boot_and_check "已安装启动"
     boot_and_check "已安装重启"
 fi
+
+# 实例升级收口走制品内脚本：显式插件清单等效于账本读出的集合，避免 e2e 依赖数据库；
+# 仍完整覆盖宿主新文件 + 实例插件集合重编、外部签名、验签与原子激活。
+cp -R "$ROOT/server/plugin/sandadmin/tests/Fixtures/plugin/sand-hello" "$SERVER/plugin/sand-hello"
+(cd "$TMP/deploy/sandadmin-e2e" && bash tools/upgrade-assembly.sh \
+    --signing-command "$TMP/assembly-signer" --signing-key-id official-e2e \
+    --managed-plugins sand-hello --release-id rel_instance_upgrade_e2e)
+upgraded_release="$(php -r '$m = json_decode((string) file_get_contents($argv[1]), true); echo is_array($m) ? ($m["release_id"] ?? "") : "";' \
+    "$SERVER/config/plugin/sandadmin/assembly/current.json")"
+[ "$upgraded_release" = "rel_instance_upgrade_e2e" ] || fail "实例装配升级后未激活新代次"
+upgraded_set_mode="$(php -r '$d = json_decode((string) file_get_contents($argv[1]), true); echo is_array($d) ? ($d["plugin_set_mode"] ?? "") : "";' \
+    "$SERVER/config/plugin/sandadmin/assembly/releases/rel_instance_upgrade_e2e/assembly-manifest.json")"
+[ "$upgraded_set_mode" = "instance" ] || fail "实例装配升级后 plugin_set_mode 不是 instance"
+[ "$(stat -c '%a' "$SERVER/config/plugin/sandadmin/assembly/.publish")" = "755" ] \
+    || fail "实例升级后的 .publish 租约目录不是 0755"
+echo "PASS 实例插件装配升级：外部签名、验签、原子激活与租约权限通过"
 echo "OK 发布制品装配端到端通过"

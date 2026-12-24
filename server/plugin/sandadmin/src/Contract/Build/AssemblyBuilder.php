@@ -220,6 +220,7 @@ final class AssemblyBuilder
                 'generator_version' => AssemblyManifest::GENERATOR_VERSION,
                 'host_contract_sha256' => $hostContractHash,
                 'plugin_set_sha256' => SourceHash::hashPluginSet($pluginVersions, $manifestHashes),
+                'plugin_set_mode' => $config->pluginSetMode,
                 'plugin_versions' => $pluginVersions,
                 'plugin_manifest_sha256' => $manifestHashes,
                 'source_hash' => $sourceHash,
@@ -237,8 +238,14 @@ final class AssemblyBuilder
                     $config->signingKey,
                     $config->signingKeyId,
                 );
+            } elseif ($config->signingCommand !== null && $config->signingKeyId !== null) {
+                $manifestPayload['signature'] = AssemblyExternalSigner::signPayload(
+                    $manifestPayload,
+                    $config->signingCommand,
+                    $config->signingKeyId,
+                );
             } elseif ($config->buildKind === 'compiled') {
-                throw new \RuntimeException('生产装配必须提供 Ed25519 签名私钥');
+                throw new \RuntimeException('生产装配必须提供 Ed25519 外部签名接口');
             }
 
             $manifestJson = AssemblyManifest::encodeJson($manifestPayload);

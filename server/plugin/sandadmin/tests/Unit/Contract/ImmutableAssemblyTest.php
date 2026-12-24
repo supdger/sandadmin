@@ -13,6 +13,7 @@ use Sandadmin\Contract\AssemblyRuntime;
 use Sandadmin\Contract\Build\AssemblyBuilder;
 use Sandadmin\Contract\Build\AssemblyConfig;
 use Sandadmin\Contract\Build\AssemblyManifest;
+use Sandadmin\Contract\Build\AssemblyPluginSetProvider;
 use Sandadmin\Contract\Build\AssemblyPublisher;
 use Sandadmin\Contract\Build\AssemblyStageObserver;
 use Sandadmin\Contract\Build\AssemblyVerification;
@@ -623,6 +624,108 @@ YAML);
             new AssemblyVerification(serverRoot: $this->workRoot . '/server'),
         );
         $this->assertSame('rel_inside_config', $manifest['release_id']);
+    }
+
+    public function testHostBaselineRequiresInstanceRebuildForInstalledPlugins(): void
+    {
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $baseline = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(
+                releaseId: 'rel_host_baseline',
+                managedPlugins: [],
+                pluginSetMode: 'host_baseline',
+            ),
+        );
+        $this->assertSame('ok', $baseline['result']);
+        $manifest = AssemblyManifest::verifyDirectory(
+            $baseline['candidate_dir'],
+            new AssemblyVerification(expectedPlugins: []),
+        );
+        $this->assertSame('host_baseline', $manifest['plugin_set_mode']);
+
+        try {
+            AssemblyManifest::verifyDirectory(
+                $baseline['candidate_dir'],
+                new AssemblyVerification(expectedPlugins: ['sand-hello']),
+            );
+            $this->fail('已安装插件的实例不得直接启动干净宿主发行基线');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('干净宿主发行基线', $error->getMessage());
+            $this->assertStringContainsString('upgrade-assembly.sh', $error->getMessage());
+        }
+
+        self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        $instance = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(
+                releaseId: 'rel_instance_upgrade',
+                managedPlugins: ['sand-hello'],
+                pluginSetMode: 'instance',
+            ),
+        );
+        $this->assertSame('ok', $instance['result']);
+        $upgraded = AssemblyManifest::verifyDirectory(
+            $instance['candidate_dir'],
+            new AssemblyVerification(expectedPlugins: ['sand-hello'], serverRoot: $this->workRoot . '/server'),
+        );
+        $this->assertSame('instance', $upgraded['plugin_set_mode']);
+        $this->assertIsArray($upgraded['plugin_versions']);
+        $this->assertArrayHasKey('sand-hello', $upgraded['plugin_versions']);
+    }
+
+    public function testHostBaselineRejectsManagedPlugins(): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('干净宿主发行基线必须是零插件装配');
+        new AssemblyConfig(
+            releaseId: 'rel_bad_baseline',
+            managedPlugins: ['sand-hello'],
+            pluginSetMode: 'host_baseline',
+        );
+    }
+
+    public function testPublishLeaseDirectoryIsServiceReadable(): void
+    {
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $lease = \Sandadmin\Contract\Build\AssemblyPublishLease::acquire($assemblyRoot);
+        $lease->release();
+        $lockDir = $assemblyRoot . '/.publish';
+        clearstatcache(true, $lockDir);
+        $this->assertSame('755', decoct(fileperms($lockDir) & 0o777));
+    }
+
+    public function testPublishLeaseRepairsLegacyOwnerOnlyDirectoryMode(): void
+    {
+        $assemblyRoot = $this->workRoot . '/assembly';
+        mkdir($assemblyRoot . '/.publish', 0o700, true);
+        $lease = \Sandadmin\Contract\Build\AssemblyPublishLease::acquire($assemblyRoot);
+        $lease->release();
+        $lockDir = $assemblyRoot . '/.publish';
+        clearstatcache(true, $lockDir);
+        $this->assertSame('755', decoct(fileperms($lockDir) & 0o777));
+    }
+
+    public function testInstalledPluginLedgerIsAuthoritativeAndFiltersOnlyInstalledPlugins(): void
+    {
+        $connection = \Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $connection->executeStatement('CREATE TABLE sand_system_plugin (code VARCHAR(64), state VARCHAR(32))');
+        foreach ([
+            ['sand-zeta', 'installed'],
+            ['sand-hello', 'installed'],
+            ['sand-disabled', 'disabled'],
+            ['sandadmin', 'installed'],
+        ] as [$code, $state]) {
+            $connection->insert('sand_system_plugin', ['code' => $code, 'state' => $state]);
+        }
+
+        $this->assertSame(
+            ['sand-hello', 'sand-zeta'],
+            AssemblyPluginSetProvider::installedPluginsInConnection($connection),
+        );
+        $connection->close();
     }
 
     public function testEd25519TrustAndMissingSignatureFailClosed(): void

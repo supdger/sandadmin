@@ -31,9 +31,7 @@ final class AssemblyPublishLease
         }
         $root = rtrim($assemblyRoot, '/');
         $lockDir = self::lockDir($root);
-        if (!is_dir($lockDir) && !mkdir($lockDir, 0o700, true) && !is_dir($lockDir)) {
-            throw new \RuntimeException('无法创建发布租约目录：' . $lockDir);
-        }
+        self::assertServiceReadableLockDir($lockDir);
 
         $handle = fopen($lockDir . '/mutex', 'c');
         if ($handle === false || !flock($handle, LOCK_EX)) {
@@ -192,6 +190,25 @@ final class AssemblyPublishLease
         if (!rename($stage, $leaseFile)) {
             @unlink($stage);
             throw new \RuntimeException('发布租约台账原子落位失败');
+        }
+    }
+
+    /**
+     * 租约目录会被 Webman 配置递归扫描穿过；它不是密钥材料，必须允许
+     * 非特权服务账号读目录。历史 0700 目录在下次发布时原地修正。
+     */
+    private static function assertServiceReadableLockDir(string $lockDir): void
+    {
+        if (!is_dir($lockDir) && !mkdir($lockDir, 0o755, true) && !is_dir($lockDir)) {
+            throw new \RuntimeException('无法创建发布租约目录：' . $lockDir);
+        }
+        if (is_link($lockDir)) {
+            throw new \RuntimeException('发布租约目录禁止符号链接：' . $lockDir);
+        }
+        clearstatcache(true, $lockDir);
+        $mode = fileperms($lockDir);
+        if (is_int($mode) && ($mode & 0o777) !== 0o755 && !@chmod($lockDir, 0o755)) {
+            throw new \RuntimeException('发布租约目录权限必须可修正为 0755：' . $lockDir);
         }
     }
 
