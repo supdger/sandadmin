@@ -1,0 +1,448 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Module\Package;
+
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Infra\Id\LegacyIdPolicy;
+
+/**
+ * sand_system_lifecycle_request 的 DBAL 申请队列实现。
+ * 兼容 0001 基线表与 N01 扩展字段（request_hash / actor_type / actor_ref / fence_token /
+ * attempt_no / release_id / previous_release_id / migration_batch_id / recovery_ref / recovery_required）。
+ */
+final class DbalLifecycleQueue implements LifecycleQueue
+{
+    private ?bool $extendedSchema = null;
+
+    private ?bool $payloadColumn = null;
+
+    public function __construct(
+        private readonly Connection $connection,
+        private readonly ?int $defaultActorId = null,
+    ) {
+    }
+
+    /** @param array<string, mixed> $payload */
+    public function enqueue(
+        string $kind,
+        string $targetCode,
+        string $source,
+        string $requestId,
+        string $requestHash,
+        string $actorType,
+        string $actorRef,
+        array $payload = [],
+        ?string $fromVersion = null,
+        ?string $toVersion = null,
+        bool $purgeRequested = false,
+    ): LifecycleTask {
+        $existing = $this->findByRequestId($requestId);
+        if ($existing !== null) {
+            if ($existing->requestHash !== '' && !hash_equals($existing->requestHash, $requestHash)) {
+                throw new LifecycleException(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, 'enqueue', [$requestId]);
+            }
+
+            return $existing;
+        }
+        $activeCount = $this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE state IN (\'queued\', \'running\')',
+        );
+        if (is_numeric($activeCount) && (int) $activeCount > 0) {
+            throw new LifecycleException(ErrorCodeRegistry::PLUGIN_BUSY, 'enqueue', ['single_flight']);
+        }
+
+        $publicId = self::uuidV4();
+        $idColumn = '';
+        $idValue = '';
+        $idParams = [];
+        $idPolicy = LegacyIdPolicy::current();
+        if ($idPolicy->useExplicitId(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, self::class . '::enqueue')) {
+            $idColumn = 'id, ';
+            $idValue = ':legacy_id, ';
+            $idParams = ['legacy_id' => $idPolicy->nextFor(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, self::class . '::enqueue')];
+        }
+        try {
+            if ($this->hasExtendedSchema()) {
+                $sql = 'INSERT INTO sand_system_lifecycle_request ('
+                    . $idColumn . 'public_id, kind, target_code, from_version, to_version, source, package_file_id, items, purge_data,'
+                    . ' state, progress, rolled_back, request_id, request_hash, actor_type, actor_ref,'
+                    . ' attempt_no, recovery_required, requested_by'
+                    . ') VALUES ('
+                    . $idValue . ':public_id, :kind, :target_code, :from_version, :to_version, :source, :package_file_id, :items, (:purge_data <> 0),'
+                    . ' \'queued\', 0, FALSE, :request_id, :request_hash, :actor_type, :actor_ref,'
+                    . ' 0, FALSE, :requested_by'
+                    . ')';
+                $params = [
+                    'public_id' => $publicId,
+                    'kind' => $kind,
+                    'target_code' => $targetCode,
+                    'from_version' => $fromVersion,
+                    'to_version' => $toVersion,
+                    'source' => $source,
+                    'package_file_id' => is_numeric($payload['package_file_id'] ?? null) ? (int) $payload['package_file_id'] : null,
+                    'items' => is_string($payload['items'] ?? null) ? $payload['items'] : null,
+                    'purge_data' => $purgeRequested ? 1 : 0,
+                    'request_id' => $requestId,
+                    'request_hash' => $requestHash,
+                    'actor_type' => $actorType,
+                    'actor_ref' => $actorRef,
+                    'requested_by' => $this->defaultActorId,
+                ];
+                if ($this->hasPayloadColumn()) {
+                    $sql = 'INSERT INTO sand_system_lifecycle_request ('
+                        . $idColumn . 'public_id, kind, target_code, from_version, to_version, source, package_file_id, items, purge_data,'
+                        . ' state, progress, rolled_back, request_id, request_hash, actor_type, actor_ref,'
+                        . ' attempt_no, recovery_required, requested_by, payload, package_sha256, signature_key_id'
+                        . ') VALUES ('
+                        . $idValue . ':public_id, :kind, :target_code, :from_version, :to_version, :source, :package_file_id, :items, (:purge_data <> 0),'
+                        . ' \'queued\', 0, FALSE, :request_id, :request_hash, :actor_type, :actor_ref,'
+                        . ' 0, FALSE, :requested_by, :payload, :package_sha256, :signature_key_id'
+                        . ')';
+                    $params['payload'] = $this->encodePayload($payload);
+                    $params['package_sha256'] = is_string($payload['package_sha256'] ?? null) ? $payload['package_sha256'] : null;
+                    $params['signature_key_id'] = is_string($payload['signature_key_id'] ?? null) ? $payload['signature_key_id'] : null;
+                }
+                $this->connection->executeStatement($sql, array_merge($idParams, $params));
+            } else {
+                $this->connection->executeStatement(
+                    'INSERT INTO sand_system_lifecycle_request ('
+                    . $idColumn . 'public_id, kind, target_code, from_version, to_version, source, package_file_id, items, purge_data,'
+                    . ' state, progress, rolled_back, request_id, requested_by'
+                    . ') VALUES ('
+                    . $idValue . ':public_id, :kind, :target_code, :from_version, :to_version, :source, :package_file_id, :items, (:purge_data <> 0),'
+                    . ' \'queued\', 0, FALSE, :request_id, :requested_by'
+                    . ')',
+                    [
+                        'public_id' => $publicId,
+                        'kind' => $kind,
+                        'target_code' => $targetCode,
+                        'from_version' => $fromVersion,
+                        'to_version' => $toVersion,
+                        'source' => $source,
+                        'package_file_id' => is_numeric($payload['package_file_id'] ?? null) ? (int) $payload['package_file_id'] : null,
+                        'items' => is_string($payload['items'] ?? null) ? $payload['items'] : null,
+                        'purge_data' => $purgeRequested ? 1 : 0,
+                            'request_id' => $requestId,
+                        'requested_by' => $this->defaultActorId,
+                    ] + $idParams,
+                );
+            }
+        } catch (UniqueConstraintViolationException $error) {
+            $dup = $this->findByRequestId($requestId);
+            if ($dup !== null) {
+                if ($dup->requestHash !== '' && !hash_equals($dup->requestHash, $requestHash)) {
+                    throw new LifecycleException(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, 'enqueue', [$requestId], false, $error);
+                }
+
+                return $dup;
+            }
+            throw new LifecycleException(ErrorCodeRegistry::PLUGIN_BUSY, 'enqueue', ['single_flight'], false, $error);
+        }
+
+        $task = $this->find($publicId);
+        if ($task === null) {
+            throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_REQUEST_NOT_FOUND, 'enqueue', [$publicId]);
+        }
+
+        return $task;
+    }
+
+    public function find(string $publicId): ?LifecycleTask
+    {
+        $row = $this->connection->fetchAssociative(
+            $this->selectSql() . ' FROM sand_system_lifecycle_request WHERE public_id = ?',
+            [$publicId],
+        );
+
+        return is_array($row) ? $this->hydrate($row) : null;
+    }
+
+    /** @return list<LifecycleTask> */
+    public function listActive(): array
+    {
+        $rows = $this->connection->fetchAllAssociative(
+            $this->selectSql() . ' FROM sand_system_lifecycle_request'
+            . ' WHERE state IN (\'queued\', \'running\', \'recovering\') ORDER BY id ASC',
+        );
+        $items = [];
+        foreach ($rows as $row) {
+            $items[] = $this->hydrate($row);
+        }
+
+        return $items;
+    }
+
+    public function claim(string $executorId, int $fenceToken, ?string $publicId = null): ?LifecycleTask
+    {
+        return $this->connection->transactional(function (Connection $connection) use ($executorId, $fenceToken, $publicId): ?LifecycleTask {
+            if ($this->hasExtendedSchema()) {
+                $connection->executeStatement(
+                    'UPDATE sand_system_lifecycle_request SET state = \'recovering\', recovery_required = TRUE,'
+                    . ' error_code = :error_code, error_message = :error_message, finish_time = CURRENT_TIMESTAMP'
+                    . ' WHERE state = \'running\' AND (fence_token IS NULL OR fence_token < :fence)',
+                    [
+                        'error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
+                        'error_message' => 'executor lost contact or lease was overtaken; recovery required',
+                        'fence' => $fenceToken,
+                    ],
+                );
+            }
+            if ($publicId !== null) {
+                $row = $connection->fetchAssociative(
+                    $this->selectSql() . ' FROM sand_system_lifecycle_request WHERE public_id = ? AND state = \'queued\' AND kind IN (\'plugin_install\',\'plugin_upgrade\',\'plugin_uninstall\',\'plugin_enable\',\'plugin_disable\',\'plugin_recover\')',
+                    [$publicId],
+                );
+            } else {
+                $row = $connection->fetchAssociative(
+                    $this->selectSql() . ' FROM sand_system_lifecycle_request WHERE state = \'queued\' AND kind IN (\'plugin_install\',\'plugin_upgrade\',\'plugin_uninstall\',\'plugin_enable\',\'plugin_disable\',\'plugin_recover\') ORDER BY id ASC LIMIT 1',
+                );
+            }
+            if (!is_array($row)) {
+                return null;
+            }
+            $targetPublicId = is_string($row['public_id'] ?? null) ? $row['public_id'] : '';
+            if ($this->hasExtendedSchema()) {
+                $affected = $connection->executeStatement(
+                    'UPDATE sand_system_lifecycle_request SET state = \'running\', executor_id = :exec,'
+                    . ' fence_token = :fence, attempt_no = attempt_no + 1, start_time = CURRENT_TIMESTAMP,'
+                    . ' heartbeat_time = CURRENT_TIMESTAMP WHERE public_id = :pid AND state = \'queued\'',
+                    ['exec' => $executorId, 'fence' => $fenceToken, 'pid' => $targetPublicId],
+                );
+            } else {
+                $affected = $connection->executeStatement(
+                    'UPDATE sand_system_lifecycle_request SET state = \'running\', executor_id = :exec,'
+                    . ' start_time = CURRENT_TIMESTAMP, heartbeat_time = CURRENT_TIMESTAMP'
+                    . ' WHERE public_id = :pid AND state = \'queued\'',
+                    ['exec' => $executorId, 'pid' => $targetPublicId],
+                );
+            }
+            if ($affected === 0) {
+                return null;
+            }
+
+            return $this->find($targetPublicId);
+        });
+    }
+
+    /** @param array<string, mixed> $patch */
+    public function updateProgress(string $publicId, int $fenceToken, array $patch): LifecycleTask
+    {
+        $sets = ['heartbeat_time = CURRENT_TIMESTAMP'];
+        $params = ['pid' => $publicId];
+        if (array_key_exists('state', $patch) && is_string($patch['state'])) {
+            $sets[] = 'state = :state';
+            $params['state'] = $patch['state'];
+        }
+        if (array_key_exists('stage', $patch)) {
+            $sets[] = 'stage = :stage';
+            $params['stage'] = is_string($patch['stage']) ? $patch['stage'] : null;
+        }
+        if (array_key_exists('stage_key', $patch)) {
+            $sets[] = 'stage_key = :stage_key';
+            $params['stage_key'] = is_string($patch['stage_key']) ? $patch['stage_key'] : null;
+        }
+        if (array_key_exists('progress', $patch) && is_int($patch['progress'])) {
+            $sets[] = 'progress = :progress';
+            $params['progress'] = $patch['progress'];
+        }
+        if (array_key_exists('rolled_back', $patch) && is_bool($patch['rolled_back'])) {
+            $sets[] = 'rolled_back = ' . ($patch['rolled_back'] ? 'TRUE' : 'FALSE');
+        }
+        if (array_key_exists('error_code', $patch)) {
+            $sets[] = 'error_code = :error_code';
+            $params['error_code'] = is_string($patch['error_code']) ? $patch['error_code'] : null;
+        }
+        if (array_key_exists('error_message', $patch)) {
+            $sets[] = 'error_message = :error_message';
+            $params['error_message'] = is_string($patch['error_message']) ? substr($patch['error_message'], 0, 500) : null;
+        }
+        if ($this->hasExtendedSchema()) {
+            foreach (['release_id', 'previous_release_id', 'migration_batch_id', 'recovery_ref'] as $col) {
+                if (array_key_exists($col, $patch)) {
+                    $sets[] = $col . ' = :' . $col;
+                    $params[$col] = is_string($patch[$col]) ? $patch[$col] : null;
+                }
+            }
+            if (array_key_exists('recovery_required', $patch) && is_bool($patch['recovery_required'])) {
+                $sets[] = 'recovery_required = ' . ($patch['recovery_required'] ? 'TRUE' : 'FALSE');
+            }
+        }
+        if (isset($params['state']) && in_array($params['state'], [LifecycleTask::STATE_SUCCEEDED, LifecycleTask::STATE_FAILED, LifecycleTask::STATE_CANCELLED], true)) {
+            $sets[] = 'finish_time = CURRENT_TIMESTAMP';
+        }
+
+        $where = 'WHERE public_id = :pid';
+        if ($this->hasExtendedSchema()) {
+            $where .= ' AND fence_token = :fence';
+            $params['fence'] = $fenceToken;
+        }
+        $affected = $this->connection->executeStatement(
+            'UPDATE sand_system_lifecycle_request SET ' . implode(', ', $sets) . ' ' . $where,
+            $params,
+        );
+        if ($affected === 0) {
+            $exists = $this->find($publicId);
+            if ($exists === null) {
+                throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_REQUEST_NOT_FOUND, 'progress', [$publicId]);
+            }
+            throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, 'progress', [$publicId]);
+        }
+
+        $task = $this->find($publicId);
+        if ($task === null) {
+            throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_REQUEST_NOT_FOUND, 'progress', [$publicId]);
+        }
+
+        return $task;
+    }
+
+    /** @param array<string, mixed> $patch */
+    public function finish(string $publicId, int $fenceToken, string $state, array $patch = []): LifecycleTask
+    {
+        $patch['state'] = $state;
+
+        return $this->updateProgress($publicId, $fenceToken, $patch);
+    }
+
+    private function findByRequestId(string $requestId): ?LifecycleTask
+    {
+        $row = $this->connection->fetchAssociative(
+            $this->selectSql() . ' FROM sand_system_lifecycle_request WHERE request_id = ?',
+            [$requestId],
+        );
+
+        return is_array($row) ? $this->hydrate($row) : null;
+    }
+
+    private function selectSql(): string
+    {
+        if ($this->hasExtendedSchema()) {
+            return 'SELECT id, public_id, kind, target_code, source, from_version, to_version, purge_data,'
+                . ' state, stage, stage_key, progress, rolled_back, error_code, error_message, request_id,'
+                . ' request_hash, actor_type, actor_ref, fence_token, attempt_no, release_id,'
+                . ' previous_release_id, migration_batch_id, recovery_ref, recovery_required, package_file_id'
+                . ($this->hasPayloadColumn() ? ', payload, package_sha256, signature_key_id' : '');
+        }
+
+        return 'SELECT id, public_id, kind, target_code, source, from_version, to_version, purge_data,'
+            . ' state, stage, stage_key, progress, rolled_back, error_code, error_message, request_id';
+    }
+
+    /** @param array<array-key, mixed> $row */
+    private function hydrate(array $row): LifecycleTask
+    {
+        return new LifecycleTask(
+            id: is_numeric($row['id'] ?? null) ? (int) $row['id'] : 0,
+            publicId: is_string($row['public_id'] ?? null) ? $row['public_id'] : '',
+            kind: is_string($row['kind'] ?? null) ? $row['kind'] : '',
+            targetCode: is_string($row['target_code'] ?? null) ? $row['target_code'] : '',
+            source: is_string($row['source'] ?? null) ? $row['source'] : 'cli',
+            requestId: is_string($row['request_id'] ?? null) ? $row['request_id'] : '',
+            requestHash: is_string($row['request_hash'] ?? null) ? $row['request_hash'] : '',
+            actorType: is_string($row['actor_type'] ?? null) ? $row['actor_type'] : 'cli',
+            actorRef: is_string($row['actor_ref'] ?? null) ? $row['actor_ref'] : '',
+            state: is_string($row['state'] ?? null) ? $row['state'] : LifecycleTask::STATE_QUEUED,
+            fromVersion: is_string($row['from_version'] ?? null) ? $row['from_version'] : null,
+            toVersion: is_string($row['to_version'] ?? null) ? $row['to_version'] : null,
+            purgeRequested: self::truthy($row['purge_data'] ?? false),
+            stage: is_string($row['stage'] ?? null) ? $row['stage'] : null,
+            stageKey: is_string($row['stage_key'] ?? null) ? $row['stage_key'] : null,
+            progress: is_numeric($row['progress'] ?? null) ? (int) $row['progress'] : 0,
+            rolledBack: self::truthy($row['rolled_back'] ?? false),
+            fenceToken: is_numeric($row['fence_token'] ?? null) ? (int) $row['fence_token'] : null,
+            attemptNo: is_numeric($row['attempt_no'] ?? null) ? (int) $row['attempt_no'] : 0,
+            releaseId: is_string($row['release_id'] ?? null) ? $row['release_id'] : null,
+            previousReleaseId: is_string($row['previous_release_id'] ?? null) ? $row['previous_release_id'] : null,
+            migrationBatchId: is_string($row['migration_batch_id'] ?? null) ? $row['migration_batch_id'] : null,
+            recoveryRef: is_string($row['recovery_ref'] ?? null) ? $row['recovery_ref'] : null,
+            recoveryRequired: self::truthy($row['recovery_required'] ?? false),
+            errorCode: is_string($row['error_code'] ?? null) ? $row['error_code'] : null,
+            errorMessage: is_string($row['error_message'] ?? null) ? $row['error_message'] : null,
+            payload: $this->decodePayload($row['payload'] ?? null),
+            packageSha256: is_string($row['package_sha256'] ?? null) ? $row['package_sha256'] : null,
+            signatureKeyId: is_string($row['signature_key_id'] ?? null) ? $row['signature_key_id'] : null,
+        );
+    }
+
+    /** @param array<string, mixed> $payload */
+    private function encodePayload(array $payload): string
+    {
+        $encoded = json_encode($payload, JSON_UNESCAPED_SLASHES);
+        if (!is_string($encoded)) {
+            throw new LifecycleException(ErrorCodeRegistry::VALIDATION_FAILED, 'enqueue', ['payload_json']);
+        }
+
+        return $encoded;
+    }
+
+    /** @return array<string, mixed> */
+    private function decodePayload(mixed $raw): array
+    {
+        if (!is_string($raw) || $raw === '') {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded) || array_is_list($decoded)) {
+            return [];
+        }
+        $payload = [];
+        foreach ($decoded as $key => $value) {
+            if (is_string($key)) {
+                $payload[$key] = $value;
+            }
+        }
+
+        return $payload;
+    }
+
+    private static function truthy(mixed $value): bool
+    {
+        return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
+    }
+
+    private function hasPayloadColumn(): bool
+    {
+        if ($this->payloadColumn !== null) {
+            return $this->payloadColumn;
+        }
+        try {
+            $columns = $this->connection->createSchemaManager()->listTableColumns('sand_system_lifecycle_request');
+            $this->payloadColumn = array_key_exists('payload', $columns);
+        } catch (\Throwable) {
+            $this->payloadColumn = false;
+        }
+
+        return $this->payloadColumn;
+    }
+
+    private function hasExtendedSchema(): bool
+    {
+        if ($this->extendedSchema !== null) {
+            return $this->extendedSchema;
+        }
+        try {
+            $columns = $this->connection->createSchemaManager()->listTableColumns('sand_system_lifecycle_request');
+            $this->extendedSchema = array_key_exists('fence_token', $columns);
+        } catch (\Throwable) {
+            $this->extendedSchema = false;
+        }
+
+        return $this->extendedSchema;
+    }
+
+    private static function uuidV4(): string
+    {
+        $bytes = random_bytes(16);
+        $bytes[6] = chr((ord($bytes[6]) & 0x0f) | 0x40);
+        $bytes[8] = chr((ord($bytes[8]) & 0x3f) | 0x80);
+
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split(bin2hex($bytes), 4));
+    }
+}

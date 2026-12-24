@@ -444,7 +444,7 @@ final class LegacyIdPolicyTest extends TestCase
         foreach ([
             LegacyIdPolicy::TABLE_FILE => 3,
             LegacyIdPolicy::TABLE_SESSION => 1,
-            LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST => 1,
+            LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST => 2,
             LegacyIdPolicy::TABLE_AUDIT_LOG => 3,
             LegacyIdPolicy::TABLE_IDEMPOTENCY_KEY => 2,
             LegacyIdPolicy::TABLE_TASK_RUN => 3,

@@ -35,9 +35,9 @@ final class PackageArchive
     private const MANIFEST_MAX_BYTES = 1048576;
 
     /**
-     * migrations 判定口径（迁移执行器未实现前的过渡闸）：zip 任一条目路径含
-     * migrations 目录段即拒（不限 payload 子树，口径零歧义），manifest.json
-     * 显式声明非空 migrations 字段同样拒（空数组视为未声明）。都在内存目录项
+     * migrations 判定口径：manifest.json 必须先显式声明 migrations，
+     * 迁移文件只能放在插件 database/migrations/ 契约目录内，且仅允许
+     * 声明式 SQL 与 schema-contract.json；未声明却携带迁移文件同样拒绝。
      * 扫描阶段命中，早于 extract 零副作用；命中时 error_code 固定为
      * PLUGIN_MIGRATIONS_FORBIDDEN，其余问题为 null。
      *
@@ -121,12 +121,7 @@ final class PackageArchive
         }
         $manifest = $parsed['manifest'];
 
-        // manifest 显式声明 migrations 也是迁移内容：parse 不消费未知字段，这里单独看一眼
         $decodedManifest = json_decode($rawManifest, true);
-        if (is_array($decodedManifest) && !empty($decodedManifest['migrations'])) {
-            $problems[] = 'manifest.json 声明了 migrations 字段，迁移执行器未实现，暂不支持';
-            $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
-        }
 
         $hasPluginTree = false;
         $hasServerTree = false;
@@ -147,6 +142,49 @@ final class PackageArchive
             $payload = 'server/';
         } else {
             $problems[] = '安装包缺少插件载荷：既无 plugin/' . $manifest->app . '/ 也无 server/ 子树';
+        }
+        $migrationDeclared = is_array($decodedManifest) && !empty($decodedManifest['migrations']);
+        $migrationRoots = [];
+        if ($payload === 'plugin/' . $manifest->app . '/') {
+            $migrationRoots[] = 'plugin/' . $manifest->app . '/database/migrations/';
+        }
+        if ($payload === 'server/') {
+            $migrationRoots[] = 'server/plugin/' . $manifest->app . '/database/migrations/';
+        }
+        $hasMigrationEntries = false;
+        foreach ($names as $name) {
+            if (!self::isMigrationsEntry($name)) {
+                continue;
+            }
+            if (!$migrationDeclared) {
+                $problems[] = 'migration file requires manifest migrations declaration: ' . $name;
+                $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+                continue;
+            }
+            $inside = false;
+            foreach ($migrationRoots as $root) {
+                if (str_starts_with($name, $root)) {
+                    $inside = true;
+                    break;
+                }
+            }
+            if (!$inside) {
+                $problems[] = 'migration file must stay inside declared database/migrations directory: ' . $name;
+                $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+                continue;
+            }
+            if (!str_ends_with($name, '/')) {
+                $hasMigrationEntries = true;
+                $lower = strtolower($name);
+                if (!str_ends_with($lower, '.sql') && !str_ends_with($lower, 'schema-contract.json')) {
+                    $problems[] = 'migration directory allows only declarative SQL and schema-contract.json: ' . $name;
+                    $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+                }
+            }
+        }
+        if ($migrationDeclared && !$hasMigrationEntries) {
+            $problems[] = 'manifest declares migrations but package has no migration file or schema-contract.json';
+            $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
         }
         $zip->close();
 
@@ -303,11 +341,6 @@ final class PackageArchive
         foreach ($segments as $segment) {
             if (in_array(strtolower($segment), self::BANNED_SEGMENTS, true)) {
                 return 'zip 条目含禁带目录 ' . $segment . '/：' . $name;
-            }
-            // migrations 段单独成条：拒因不是「禁带文件」而是「执行器未实现」，
-            // inspect 据此回填 error_code，文案要让安装方看懂；名单比较大小写归一
-            if (strtolower($segment) === 'migrations') {
-                return 'zip 条目含 migrations 迁移目录，迁移执行器未实现，暂不支持：' . $name;
             }
         }
         if (in_array($baseLower, self::BANNED_FILES, true)) {

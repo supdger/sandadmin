@@ -226,7 +226,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testInstallRejectsPackageWithMigrations(): void
     {
-        // 迁移执行器未实现前的过渡闸：带 migrations 的包装了也建不出表，
+        // 未在 manifest 声明 migrations 却携带迁移目录属于布局伪造：
         // install 在 inspect 阶段拒收，零副作用且 error_code 可机读
         $zip = $this->zip('migrations', null, ['plugin/sand-hello/migrations/0001_init.sql' => 'create table t(id int)']);
 
@@ -234,7 +234,7 @@ final class PackageExecutorTest extends TestCase
 
         self::assertSame('failed', $result['result']);
         self::assertSame('inspect', $result['stage']);
-        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
+        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $result['error_code']);
         self::assertStringContainsString('migrations', implode("\n", $result['problems']));
         $this->assertNoSideEffects('sand-hello');
     }
@@ -253,7 +253,7 @@ final class PackageExecutorTest extends TestCase
 
         self::assertSame('failed', $result['result']);
         self::assertSame('inspect', $result['stage']);
-        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
+        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $result['error_code']);
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
         $manifest = file_get_contents($this->pluginPath('sand-hello') . '/manifest.json');
         self::assertIsString($manifest);
@@ -349,17 +349,22 @@ final class PackageExecutorTest extends TestCase
         self::assertStringNotContainsString('sand-hello', $routes);
     }
 
-    public function testUninstallDeletePolicyReportsPendingDataRemoval(): void
+    public function testUninstallDeletePolicyIsForbiddenByD03(): void
     {
         $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
         self::assertSame('ok', $first['result'], implode("\n", $first['problems']));
 
-        $result = $this->executor()->uninstall('sand-hello', 'delete');
+        foreach (['delete', 'export-delete'] as $policy) {
+            $result = $this->executor()->uninstall('sand-hello', $policy);
 
-        self::assertSame('ok', $result['result']);
-        // 删数据要连库，迁移执行器另行执行：如实报 data_removed false
-        self::assertFalse($result['data_removed']);
-        self::assertStringContainsString('迁移执行器', implode("\n", $result['problems']));
+            self::assertSame('failed', $result['result']);
+            self::assertSame('gate', $result['stage']);
+            self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_PURGE_FORBIDDEN, $result['error_code']);
+            self::assertFalse($result['data_removed']);
+        }
+        // D03 红线：拒绝后插件目录与登记均不受影响
+        self::assertDirectoryExists($this->pluginPath('sand-hello'));
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
     }
 
     public function testUninstallRejectsNotInstalled(): void

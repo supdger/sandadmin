@@ -1,0 +1,7 @@
+-- sandadmin 1.x 宿主 · 迁移 0066
+-- 迁移版本（release_version）：1.1.0；兼容标记：compatible
+-- 目标数据库：MySQL 8.4+
+-- N07 插件受控包摘要（逆向验证）
+
+ALTER TABLE sand_system_plugin
+    DROP COLUMN package_sha256;

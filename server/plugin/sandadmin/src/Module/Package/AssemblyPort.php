@@ -1,0 +1,27 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Module\Package;
+
+/**
+ * N05 不可变 assembly 原子装配与发布端口：
+ * 候选目录生成 -> 完整性校验 -> 核对 expectedPreviousReleaseId 后原子切换激活指针。
+ */
+interface AssemblyPort
+{
+    /** 当前已激活的 assembly release_id；尚未启用不可变 assembly 时返回 null。 */
+    public function currentReleaseId(): ?string;
+
+    /** 构建并校验候选不可变 assembly，不修改线上激活指针。 */
+    public function buildCandidate(string $repoRoot): AssemblyReceipt;
+
+    /** 校验 expectedPreviousReleaseId 与当前激活代次一致后原子切换激活指针。 */
+    public function activate(string $releaseId, ?string $expectedPrevious): AssemblyReceipt;
+
+    /** 发布失败或回滚时切回上一版不可变 assembly。 */
+    public function rollbackTo(?string $previousReleaseId): AssemblyReceipt;
+}

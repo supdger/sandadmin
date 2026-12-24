@@ -18,7 +18,7 @@ final class PackageSignature
      * 装/检包共用的验签步。verified 只在真实验签通过时为 true；
      * allowUnsigned 只豁免「完全未提供签名文件」，任何坏签名都不能被它放行。
      *
-     * @return array{verified: bool, problems: list<string>}
+     * @return array{verified: bool, problems: list<string>, key_id?: ?string}
      */
     public static function checkPackage(
         string $zipFile,
@@ -66,7 +66,7 @@ final class PackageSignature
             return ['verified' => false, 'problems' => [PackageText::message('signature_invalid')]];
         }
 
-        return ['verified' => true, 'problems' => []];
+        return ['verified' => true, 'problems' => [], 'key_id' => $kid];
     }
 
     /**

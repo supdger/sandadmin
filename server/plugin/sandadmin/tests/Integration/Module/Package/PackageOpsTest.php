@@ -69,7 +69,7 @@ final class PackageOpsTest extends TestCase
             $this->envBackup[$name] = getenv($name);
         }
         self::wipe();
-        $this->ops = new PackageOps(self::$conn, sys_get_temp_dir() . '/sand-package-test-' . getmypid());
+        $this->ops = new PackageOps(self::$conn);
         $this->super = new OrgActor(self::$superId, '超管', null, true, ['*']);
     }
 
@@ -221,7 +221,7 @@ final class PackageOpsTest extends TestCase
         self::assertSame('plugin_install', $row['kind']);
         self::assertSame('flow', $row['target_code']);
         self::assertSame('queued', $row['state']);
-        self::assertSame('package-ops', $row['executor_id']);
+        self::assertNull($row['executor_id'], '网页只登记申请，executor_id 必须由独立执行器认领时写入');
     }
 
     public function testInstallBusyWhenAnotherRequestRunning(): void
@@ -405,25 +405,26 @@ final class PackageOpsTest extends TestCase
         );
     }
 
-    public function testAdvancePluginProgressLadder(): void
+    public function testAdvanceNeverFakeExecutesPluginRequest(): void
     {
         $this->opsOn();
         LifecycleFixture::insert(self::$conn, self::PUBLIC_ID, [
             'kind' => 'plugin_install',
             'state' => 'queued',
             'progress' => 0,
+            'executor_id' => null,
         ]);
 
-        foreach ([['正在下载', 30], ['正在安装', 60], ['正在检查', 90]] as [$stage, $progress]) {
-            $this->ops->advance(self::PUBLIC_ID);
-            $row = $this->requestRow(self::PUBLIC_ID);
-            self::assertSame('running', $row['state']);
-            self::assertSame($stage, $row['stage']);
-            self::assertSame($progress, OrgSql::int($row['progress'] ?? null));
-        }
+        $this->ops->advance(self::PUBLIC_ID);
+        $this->ops->advance(self::PUBLIC_ID);
+
+        $row = $this->requestRow(self::PUBLIC_ID);
+        self::assertSame('queued', $row['state'], '网页轮询不得伪造执行进度');
+        self::assertSame(0, OrgSql::int($row['progress'] ?? null));
+        self::assertNull($row['executor_id']);
     }
 
-    public function testAdvancePluginDoneMarksContractConflict(): void
+    public function testAdvanceNeverTurnsRunningRequestIntoFailure(): void
     {
         $this->opsOn();
         LifecycleFixture::insert(self::$conn, self::PUBLIC_ID, [
@@ -432,17 +433,14 @@ final class PackageOpsTest extends TestCase
             'progress' => 90,
         ]);
 
-        // repoRoot 指到临时空目录：契约收集报缺 host openapi → 判冲突标 failed
         $this->ops->advance(self::PUBLIC_ID);
 
         $row = $this->requestRow(self::PUBLIC_ID);
-        self::assertSame('failed', $row['state']);
-        self::assertSame('契约冲突', $row['stage']);
-        self::assertSame(ErrorCodeRegistry::PLUGIN_CONTRACT_CONFLICT, $row['error_code']);
-        self::assertTrue(in_array($row['rolled_back'], [true, 't', 1, '1'], true), 'rolled_back 落库为真');
+        self::assertSame('running', $row['state']);
+        self::assertNull($row['error_code'], '契约结果只能由真实执行器写入');
     }
 
-    public function testAdvanceSystemUpgradeStageLadder(): void
+    public function testAdvanceNeverFakeExecutesSystemUpgrade(): void
     {
         $this->opsOn();
         LifecycleFixture::insert(self::$conn, self::PUBLIC_ID, [
@@ -453,16 +451,13 @@ final class PackageOpsTest extends TestCase
             'stage_key' => null,
         ]);
 
-        foreach ([['check', 20], ['backup', 40], ['download', 60], ['switch', 80], ['verify', 100]] as [$key, $progress]) {
-            $this->ops->advance(self::PUBLIC_ID);
-            $row = $this->requestRow(self::PUBLIC_ID);
-            self::assertSame('running', $row['state']);
-            self::assertSame($key, $row['stage_key']);
-            self::assertSame($progress, OrgSql::int($row['progress'] ?? null));
-        }
-        // verify 之后再推进才进 done 分支（apply 写 sand_system_setting），
-        // 本用例只覆盖阶段阶梯，不走收尾。
+        $this->ops->advance(self::PUBLIC_ID);
+        $row = $this->requestRow(self::PUBLIC_ID);
+        self::assertSame('queued', $row['state']);
+        self::assertNull($row['stage_key']);
+        self::assertSame(0, OrgSql::int($row['progress'] ?? null));
     }
+
     public function testLegacyNumberingCompatibility(): void
     {
         $backup = LegacyIdFixture::enableLeased();

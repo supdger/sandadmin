@@ -221,6 +221,30 @@ final class DatabaseLeaseLock
     }
 
     /**
+     * 只读核验当前租约是否仍由本凭证持有且未到期；不延长租约。
+     * 核验失败返回 false，连接或结果不可判定时也按失效处理并弃用会话。
+     */
+    public function verify(DatabaseLease $lease): bool
+    {
+        $this->conn->beginTransaction();
+        try {
+            $row = $this->lockRow($lease->resource());
+            $this->assertRowMatches($row, $lease);
+            $expire = $this->parseTime($row['expire_time']);
+            $now = $this->dbNow();
+            $valid = $expire !== null && $expire > $now;
+            $this->conn->commit();
+
+            return $valid;
+        } catch (\Throwable) {
+            $this->rollbackQuietly();
+            $this->discardSession();
+
+            return false;
+        }
+    }
+
+    /**
      * fencing 核验：在受保护写入自身的事务与同一物理主库内调用。
      * 对锁行 FOR UPDATE 把后继领取挡在本事务结束之后，校验 owner/token/fence
      * 与未到期；受保护 SQL 执行前与提交前各核验一次，任一不符即抛错放弃业务。

@@ -1,0 +1,504 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Module\Package;
+
+use Doctrine\DBAL\Connection;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
+use Sandadmin\Infra\Migration\ManualRecoveryPoint;
+use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationLedger;
+use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationDownPolicy;
+use Sandadmin\Infra\Migration\MigrationLock;
+use Sandadmin\Infra\Migration\MigrationRunner;
+use Sandadmin\Infra\Migration\MigrationSchema;
+use Sandadmin\Infra\Migration\RecoveryPointProvider;
+
+/**
+ * 正式迁移端口：把插件声明式迁移交给宿主 MigrationRunner 在固定物理会话执行。
+ * L3 锁由本端口先取得并传给 Runner；Runner 不提前释放，releaseLock 统一结案并弃用会话。
+ */
+final class RunnerMigrationPort implements MigrationPort
+{
+    /** @var array<string, array{conn: Connection, lock: MigrationLock}> */
+    private array $locks = [];
+
+    /** @var array<string, string> */
+    private array $databaseIdentities = [];
+
+    public function __construct(
+        private readonly MigrationConnectionFactory $connectionFactory,
+        private readonly RecoveryPointProvider $recoveryPoint,
+        private readonly string $actor,
+    ) {
+    }
+
+    public static function manualRecoveryPoint(string $reference): RecoveryPointProvider
+    {
+        return new ManualRecoveryPoint($reference);
+    }
+
+    /** 当前执行器权威装配的恢复点引用；非法引用会由 Provider 抛错，绝不宽容。 */
+    public function recoveryPointReference(): string
+    {
+        return $this->recoveryPoint->describe();
+    }
+
+    public function acquireLock(string $connectionName): void
+    {
+        if (isset($this->locks[$connectionName])) {
+            $this->locks[$connectionName]['lock']->assertOwnership();
+
+            return;
+        }
+        try {
+            $conn = $this->connectionFactory->connect($connectionName);
+            MigrationDialect::fromConnection($conn);
+            $lock = new MigrationLock($conn);
+            $lock->acquire();
+            $this->locks[$connectionName] = ['conn' => $conn, 'lock' => $lock];
+        } catch (MigrationBusyException $error) {
+            throw new LifecycleException(ErrorCodeRegistry::PLUGIN_BUSY, 'migrate', [$error->getMessage()], false, $error);
+        } catch (LifecycleException $error) {
+            throw $error;
+        } catch (\Throwable $error) {
+            throw new LifecycleException(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, 'migrate', [$error->getMessage()], false, $error);
+        }
+    }
+
+    public function releaseLock(string $connectionName): void
+    {
+        $held = $this->locks[$connectionName] ?? null;
+        if ($held === null) {
+            return;
+        }
+        unset($this->locks[$connectionName]);
+        try {
+            $held['lock']->release();
+        } finally {
+            try {
+                $held['conn']->close();
+            } catch (\Throwable) {
+                // release 已负责弃用失败会话；这里只是幂等收尾
+            }
+        }
+    }
+
+    /** @param array<string, mixed> $context */
+    public function migrate(
+        string $app,
+        string $namespace,
+        string $pluginPath,
+        string $driver,
+        array $context = [],
+    ): MigrationReceipt {
+        $connectionName = is_string($context['connection'] ?? null) ? $context['connection'] : 'default';
+        try {
+            $this->acquireLock($connectionName);
+        } catch (LifecycleException $error) {
+            return new MigrationReceipt($namespace, '', $driver, false, [], [], false, false, $error->errorCode, $error->getMessage());
+        }
+        $held = $this->locks[$connectionName];
+        $conn = $held['conn'];
+        try {
+            $dialect = MigrationDialect::fromConnection($conn);
+            $migrationDir = $this->resolveMigrationDirectory($pluginPath, $driver, $namespace);
+            if ($migrationDir === null) {
+                return new MigrationReceipt($namespace, '', $driver, true);
+            }
+            $catalog = MigrationCatalog::load([$namespace => $migrationDir]);
+            $schema = MigrationSchema::fromFile($migrationDir . '/schema-contract.json', $dialect);
+            $files = $catalog->forNamespace($namespace);
+            if ($files === []) {
+                throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['migration directory contains no migration files']);
+            }
+            $before = $this->appliedBoundary($schema, $namespace, $conn, $dialect);
+            $runner = new MigrationRunner(
+                $conn,
+                $catalog,
+                $this->recoveryPoint,
+                $this->actor,
+                $schema,
+                MigrationDownPolicy::production(),
+                null,
+                $held['lock'],
+                false,
+            );
+            $result = $runner->upgrade();
+            $afterVersion = $this->highestExecutedVersion($result['executed'], $before);
+            $owned = [];
+            if ($afterVersion !== null) {
+                $owned = $this->ownershipFromSchema(
+                    $schema,
+                    $namespace,
+                    $before,
+                    $afterVersion,
+                    $app,
+                    $connectionName,
+                    $this->databaseIdentity($conn, $dialect),
+                    is_int($context['request_id'] ?? null) ? (int) $context['request_id'] : null,
+                );
+            }
+
+            return new MigrationReceipt(
+                namespace: $namespace,
+                batchId: $result['batch_id'] ?? '',
+                driver: $driver,
+                succeeded: true,
+                appliedVersions: array_map(
+                    static fn(array $row): string => $row['version'],
+                    $result['executed'],
+                ),
+                ownedObjects: $owned,
+                rolledBack: false,
+                unconfirmedResidue: false,
+            );
+        } catch (\Throwable $error) {
+            $unconfirmed = $dialectMaybe = null;
+            try {
+                $dialectMaybe = MigrationDialect::fromConnection($conn);
+                $unconfirmed = $dialectMaybe === MigrationDialect::Mysql;
+            } catch (\Throwable) {
+                $unconfirmed = true;
+            }
+
+            return new MigrationReceipt(
+                namespace: $namespace,
+                batchId: '',
+                driver: $driver,
+                succeeded: false,
+                rolledBack: !$unconfirmed,
+                unconfirmedResidue: $unconfirmed,
+                errorCode: $unconfirmed ? ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED : ErrorCodeRegistry::INTERNAL_ERROR,
+                detail: $error->getMessage(),
+            );
+        }
+    }
+
+    /**
+     * 恢复核对用的权威迁移账本读数；连接或账本不可判定时 committed=null，绝不猜成可回滚。
+     *
+     * @return array{committed: ?bool, versions: list<string>, problems: list<string>}
+     */
+    public function inspectAppliedMigrations(string $namespace, string $connectionName = 'default'): array
+    {
+        try {
+            $conn = $this->connectionFactory->connect($connectionName);
+            try {
+                $versions = [];
+                foreach ((new MigrationLedger($conn))->rows() as $row) {
+                    if ($row->namespace === $namespace && $row->direction === 'up' && $row->status === 'applied') {
+                        $versions[] = $row->version;
+                    }
+                }
+
+                return ['committed' => $versions !== [], 'versions' => $versions, 'problems' => []];
+            } finally {
+                try {
+                    $conn->close();
+                } catch (\Throwable) {
+                    // 只读核对连接关闭失败不影响账本读数
+                }
+            }
+        } catch (\Throwable $error) {
+            return ['committed' => null, 'versions' => [], 'problems' => [$error->getMessage()]];
+        }
+    }
+
+    /** @param list<OwnershipRecord> $entries */
+    public function verifyOwnership(string $app, string $databaseIdentity, array $entries): array
+    {
+        $problems = [];
+        $missing = [];
+        foreach ($entries as $entry) {
+            if (!$this->validObjectRecord($entry)) {
+                $problems[] = 'ownership record database/schema/type/object name is invalid or incomplete: ' . $entry->objectName;
+                continue;
+            }
+            if ($entry->databaseIdentity !== $databaseIdentity || !$this->databaseIdentityMatches($entry)) {
+                $problems[] = 'ownership database identity does not match current connection or approval: ' . $entry->objectName;
+                continue;
+            }
+            if (!$this->objectExists($entry)) {
+                $missing[] = $entry->objectName;
+            }
+        }
+
+        return [
+            'verified' => $problems === [] && $missing === [],
+            'unconfirmed' => false,
+            'missing' => $missing,
+            'problems' => $problems,
+        ];
+    }
+
+    public function dropOwnedObject(OwnershipRecord $entry): bool
+    {
+        if (!$this->validObjectRecord($entry) || !$this->objectExists($entry)) {
+            return false;
+        }
+        $conn = $this->connectionFor($entry->connectionName);
+        $dialect = MigrationDialect::fromConnection($conn);
+        $schema = $this->quoteIdentifier($entry->schemaName, $dialect);
+        $name = $this->quoteIdentifier($entry->objectName, $dialect);
+        try {
+            if ($entry->objectType === 'table') {
+                $conn->executeStatement('DROP TABLE ' . $schema . '.' . $name);
+            } elseif ($entry->objectType === 'view') {
+                $conn->executeStatement('DROP VIEW ' . $schema . '.' . $name);
+            } elseif ($entry->objectType === 'sequence' && $dialect === MigrationDialect::Postgres) {
+                $conn->executeStatement('DROP SEQUENCE ' . $schema . '.' . $name);
+            } else {
+                return false;
+            }
+
+            return true;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function pluginManifest(string $pluginPath): array
+    {
+        $raw = is_file($pluginPath . '/manifest.json') ? file_get_contents($pluginPath . '/manifest.json') : false;
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+
+        if (!is_array($decoded) || array_is_list($decoded)) {
+            return [];
+        }
+        $manifest = [];
+        foreach ($decoded as $key => $value) {
+            if (is_string($key)) {
+                $manifest[$key] = $value;
+            }
+        }
+
+        return $manifest;
+    }
+
+    private function resolveMigrationDirectory(string $pluginPath, string $driver, string $namespace): ?string
+    {
+        $manifest = $this->pluginManifest($pluginPath);
+        $migrations = is_array($manifest['migrations'] ?? null) ? $manifest['migrations'] : null;
+        if ($migrations === null) {
+            return null;
+        }
+        if (is_string($migrations['namespace'] ?? null) && $migrations['namespace'] !== $namespace) {
+            throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['migration namespace does not match manifest declaration']);
+        }
+        $directories = is_array($migrations['directories'] ?? null) ? $migrations['directories'] : [];
+        $dialectKey = $driver === 'pgsql' ? 'pgsql' : 'mysql';
+        $candidates = [];
+        foreach ([$dialectKey, $driver === 'pgsql' ? 'postgres' : 'mysql', 'default'] as $key) {
+            $item = $directories[$key] ?? null;
+            if (is_string($item)) {
+                $candidates[] = $item;
+            } elseif (is_array($item)) {
+                foreach ($item as $one) {
+                    if (is_string($one)) {
+                        $candidates[] = $one;
+                    }
+                }
+            }
+        }
+        foreach ($candidates as $relative) {
+            $dir = $pluginPath . '/' . trim(str_replace('\\', '/', $relative), '/');
+            if (is_dir($dir) && is_file($dir . '/schema-contract.json')) {
+                return $dir;
+            }
+        }
+
+        throw new LifecycleException(
+            ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID,
+            'migrate',
+            ['manifest declares migrations but dialect directory or schema-contract.json is missing'],
+        );
+    }
+
+    private function appliedBoundary(MigrationSchema $schema, string $namespace, Connection $conn, MigrationDialect $dialect): string
+    {
+        // 结构清单要求 0000 空边界；正式账本由 Runner 自己核验。所有权差异只需上一已执行版本，
+        // 这里复用账本读取器，读不到时按 0000，让 Runner 的一致性检查继续兜底。
+        try {
+            $highest = '0000';
+            foreach ((new MigrationLedger($conn))->rows() as $row) {
+                if ($row->namespace === $namespace && $row->status === 'applied' && strcmp($row->version, $highest) > 0) {
+                    $highest = $row->version;
+                }
+            }
+
+            return $highest;
+        } catch (\Throwable) {
+            // 账本尚未创建时首批迁移从 0000 开始
+        }
+
+        return '0000';
+    }
+
+    /** @param list<array{namespace: string, version: string, execution_ms: int}> $executed */
+    private function highestExecutedVersion(array $executed, string $before): ?string
+    {
+        $highest = $before;
+        foreach ($executed as $row) {
+            if (strcmp($row['version'], $highest) > 0) {
+                $highest = $row['version'];
+            }
+        }
+
+        return $highest !== $before ? $highest : null;
+    }
+
+    /**
+     * @return list<OwnershipRecord>
+     */
+    private function ownershipFromSchema(
+        MigrationSchema $schema,
+        string $namespace,
+        string $before,
+        string $after,
+        string $app,
+        string $connectionName,
+        string $databaseIdentity,
+        ?int $requestId,
+    ): array {
+        $beforeObjects = $schema->expectedObjects($namespace, $before);
+        $afterObjects = $schema->expectedObjects($namespace, $after);
+        $created = [];
+        foreach ($afterObjects as $key => $definition) {
+            if (!array_key_exists($key, $beforeObjects)) {
+                $created[$key] = $definition;
+            }
+        }
+        $records = [];
+        foreach ($created as $key => $definition) {
+            $parsed = $this->parseObjectKey($key);
+            if ($parsed === null) {
+                continue;
+            }
+            [$type, $schemaName, $objectName] = $parsed;
+            $encoded = json_encode($definition, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $records[] = new OwnershipRecord(
+                pluginCode: $app,
+                connectionName: $connectionName,
+                databaseIdentity: $databaseIdentity,
+                schemaName: $schemaName,
+                objectType: $type,
+                objectName: $objectName,
+                migrationNamespace: $namespace,
+                migrationVersion: $after,
+                definitionHash: hash('sha256', is_string($encoded) ? $encoded : ''),
+                createdRequestId: $requestId,
+                ownershipState: OwnershipRecord::STATE_ACTIVE,
+            );
+        }
+
+        return $records;
+    }
+
+    /** @return array{string, string, string}|null */
+    private function parseObjectKey(string $key): ?array
+    {
+        if (preg_match('/^(table|view|sequence|index):([^.]+)\.(.+)$/', $key, $match) !== 1) {
+            return null;
+        }
+
+        return [$match[1], $match[2], $match[3]];
+    }
+
+    private function databaseIdentity(Connection $conn, MigrationDialect $dialect): string
+    {
+        $key = spl_object_hash($conn);
+        if (isset($this->databaseIdentities[$key])) {
+            return $this->databaseIdentities[$key];
+        }
+        $target = MigrationDownPolicy::probeTarget($conn, $dialect);
+        $identity = $dialect->value . ':' . $target['server_id'] . ':' . $target['database'] . ':' . $target['schema'];
+        $this->databaseIdentities[$key] = $identity;
+
+        return $identity;
+    }
+
+    private function databaseIdentityMatches(OwnershipRecord $entry): bool
+    {
+        try {
+            $conn = $this->connectionFor($entry->connectionName);
+            $dialect = MigrationDialect::fromConnection($conn);
+
+            return hash_equals($this->databaseIdentity($conn, $dialect), $entry->databaseIdentity);
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function connectionFor(string $connectionName): Connection
+    {
+        $this->acquireLock($connectionName);
+
+        return $this->locks[$connectionName]['conn'];
+    }
+
+    private function validObjectRecord(OwnershipRecord $entry): bool
+    {
+        foreach ([$entry->databaseIdentity, $entry->schemaName, $entry->objectType, $entry->objectName] as $value) {
+            if (trim($value) === '') {
+                return false;
+            }
+        }
+
+        return in_array($entry->objectType, ['table', 'view', 'sequence', 'index'], true)
+            && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $entry->schemaName) === 1
+            && preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $entry->objectName) === 1;
+    }
+
+    private function objectExists(OwnershipRecord $entry): bool
+    {
+        try {
+            $conn = $this->connectionFor($entry->connectionName);
+            $dialect = MigrationDialect::fromConnection($conn);
+            if ($dialect === MigrationDialect::Postgres) {
+                $qualified = $this->quoteLiteral($entry->schemaName . '.' . $entry->objectName);
+                $found = $conn->fetchOne('SELECT to_regclass(' . $qualified . ')');
+
+                return is_string($found) && $found !== '';
+            }
+            if ($entry->objectType === 'index') {
+                $found = $conn->fetchOne(
+                    'SELECT COUNT(*) FROM information_schema.statistics WHERE table_schema = ? AND index_name = ?',
+                    [$entry->schemaName, $entry->objectName],
+                );
+            } else {
+                $found = $conn->fetchOne(
+                    'SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = ? AND table_name = ?',
+                    [$entry->schemaName, $entry->objectName],
+                );
+            }
+
+            return is_numeric($found) && (int) $found > 0;
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private function quoteIdentifier(string $identifier, MigrationDialect $dialect = MigrationDialect::Postgres): string
+    {
+        if (preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $identifier) !== 1) {
+            throw new LifecycleException(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, 'ownership', ['invalid database object identifier']);
+        }
+
+        return $dialect === MigrationDialect::Mysql
+            ? '`' . $identifier . '`'
+            : '"' . $identifier . '"';
+    }
+
+    private function quoteLiteral(string $value): string
+    {
+        return "'" . str_replace("'", "''", $value) . "'";
+    }
+}

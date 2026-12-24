@@ -268,6 +268,23 @@ final class PackageJournalTest extends TestCase
         self::assertSame('stay', file_get_contents($target . '/keep.txt'));
     }
 
+    public function testJournalCleanupFailureKeepsEvidenceAndRequiresRecovery(): void
+    {
+        $work = $this->dir . '/work';
+        $journal = new PackageJournal($work);
+        $id = $journal->begin('install', 'sand-hello', 'keep', $this->dir . '/plugin/sand-hello');
+        chmod($work, 0555);
+        try {
+            $outcome = $journal->rollbackDetailed($id);
+        } finally {
+            chmod($work, 0755);
+        }
+
+        self::assertSame('recovery_required', $outcome['status']);
+        self::assertNotEmpty($outcome['problems']);
+        self::assertFileExists($work . '/' . $id . '.json', 'journal 删除失败时必须保留证据');
+    }
+
     /** @param array<string, mixed> $data */
     private function writeJournal(string $work, string $id, array $data): void
     {
