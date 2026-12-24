@@ -44,7 +44,7 @@ final class PackageTrustBuildTest extends TestCase
         self::assertStringContainsString('package-trust-root-check.php', $content);
         self::assertStringContainsString('$SRC/server/plugin/sandadmin/config/package-trust-root.json', $content);
         self::assertStringContainsString('--assembly-signing-command', $content);
-        self::assertStringContainsString('ASSEMBLY_PLUGIN_SET_MODE="host_baseline"', $content);
+        self::assertStringContainsString('PLUGIN_SET_MODE="host_baseline"', $content);
         self::assertStringContainsString('--assembly-managed-plugins', $content);
         self::assertStringContainsString('--assembly-managed-plugins-from-ledger', $content);
         self::assertStringContainsString('--assembly-plugin-package', $content);
@@ -53,7 +53,7 @@ final class PackageTrustBuildTest extends TestCase
         self::assertStringContainsString('ASSEMBLY_EFFECTIVE_PLUGINS="$ASSEMBLY_PACKAGE_PLUGINS"', $content);
         self::assertStringContainsString('installedPluginsForServer((string) getenv("SAND_BUILD_EXPORT_SERVER"))', $content);
         self::assertStringContainsString('--managed-plugins "$ASSEMBLY_EFFECTIVE_PLUGINS" --refresh-host-artifacts', $content);
-        self::assertStringContainsString('--plugin-set-mode "$ASSEMBLY_PLUGIN_SET_MODE"', $content);
+        self::assertStringContainsString('--plugin-set-mode "$PLUGIN_SET_MODE"', $content);
         self::assertStringContainsString('SAND_RELEASE_MANAGED_PLUGINS', $content);
         self::assertStringContainsString('rm -rf "$ASSEMBLY/.publish"', $content);
         self::assertStringContainsString("-name '.publish'", $content);

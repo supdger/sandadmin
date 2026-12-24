@@ -223,7 +223,7 @@ if [ -n "$SIGNING_COMMAND" ]; then
 else
     ASSEMBLY_SIGN_ARGS+=(--signing-key-file "$SIGNING_KEY")
 fi
-ASSEMBLY_PLUGIN_SET_MODE="host_baseline"
+PLUGIN_SET_MODE="host_baseline"
 ASSEMBLY_PLUGIN_ARGS=()
 ASSEMBLY_EFFECTIVE_PLUGINS="$ASSEMBLY_MANAGED_PLUGINS"
 if [ "$ASSEMBLY_MANAGED_FROM_LEDGER" = "1" ]; then
@@ -247,18 +247,18 @@ try {
     exit(1);
 }
 ')"
-    ASSEMBLY_PLUGIN_SET_MODE="instance"
+    PLUGIN_SET_MODE="instance"
     ASSEMBLY_PLUGIN_ARGS+=(--managed-plugins "$ASSEMBLY_EFFECTIVE_PLUGINS" --refresh-host-artifacts)
 elif [ -n "$ASSEMBLY_MANAGED_PLUGINS" ]; then
-    ASSEMBLY_PLUGIN_SET_MODE="instance"
+    PLUGIN_SET_MODE="instance"
     ASSEMBLY_PLUGIN_ARGS+=(--managed-plugins "$ASSEMBLY_EFFECTIVE_PLUGINS" --refresh-host-artifacts)
 elif [ -n "$ASSEMBLY_PACKAGE_PLUGINS" ]; then
     ASSEMBLY_EFFECTIVE_PLUGINS="$ASSEMBLY_PACKAGE_PLUGINS"
-    ASSEMBLY_PLUGIN_SET_MODE="instance"
+    PLUGIN_SET_MODE="instance"
     ASSEMBLY_PLUGIN_ARGS+=(--managed-plugins "$ASSEMBLY_EFFECTIVE_PLUGINS" --refresh-host-artifacts)
 fi
 php "$SRC/tools/contract-build" --assembly "$ASSEMBLY" --build-kind compiled \
-    --plugin-set-mode "$ASSEMBLY_PLUGIN_SET_MODE" "${ASSEMBLY_PLUGIN_ARGS[@]}" \
+    --plugin-set-mode "$PLUGIN_SET_MODE" "${ASSEMBLY_PLUGIN_ARGS[@]}" \
     "${ASSEMBLY_SIGN_ARGS[@]}" --activate
 # 发布租约只是出包临界区状态，不是运行配置；严禁随制品归档。
 rm -rf "$ASSEMBLY/.publish"
