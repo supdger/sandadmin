@@ -13,6 +13,7 @@ import { ShortcutBar } from './workbench/ShortcutBar';
 import { SummaryCards } from './workbench/SummaryCards';
 import { TodoPanel } from './workbench/TodoPanel';
 import { TrendCharts } from './workbench/TrendCharts';
+import { WorkbenchExtensionSlot } from './workbench/WorkbenchExtensionSlot';
 
 function useDashboardOffline(): boolean {
   const queryClient = useQueryClient();
@@ -85,15 +86,18 @@ export function WorkbenchPage() {
         <>
           <NoticeBanner />
           <SummaryCards />
+          <WorkbenchExtensionSlot slot="workbench.summary" />
           <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
             <div className="flex flex-col gap-4 xl:col-span-2">
               <TrendCharts />
               <ShortcutBar />
+              <WorkbenchExtensionSlot slot="workbench.main" />
             </div>
             <div className="flex flex-col gap-4">
               <TodoPanel />
               <OnboardingCard />
               <ActivityFeed />
+              <WorkbenchExtensionSlot slot="workbench.sidebar" />
             </div>
           </div>
         </>

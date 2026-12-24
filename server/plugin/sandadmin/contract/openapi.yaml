@@ -23,7 +23,6 @@ x-error-catalog:
   SETUP_IN_PROGRESS: {http_status: 409, summary: 已有安装正在进行，请稍后再试}
   SETUP_TOKEN_INVALID: {http_status: 403, summary: 安装令牌不正确或已失效}
   SESSION_EXPIRED:     {http_status: 401, summary: 登录已过期，请重新登录, note: B2 链预留}
-  SUDO_REQUIRED:       {http_status: 403, summary: 这个操作需要再次验证本人密码}
   CREDENTIAL_INVALID:  {http_status: 401, summary: 用户名或密码不正确}
   CAPTCHA_INVALID:     {http_status: 422, summary: 验证码不正确或已过期}
   NOT_FOUND:           {http_status: 404, summary: 要找的内容不存在或已被删除}
@@ -67,6 +66,33 @@ x-error-catalog:
   PLUGIN_MIGRATIONS_FORBIDDEN: {http_status: 422, summary: 这个安装包带数据库迁移，迁移执行器上线前不能安装或升级}
   PLUGIN_CONTRACT_CONFLICT: {http_status: 409, summary: 插件契约与现有声明冲突，本次安装或升级没有生效}
   PLUGIN_OPERATION_FORBIDDEN: {http_status: 403, summary: 只有超级管理员能安装和升级；编译版拒绝}
+  PLUGIN_DISABLED:     {http_status: 403, summary: 插件已停用，当前无法访问}
+  PLUGIN_BROKEN:       {http_status: 503, summary: 插件处于异常状态，请先完成恢复}
+  PLUGIN_RECOVERY_REQUIRED: {http_status: 409, summary: 插件存在未完成的变更记录，请先执行恢复}
+  PLUGIN_STATE_TRANSITION_INVALID: {http_status: 409, summary: 当前插件状态不允许执行这项操作, const: PLUGIN_STATE_INVALID}
+  PLUGIN_ALREADY_ENABLED: {http_status: 409, summary: 这个插件已经处于启用状态}
+  PLUGIN_ALREADY_DISABLED: {http_status: 409, summary: 这个插件已经处于停用状态}
+  PLUGIN_DB_INCOMPATIBLE: {http_status: 422, summary: 当前数据库类型或版本不支持这个插件}
+  PLUGIN_DB_EXTENSION_MISSING: {http_status: 422, summary: 当前数据库缺少这个插件所需的扩展, const: PLUGIN_DB_EXT_MISSING}
+  PLUGIN_DEPENDENCY_MISSING: {http_status: 409, summary: 缺少前置依赖插件，暂时无法继续}
+  PLUGIN_DEPENDENCY_BLOCKED: {http_status: 409, summary: 还有其他插件依赖它，不能停用或卸载}
+  PLUGIN_DOWNGRADE_FORBIDDEN: {http_status: 409, summary: 不能安装比当前更低的版本}
+  PLUGIN_SIGNATURE_INVALID: {http_status: 422, summary: 安装包签名校验未通过，已拒绝处理}
+  PLUGIN_PURGE_FORBIDDEN: {http_status: 422, summary: 1.0 不支持在网页清理插件数据，卸载会保留原有数据}
+  PLUGIN_OWNERSHIP_VIOLATION: {http_status: 403, summary: 插件声明了不属于自己的数据库对象或保留命名空间}
+  PLUGIN_NAMESPACE_RESERVED: {http_status: 422, summary: 插件标识或前缀命中了系统保留词}
+  PLUGIN_FILES_MISSING: {http_status: 503, summary: 插件运行文件缺失，请先检查部署或执行恢复}
+  ASSEMBLY_INTEGRITY_FAILED: {http_status: 503, summary: 运行装配清单校验未通过，已拒绝激活}
+  ASSEMBLY_MISMATCH:   {http_status: 409, summary: 运行装配版本不一致，请刷新后重试}
+  CONNECTION_BUDGET_EXCEEDED: {http_status: 409, summary: 启用后会超出数据库连接预算，已拒绝激活}
+  SUDO_REQUIRED:       {http_status: 403, summary: 这项高危操作需要先完成二次验证}
+  SUDO_CHALLENGE_INVALID: {http_status: 422, summary: 二次验证凭据无效、已过期或与本次操作不匹配}
+  SUDO_CHALLENGE_CONSUMED: {http_status: 409, summary: 这个二次验证凭据已经使用过了，请重新验证}
+  WEB_CHANNEL_DISABLED: {http_status: 403, summary: 当前环境未开启网页安装通道}
+  NETWORK_BOUNDARY_REJECTED: {http_status: 403, summary: 当前访问来源不在受信任管理网络内}
+  LIFECYCLE_LEASE_LOST: {http_status: 409, summary: 执行权已失效，本次变更已被中止}
+  MIGRATION_BRIDGE_REQUIRED: {http_status: 409, summary: 检测到旧版本迁移历史，请先完成历史迁移接管}
+  MIGRATION_CHECKSUM_MISMATCH: {http_status: 409, summary: 历史迁移校验和不一致，已停止接管，请核查差异报告}
   SYSTEM_UPDATE_OPERATION_FORBIDDEN: {http_status: 403, summary: 系统更新被禁（编译版或开关关闭）}
   UPDATE_NOT_AVAILABLE: {http_status: 409, summary: 没有可升级项或已是最新}
   MCP_UNAUTHORIZED:    {http_status: 401, summary: 凭据无效或未配置}
@@ -86,6 +112,364 @@ x-error-catalog:
   STREAM_IDLE_TIMEOUT:     {http_status: 408, summary: 流式连接空闲超时，已断开}
   STREAM_DURATION_LIMIT:   {http_status: 408, summary: 流式连接已达时长上限，已断开}
   STREAM_AUTHZ_REVOKED:    {http_status: 403, summary: 权限已变更，流式连接已断开}
+
+# ── N00 冻结契约段：插件全生命周期、运行清单、二次验证、清单规范、命名规范、装配代次与历史迁移接管 ──
+# 说明：以下 x-* 扩展段与 components.schemas 构成 N01–N12、S01–S15 的唯一冻结契约；
+# 宿主 paths 已切换为纯核心零内置 AI 面；x-target-paths 中的目标新增端点在对应控制器落地后
+# 再正式迁入 paths。
+
+x-plugin-lifecycle:
+  contract_version: "1.0.0"
+  decisions: [D01, D02, D03, D04, D05]
+  plugin_states:
+    persistent:
+      - installing
+      - disabled
+      - enabled
+      - upgrading
+      - uninstalling
+      - uninstalled
+      - broken
+    legacy_alias:
+      installed: "历史字段值；N01 迁移后按既有启用关系映射为 enabled 或 disabled，禁止新代码再写入 installed"
+    derived_runtime:
+      - ready
+      - draining
+      - blocked
+      - files_missing
+      - assembly_mismatch
+      - recovery_required
+  request_statuses:
+    - queued
+    - running
+    - succeeded
+    - failed
+    - recovering
+    - cancelled
+  actions:
+    - install
+    - upgrade
+    - enable
+    - disable
+    - uninstall
+    - recover
+    - purge_offline
+  transitions:
+    - {from: null, to: installing, action: install, note: 首次安装登记}
+    - {from: installing, to: disabled, action: install, note: 安装、迁移与装配全部成功}
+    - {from: installing, to: broken, action: install, note: 已产生无法确认的数据库或文件副作用}
+    - {from: installing, to: null, action: recover, note: 确认完全无副作用后回退清理}
+    - {from: disabled, to: enabled, action: enable, note: 兼容性、依赖、连接预算、前端资源与二次验证全部通过}
+    - {from: enabled, to: disabled, action: disable, note: 事务提交后立即拒绝新请求并完成排空}
+    - {from: enabled, to: upgrading, action: upgrade, note: 记录 resume_state=enabled 进入受控升级}
+    - {from: disabled, to: upgrading, action: upgrade, note: 记录 resume_state=disabled 进入受控升级}
+    - {from: upgrading, to: enabled, action: upgrade, note: resume_state=enabled 且新版装配与验收通过}
+    - {from: upgrading, to: disabled, action: upgrade, note: resume_state=disabled 或安全回退旧版}
+    - {from: upgrading, to: broken, action: upgrade, note: 迁移中断或制品状态不一致}
+    - {from: disabled, to: uninstalling, action: uninstall, note: 必须先停用且无反向依赖}
+    - {from: uninstalling, to: uninstalled, action: uninstall, note: 移除运行文件并永久保留业务数据与迁移快照}
+    - {from: uninstalling, to: broken, action: uninstall, note: 卸载结果无法确认}
+    - {from: uninstalled, to: installing, action: install, note: 校验历史所有权与数据快照后重装}
+    - {from: broken, to: disabled, action: recover, note: 经统一恢复协议核验结构与制品后恢复}
+    - {from: broken, to: uninstalled, action: recover, note: 确认无可运行文件且保留数据快照}
+  lock_order:
+    - {level: L0, resource: request_idempotency, mechanism: "request_id 唯一约束 + request_hash 摘要"}
+    - {level: L1, resource: global_single_flight, mechanism: "uk_sand_system_lifecycle_request_single_flight (queued/running)"}
+    - {level: L2, resource: host.plugin.lifecycle, mechanism: "DatabaseLeaseLock 租约与递增 fence_token（默认 TTL 30s，续租 5s）"}
+    - {level: L3, resource: target_db_migration, mechanism: "MigrationLock 固定物理连接非阻塞锁（禁止自动重连续跑）"}
+    - {level: L4, resource: assembly_activation, mechanism: "单一发布者 + expected_previous_release_id 原子指针切换"}
+  invariants:
+    get_read_only: "GET /api/admin/v1/lifecycle-requests/{request_id} 严禁调用 advance() 或产生任何写副作用"
+    purge_data_policy: "D03：卸载永远保留业务数据；1.0 网页通道提交 purge_data=true 一律返回 422 PLUGIN_PURGE_FORBIDDEN"
+    disable_consistency: "停用事务提交后新进入的插件 HTTP 读写请求、任务认领、新 SSE 建连立即返回 403 PLUGIN_DISABLED，严禁依赖 5 秒 TTL 放行"
+    system_update_demo: "1.0 退役演示性质的在线系统升级写入口，仅保留真实当前版本查询与离线发布说明"
+
+x-target-paths:
+  # 目标新增端点（N08/N09 实现控制器方法后，由 N11 正式迁入 paths）
+  /api/admin/v1/plugins/runtime:
+    owner_package: N08
+    registration_note: 必须注册在 /api/admin/v1/plugins/{plugin_code} 之前，避免动态路径冲突（P1-14）
+    get:
+      operationId: pluginsRuntime
+      summary: 获取运行期启用插件清单
+      description: >-
+        下发当前已启用插件的权威运行清单（assembly_release_id、state_version、authz_version、
+        路由前缀、菜单键、扩展槽位、懒加载前端入口）。前端按版本驱动刷新并配最长 5 秒兜底；
+        停用插件由后端鉴权层 0 延迟拦截，不依赖前端刷新延迟。
+      tags: [plugins]
+      x-handler: 'Sandadmin\Http\HostReadController::pluginsRuntime'
+      x-permission: authenticated
+      x-error-codes: [ASSEMBLY_MISMATCH, DEPENDENCY_UNAVAILABLE]
+      responses:
+        '200':
+          description: 契约信封（data 为 PluginRuntimeManifest）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PluginRuntimeManifest'}
+  /api/admin/v1/plugins/{plugin_code}/enable:
+    owner_package: N09
+    post:
+      operationId: pluginsEnable
+      summary: 启用已安装插件
+      description: >-
+        通过统一生命周期执行器启用已安装插件。要求超管身份、CSRF 校验、Idempotency-Key
+        与一次性操作级二次验证凭据（X-Sudo-Token）。源码态与生产编译态均受控开放。
+      tags: [plugins]
+      x-handler: 'Sandadmin\Http\PackageController::enable'
+      x-permission: super
+      x-sudo: {required: true, operation: plugin_enable}
+      x-error-codes:
+        - PLUGIN_NOT_FOUND
+        - PLUGIN_NOT_INSTALLED
+        - PLUGIN_ALREADY_ENABLED
+        - PLUGIN_BROKEN
+        - PLUGIN_RECOVERY_REQUIRED
+        - PLUGIN_STATE_TRANSITION_INVALID
+        - PLUGIN_DB_INCOMPATIBLE
+        - PLUGIN_DB_EXTENSION_MISSING
+        - PLUGIN_DEPENDENCY_MISSING
+        - PLUGIN_FILES_MISSING
+        - ASSEMBLY_INTEGRITY_FAILED
+        - CONNECTION_BUDGET_EXCEEDED
+        - PLUGIN_BUSY
+        - SUDO_REQUIRED
+        - SUDO_CHALLENGE_INVALID
+        - SUDO_CHALLENGE_CONSUMED
+        - IDEMPOTENCY_KEY_REUSED
+      parameters:
+        - {name: plugin_code, in: path, required: true, schema: {type: string, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PluginEnableDisableRequest'}
+      responses:
+        '200':
+          description: 契约信封（data 为 LifecycleRequestRecord）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LifecycleRequestRecord'}
+  /api/admin/v1/plugins/{plugin_code}/disable:
+    owner_package: N09
+    post:
+      operationId: pluginsDisable
+      summary: 停用已启用插件
+      description: >-
+        通过统一生命周期执行器停用插件。要求超管身份、CSRF 校验、Idempotency-Key
+        与一次性操作级二次验证凭据（X-Sudo-Token）。停用提交后新请求与新任务认领立即失效，
+        已建 SSE 连接在 ≤5 秒内受控关闭。
+      tags: [plugins]
+      x-handler: 'Sandadmin\Http\PackageController::disable'
+      x-permission: super
+      x-sudo: {required: true, operation: plugin_disable}
+      x-error-codes:
+        - PLUGIN_NOT_FOUND
+        - PLUGIN_NOT_INSTALLED
+        - PLUGIN_ALREADY_DISABLED
+        - PLUGIN_DEPENDENCY_BLOCKED
+        - PLUGIN_STATE_TRANSITION_INVALID
+        - PLUGIN_BUSY
+        - SUDO_REQUIRED
+        - SUDO_CHALLENGE_INVALID
+        - SUDO_CHALLENGE_CONSUMED
+        - IDEMPOTENCY_KEY_REUSED
+      parameters:
+        - {name: plugin_code, in: path, required: true, schema: {type: string, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PluginEnableDisableRequest'}
+      responses:
+        '200':
+          description: 契约信封（data 为 LifecycleRequestRecord）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/LifecycleRequestRecord'}
+  /api/admin/v1/security/sudo/challenges:
+    owner_package: N09
+    post:
+      operationId: securitySudoChallengeCreate
+      summary: 发起高危操作二次验证挑战
+      description: >-
+        为插件安装、升级、启用、停用、卸载等高危操作签发一次性二次验证挑战，
+        严格绑定操作类型、插件标识、目标版本、包摘要与请求体摘要（request_hash）。
+      tags: [security]
+      x-handler: 'Sandadmin\Http\SudoController::createChallenge'
+      x-permission: super
+      x-error-codes: [PLUGIN_OPERATION_FORBIDDEN, WEB_CHANNEL_DISABLED, NETWORK_BOUNDARY_REJECTED]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SudoChallengeRequest'}
+      responses:
+        '200':
+          description: 契约信封（data 为 SudoChallengeResponse）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SudoChallengeResponse'}
+  /api/admin/v1/security/sudo/verify:
+    owner_package: N09
+    post:
+      operationId: securitySudoChallengeVerify
+      summary: 校验二次验证挑战并换取一次性高危操作凭据
+      description: >-
+        核验口令或双因素验证码后签发一次性 SudoApprovalToken（默认 TTL 300 秒、单次消费），
+        后续写请求通过 X-Sudo-Token 请求头携带。
+      tags: [security]
+      x-handler: 'Sandadmin\Http\SudoController::verifyChallenge'
+      x-permission: super
+      x-error-codes: [CREDENTIAL_INVALID, SUDO_CHALLENGE_INVALID, SUDO_CHALLENGE_CONSUMED]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SudoVerifyRequest'}
+      responses:
+        '200':
+          description: 契约信封（data 为 SudoApprovalToken）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SudoApprovalToken'}
+
+x-plugin-manifest-contract:
+  contract_version: "1.0.0"
+  zip_layout:
+    root_files: [manifest.json, composer.lock, sbom.cdx.json, LICENSE]
+    payload_prefix: "plugin/<app>/"
+    required_dirs: ["plugin/<app>/src/", "plugin/<app>/contract/"]
+    optional_dirs: ["plugin/<app>/config/", "plugin/<app>/database/migrations/", "plugin/<app>/resource/", "plugin/<app>/plugin-web/<app>/"]
+    detached_signature: "发行包外提供分离签名与 SHA-256 摘要；禁止空依赖锁或空 SBOM 占位"
+  namespace_rule:
+    php_prefix: "plugin\\<stem_compact>\\src\\"
+    source_dir: "src"
+    frontend_dir: "plugin-web/<app>"
+  database_rule:
+    databases_field: "沿用 manifest.databases 非空列表（pgsql/mysql 子集）"
+    database_requirements_field: "按驱动声明 min_version（pgsql >=15、mysql >=8.4）与 extensions.required / extensions.optional"
+    migrations_field: "声明 migrations.namespace（与 app 一致）及按方言声明 migrations.directories；每份迁移目录必须携带 schema-contract.json"
+  ownership_rule:
+    authoritative_table: sand_system_plugin_object
+    unique_key: [database_identity, schema_name, object_type, object_name]
+    forbidden: "禁止通过 manifest.table_prefix、residue.data_tables 或现场表名匹配推导删表权限；所有权仅由宿主根据已验证迁移实际执行结果登记"
+  kernel_api_compatibility:
+    default_rule: "声明有依据的 kernel_api_min，在同一主版本内向上兼容；kernel_api_max 仅在明确出现不兼容边界时由新版本划定，禁止凭空填写 1.9.9"
+  no_dependencies_rule: "无依赖时省略 requires 字段，禁止写 requires: {}"
+
+x-plugin-naming-rules:
+  contract_version: "1.0.0"
+  app_pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+  stem_derivation: "app 去掉连字符转下划线并加 sand_ 前缀规则：sand-ai -> sand_ai_、sand-workflow -> sand_workflow_；业务插件表前缀由宿主统一计算并核对 manifest.table_prefix"
+  route_prefix: "/api/admin/v1/plugin/<app>/"
+  frontend_route_prefix: "/plugin/<app>/"
+  permission_domain: "sand_<stem>:<resource>:<action>"
+  mcp_tool_prefix: "sand_<stem>_"
+  error_code_prefix: "SAND_<STEM_UPPER>_"
+  extension_slot_prefix: "sand_<stem>."
+  reserved_identifiers:
+    apps_and_stems:
+      - system
+      - host
+      - sandadmin
+      - sand-admin
+      - core
+      - kernel
+      - plugin
+      - plugins
+      - default
+      - pgsql
+      - mysql
+      - public
+      - admin
+      - api
+      - setup
+      - health
+      - auth
+      - mcp
+      - security
+      - lifecycle
+    connection_names: [default, pgsql, mysql]
+    table_prefixes: [sand_system_, sand_host_, sand_core_, sand_kernel_]
+  cross_plugin_conflict_rules:
+    - "规范化后的 app、词干、表前缀、路由前缀、权限域、MCP 工具名、错误码在全实例必须唯一"
+    - "禁止两个插件的表前缀相同或存在包含关系（如 sand_ai_ 与 sand_ai_ext_）"
+    - "已卸载但仍保留数据的插件所占词干与表前缀持续受保护，禁止被其他插件占用"
+
+x-assembly-contract:
+  contract_version: "1.0.0"
+  pointer_config: "server/config/plugin/sandadmin/assembly.php"
+  build_time_dir: "server/config/plugin/sandadmin/assembly/"
+  mutable_runtime_dir: "server/runtime/assembly/（仅允许具有独立可写部署卷且允许构建的环境使用；生产不可变部署采用只读随包制品）"
+  required_members:
+    - assembly-manifest.json
+    - routes.json
+    - plugin-routes.json
+    - permissions.json
+    - permission-tree.json
+    - errors.json
+    - mcp-tools.json
+    - connection-budget.json
+    - frontend-manifest.json
+    - translations/
+    - PluginHttpInvoker.php
+  activation_protocol:
+    - "在独占候选目录完整生成全部成员并计算 SHA-256"
+    - "执行 ConflictCheck、结构验证与连接预算复算"
+    - "核对 L2 租约、发布者身份与 expected_previous_release_id"
+    - "同文件系统原子切换激活指针（严禁跨文件系统降级为逐文件复制）"
+    - "执行受控 Worker 重载或整实例滚动替换并收集 Worker 就绪回执（release_id + manifest_sha256）"
+    - "保留上一版完整不可变制品供回退"
+  integrity_guard:
+    fail_closed: true
+    rules:
+      - "缺失 assembly-manifest.json 或任意成员 SHA-256 不一致，拒绝激活与启动"
+      - "禁止生产环境回退自动扫描 server/plugin/*/config/route.php"
+      - "已声明插件存在但装配缺失时，禁止静默降级为纯核心无插件模式"
+  reload_vs_rolling_replace:
+    no_reload_required: "已发布插件的启用/停用"
+    reload_with_generation_check: "仅 Worker 内加载的路由与业务代码变更"
+    full_instance_replace_required: "主进程预加载类变化、Composer autoload 变化、自定义 Worker 增删、编译制品版本变化、长连接进程版本变化"
+
+x-migration-bridge-contract:
+  contract_version: "1.0.0"
+  decision: D01
+  retired_host_versions:
+    namespace: host
+    from: "0015"
+    to: "0040"
+    reason: "原内置 SandAI 26 份迁移冻结退役，严禁复用编号"
+  next_host_version: "0041"
+  bridge_tool: sand-ai-migration-bridge
+  bridge_principles:
+    - "宿主核心发行包中禁止保留原 AI 建表 SQL，仅保留通用历史退役区间机制"
+    - "普通业务插件严禁声明 retired_versions 绕过连续性校验"
+    - "保留原始迁移账本的 namespace、version、filename、checksum、release_version、applied_time、actor，严禁伪造或覆盖原始 checksum"
+  instance_routing:
+    fresh_empty_db: "直接安装纯核心（host 0001–0014、0041+），新建 AI 表数量为 0"
+    host_le_0014: "直接续跑 host 0041+ 序列"
+    pg_full_ai_0015_0040: "停止 AI 写入 -> 排空 SSE/配额租约/任务 -> 验证恢复点 -> 校验 12 张表与摘要 -> 登记历史引用与所有权映射 -> 安装并启用独立 sand-ai 插件"
+    pg_partial_ai: "按实际连续前缀与结构恢复，禁止直接标记完成"
+    mysql_with_ai_tables: "登记为历史保留数据，核心继续运行；严禁在 MySQL 上登记或启用 PG 专属 sand-ai 插件；提供独立导出至 PG 工具"
+    open_or_failed_intent: "必须先完成 diagnose/reconcile 恢复，再执行接管"
+    checksum_mismatch: "立即停止接管并返回 MIGRATION_CHECKSUM_MISMATCH 差异报告"
+  permission_migration_map:
+    - {legacy: "ai:provider:index", target: "sand_ai:provider:index"}
+    - {legacy: "ai:provider:create", target: "sand_ai:provider:create"}
+    - {legacy: "ai:provider:update", target: "sand_ai:provider:update"}
+    - {legacy: "ai:provider:delete", target: "sand_ai:provider:delete"}
+    - {legacy: "ai:provider:test", target: "sand_ai:provider:test"}
+    - {legacy: "ai:conversation:index", target: "sand_ai:conversation:index"}
+    - {legacy: "ai:conversation:create", target: "sand_ai:conversation:create"}
+    - {legacy: "ai:conversation:update", target: "sand_ai:conversation:update"}
+    - {legacy: "ai:conversation:delete", target: "sand_ai:conversation:delete"}
+    - {legacy: "ai:conversation:chat", target: "sand_ai:conversation:chat"}
+    - {legacy: "ai:knowledge:index", target: "sand_ai:knowledge:index"}
+    - {legacy: "ai:knowledge:search", target: "sand_ai:knowledge:search"}
+    - {legacy: "ai:health:index", target: "sand_ai:tool_health:index"}
+    - {legacy: "ai:audit:index", target: "sand_ai:tool_audit:index"}
+    - {legacy: "ai:task:index", target: "sand_ai:tool_task:index"}
+    - {legacy: "ai:org:index", target: "sand_ai:tool_org:index"}
 
 # ── 运维端点边界：内部网络/进程监听暴露，不属于 /api/admin/v1 管理 API 契约，
 # 不继承管理端会话、CSRF、权限码、分页与业务信封。
@@ -177,58 +561,6 @@ x-permission-tree:
       - {action: publish, label: 发布}
       - {action: revoke, label: 收回}
 
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:provider
-    title: 模型供应商
-    actions:
-      - {action: index, label: 查看}
-      - {action: create, label: 添加}
-      - {action: update, label: 编辑}
-      - {action: delete, label: 删除}
-      - {action: test, label: 测试连接}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:conversation
-    title: AI 对话工作台
-    actions:
-      - {action: index, label: 查看}
-      - {action: create, label: 添加}
-      - {action: update, label: 编辑}
-      - {action: delete, label: 删除}
-      - {action: chat, label: 对话}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:health
-    title: AI 系统健康工具
-    actions:
-      - {action: index, label: 查看}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:audit
-    title: AI 审计摘要工具
-    actions:
-      - {action: index, label: 查看}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:task
-    title: AI 任务状态工具
-    actions:
-      - {action: index, label: 查看}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:org
-    title: AI 组织统计工具
-    actions:
-      - {action: index, label: 查看}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:knowledge
-    title: 知识库管理
-    actions:
-      - {action: index, label: 查看}
-      - {action: search, label: 检索}
-
 # ── 侧栏菜单 key（顶掉 MenuService 手写键；key 也是权限绑定键）
 x-sidebar-menus:
   - {key: system:user,         title: 用户管理, icon: user,    path: /system/user}
@@ -240,9 +572,6 @@ x-sidebar-menus:
   - {key: system:menu,         title: 菜单管理, icon: menu,    path: /system/menu}
   - {key: system:plugin,       title: 插件管理, icon: plugin,  path: /system/plugins}
   - {key: system:update,       title: 系统更新, icon: refresh, path: /system/update}
-  - {key: ai:conversation,     title: AI 对话工作台, icon: mail,    path: /ai/workbench}
-  - {key: ai:provider,         title: 模型供应商,   icon: setting, path: /system/ai/providers}
-  - {key: ai:knowledge,        title: 知识库管理,   icon: book,    path: /ai/knowledge}
 
 # ── 管理员高危码清单（顶掉 UserService::ADMIN_CODES）
 x-admin-permissions:
@@ -300,149 +629,6 @@ x-mcp-tools:
 # 契约面之外，继续在 route.php 哨兵段手写，由开发构建剔除。
 
 paths:
-  # ── SandAI 内置核心能力（Sandadmin\Module\Ai\AiAdminController）──
-  /api/admin/v1/ai/providers:
-    get:
-      operationId: aiProvidersIndex
-      summary: AI 模型供应商列表
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providersIndex'
-      x-permission: ai:provider:index
-      responses: {'200': {description: 契约信封}}
-    post:
-      operationId: aiProvidersStore
-      summary: 新增 AI 模型供应商
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providersStore'
-      x-permission: ai:provider:create
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/providers/enabled:
-    get:
-      operationId: aiProviderOptionsIndex
-      summary: 可选择且已启用的 AI 模型供应商
-      description: 供对话工作台选择供应商；只返回 id、名称、驱动、模型与启停状态，不返回服务地址或密钥痕迹。
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providerOptionsIndex'
-      x-permission: ai:conversation:index
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/providers/{provider_id}:
-    put:
-      operationId: aiProvidersUpdate
-      summary: 编辑 AI 模型供应商
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providersUpdate'
-      x-permission: ai:provider:update
-      x-error-codes: [NOT_FOUND, STALE_VERSION]
-      parameters:
-        - {name: provider_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-    delete:
-      operationId: aiProvidersDestroy
-      summary: 删除 AI 模型供应商
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providersDestroy'
-      x-permission: ai:provider:delete
-      x-error-codes: [NOT_FOUND]
-      parameters:
-        - {name: provider_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/providers/{provider_id}/test:
-    post:
-      operationId: aiProvidersTest
-      summary: 测试 AI 模型供应商连接
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providersTest'
-      x-permission: ai:provider:test
-      x-error-codes: [NOT_FOUND]
-      parameters:
-        - {name: provider_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/agents:
-    get:
-      operationId: aiAgentsIndex
-      summary: 当前操作人可用的 AI 助手（Agent）列表
-      description: 含宿主默认助手与业务插件登记的领域 Agent；只列操作人具备 Agent 权限码的条目。
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::agentsIndex'
-      x-permission: ai:conversation:index
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/knowledge/collections:
-    get:
-      operationId: aiKnowledgeCollectionsIndex
-      summary: AI 知识库集合列表
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeCollectionsIndex'
-      x-permission: ai:knowledge:index
-      parameters:
-        - {name: scope, in: query, required: false, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/knowledge/search:
-    post:
-      operationId: aiKnowledgeSearch
-      summary: AI 知识库检索（返回引用来源）
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeSearch'
-      x-permission: ai:knowledge:search
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/conversations:
-    get:
-      operationId: aiConversationsIndex
-      summary: AI 会话列表
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsIndex'
-      x-permission: ai:conversation:index
-      responses: {'200': {description: 契约信封}}
-    post:
-      operationId: aiConversationsStore
-      summary: 新建 AI 会话
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsStore'
-      x-permission: ai:conversation:create
-      x-error-codes: [NOT_FOUND]
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/conversations/stream:
-    post:
-      operationId: aiConversationsStream
-      summary: AI SSE 流式对话
-      description: 成功建立后以 text/event-stream 输出 delta、tool_start、tool_result、citation、a2ui、error 与 done 事件；不是契约信封。
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsStream'
-      x-permission: ai:conversation:chat
-      x-error-codes: [NOT_FOUND, STREAM_LIMIT_REACHED, IDEMPOTENCY_KEY_REUSED]
-      responses: {'200': {description: SSE 流式应答（非契约信封）}}
-  /api/admin/v1/ai/conversations/{conversation_id}:
-    put:
-      operationId: aiConversationsUpdate
-      summary: 重命名 AI 会话
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsUpdate'
-      x-permission: ai:conversation:update
-      x-error-codes: [NOT_FOUND, STALE_VERSION]
-      parameters:
-        - {name: conversation_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-    delete:
-      operationId: aiConversationsDestroy
-      summary: 删除 AI 会话
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsDestroy'
-      x-permission: ai:conversation:delete
-      x-error-codes: [NOT_FOUND]
-      parameters:
-        - {name: conversation_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/conversations/{conversation_id}/messages:
-    get:
-      operationId: aiConversationsMessages
-      summary: AI 会话消息分页
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsMessages'
-      x-permission: ai:conversation:index
-      x-error-codes: [NOT_FOUND]
-      parameters:
-        - {name: conversation_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-
   # ── 存活探针（Sandadmin\Http\HealthController，宿主独占 /health/ 前缀）──
   /health/live:
     get:
@@ -1660,3 +1846,231 @@ components:
         fields:     {type: object, additionalProperties: {type: array, items: {type: string}}}
         request_id: {type: string}
       required: [code, request_id]
+
+    PluginLifecycleState:
+      type: string
+      enum: [installing, disabled, enabled, upgrading, uninstalling, uninstalled, broken]
+      description: 插件持久生命周期状态（7 态，替代旧 installed 布尔/单态语义）
+
+    PluginDerivedRuntimeState:
+      type: string
+      enum: [ready, draining, blocked, files_missing, assembly_mismatch, recovery_required]
+      description: 派生运行状态；只用于诊断与运行态展示，不得覆盖持久状态
+
+    LifecycleRequestStatus:
+      type: string
+      enum: [queued, running, succeeded, failed, recovering, cancelled]
+      description: 生命周期申请单执行状态
+
+    LifecycleActionKind:
+      type: string
+      enum: [install, upgrade, enable, disable, uninstall, recover, purge_offline]
+      description: 生命周期动作类型（purge_offline 仅限离线维护工具，1.0 不对网页开放）
+
+    LifecycleActorType:
+      type: string
+      enum: [user, cli, deployment]
+      description: 申请发起者类型；CLI 与部署来源不得冒用虚构超管用户 ID
+
+    PluginEnableDisableRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        expected_state_version:
+          type: integer
+          minimum: 0
+          description: 乐观锁状态版本号；可选，传入后与当前 state_version 不一致返回 409 STALE_VERSION
+        reason:
+          type: string
+          maxLength: 255
+          description: 操作说明（写入安全审计）
+
+    PluginRuntimeItem:
+      type: object
+      additionalProperties: false
+      required: [app, version, state, derived_state, state_version, route_prefix, frontend_route_prefix, menu_keys, extension_slots]
+      properties:
+        app:                   {type: string, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        version:               {type: string}
+        state:                 {$ref: '#/components/schemas/PluginLifecycleState'}
+        derived_state:         {$ref: '#/components/schemas/PluginDerivedRuntimeState'}
+        state_version:         {type: integer, minimum: 0}
+        route_prefix:          {type: string, description: '后端接口前缀，如 /api/admin/v1/plugin/sand-ai/'}
+        frontend_route_prefix: {type: string, description: '前端页面前缀，如 /plugin/sand-ai/'}
+        frontend_entry:        {type: [string, 'null'], description: '前端懒加载模块标识，无前端页面时为 null'}
+        menu_keys:             {type: array, items: {type: string}}
+        extension_slots:       {type: array, items: {type: string}}
+        active_release_id:     {type: [string, 'null']}
+
+    PluginRuntimeManifest:
+      type: object
+      additionalProperties: false
+      required: [assembly_release_id, assembly_sha256, state_version, authz_version, generated_time, plugins]
+      properties:
+        assembly_release_id: {type: string, description: 当前生效的不可变装配代次 ID}
+        assembly_sha256:     {type: string, pattern: '^[a-f0-9]{64}$'}
+        state_version:       {type: integer, minimum: 0, description: 全局插件启停状态单调递增版本号}
+        authz_version:       {type: integer, minimum: 0, description: 当前主体权限版本号}
+        generated_time:      {type: string, format: date-time}
+        plugins:
+          type: array
+          items: {$ref: '#/components/schemas/PluginRuntimeItem'}
+
+    LifecycleRequestRecord:
+      type: object
+      additionalProperties: false
+      required: [request_id, request_hash, kind, status, stage_key, actor_type, actor_ref, attempt_no, recovery_required, create_time, update_time]
+      properties:
+        request_id:          {type: string, description: 生命周期申请唯一标识（雪花 ID 字符串）}
+        request_hash:        {type: string, pattern: '^[a-f0-9]{64}$', description: 幂等请求摘要}
+        plugin_code:         {type: [string, 'null']}
+        target_version:      {type: [string, 'null']}
+        kind:                {$ref: '#/components/schemas/LifecycleActionKind'}
+        status:              {$ref: '#/components/schemas/LifecycleRequestStatus'}
+        stage_key:           {type: string}
+        actor_type:          {$ref: '#/components/schemas/LifecycleActorType'}
+        actor_ref:           {type: string}
+        fence_token:         {type: [integer, 'null']}
+        attempt_no:          {type: integer, minimum: 0}
+        release_id:          {type: [string, 'null']}
+        previous_release_id: {type: [string, 'null']}
+        migration_batch_id:  {type: [string, 'null']}
+        recovery_ref:        {type: [string, 'null']}
+        approval_id:         {type: [string, 'null']}
+        recovery_required:   {type: boolean}
+        last_error_code:     {type: [string, 'null']}
+        create_time:         {type: string, format: date-time}
+        update_time:         {type: string, format: date-time}
+
+    SudoChallengeRequest:
+      type: object
+      additionalProperties: false
+      required: [operation, plugin_code, request_hash]
+      properties:
+        operation:      {type: string, enum: [plugin_install, plugin_upgrade, plugin_enable, plugin_disable, plugin_uninstall]}
+        plugin_code:    {type: string, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        target_version: {type: [string, 'null']}
+        package_sha256: {type: [string, 'null'], pattern: '^[a-f0-9]{64}$'}
+        request_hash:   {type: string, pattern: '^[a-f0-9]{64}$', description: 待执行写请求的规范化请求体摘要}
+
+    SudoChallengeResponse:
+      type: object
+      additionalProperties: false
+      required: [challenge_id, methods, expires_at]
+      properties:
+        challenge_id: {type: string}
+        methods:      {type: array, items: {type: string, enum: [password, totp]}}
+        expires_at:   {type: string, format: date-time}
+
+    SudoVerifyRequest:
+      type: object
+      additionalProperties: false
+      required: [challenge_id, method, credential]
+      properties:
+        challenge_id: {type: string}
+        method:       {type: string, enum: [password, totp]}
+        credential:   {type: string, minLength: 1}
+
+    SudoApprovalToken:
+      type: object
+      additionalProperties: false
+      required: [approval_id, sudo_token, user_id, session_id, authz_version, operation, plugin_code, request_hash, expires_at, consumed_at]
+      properties:
+        approval_id:    {type: string}
+        sudo_token:     {type: string, description: 一次性高危操作凭据，通过 X-Sudo-Token 请求头提交}
+        user_id:        {type: string}
+        session_id:     {type: string}
+        authz_version:  {type: integer, minimum: 0}
+        operation:      {type: string, enum: [plugin_install, plugin_upgrade, plugin_enable, plugin_disable, plugin_uninstall]}
+        plugin_code:    {type: string}
+        target_version: {type: [string, 'null']}
+        package_sha256: {type: [string, 'null']}
+        request_hash:   {type: string, pattern: '^[a-f0-9]{64}$'}
+        expires_at:     {type: string, format: date-time}
+        consumed_at:    {type: [string, 'null'], format: date-time}
+
+    PluginDatabaseRequirement:
+      type: object
+      additionalProperties: false
+      required: [min_version, extensions]
+      properties:
+        min_version: {type: string, description: '数据库最低版本，如 "15"、"8.4"'}
+        extensions:
+          type: object
+          additionalProperties: false
+          required: [required, optional]
+          properties:
+            required: {type: array, items: {type: string}}
+            optional: {type: array, items: {type: string}}
+
+    PluginManifestSpec:
+      type: object
+      required: [app, version, kernel_api_min, databases, namespace, source_dir, table_prefix, permissions, license]
+      properties:
+        app:                   {type: string, pattern: '^[a-z0-9]+(-[a-z0-9]+)*$'}
+        version:               {type: string, pattern: '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$'}
+        kernel_api_min:        {type: string, pattern: '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$'}
+        kernel_api_max:        {type: string, pattern: '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$'}
+        databases:             {type: array, minItems: 1, items: {type: string, enum: [pgsql, mysql]}}
+        database_requirements: {type: object, additionalProperties: {$ref: '#/components/schemas/PluginDatabaseRequirement'}}
+        namespace:             {type: string, pattern: '^plugin\\[a-z0-9_]+\\src\\$'}
+        source_dir:            {type: string, enum: [src]}
+        table_prefix:          {type: string, pattern: '^sand_[a-z0-9_]+_$'}
+        migrations:
+          type: object
+          additionalProperties: false
+          required: [namespace, directories]
+          properties:
+            namespace:   {type: string}
+            directories: {type: object, additionalProperties: {type: string}}
+        requires:              {type: object, additionalProperties: {type: string}}
+        optional_requires:     {type: object, additionalProperties: {type: string}}
+        permissions:           {type: array, items: {type: string}}
+        menus:                 {type: array, items: {type: object}}
+        frontend:              {type: object}
+        license:               {type: string}
+
+    AssemblyManifestSpec:
+      type: object
+      additionalProperties: false
+      required:
+        - release_id
+        - kernel_version
+        - kernel_api_version
+        - generator_version
+        - host_contract_sha256
+        - plugin_set_sha256
+        - plugin_versions
+        - plugin_manifest_sha256
+        - artifact_paths
+        - artifact_sha256
+        - build_kind
+      properties:
+        release_id:             {type: string}
+        kernel_version:         {type: string}
+        kernel_api_version:     {type: string}
+        generator_version:      {type: string}
+        host_contract_sha256:   {type: string, pattern: '^[a-f0-9]{64}$'}
+        plugin_set_sha256:      {type: string, pattern: '^[a-f0-9]{64}$'}
+        plugin_versions:        {type: object, additionalProperties: {type: string}}
+        plugin_manifest_sha256: {type: object, additionalProperties: {type: string}}
+        artifact_paths:         {type: array, items: {type: string}}
+        artifact_sha256:        {type: object, additionalProperties: {type: string}}
+        build_kind:             {type: string, enum: [development, production]}
+        signature:              {type: [string, 'null']}
+
+    MigrationBridgeReceipt:
+      type: object
+      additionalProperties: false
+      required: [bridge_id, database_driver, database_identity, mode, verified_versions, verified_tables, mapped_permissions, status, create_time]
+      properties:
+        bridge_id:          {type: string}
+        database_driver:    {type: string, enum: [pgsql, mysql]}
+        database_identity:  {type: string}
+        mode:               {type: string, enum: [pg_takeover, mysql_retain_only, dry_run]}
+        verified_versions:  {type: array, items: {type: string}}
+        verified_tables:    {type: array, items: {type: string}}
+        mapped_permissions: {type: integer, minimum: 0}
+        status:             {type: string, enum: [verified, completed, halted]}
+        last_error_code:    {type: [string, 'null']}
+        create_time:        {type: string, format: date-time}

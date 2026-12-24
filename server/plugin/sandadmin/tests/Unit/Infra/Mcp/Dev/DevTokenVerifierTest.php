@@ -64,4 +64,23 @@ final class DevTokenVerifierTest extends TestCase
         self::assertFalse(DevTokenVerifier::configured(true));
         self::assertNull($verifier->verify('short'));
     }
+
+    public function testProductionEnvRejectedEvenWithToken(): void
+    {
+        $previous = getenv('APP_ENV');
+        putenv('APP_ENV=prod');
+        putenv(DevTokenVerifier::ENV_NAME . '=' . self::TEST_TOKEN);
+        try {
+            $verifier = new DevTokenVerifier(true);
+
+            self::assertFalse(DevTokenVerifier::configured(true));
+            self::assertNull($verifier->verify(self::TEST_TOKEN));
+        } finally {
+            if (is_string($previous)) {
+                putenv('APP_ENV=' . $previous);
+            } else {
+                putenv('APP_ENV');
+            }
+        }
+    }
 }

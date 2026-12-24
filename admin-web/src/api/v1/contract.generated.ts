@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:a3ab370e115c379b77982c12ba5f5891146d94f97bd6103fe4919494ee261441
+// 源哈希: sha256:13b9a0e8f777fc99607608f6b45a154458a0503edfd4d107549eca417d73fba0
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -25,7 +25,10 @@ export type ApiEnvelope<T = unknown> = ApiSuccess<T> | ApiFailure
 /** 契约登记的错误码（x-error-catalog 全集） */
 export type ErrorCode =
   | 'ANNOUNCEMENT_NOT_FOUND'
+  | 'ASSEMBLY_INTEGRITY_FAILED'
+  | 'ASSEMBLY_MISMATCH'
   | 'CAPTCHA_INVALID'
+  | 'CONNECTION_BUDGET_EXCEEDED'
   | 'CREDENTIAL_INVALID'
   | 'CSRF_REJECTED'
   | 'DATA_SCOPE_INVALID'
@@ -43,6 +46,7 @@ export type ErrorCode =
   | 'IDEMPOTENCY_KEY_REUSED'
   | 'INTERNAL_ERROR'
   | 'LAST_ADMIN'
+  | 'LIFECYCLE_LEASE_LOST'
   | 'LIFECYCLE_REQUEST_NOT_FOUND'
   | 'MCP_BAD_ARGUMENT'
   | 'MCP_FORBIDDEN'
@@ -58,16 +62,35 @@ export type ErrorCode =
   | 'MENU_LOCKED'
   | 'MENU_NOT_FOUND'
   | 'MENU_URL_INVALID'
+  | 'MIGRATION_BRIDGE_REQUIRED'
+  | 'MIGRATION_CHECKSUM_MISMATCH'
+  | 'NETWORK_BOUNDARY_REJECTED'
   | 'NOT_FOUND'
   | 'PERMISSION_DENIED'
+  | 'PLUGIN_ALREADY_DISABLED'
+  | 'PLUGIN_ALREADY_ENABLED'
   | 'PLUGIN_ALREADY_INSTALLED'
+  | 'PLUGIN_BROKEN'
   | 'PLUGIN_BUSY'
   | 'PLUGIN_CONTRACT_CONFLICT'
+  | 'PLUGIN_DB_EXTENSION_MISSING'
+  | 'PLUGIN_DB_INCOMPATIBLE'
+  | 'PLUGIN_DEPENDENCY_BLOCKED'
+  | 'PLUGIN_DEPENDENCY_MISSING'
+  | 'PLUGIN_DISABLED'
+  | 'PLUGIN_DOWNGRADE_FORBIDDEN'
+  | 'PLUGIN_FILES_MISSING'
   | 'PLUGIN_MIGRATIONS_FORBIDDEN'
+  | 'PLUGIN_NAMESPACE_RESERVED'
   | 'PLUGIN_NOT_FOUND'
   | 'PLUGIN_NOT_INSTALLED'
   | 'PLUGIN_OPERATION_FORBIDDEN'
+  | 'PLUGIN_OWNERSHIP_VIOLATION'
   | 'PLUGIN_PACKAGE_INVALID'
+  | 'PLUGIN_PURGE_FORBIDDEN'
+  | 'PLUGIN_RECOVERY_REQUIRED'
+  | 'PLUGIN_SIGNATURE_INVALID'
+  | 'PLUGIN_STATE_TRANSITION_INVALID'
   | 'PLUGIN_VERSION_INCOMPATIBLE'
   | 'POST_NAME_TAKEN'
   | 'POST_NOT_FOUND'
@@ -83,6 +106,8 @@ export type ErrorCode =
   | 'STREAM_DURATION_LIMIT'
   | 'STREAM_IDLE_TIMEOUT'
   | 'STREAM_LIMIT_REACHED'
+  | 'SUDO_CHALLENGE_CONSUMED'
+  | 'SUDO_CHALLENGE_INVALID'
   | 'SUDO_REQUIRED'
   | 'SYSTEM_ROLE_READONLY'
   | 'SYSTEM_UPDATE_OPERATION_FORBIDDEN'
@@ -96,6 +121,7 @@ export type ErrorCode =
   | 'USER_DISABLE_BLOCKED'
   | 'USER_NOT_FOUND'
   | 'VALIDATION_FAILED'
+  | 'WEB_CHANNEL_DISABLED'
   | 'WRITE_OUTCOME_UNKNOWN';
 
 /** 成功码：与后端 ErrorCodeRegistry::OK 一致 */
@@ -103,22 +129,6 @@ export const SUCCESS_CODE = 'OK' as const
 
 /** 契约声明的权限码全集 */
 export type PermissionCode =
-  | 'ai:audit:index'
-  | 'ai:conversation:chat'
-  | 'ai:conversation:create'
-  | 'ai:conversation:delete'
-  | 'ai:conversation:index'
-  | 'ai:conversation:update'
-  | 'ai:health:index'
-  | 'ai:knowledge:index'
-  | 'ai:knowledge:search'
-  | 'ai:org:index'
-  | 'ai:provider:create'
-  | 'ai:provider:delete'
-  | 'ai:provider:index'
-  | 'ai:provider:test'
-  | 'ai:provider:update'
-  | 'ai:task:index'
   | 'mcp:dev:errors'
   | 'mcp:dev:gate'
   | 'mcp:dev:phpunit'
@@ -187,141 +197,6 @@ export interface ContractOperation {
 
 /** 契约 operation 全集（方法+路径即路由表事实） */
 export const OPERATIONS: readonly ContractOperation[] = [
-  {
-    method: 'GET',
-    path: '/api/admin/v1/ai/providers',
-    operationId: 'aiProvidersIndex',
-    permissionKind: 'single',
-    permissionCodes: ['ai:provider:index'],
-    errorCodes: [],
-    tags: ['ai'],
-  },
-  {
-    method: 'POST',
-    path: '/api/admin/v1/ai/providers',
-    operationId: 'aiProvidersStore',
-    permissionKind: 'single',
-    permissionCodes: ['ai:provider:create'],
-    errorCodes: [],
-    tags: ['ai'],
-  },
-  {
-    method: 'GET',
-    path: '/api/admin/v1/ai/providers/enabled',
-    operationId: 'aiProviderOptionsIndex',
-    permissionKind: 'single',
-    permissionCodes: ['ai:conversation:index'],
-    errorCodes: [],
-    tags: ['ai'],
-  },
-  {
-    method: 'PUT',
-    path: '/api/admin/v1/ai/providers/{provider_id}',
-    operationId: 'aiProvidersUpdate',
-    permissionKind: 'single',
-    permissionCodes: ['ai:provider:update'],
-    errorCodes: ['NOT_FOUND', 'STALE_VERSION'],
-    tags: ['ai'],
-  },
-  {
-    method: 'DELETE',
-    path: '/api/admin/v1/ai/providers/{provider_id}',
-    operationId: 'aiProvidersDestroy',
-    permissionKind: 'single',
-    permissionCodes: ['ai:provider:delete'],
-    errorCodes: ['NOT_FOUND'],
-    tags: ['ai'],
-  },
-  {
-    method: 'POST',
-    path: '/api/admin/v1/ai/providers/{provider_id}/test',
-    operationId: 'aiProvidersTest',
-    permissionKind: 'single',
-    permissionCodes: ['ai:provider:test'],
-    errorCodes: ['NOT_FOUND'],
-    tags: ['ai'],
-  },
-  {
-    method: 'GET',
-    path: '/api/admin/v1/ai/agents',
-    operationId: 'aiAgentsIndex',
-    permissionKind: 'single',
-    permissionCodes: ['ai:conversation:index'],
-    errorCodes: [],
-    tags: ['ai'],
-  },
-  {
-    method: 'GET',
-    path: '/api/admin/v1/ai/knowledge/collections',
-    operationId: 'aiKnowledgeCollectionsIndex',
-    permissionKind: 'single',
-    permissionCodes: ['ai:knowledge:index'],
-    errorCodes: [],
-    tags: ['ai'],
-  },
-  {
-    method: 'POST',
-    path: '/api/admin/v1/ai/knowledge/search',
-    operationId: 'aiKnowledgeSearch',
-    permissionKind: 'single',
-    permissionCodes: ['ai:knowledge:search'],
-    errorCodes: [],
-    tags: ['ai'],
-  },
-  {
-    method: 'GET',
-    path: '/api/admin/v1/ai/conversations',
-    operationId: 'aiConversationsIndex',
-    permissionKind: 'single',
-    permissionCodes: ['ai:conversation:index'],
-    errorCodes: [],
-    tags: ['ai'],
-  },
-  {
-    method: 'POST',
-    path: '/api/admin/v1/ai/conversations',
-    operationId: 'aiConversationsStore',
-    permissionKind: 'single',
-    permissionCodes: ['ai:conversation:create'],
-    errorCodes: ['NOT_FOUND'],
-    tags: ['ai'],
-  },
-  {
-    method: 'POST',
-    path: '/api/admin/v1/ai/conversations/stream',
-    operationId: 'aiConversationsStream',
-    permissionKind: 'single',
-    permissionCodes: ['ai:conversation:chat'],
-    errorCodes: ['NOT_FOUND', 'STREAM_LIMIT_REACHED', 'IDEMPOTENCY_KEY_REUSED'],
-    tags: ['ai'],
-  },
-  {
-    method: 'PUT',
-    path: '/api/admin/v1/ai/conversations/{conversation_id}',
-    operationId: 'aiConversationsUpdate',
-    permissionKind: 'single',
-    permissionCodes: ['ai:conversation:update'],
-    errorCodes: ['NOT_FOUND', 'STALE_VERSION'],
-    tags: ['ai'],
-  },
-  {
-    method: 'DELETE',
-    path: '/api/admin/v1/ai/conversations/{conversation_id}',
-    operationId: 'aiConversationsDestroy',
-    permissionKind: 'single',
-    permissionCodes: ['ai:conversation:delete'],
-    errorCodes: ['NOT_FOUND'],
-    tags: ['ai'],
-  },
-  {
-    method: 'GET',
-    path: '/api/admin/v1/ai/conversations/{conversation_id}/messages',
-    operationId: 'aiConversationsMessages',
-    permissionKind: 'single',
-    permissionCodes: ['ai:conversation:index'],
-    errorCodes: ['NOT_FOUND'],
-    tags: ['ai'],
-  },
   {
     method: 'GET',
     path: '/health/live',

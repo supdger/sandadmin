@@ -5,7 +5,6 @@ import { useNavigate } from 'react-router';
 
 import { getWorkbenchNotices, type DashboardNotice } from '@/api/v1/dashboard';
 import { isNetworkFailure } from '@/lib/networkFailure';
-import { PATH_SYSTEM_AI_PROVIDERS } from '@/routes/paths';
 import { listOrEmpty } from './listOrEmpty';
 import { LoadError } from './LoadError';
 
@@ -16,8 +15,6 @@ function noticeText(t: (key: string, options?: Record<string, unknown>) => strin
   switch (notice.text_key) {
     case 'pluginUpgrade':
       return t('notices.pluginUpgrade', { count: params.count ?? 0 });
-    case 'aiProviderMissing':
-      return t('notices.aiProviderMissing');
     default:
       return notice.text_key;
   }
@@ -30,8 +27,6 @@ function actionLabel(t: (key: string) => string, notice: DashboardNotice): strin
   switch (notice.action.label_key) {
     case 'goUpgrade':
       return t('notices.actions.goUpgrade');
-    case 'goConnect':
-      return t('notices.actions.goConnect');
     default:
       return notice.action.label_key;
   }
@@ -58,7 +53,9 @@ export function NoticeBanner() {
   if (notices.isPending || !notices.data) {
     return null;
   }
-  const visible = listOrEmpty(notices.data.items);
+  const visible = listOrEmpty(notices.data.items).filter(
+    (notice) => notice.text_key === 'pluginUpgrade' && (!notice.action || notice.action.label_key === 'goUpgrade'),
+  );
   if (visible.length === 0) {
     return null;
   }
@@ -85,9 +82,7 @@ export function NoticeBanner() {
         {action ? (
           <Button
             size="small"
-            onClick={() =>
-              navigate(first.text_key === 'aiProviderMissing' ? PATH_SYSTEM_AI_PROVIDERS : action.link)
-            }
+            onClick={() => navigate(action.link)}
           >
             {actionLabel(t, first)}
           </Button>

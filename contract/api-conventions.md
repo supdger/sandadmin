@@ -163,3 +163,173 @@ x-connections:
 路由在 `server/config/route.php` 的哨兵段手写、不进本契约 paths，
 打包时由开发构建剔除；dev 工具走顶层 `x-mcp-tools` 且必须
 `dev_only: true`。生产制品整条链不存在。
+
+---
+
+## 8. N00 全局契约冻结：现有能力与目标能力区分
+
+本节至第 15 节对应施工包 N00 冻结的 1.x 插件全生命周期与核心剥离全局契约
+（依据 D01–D05 拍板）。
+
+- **现有运行态**：`contract/openapi.yaml` 的 `paths` 段已切换为纯核心宿主路由，
+  不再保留内置 SandAI 管理或对话端点；历史 AI 数据、权限映射与接管路径仍由
+  `x-migration-bridge-contract` 冻结，独立 sand-ai 插件声明自己的契约片段。
+- **目标冻结态**：新增端点（`/api/admin/v1/plugins/runtime`、`/{plugin_code}/enable`、
+  `/{plugin_code}/disable`、`/api/admin/v1/security/sudo/challenges`、`verify`）
+  已在 `contract/openapi.yaml` 的 `x-target-paths`、`x-plugin-lifecycle`、
+  `x-plugin-manifest-contract`、`x-plugin-naming-rules`、`x-assembly-contract`、
+  `x-migration-bridge-contract` 与 `components.schemas` 冻结；对应错误码已进入
+  `x-error-catalog`。`N08/N09` 落地控制器方法后，由 `N11` 正式将 `x-target-paths`
+  迁入 `paths`。
+
+## 9. 插件全生命周期状态机、锁顺序与错误码
+
+### 9.1 持久状态、派生运行态与申请状态
+
+- **插件持久状态（7 态，替代旧 `installed`）**：`installing`、`disabled`、`enabled`、
+  `upgrading`、`uninstalling`、`uninstalled`、`broken`。历史账本中的 `installed`
+  在 N01 迁移后映射为 `enabled` 或 `disabled`，新代码禁止再写入 `installed`。
+- **派生运行状态（仅诊断展示，不得覆盖持久状态）**：`ready`、`draining`、`blocked`、
+  `files_missing`、`assembly_mismatch`、`recovery_required`。
+- **生命周期申请状态**：`queued`、`running`、`succeeded`、`failed`、`recovering`、
+  `cancelled`。
+- **生命周期动作**：`install`、`upgrade`、`enable`、`disable`、`uninstall`、`recover`、
+  `purge_offline`（仅离线维护，1.0 不对网页开放）。
+
+### 9.2 唯一执行器与严格锁顺序（L0–L4）
+
+网页通道与 CLI 通道共用统一生命周期申请表（`sand_system_lifecycle_request`）与唯一
+执行器（`PackageExecutor`），严禁绕过申请单直接修改文件或数据库结构：
+
+1. **L0 幂等请求**：`request_id` 唯一约束 + `request_hash`（同键同体返回原申请，
+   同键异体返回 `409 IDEMPOTENCY_KEY_REUSED`）。
+2. **L1 全局单飞**：复用现有唯一索引 `uk_sand_system_lifecycle_request_single_flight`
+   （覆盖 `queued`/`running`），单飞竞争不排队，直接返回 `409 PLUGIN_BUSY`。
+3. **L2 生命周期执行租约**：`DatabaseLeaseLock`（资源键 `host.plugin.lifecycle`，
+   默认 TTL 30 秒、续租 5 秒，递增 `fence_token`）。租约失效后旧执行器即使完成已提交
+   DDL 也不得继续激活制品或写成功状态，返回 `409 LIFECYCLE_LEASE_LOST`。
+4. **L3 目标库迁移锁**：固定物理连接 `MigrationLock`；连接丢失即中止并保留开放意图，
+   禁止自动重连继续下一条 SQL。
+5. **L4 装配发布切换**：单一发布者校验 `expected_previous_release_id` 后同文件系统原子
+   切换激活指针。
+
+### 9.3 强制不变量
+
+- `GET /api/admin/v1/lifecycle-requests/{request_id}` 必须纯只读，严禁调用 `advance()`
+  或产生任何写副作用。
+- 源码态网页主操作「安装并启用」后台拆为两步：安装至 `disabled`，验收通过后再 `enable`；
+  第二步失败不得要求重装。
+- 1.0 退役演示性质的在线系统升级写入口（`/api/admin/v1/system/update/start` 等），仅
+  保留真实版本信息与离线发布指引。
+
+## 10. 插件运行清单与 0 延迟停用失效契约
+
+- 后端提供 `GET /api/admin/v1/plugins/runtime`（必须注册在 `/plugins/{plugin_code}` 之前，
+  避免动态路径冲突），返回 `PluginRuntimeManifest`（含 `assembly_release_id`、
+  `assembly_sha256`、`state_version`、`authz_version` 与各启用插件的路由前缀、菜单键、
+  扩展槽位与懒加载前端入口）。
+- **0 延迟停用底线**：停用事务提交后，任何新进入的插件 HTTP 读写请求、定时任务认领、
+  新建 SSE 连接必须立即返回 `403 PLUGIN_DISABLED` 或拒绝认领，**严禁依赖 5 秒 TTL 缓存
+  放行**。已运行的 SSE 连接在 ≤5 秒内完成周期授权复核并受控关闭。
+- 后端必须显式区分 `installedVersion()`、`enabledVersion()` 与 `isExecutable()`，避免
+  把停用插件误判为已卸载。
+- 前端按 `state_version`/`authz_version` 驱动刷新运行清单，配最长 5 秒兜底隐藏菜单；
+  角色保存权限时必须保留未展示的停用插件历史授权。
+
+## 11. 网页通道二次验证（sudo）与卸载数据保留（D03）
+
+### 11.1 网页通道五项硬条件
+
+在源码开发态允许提交插件安装/升级/上传/卸载申请，必须同时满足：
+1. 真实开发构建（`BuildKind === development`；生产编译态对应路由返回 404）；
+2. 显式开启网页申请通道（否则 `403 WEB_CHANNEL_DISABLED`）；
+3. 来源位于受信任管理网络（否则 `403 NETWORK_BOUNDARY_REJECTED`）；
+4. 平台超管身份与有效会话（执行器认领前复核撤权状态）；
+5. 完成操作级一次性二次验证（`X-Sudo-Token`，否则 `403 SUDO_REQUIRED`）。
+
+### 11.2 一次性二次验证凭据
+
+- 流程：`POST /api/admin/v1/security/sudo/challenges` 发起挑战 →
+  `POST /api/admin/v1/security/sudo/verify` 校验口令或 TOTP → 签发 `SudoApprovalToken`
+  （默认有效期 300 秒、单次消费）。
+- 凭据强制绑定 `user_id`、`session_id`、`authz_version`、`operation`、`plugin_code`、
+  `target_version`、`package_sha256`、`request_hash`、`expires_at`、`consumed_at`。
+  任一字段不匹配返回 `422 SUDO_CHALLENGE_INVALID`，重复消费返回 `409 SUDO_CHALLENGE_CONSUMED`。
+- CLI 通道进入同一申请表，使用真实 `actor_type=cli` 与可审计 `actor_ref`，严禁冒用虚构
+  超管用户 ID。
+
+### 11.3 卸载与数据清理边界（D03）
+
+- 普通卸载永远保留业务数据与迁移历史快照。
+- 网页或接口提交 `purge_data=true` 一律返回 `422 PLUGIN_PURGE_FORBIDDEN`。
+- 1.0 不开放网页删表清理，也不随生产宿主提供删表工具；独立清理仅限离线维护流程，且
+  必须逐对象核验所有权登记表 `sand_system_plugin_object`、恢复点与独立审批凭据。
+
+## 12. 插件 `manifest.json`、发行包布局与所有权契约（D02）
+
+- **标准发行 ZIP 布局**：根层包含 `manifest.json`、`composer.lock`、`sbom.cdx.json`、
+  `LICENSE`，业务载荷统一位于 `plugin/<app>/`（含 `src/`、`contract/openapi.yaml`、
+  可选 `config/`、`database/migrations/`、`resource/`、`plugin-web/<app>/`）；分离
+  签名与 SHA-256 摘要置于包外，禁止空锁文件或空 SBOM 占位。
+- **命名空间**：沿用 `plugin\<stem_compact>\src\`（如 `sand-ai` 为 `plugin\sandai\src\`），
+  `source_dir` 固定 `src`，前端源码固定 `plugin-web/<app>/`。
+- **数据库与迁移声明**：沿用非空 `databases`（`pgsql`/`mysql` 子集），新增结构化
+  `database_requirements`（声明每驱动 `min_version` 及 `extensions.required`/`optional`），
+  以及 `migrations`（`namespace` + 按方言声明 `directories`，每目录必带 `schema-contract.json`）。
+- **兼容版本**：声明有依据的 `kernel_api_min`（同主版本向上兼容）；`kernel_api_max` 仅
+  在出现真实不兼容边界时划定，禁止凭空填写 `1.9.9`；无依赖时省略 `requires` 字段。
+- **对象所有权红线**：宿主在 `sand_system_plugin_object`（唯一键：`database_identity` +
+  `schema_name` + `object_type` + `object_name`）登记每个经验证迁移实际创建的对象；
+  **禁止通过插件自报的 `table_prefix`、`residue.data_tables` 或现场表名匹配授予删表权**。
+
+## 13. 路由、权限、错误码、扩展点命名与保留字规则
+
+| 维度 | 业务插件格式 | 示例（`sand-ai`） |
+| --- | --- | --- |
+| 后端路由前缀 | `/api/admin/v1/plugin/<app>/` | `/api/admin/v1/plugin/sand-ai/` |
+| 前端路由前缀 | `/plugin/<app>/` | `/plugin/sand-ai/` |
+| 权限码域 | `sand_<stem>:<resource>:<action>` | `sand_ai:provider:index` |
+| MCP 工具名 | `sand_<stem>_<name>` | `sand_ai_search` |
+| 业务错误码 | `SAND_<STEM_UPPER>_<CODE>` | `SAND_AI_QUOTA_EXCEEDED` |
+| 扩展点标识 | `sand_<stem>.<slot>` | `sand_ai.workbench_card` |
+| 数据库表前缀 | 宿主按词干计算 `sand_<stem>_` 并核对清单 | `sand_ai_` |
+
+- **保留字禁止清单**：`system`、`host`、`sandadmin`、`sand-admin`、`core`、`kernel`、
+  `plugin`、`plugins`、`default`、`pgsql`、`mysql`、`public`、`admin`、`api`、`setup`、
+  `health`、`auth`、`mcp`、`security`、`lifecycle` 及其前缀 `sand_system_`、`sand_host_`、
+  `sand_core_`、`sand_kernel_` 均禁止被业务插件占用（命中返回 `422 PLUGIN_NAMESPACE_RESERVED`）。
+- **跨插件冲突规则**：规范化后的 `app`、词干、表前缀、路由前缀、权限域、MCP 工具名与
+  错误码必须全实例唯一；禁止前缀包含关系；已卸载但保留数据的插件词干与表前缀持续受保护。
+
+## 14. 运行时版本与不可变 `assembly` 装配代次协议
+
+- **装配落位**：构建期装配产物落位 `server/config/plugin/sandadmin/assembly/`，由固定
+  配置 `server/config/plugin/sandadmin/assembly.php` 指向当前激活代次；仅在允许构建且
+  具备独立可写卷的环境使用 `server/runtime/assembly/`；生产不可变部署全程只读加载。
+- **代次清单**：每一代不可变目录必须完整包含 `assembly-manifest.json`（含 `release_id`、
+  `kernel_version`、`kernel_api_version`、`generator_version`、`host_contract_sha256`、
+  `plugin_set_sha256`、`plugin_versions`、`plugin_manifest_sha256`、`artifact_paths`、
+  `artifact_sha256`、`build_kind` 及生产签名）以及 `routes.json`、`plugin-routes.json`、
+  `permissions.json`、`permission-tree.json`、`errors.json`、`mcp-tools.json`、
+  `connection-budget.json`、`frontend-manifest.json`、`translations/` 与静态
+  `PluginHttpInvoker.php`。
+- **fail-closed 完整性门禁**：缺失清单、任一成员哈希不匹配、存在未登记路由入口或连接
+  预算超限时拒绝激活与启动；生产环境取消回退扫描 `server/plugin/*/config/route.php`。
+- **reload 与整实例替换边界**：已发布插件启停原则上无需 reload；纯 Worker 内路由/业务
+  更新需 reload 并校验 Worker 上报的 `release_id`；主进程预加载类、Composer autoload、
+  自定义 Worker、编译制品版本或长连接进程变化必须走整实例滚动替换。
+
+## 15. 历史迁移接管（D01）、公开内核 API 面与开发 CRUD MCP
+
+- **历史迁移接管（D01）**：冻结宿主旧 AI 迁移 `0015–0040` 不再复用，宿主新迁移从 `0041`
+  续编；普通插件不得声明退役编号区间。PG 老实例经独立工具 `sand-ai-migration-bridge`
+  校验原始账本（严禁伪造或重写原始 checksum）、12 张表与 16 条权限映射（`ai:*` →
+  `sand_ai:*`）后由独立 `sand-ai` 插件接管；MySQL 老实例登记为历史保留数据，核心继续
+  运行，不启用 PG 专属插件，并提供独立导出至 PG 流程。
+- **公开内核 API 面与双模边界（D04）**：权威分级清单见
+  `server/plugin/sandadmin/contract/kernel-api-surface.json`。业务插件只允许依赖
+  `stable_contract` 与 `controlled_service`，严禁直接依赖内核内部实现类或直查宿主原始表；
+  1.0 完成 `KernelPaths` 统一路径与本地模式交付，严禁未发包内核进入 `server/vendor/`。
+- **开发期 CRUD MCP 自动剔除**：开发期 CRUD MCP 属 1.x 核心能力（不依赖 SandAI），
+  严格执行三档操作权限与人机分离；生产构建包必须整链自动剔除，验收标准为开发 MCP 路由、
+  工具、CRUD 执行入口与开发配置残留全部为 0。
