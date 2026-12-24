@@ -161,6 +161,32 @@ describe('SystemUpdatePage', () => {
     expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
   });
 
+  it('失败原因带技术细节时不直接渗漏到页面', async () => {
+    const technicalReason = '契约收集异常：Error: mkdir failed in /www/sandadmin/runtime';
+    server.use(
+      http.get(STATUS_URL, () =>
+        HttpResponse.json({ code: 'OK',
+          request_id: 'x',
+          data: {
+            ...mockUpdateStatus(),
+            running_request: null,
+            last_failed_request: makeRequest({
+              state: 'failed',
+              rolled_back: true,
+              error_message: technicalReason,
+            }),
+          },
+        }),
+      ),
+    );
+    renderPage();
+
+    expect(await screen.findByText('上次升级没做完，已自动恢复')).toBeInTheDocument();
+    expect(screen.queryByText(`原因：${technicalReason}`)).not.toBeInTheDocument();
+    expect(screen.queryByText(/mkdir failed/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '复制问题信息' })).toBeInTheDocument();
+  });
+
   it('不能网页升级时失败未恢复：没有再试一次和假恢复按钮，复制仍在', async () => {
     server.use(
       http.get(STATUS_URL, () =>
