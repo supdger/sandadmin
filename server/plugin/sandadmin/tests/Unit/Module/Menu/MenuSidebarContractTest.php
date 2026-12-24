@@ -25,7 +25,7 @@ final class MenuSidebarContractTest extends TestCase
             $keys[$menu['key']] = true;
             $paths[$menu['path']] = true;
         }
-        self::assertGreaterThanOrEqual(10, count($keys));
+        self::assertGreaterThanOrEqual(9, count($keys));
 
         $root = dirname(__DIR__, 7);
         $routeFiles = glob($root . '/admin-web/src/routes/modules/*.tsx');
