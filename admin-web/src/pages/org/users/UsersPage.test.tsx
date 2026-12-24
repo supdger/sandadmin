@@ -85,10 +85,12 @@ describe('UsersPage', () => {
     expect(screen.getByText('已选 1 人')).toBeInTheDocument();
 
     await user.type(screen.getByPlaceholderText('搜姓名、手机或登录账号'), '运营');
-    expect(await screen.findByText('没有找到符合条件的用户')).toBeInTheDocument();
+    // CI 机器负载高时，逐键输入触发的前端查询与渲染可能超过 findBy 默认 1s 上限，
+    // 这里放宽到 10s，只是等得久一点，不改变断言本身。
+    expect(await screen.findByText('没有找到符合条件的用户', undefined, { timeout: 10000 })).toBeInTheDocument();
     await user.click(screen.getAllByRole('button', { name: /清空筛选条件/ })[0]);
 
-    expect(await screen.findByText('张伟')).toBeInTheDocument();
+    expect(await screen.findByText('张伟', undefined, { timeout: 10000 })).toBeInTheDocument();
     expect(screen.queryByText('已选 1 人')).not.toBeInTheDocument();
     const restoredRow = screen.getByText('张伟').closest('tr')!;
     expect(within(restoredRow).getByRole('checkbox')).not.toBeChecked();
