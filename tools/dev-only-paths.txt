@@ -96,3 +96,9 @@ strip admin-web/src/api/auth.ts
 strip admin-web/src/pages/auth/LoginPage.tsx
 strip admin-web/src/i18n/locales/zh-CN/auth.ts
 strip admin-web/.env.example
+
+# ── 槽 100 本地 stdio 开发 MCP 与外部 Agent 引导包（独立段，避让并行槽位）──
+rm server/app/Mcp/Dev
+rm server/bin/sand-dev-mcp
+rm server/tests
+rm .mcp.json.example
