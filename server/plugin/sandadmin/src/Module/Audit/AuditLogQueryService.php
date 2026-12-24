@@ -32,14 +32,15 @@ final class AuditLogQueryService
      *
      * @return array{items: list<array<string, mixed>>, total: int, page: int, page_size: int}
      */
-    public function loginLogs(array $query): array
+    public function loginLogs(array $query, bool $allowMaskedAccountLookup = false): array
     {
         $filters = $this->commonFilters($query);
         $dialect = SqlDialect::fromConnection($this->connection);
         $where = [];
         $params = [];
-        if ($filters['keyword'] !== '') {
-            // 登录账号展示时脱敏；模糊匹配会把被遮住的部分重新变成可枚举信息。
+        if ($filters['keyword'] !== '' && ($allowMaskedAccountLookup || self::ordinaryLoginKeywordUsable($filters['keyword']))) {
+            // 普通读者只能精确查找展示时完全可见的普通账号；会触发脱敏的
+            // 手机号/邮箱候选直接不参与过滤，避免 exact-match + total 变成账号 oracle。
             $where[] = 'lower(username_input) = lower(:keyword)';
             $params['keyword'] = $filters['keyword'];
         }
@@ -355,6 +356,11 @@ final class AuditLogQueryService
     }
 
     /** 登录账号可能是邮箱或手机号；普通用户名保留，避免影响排查。 */
+    public static function ordinaryLoginKeywordUsable(string $keyword): bool
+    {
+        return self::maskIdentity($keyword) === $keyword;
+    }
+
     public static function maskIdentity(string $value): string
     {
         if ($value === '') {

@@ -30,6 +30,14 @@ final class AuditLogQueryServiceTest extends TestCase
         self::assertSame('admin', AuditLogQueryService::maskIdentity('admin'));
     }
 
+    public function testOrdinaryLoginKeywordUsableOnlyWhenAccountIsFullyVisible(): void
+    {
+        self::assertFalse(AuditLogQueryService::ordinaryLoginKeywordUsable('13800008000'));
+        self::assertFalse(AuditLogQueryService::ordinaryLoginKeywordUsable('+86 138 0000 8000'));
+        self::assertFalse(AuditLogQueryService::ordinaryLoginKeywordUsable('viewer@example.com'));
+        self::assertTrue(AuditLogQueryService::ordinaryLoginKeywordUsable('admin'));
+    }
+
     public function testRejectsInvalidResultBeforeQuerying(): void
     {
         $service = $this->service();

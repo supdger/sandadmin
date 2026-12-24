@@ -34,7 +34,7 @@ final class AuditLogQueryTest extends OrgCase
         $this->insertLoginLog(null, 'admin', true, null, '2001:db8:85a3::8a2e:370:7334', '2026-06-10 02:30:00');
 
         $service = $this->service();
-        $failedPhone = $service->loginLogs(['keyword' => '13800008000', 'result' => 'failed']);
+        $failedPhone = $service->loginLogs(['keyword' => '13800008000', 'result' => 'failed'], true);
         self::assertSame(1, $failedPhone['total']);
         $item = $failedPhone['items'][0];
         self::assertSame('138****8000', $item['username_input']);
@@ -63,15 +63,38 @@ final class AuditLogQueryTest extends OrgCase
         $this->insertLoginLog(null, '+86 138 0000 8000', false, 'bad_password', '192.168.31.22', '2026-06-09 13:12:00');
 
         $service = $this->service();
-        $partial = $service->loginLogs(['keyword' => '138 0000']);
+        $partial = $service->loginLogs(['keyword' => '138 0000'], true);
         self::assertSame(0, $partial['total']);
 
-        $exact = $service->loginLogs(['keyword' => '+86 138 0000 8000']);
+        $exact = $service->loginLogs(['keyword' => '+86 138 0000 8000'], true);
         self::assertSame(1, $exact['total']);
         self::assertSame('861****8000', $exact['items'][0]['username_input']);
         $loginTime = $exact['items'][0]['login_time'] ?? null;
         self::assertIsString($loginTime);
         self::assertStringEndsWith('+00:00', $loginTime);
+    }
+
+    public function testOrdinaryLoginLogReaderCannotProbeMaskedAccountsByKeywordOrCount(): void
+    {
+        $this->insertLoginLog(null, '13800008000', false, 'bad_password', '192.168.31.20', '2026-06-09 13:12:00');
+        $this->insertLoginLog(null, 'viewer@example.com', false, 'captcha_failed', '192.168.31.21', '2026-06-09 13:13:00');
+        $this->insertLoginLog(null, 'admin', true, null, '192.168.31.22', '2026-06-09 13:14:00');
+
+        $service = $this->service();
+        $phoneGuess = $service->loginLogs(['keyword' => '13800008000']);
+        $phoneMiss = $service->loginLogs(['keyword' => '13800009999']);
+        $emailGuess = $service->loginLogs(['keyword' => 'viewer@example.com']);
+        $emailMiss = $service->loginLogs(['keyword' => 'nobody@example.com']);
+
+        self::assertSame($phoneMiss['total'], $phoneGuess['total']);
+        self::assertSame($phoneMiss['items'], $phoneGuess['items']);
+        self::assertSame($emailMiss['total'], $emailGuess['total']);
+        self::assertSame($emailMiss['items'], $emailGuess['items']);
+        self::assertSame(3, $phoneGuess['total']);
+
+        $visibleAccount = $service->loginLogs(['keyword' => 'admin']);
+        self::assertSame(1, $visibleAccount['total']);
+        self::assertSame('admin', $visibleAccount['items'][0]['username_input']);
     }
 
     public function testBrowserLocalDayIsoFiltersUseAbsoluteInstants(): void

@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Menu;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Db\SqlDialect;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Menu\MenuException;
@@ -174,48 +175,56 @@ final class MenuFlowTest extends TestCase
         );
 
         $keys = self::rootKeys(self::$kernel->menus->loadTree(null, null)['items']);
-        self::assertSame(['home', 'system', $group['key'], 'ai'], array_slice($keys, 0, 4));
+        self::assertSame(['home', 'system', $group['key']], array_slice($keys, 0, 3));
         self::assertSame(
-            3,
-            OrgSql::int(self::$conn->fetchOne("SELECT COUNT(*) FROM sand_system_menu_override WHERE menu_key IN ('home', 'system', 'ai') AND sort IS NOT NULL")),
-            '三个清单根节点都应写入排序覆盖',
+            2,
+            OrgSql::int(self::$conn->fetchOne("SELECT COUNT(*) FROM sand_system_menu_override WHERE menu_key IN ('home', 'system') AND sort IS NOT NULL")),
+            '两个内置根节点都应写入排序覆盖',
         );
 
         self::$kernel->menus->moveNode(
             $group['key'],
-            ['parent_key' => null, 'index' => 3],
+            ['parent_key' => null, 'index' => 1],
             $this->actor,
             'req-root-sort-back',
             '127.0.0.1',
             null,
         );
         $keys = self::rootKeys(self::$kernel->menus->loadTree(null, null)['items']);
-        self::assertSame(['home', 'system', 'ai', $group['key']], array_slice($keys, 0, 4));
+        self::assertSame(['home', $group['key'], 'system'], array_slice($keys, 0, 3));
     }
 
     public function testMoveCatalogGroupAndPageArePersisted(): void
     {
+        $group = self::$kernel->menus->createGroup(
+            ['title' => '测目录落点'],
+            $this->actor,
+            'req-catalog-target-group',
+            '127.0.0.1',
+            null,
+            null,
+        );
         self::$kernel->menus->moveNode(
-            'ai',
-            ['parent_key' => null, 'index' => 1],
+            'system',
+            ['parent_key' => null, 'index' => 2],
             $this->actor,
             'req-catalog-root-move',
             '127.0.0.1',
             null,
         );
-        self::assertSame(['home', 'ai', 'system'], self::rootKeys(self::$kernel->menus->loadTree(null, null)['items']));
+        self::assertSame(['home', $group['key'], 'system'], array_slice(self::rootKeys(self::$kernel->menus->loadTree(null, null)['items']), 0, 3));
 
         self::$kernel->menus->moveNode(
             'system:user',
-            ['parent_key' => 'ai', 'index' => 0],
+            ['parent_key' => $group['key'], 'index' => 0],
             $this->actor,
             'req-catalog-page-move',
             '127.0.0.1',
             null,
         );
         $tree = self::$kernel->menus->loadTree(null, null)['items'];
-        self::assertSame('system:user', self::firstChildKey($tree, 'ai'));
-        self::assertSame('ai', OrgSql::str(self::$conn->fetchOne(
+        self::assertSame('system:user', self::firstChildKey($tree, $group['key']));
+        self::assertSame($group['key'], OrgSql::str(self::$conn->fetchOne(
             "SELECT parent_key FROM sand_system_menu_override WHERE menu_key = 'system:user'",
         )));
 
@@ -391,32 +400,71 @@ final class MenuFlowTest extends TestCase
         self::assertNotContains('用户管理', $titles);
     }
 
-    public function testMovedPageRecreatesMissingRootGroupInSidebar(): void
+    public function testSharedMenuVersionLockSerializesEitherCommitOrder(): void
     {
-        self::$kernel->menus->moveNode(
-            'ai:conversation',
-            ['parent_key' => 'system', 'index' => 0],
+        // 先完成一次普通菜单写，确保 menu.version 行存在；随后用两条真实连接验证
+        // 同一行锁在两种提交顺序下都能串行化。集成矩阵分别在 PG 与 MySQL 跑本用例。
+        $seed = self::$kernel->menus->createGroup(
+            ['title' => '测锁种子'],
             $this->actor,
-            'req-missing-group-move',
+            'req-menu-lock-seed',
             '127.0.0.1',
             null,
+            null,
         );
-        $items = [
-            self::sidebarPage('home', '工作台', '/'),
-            [
-                'key' => 'ai',
-                'type' => 'group',
-                'title' => 'SandAI',
-                'icon' => 'star',
-                'path' => null,
-                'url' => null,
-                'children' => [self::sidebarPage('ai:conversation', 'AI 对话工作台', '/ai/workbench')],
-            ],
-        ];
+        self::$kernel->menus->removeNode($seed['key'], $this->actor, 'req-menu-lock-seed-delete', '127.0.0.1', null);
 
-        $merged = self::$kernel->menus->mergeSidebar($items);
-        self::assertSame('ai:conversation', self::firstChildKey($merged, 'system'));
-        self::assertSame('', self::firstChildKey($merged, 'ai'));
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $other = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        try {
+            foreach ([true, false] as $mainFirst) {
+                $winner = $mainFirst ? self::$conn : $other;
+                $loser = $mainFirst ? $other : self::$conn;
+                $winner->beginTransaction();
+                self::lockMenuVersionRow($winner);
+                $loser->beginTransaction();
+                self::shortLockTimeout($loser);
+                $blocked = false;
+                try {
+                    self::lockMenuVersionRow($loser);
+                } catch (\Throwable) {
+                    $blocked = true;
+                }
+                if ($loser->isTransactionActive()) {
+                    $loser->rollBack();
+                }
+                $winner->commit();
+                self::assertTrue($blocked, '并发第二条连接必须等第一条提交后才能拿到 menu.version 行锁');
+
+                $loser->beginTransaction();
+                self::lockMenuVersionRow($loser);
+                $loser->commit();
+            }
+        } finally {
+            if (self::$conn->isTransactionActive()) {
+                self::$conn->rollBack();
+            }
+            if ($other->isTransactionActive()) {
+                $other->rollBack();
+            }
+            $other->close();
+        }
+    }
+
+    private static function lockMenuVersionRow(Connection $connection): void
+    {
+        $key = SqlDialect::fromConnection($connection)->identifier('key');
+        $connection->executeStatement("UPDATE sand_system_setting SET value = value WHERE {$key} = 'menu.version'");
+    }
+
+    private static function shortLockTimeout(Connection $connection): void
+    {
+        if (SqlDialect::fromConnection($connection)->isMysql()) {
+            $connection->executeStatement('SET SESSION innodb_lock_wait_timeout = 1');
+            return;
+        }
+        $connection->executeStatement("SET LOCAL lock_timeout = '150ms'");
     }
 
     /**

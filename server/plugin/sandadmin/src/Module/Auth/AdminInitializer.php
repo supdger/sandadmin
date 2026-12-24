@@ -220,6 +220,8 @@ final class AdminInitializer
             PermissionRegistry::UPDATE_INDEX,
             PermissionRegistry::TASK_INDEX,
             PermissionRegistry::FILE_INDEX,
+            PermissionRegistry::LOGIN_LOG_INDEX,
+            PermissionRegistry::AUDIT_LOG_INDEX,
         ];
     }
 
@@ -233,6 +235,9 @@ final class AdminInitializer
             ['code' => $code, 'name' => $name],
         );
         if (is_numeric($existing)) {
+            // 内置系统角色不允许在界面改权限；升级/重复初始化只补新增加的只读码，
+            // 不删除实例上可能存在的其他历史授权，也不回写名称和说明。
+            $this->ensureRolePermissions((int) $existing, $permissions);
             return;
         }
 
@@ -249,9 +254,22 @@ final class AdminInitializer
             ],
             'sand_system_role',
         );
+        $this->ensureRolePermissions($id, $permissions);
+    }
+
+    /** @param list<string> $permissions */
+    private function ensureRolePermissions(int $roleId, array $permissions): void
+    {
         foreach (array_values(array_unique($permissions)) as $permission) {
+            $exists = $this->connection->fetchOne(
+                'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id = :role_id AND permission_code = :permission',
+                ['role_id' => $roleId, 'permission' => $permission],
+            );
+            if (is_numeric($exists) && (int) $exists > 0) {
+                continue;
+            }
             $this->connection->insert('sand_system_role_permission', [
-                'role_id' => $id,
+                'role_id' => $roleId,
                 'permission_code' => $permission,
             ]);
         }

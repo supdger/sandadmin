@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Module\Auth;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Module\Auth\AdminInitializer;
 
 final class AdminInitializerTest extends TestCase
@@ -95,7 +96,14 @@ final class AdminInitializerTest extends TestCase
             ['超级管理员', '普通管理员', '只读审计员'],
             $connection->fetchFirstColumn('SELECT name FROM sand_system_role ORDER BY id'),
         );
-        self::assertSame(36, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
+        self::assertSame(38, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
+        $auditorCodes = $connection->fetchFirstColumn(
+            'SELECT rp.permission_code FROM sand_system_role_permission rp'
+            . ' JOIN sand_system_role r ON r.id = rp.role_id'
+            . ' WHERE r.code = \'audit_readonly\' ORDER BY rp.permission_code',
+        );
+        self::assertContains(PermissionRegistry::LOGIN_LOG_INDEX, $auditorCodes);
+        self::assertContains(PermissionRegistry::AUDIT_LOG_INDEX, $auditorCodes);
         self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_type'));
         self::assertSame(12, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_item'));
         self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_setting'));
@@ -128,12 +136,37 @@ final class AdminInitializerTest extends TestCase
             $connection->fetchOne('SELECT setup_complete_time FROM sand_system_installation WHERE id = 1'),
         );
         self::assertSame(3, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role'));
-        self::assertSame(36, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
+        self::assertSame(38, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
         self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_type'));
         self::assertSame(12, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dict_item'));
         self::assertSame(4, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_setting'));
         self::assertSame(1, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_dept'));
         self::assertSame('总部', $connection->fetchOne('SELECT name FROM sand_system_dept'));
+    }
+
+    public function testExistingAuditorRoleBackfillsLogReadPermissionsWithoutDuplicating(): void
+    {
+        $connection = $this->sqliteConnection();
+        $connection->executeStatement(
+            'INSERT INTO sand_system_role (name, code, remark, data_scope, is_system, is_super, status)'
+            . ' VALUES (\'旧只读审计员\', \'audit_readonly\', \'存量实例\', \'all\', 1, 0, 1)',
+        );
+        $initializer = new AdminInitializer($connection);
+
+        $first = $initializer->initialize('admin', AdminInitializer::generatePassword(), '13900001111', '总管');
+        self::assertTrue($first['created']);
+        $codes = static fn (): array => $connection->fetchFirstColumn(
+            'SELECT rp.permission_code FROM sand_system_role_permission rp'
+            . ' JOIN sand_system_role r ON r.id = rp.role_id'
+            . ' WHERE r.code = \'audit_readonly\' ORDER BY rp.permission_code',
+        );
+        self::assertContains(PermissionRegistry::LOGIN_LOG_INDEX, $codes());
+        self::assertContains(PermissionRegistry::AUDIT_LOG_INDEX, $codes());
+        $count = $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission');
+
+        $second = $initializer->initialize('otheradmin', AdminInitializer::generatePassword(), '13900002222');
+        self::assertFalse($second['created']);
+        self::assertSame($count, $this->countRows($connection, 'SELECT COUNT(*) FROM sand_system_role_permission'));
     }
 
     public function testExistingChineseNamedCustomDictTypeIsNotUsedForSystemSeeds(): void

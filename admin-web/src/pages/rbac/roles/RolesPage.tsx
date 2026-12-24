@@ -131,7 +131,7 @@ export function RolesPage() {
 
   const statusMutation = useMutation({
     mutationFn: ({ role, next }: { role: Role; next: UserStatus }) =>
-      updateRoleStatus(role.id, { status: next }),
+      updateRoleStatus(role.id, { status: next, confirm: true }),
     onSuccess: (_result, { role, next }) => {
       void invalidateRoles();
       Toast.success(
@@ -153,7 +153,7 @@ export function RolesPage() {
 
   const deleteMutation = useMutation({
     mutationFn: ({ role, nextRoleId }: { role: Role; nextRoleId?: string }) =>
-      deleteRole(role.id, nextRoleId),
+      deleteRole(role.id, nextRoleId, true),
     onSuccess: (result, { role }) => {
       void invalidateRoles();
       setReassignRole(null);

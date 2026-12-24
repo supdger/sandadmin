@@ -9,6 +9,8 @@ namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Domain\Auth\SessionPolicy;
@@ -131,9 +133,13 @@ final class UserService
     {
         $draft = $this->draft($body, true);
         $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids'], null, null, []);
-        $flags = $this->flagsForRoles($draft['role_ids']);
         try {
-            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $flags, $actor, $requestId, $ip, $device): array {
+            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $body, $actor, $requestId, $ip, $device): array {
+                $authority = new OrgAuthority($this->connection);
+                $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids'], null, null, []);
+                $flags = $this->flagsForRoles($draft['role_ids']);
+                $authority->assertRoleIdsWithinActor($actor, [], $draft['role_ids']);
+                $authority->assertConfirmed($authority->roleIdsHighRisk($draft['role_ids']), $body['confirm'] ?? null);
                 $createdId = $this->insertUser($draft, $flags['is_super'], $flags['is_admin'], $actor->userId);
                 $this->replaceRoles($createdId, $draft['role_ids']);
                 $this->audit->record(
@@ -181,17 +187,36 @@ final class UserService
             ($before['post_id'] ?? null) === null ? null : OrgSql::int($before['post_id']),
             $beforeRoleIds,
         );
-        $flags = $this->flagsForRoles($draft['role_ids']);
-        $this->guardLastAdmin($id, $draft['status'] === 1 && $flags['is_super']);
-        if ($actor->userId === $id && $draft['status'] === 2) {
-            throw OrgException::invalid([], '不能停用你自己');
-        }
-        $nextRoleIds = array_values(array_unique($draft['role_ids']));
-        sort($beforeRoleIds);
-        sort($nextRoleIds);
-        $rolesChanged = $beforeRoleIds !== $nextRoleIds;
         try {
-            $this->connection->transactional(function () use ($id, $draft, $flags, $actor, $before, $rolesChanged, $requestId, $ip, $device): void {
+            $this->connection->transactional(function () use ($id, $draft, $body, $actor, $requestId, $ip, $device): void {
+                $this->lockActiveSuperUsers();
+                $locked = $this->requireAliveForUpdate($id);
+                $lockedRoleIds = array_values(array_unique($this->roleIdsForUser($id)));
+                $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($locked['status'] ?? 1));
+                $this->assertRefs(
+                    $draft['dept_id'],
+                    $draft['post_id'],
+                    $draft['role_ids'],
+                    OrgSql::int($locked['dept_id'] ?? null),
+                    ($locked['post_id'] ?? null) === null ? null : OrgSql::int($locked['post_id']),
+                    $lockedRoleIds,
+                );
+                $flags = $this->flagsForRoles($draft['role_ids']);
+                $authority = new OrgAuthority($this->connection);
+                $authority->assertRoleIdsWithinActor($actor, $lockedRoleIds, $draft['role_ids']);
+                $targetPrivileged = self::truthy($locked['is_super'] ?? false) || self::truthy($locked['is_admin'] ?? false);
+                $authority->assertConfirmed(
+                    $targetPrivileged || $authority->roleIdsHighRisk(array_values(array_unique(array_merge($lockedRoleIds, $draft['role_ids'])))),
+                    $body['confirm'] ?? null,
+                );
+                $this->guardLastAdminLocked($locked, $id, $draft['status'] === 1 && $flags['is_super']);
+                if ($actor->userId === $id && $draft['status'] === 2) {
+                    throw OrgException::invalid([], '不能停用你自己');
+                }
+                $nextRoleIds = array_values(array_unique($draft['role_ids']));
+                sort($lockedRoleIds);
+                sort($nextRoleIds);
+                $rolesChanged = $lockedRoleIds !== $nextRoleIds;
                 $this->connection->executeStatement(
                     'UPDATE sand_system_user SET username = :username, phone = :phone, nickname = :nickname,'
                     . ' email = :email, dept_id = :dept_id, post_id = :post_id, status = :status,'
@@ -205,8 +230,8 @@ final class UserService
                         'dept_id' => $draft['dept_id'],
                         'post_id' => $draft['post_id'],
                         'status' => $draft['status'],
-                        'is_super' => (int) $this->dialect()->booleanValue($flags['is_super']),
-                        'is_admin' => (int) $this->dialect()->booleanValue($flags['is_admin']),
+                        'is_super' => ($flags['is_super'] ? 1 : 0),
+                        'is_admin' => ($flags['is_admin'] ? 1 : 0),
                         'by' => $actor->writerId(),
                         'id' => $id,
                     ],
@@ -234,7 +259,7 @@ final class UserService
                     $requestId,
                     $ip,
                     $device,
-                    ['nickname' => ['before' => OrgSql::str($before['nickname'] ?? null), 'after' => $draft['nickname']]],
+                    ['nickname' => ['before' => OrgSql::str($locked['nickname'] ?? null), 'after' => $draft['nickname']]],
                 );
             });
         } catch (\Throwable $error) {
@@ -438,15 +463,22 @@ final class UserService
         return $item;
     }
 
-    public function remove(int $id, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    public function remove(int $id, OrgActor $actor, string $requestId, ?string $ip, ?string $device, bool $confirmed = false): void
     {
         if ($actor->userId === $id) {
             throw OrgException::invalid([], '不能删除你自己');
         }
-        $row = $this->requireAlive($id);
-        $this->guardLastAdmin($id, false);
-        $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $actor, $nickname, $requestId, $ip, $device): void {
+        $this->requireAlive($id);
+        $this->connection->transactional(function () use ($id, $actor, $confirmed, $requestId, $ip, $device): void {
+            $this->lockActiveSuperUsers();
+            $locked = $this->requireAliveForUpdate($id);
+            $lockedRoleIds = array_values(array_unique($this->roleIdsForUser($id)));
+            $authority = new OrgAuthority($this->connection);
+            $authority->assertRoleIdsWithinActor($actor, $lockedRoleIds, []);
+            $targetPrivileged = self::truthy($locked['is_super'] ?? false) || self::truthy($locked['is_admin'] ?? false);
+            $authority->assertConfirmed($targetPrivileged || $authority->roleIdsHighRisk($lockedRoleIds), $confirmed);
+            $this->guardLastAdminLocked($locked, $id, false);
+            $nickname = OrgSql::str($locked['nickname'] ?? null);
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET delete_time = CURRENT_TIMESTAMP, dept_id = NULL, update_time = CURRENT_TIMESTAMP'
                 . ' WHERE id = ? AND delete_time IS NULL',
@@ -477,17 +509,24 @@ final class UserService
         });
     }
 
-    public function setStatus(int $id, int $status, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    public function setStatus(int $id, int $status, OrgActor $actor, string $requestId, ?string $ip, ?string $device, bool $confirmed = false): void
     {
         if ($actor->userId === $id && $status === 2) {
             throw OrgException::invalid([], '不能停用你自己');
         }
-        $row = $this->requireAlive($id);
-        if ($status === 2) {
-            $this->guardLastAdmin($id, false);
-        }
-        $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $status, $actor, $nickname, $requestId, $ip, $device): void {
+        $this->requireAlive($id);
+        $this->connection->transactional(function () use ($id, $status, $actor, $confirmed, $requestId, $ip, $device): void {
+            $this->lockActiveSuperUsers();
+            $locked = $this->requireAliveForUpdate($id);
+            $lockedRoleIds = array_values(array_unique($this->roleIdsForUser($id)));
+            $authority = new OrgAuthority($this->connection);
+            $authority->assertRoleIdsWithinActor($actor, $lockedRoleIds, []);
+            $targetPrivileged = self::truthy($locked['is_super'] ?? false) || self::truthy($locked['is_admin'] ?? false);
+            $authority->assertConfirmed($targetPrivileged || $authority->roleIdsHighRisk($lockedRoleIds), $confirmed);
+            if ($status === 2) {
+                $this->guardLastAdminLocked($locked, $id, false);
+            }
+            $nickname = OrgSql::str($locked['nickname'] ?? null);
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET status = :status, update_time = CURRENT_TIMESTAMP, updated_by = :by WHERE id = :id',
                 ['status' => $status, 'by' => $actor->writerId(), 'id' => $id],
@@ -508,16 +547,23 @@ final class UserService
         return [];
     }
 
-    public function resetPassword(int $id, string $password, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    public function resetPassword(int $id, string $password, OrgActor $actor, string $requestId, ?string $ip, ?string $device, bool $confirmed = false): void
     {
         if (mb_strlen($password) < 6) {
             throw OrgException::invalid(['password' => ['密码太短了，至少要 6 位']]);
         }
         self::assertNotWeak($password, 'password');
-        $row = $this->requireAlive($id);
+        $this->requireAlive($id);
         $hash = $this->hashPassword($password);
-        $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $hash, $actor, $nickname, $requestId, $ip, $device): void {
+        $this->connection->transactional(function () use ($id, $hash, $actor, $confirmed, $requestId, $ip, $device): void {
+            $this->lockActiveSuperUsers();
+            $locked = $this->requireAliveForUpdate($id);
+            $lockedRoleIds = array_values(array_unique($this->roleIdsForUser($id)));
+            $authority = new OrgAuthority($this->connection);
+            $authority->assertRoleIdsWithinActor($actor, $lockedRoleIds, []);
+            $targetPrivileged = self::truthy($locked['is_super'] ?? false) || self::truthy($locked['is_admin'] ?? false);
+            $authority->assertConfirmed($targetPrivileged || $authority->roleIdsHighRisk($lockedRoleIds), $confirmed);
+            $nickname = OrgSql::str($locked['nickname'] ?? null);
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET password_hash = :hash, password_policy_tier = \'temp\','
                 . ' must_change_password = true, must_change_reason = \'temp\', password_changed_time = CURRENT_TIMESTAMP,'
@@ -530,32 +576,35 @@ final class UserService
     }
 
     /** @param list<int> $roleIds */
-    public function assignRoles(int $id, array $roleIds, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
+    public function assignRoles(int $id, array $roleIds, OrgActor $actor, string $requestId, ?string $ip, ?string $device, bool $confirmed = false): void
     {
         if ($roleIds === []) {
             throw OrgException::invalid(['role_ids' => ['请至少选一个角色']]);
         }
-        $row = $this->requireAlive($id);
-        $keptRoleIds = [];
-        foreach ($this->connection->fetchFirstColumn('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$id]) as $roleId) {
-            if (is_numeric($roleId)) {
-                $keptRoleIds[] = (int) $roleId;
-            }
-        }
-        $deptId = OrgSql::int($row['dept_id'] ?? null);
-        $this->assertRefs($deptId, null, $roleIds, $deptId, null, array_values(array_unique($keptRoleIds)));
-        $flags = $this->flagsForRoles($roleIds);
-        $stillEnabled = OrgSql::int($row['status'] ?? 1) === 1;
-        $this->guardLastAdmin($id, $stillEnabled && $flags['is_super']);
-        $nickname = OrgSql::str($row['nickname'] ?? null);
-        $this->connection->transactional(function () use ($id, $roleIds, $flags, $actor, $nickname, $requestId, $ip, $device): void {
+        $this->requireAlive($id);
+        $this->connection->transactional(function () use ($id, $roleIds, $actor, $confirmed, $requestId, $ip, $device): void {
+            $this->lockActiveSuperUsers();
+            $locked = $this->requireAliveForUpdate($id);
+            $lockedRoleIds = array_values(array_unique($this->roleIdsForUser($id)));
+            $deptId = OrgSql::int($locked['dept_id'] ?? null);
+            $this->assertRefs($deptId, null, $roleIds, $deptId, null, $lockedRoleIds);
+            $flags = $this->flagsForRoles($roleIds);
+            $authority = new OrgAuthority($this->connection);
+            $authority->assertRoleIdsWithinActor($actor, $lockedRoleIds, $roleIds);
+            $targetPrivileged = self::truthy($locked['is_super'] ?? false) || self::truthy($locked['is_admin'] ?? false);
+            $authority->assertConfirmed(
+                $targetPrivileged || $authority->roleIdsHighRisk(array_values(array_unique(array_merge($lockedRoleIds, $roleIds)))),
+                $confirmed,
+            );
+            $this->guardLastAdminLocked($locked, $id, OrgSql::int($locked['status'] ?? 1) === 1 && $flags['is_super']);
+            $nickname = OrgSql::str($locked['nickname'] ?? null);
             $this->replaceRoles($id, $roleIds);
             $this->connection->executeStatement(
                 'UPDATE sand_system_user SET is_super = :is_super, is_admin = :is_admin, authz_version = authz_version + 1,'
                 . ' update_time = CURRENT_TIMESTAMP WHERE id = :id',
                 [
-                    'is_super' => (int) $this->dialect()->booleanValue($flags['is_super']),
-                    'is_admin' => (int) $this->dialect()->booleanValue($flags['is_admin']),
+                    'is_super' => ($flags['is_super'] ? 1 : 0),
+                    'is_admin' => ($flags['is_admin'] ? 1 : 0),
                     'id' => $id,
                 ],
             );
@@ -819,7 +868,7 @@ final class UserService
         if ($password === '') {
             throw OrgException::invalid(['password' => ['请填写临时密码']]);
         }
-        // 布尔按 (int) booleanValue 绑参：execute 数组恒字符串绑定，'0'/'1' 两库布尔列都合法
+        // execute 数组恒字符串绑定；布尔列统一写 0/1，PostgreSQL 与 MySQL 都接受。
         $inserted = $this->dialect()->insertAndReturn(
             $this->connection,
             'INSERT INTO sand_system_user (username, phone, nickname, email, dept_id, post_id, password_hash,'
@@ -834,8 +883,8 @@ final class UserService
                 'dept_id' => $draft['dept_id'],
                 'post_id' => $draft['post_id'],
                 'password_hash' => $this->hashPassword($password),
-                'is_super' => (int) $this->dialect()->booleanValue($isSuper),
-                'is_admin' => (int) $this->dialect()->booleanValue($isAdmin),
+                'is_super' => ($isSuper ? 1 : 0),
+                'is_admin' => ($isAdmin ? 1 : 0),
                 'status' => $draft['status'],
                 'by' => $by > 0 ? $by : null,
             ],
@@ -890,16 +939,61 @@ final class UserService
         );
     }
 
-    private function guardLastAdmin(int $userId, bool $remainsActiveSuper): void
+    private static function truthy(mixed $value): bool
     {
-        if ($remainsActiveSuper) {
-            return;
-        }
+        return $value === true || $value === 't' || $value === 1 || $value === '1';
+    }
+
+    /** 所有可能改写超管边界的写共用同一份活跃超管行锁，并发降权会串行后再计数。 */
+    private function lockActiveSuperUsers(): void
+    {
+        $this->connection->fetchAllAssociative(
+            'SELECT id FROM sand_system_user WHERE is_super AND status = 1 AND delete_time IS NULL ORDER BY id' . $this->forUpdateClause(),
+        );
+    }
+
+    private function forUpdateClause(): string
+    {
+        $platform = $this->connection->getDatabasePlatform();
+
+        return $platform instanceof PostgreSQLPlatform || $platform instanceof AbstractMySQLPlatform ? ' FOR UPDATE' : '';
+    }
+
+    /** @return array<string, mixed> */
+    private function requireAliveForUpdate(int $userId): array
+    {
         $row = $this->connection->fetchAssociative(
-            'SELECT is_super, status FROM sand_system_user WHERE id = ? AND delete_time IS NULL',
+            'SELECT id, nickname, dept_id, post_id, status, is_super, is_admin FROM sand_system_user'
+            . ' WHERE id = ? AND delete_time IS NULL' . $this->forUpdateClause(),
             [$userId],
         );
-        if ($row === false) {
+        if (!is_array($row)) {
+            throw OrgException::userNotFound();
+        }
+
+        return $row;
+    }
+
+    /** @return list<int> */
+    private function roleIdsForUser(int $userId): array
+    {
+        $ids = [];
+        foreach ($this->connection->fetchFirstColumn(
+            'SELECT role_id FROM sand_system_user_role WHERE user_id = ? ORDER BY role_id',
+            [$userId],
+        ) as $roleId) {
+            if (is_numeric($roleId)) {
+                $ids[] = (int) $roleId;
+            }
+        }
+
+        return $ids;
+    }
+
+    /** @param array<string, mixed> $row */
+    private function guardLastAdminLocked(array $row, int $userId, bool $remainsActiveSuper): void
+    {
+        if ($remainsActiveSuper) {
             return;
         }
         $isSuper = ($row['is_super'] ?? null) === true || ($row['is_super'] ?? null) === 't' || ($row['is_super'] ?? null) === 1 || ($row['is_super'] ?? null) === '1';

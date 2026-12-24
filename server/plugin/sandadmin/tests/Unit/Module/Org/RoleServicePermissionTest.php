@@ -283,6 +283,78 @@ final class RoleServicePermissionTest extends TestCase
         self::assertEquals(2, $this->connection->fetchOne('SELECT authz_version FROM sand_system_role WHERE id = ?', [$roleId]));
     }
 
+    public function testSavePermissionsRejectsProposedScopeOutsideActorAuthority(): void
+    {
+        $roleId = $this->addRole('数据范围角色');
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [
+            PermissionRegistry::ROLE_PERMISSION_UPDATE,
+            PermissionRegistry::USER_INDEX,
+        ]);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'all',
+                'permission_codes' => [PermissionRegistry::USER_INDEX],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-scope-denied', '127.0.0.1', 'phpunit');
+            self::fail('操作人没有 all 数据范围时不能把角色扩到 all');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+    }
+
+    public function testSavePermissionsRejectsCurrentScopeOutsideActorAuthorityEvenWhenNarrowing(): void
+    {
+        $roleId = $this->addRole('高范围角色');
+        $this->connection->executeStatement('UPDATE sand_system_role SET data_scope = \'all\' WHERE id = ?', [$roleId]);
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [
+            PermissionRegistry::ROLE_PERMISSION_UPDATE,
+            PermissionRegistry::USER_INDEX,
+        ]);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::USER_INDEX],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-current-scope-denied', '127.0.0.1', 'phpunit');
+            self::fail('目标当前范围超出操作人边界时，即使收窄也不能改写');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+    }
+
+    public function testSavePermissionsHighRiskAdminGrantRequiresExplicitConfirmation(): void
+    {
+        $roleId = $this->addRole('高危授权角色');
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::USER_CREATE],
+                'base_version' => 1,
+            ], $this->actor(), 'req-save-needs-confirm', '127.0.0.1', 'phpunit');
+            self::fail('管理员高危授权缺少二次确认必须拒绝');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('SUDO_REQUIRED', $error->errorCode);
+        }
+
+        $this->service()->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_CREATE],
+            'base_version' => 1,
+            'confirm' => true,
+        ], $this->actor(), 'req-save-confirmed', '127.0.0.1', 'phpunit');
+
+        self::assertSame(
+            [PermissionRegistry::USER_CREATE],
+            $this->connection->fetchFirstColumn('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$roleId]),
+        );
+    }
+
     public function testSavePermissionsRejectsConcurrentOverwriteWithoutRestoringRevokedLegacyGrant(): void
     {
         $this->connection->close();

@@ -22,7 +22,7 @@ import {
   type UserWrite,
 } from '@/api/v1/users';
 import type { UserStatus } from '@/api/v1/types';
-import { isAdminSystemError, type AdminApiError } from '@/lib/adminClient';
+import { isAdminApiError, isAdminSystemError, type AdminApiError } from '@/lib/adminClient';
 import { adminErrorMessage } from '@/lib/adminError';
 import { AdminCopyButton } from '@/components/AdminErrorNotice';
 import {
@@ -245,7 +245,7 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
     Toast.error(adminErrorMessage(error, t('common:errors.system.message')));
   };
 
-  const handleSubmit = async (values: FormValues) => {
+  const handleSubmit = async (values: FormValues, confirmed = false) => {
     if (!formApi || saving) {
       return;
     }
@@ -264,6 +264,7 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
         post_id: values.post_id || null,
         role_ids: values.role_ids ?? [],
         ...(status !== undefined ? { status } : {}),
+        ...(confirmed ? { confirm: true } : {}),
       };
       if (isEdit && user) {
         const body: UserUpdate = { ...payload };
@@ -284,7 +285,17 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
       onSaved();
       onClose();
     } catch (error) {
-      handleSaveError(error);
+      if (!confirmed && isAdminApiError(error) && error.code === 'SUDO_REQUIRED') {
+        confirmAction({
+          title: t('users.form.highRiskTitle'),
+          content: t('users.form.highRiskContent'),
+          okText: t('users.form.highRiskConfirm'),
+          cancelText: t('common.thinkAgain'),
+          onOk: () => void handleSubmit(values, true),
+        });
+      } else {
+        handleSaveError(error);
+      }
     } finally {
       setSaving(false);
     }
@@ -325,7 +336,7 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
         <Form<FormValues>
           getFormApi={(api) => setFormApi(api)}
           layout="vertical"
-          onSubmit={handleSubmit}
+          onSubmit={(values) => void handleSubmit(values)}
         >
           <Typography.Title heading={6}>{t('users.form.sectionBasic')}</Typography.Title>
           <Form.Input

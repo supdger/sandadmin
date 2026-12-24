@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:f78a4bdc1f20361986fc0e0f3e9290174cead30b596e26aafffaade8e06914df
+// 源哈希: sha256:16dd60502b5677fa3e88446fdc32f48f36c875f9b9642624199e206ca3076f95
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -772,7 +772,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersStore',
     permissionKind: 'single',
     permissionCodes: ['system:user:create'],
-    errorCodes: ['USERNAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED'],
+    errorCodes: ['USERNAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -799,7 +799,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersUpdate',
     permissionKind: 'single',
     permissionCodes: ['system:user:update'],
-    errorCodes: ['USER_NOT_FOUND', 'USERNAME_TAKEN', 'STALE_VERSION'],
+    errorCodes: ['USER_NOT_FOUND', 'USERNAME_TAKEN', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -808,7 +808,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersDestroy',
     permissionKind: 'single',
     permissionCodes: ['system:user:delete'],
-    errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN', 'STALE_VERSION'],
+    errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -817,7 +817,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersStatus',
     permissionKind: 'single',
     permissionCodes: ['system:user:update'],
-    errorCodes: ['USER_NOT_FOUND', 'USER_DISABLE_BLOCKED', 'LAST_ADMIN', 'STALE_VERSION'],
+    errorCodes: ['USER_NOT_FOUND', 'USER_DISABLE_BLOCKED', 'LAST_ADMIN', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -835,7 +835,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersResetPassword',
     permissionKind: 'single',
     permissionCodes: ['system:user:reset-password'],
-    errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN'],
+    errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -844,7 +844,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersRoles',
     permissionKind: 'single',
     permissionCodes: ['system:user:assign-role'],
-    errorCodes: ['USER_NOT_FOUND', 'NOT_FOUND'],
+    errorCodes: ['USER_NOT_FOUND', 'NOT_FOUND', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -943,7 +943,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'rolesUpdate',
     permissionKind: 'single',
     permissionCodes: ['system:role:update'],
-    errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION', 'DEPT_REQUIRED', 'DATA_SCOPE_INVALID'],
+    errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION', 'DEPT_REQUIRED', 'DATA_SCOPE_INVALID', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -952,7 +952,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'rolesDestroy',
     permissionKind: 'single',
     permissionCodes: ['system:role:delete'],
-    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION'],
+    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -961,7 +961,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'rolesCopy',
     permissionKind: 'single',
     permissionCodes: ['system:role:create'],
-    errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED'],
+    errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -970,7 +970,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'rolesStatus',
     permissionKind: 'single',
     permissionCodes: ['system:role:update'],
-    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION'],
+    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -988,7 +988,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'rolesSavePermissions',
     permissionKind: 'single',
     permissionCodes: ['system:role:permission:update'],
-    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'SELF_LOCKOUT', 'STALE_VERSION'],
+    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'SELF_LOCKOUT', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {

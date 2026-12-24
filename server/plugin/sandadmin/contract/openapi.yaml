@@ -1337,11 +1337,11 @@ paths:
     post:
       operationId: usersStore
       summary: 新建用户
-      description: 新建用户。dept_id/post_id/role_ids 必须指向启用项；停用的部门、岗位或角色不能新分配。
+      description: 新建用户。dept_id/post_id/role_ids 必须指向启用项；停用的部门、岗位或角色不能新分配。分配高危角色时请求体必须带 confirm=true 作为二次确认。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersStore'
       x-permission: system:user:create
-      x-error-codes: [USERNAME_TAKEN, IDEMPOTENCY_KEY_REUSED]
+      x-error-codes: [USERNAME_TAKEN, IDEMPOTENCY_KEY_REUSED, SUDO_REQUIRED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/users/export:
     post:
@@ -1365,11 +1365,11 @@ paths:
     put:
       operationId: usersUpdate
       summary: 编辑用户
-      description: 编辑用户。dept_id/post_id/role_ids 中新分配的项必须启用；用户原来已经挂着的停用项允许保留。
+      description: 编辑用户。dept_id/post_id/role_ids 中新分配的项必须启用；用户原来已经挂着的停用项允许保留。目标或拟授角色含高危权限时请求体必须带 confirm=true 作为二次确认。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersUpdate'
       x-permission: system:user:update
-      x-error-codes: [USER_NOT_FOUND, USERNAME_TAKEN, STALE_VERSION]
+      x-error-codes: [USER_NOT_FOUND, USERNAME_TAKEN, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1379,7 +1379,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersDestroy'
       x-permission: system:user:delete
-      x-error-codes: [USER_NOT_FOUND, LAST_ADMIN, STALE_VERSION]
+      x-error-codes: [USER_NOT_FOUND, LAST_ADMIN, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1390,7 +1390,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersStatus'
       x-permission: system:user:update
-      x-error-codes: [USER_NOT_FOUND, USER_DISABLE_BLOCKED, LAST_ADMIN, STALE_VERSION]
+      x-error-codes: [USER_NOT_FOUND, USER_DISABLE_BLOCKED, LAST_ADMIN, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1414,7 +1414,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersResetPassword'
       x-permission: system:user:reset-password
-      x-error-codes: [USER_NOT_FOUND, LAST_ADMIN]
+      x-error-codes: [USER_NOT_FOUND, LAST_ADMIN, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1422,11 +1422,11 @@ paths:
     put:
       operationId: usersRoles
       summary: 分配用户角色
-      description: 整体替换用户角色。新分配的角色必须启用；用户原来已经挂着的停用角色允许保留。
+      description: 整体替换用户角色。新分配的角色必须启用；用户原来已经挂着的停用角色允许保留。目标或拟授角色含高危权限时请求体必须带 confirm=true 作为二次确认。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersRoles'
       x-permission: system:user:assign-role
-      x-error-codes: [USER_NOT_FOUND, NOT_FOUND]
+      x-error-codes: [USER_NOT_FOUND, NOT_FOUND, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1558,7 +1558,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesUpdate'
       x-permission: system:role:update
-      x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, SYSTEM_ROLE_READONLY, STALE_VERSION, DEPT_REQUIRED, DATA_SCOPE_INVALID]
+      x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, SYSTEM_ROLE_READONLY, STALE_VERSION, DEPT_REQUIRED, DATA_SCOPE_INVALID, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1569,7 +1569,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesDestroy'
       x-permission: system:role:delete
-      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION]
+      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1580,7 +1580,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesCopy'
       x-permission: system:role:create
-      x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, IDEMPOTENCY_KEY_REUSED]
+      x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, IDEMPOTENCY_KEY_REUSED, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1591,7 +1591,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesStatus'
       x-permission: system:role:update
-      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION]
+      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1609,11 +1609,11 @@ paths:
     put:
       operationId: rolesSavePermissions
       summary: 保存角色权限
-      description: 保存权限和数据范围。data_scope=custom 时 dept_ids 至少一个且必须全部存在；其他范围会忽略并清空 dept_ids。
+      description: 保存权限和数据范围。data_scope=custom 时 dept_ids 至少一个且必须全部存在；其他范围会忽略并清空 dept_ids。当前或拟授权限含高危项时请求体必须带 confirm=true 作为二次确认。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesSavePermissions'
       x-permission: system:role:permission:update
-      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, SELF_LOCKOUT, STALE_VERSION]
+      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, SELF_LOCKOUT, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}

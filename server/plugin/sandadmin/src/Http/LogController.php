@@ -53,7 +53,7 @@ final class LogController
             }
 
             $outcome = match ($action) {
-                'login-logs' => ApiOutcome::ok($kernel->auditLogs->loginLogs($this->query($request)), $requestId),
+                'login-logs' => ApiOutcome::ok($kernel->auditLogs->loginLogs($this->query($request), $actor->isSuper), $requestId),
                 'audit-logs' => ApiOutcome::ok($kernel->auditLogs->auditLogs($this->query($request)), $requestId),
                 'audit-module-options' => ApiOutcome::ok($kernel->auditLogs->moduleOptions(), $requestId),
                 default => throw new \InvalidArgumentException('unknown log action'),

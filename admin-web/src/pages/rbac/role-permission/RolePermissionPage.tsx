@@ -178,12 +178,13 @@ export function RolePermissionPage() {
   };
 
   const save = useMutation({
-    mutationFn: () =>
+    mutationFn: (confirmed: boolean) =>
       saveRolePermissions(roleId, {
         data_scope: permScope,
         dept_ids: permScope === 'custom' ? deptIds : [],
         permission_codes: Array.from(selected).filter((code) => treeCodes.has(code)),
         base_version: baseVersion,
+        ...(confirmed ? { confirm: true } : {}),
       }),
     onSuccess: (result) => {
       Toast.success(
@@ -196,7 +197,17 @@ export function RolePermissionPage() {
       );
       refreshPermissions();
     },
-    onError: (error) => {
+    onError: (error, confirmed) => {
+      if (!confirmed && isAdminApiError(error) && error.code === 'SUDO_REQUIRED') {
+        confirmAction({
+          title: t('permission.highRiskTitle'),
+          content: t('permission.highRiskContent'),
+          okText: t('permission.highRiskConfirm'),
+          cancelText: t('common.thinkAgain'),
+          onOk: () => save.mutate(true),
+        });
+        return;
+      }
       if (isAdminApiError(error) && error.code === 'STALE_VERSION') {
         Toast.warning(t('permission.staleVersion'));
         setResetSeed((count) => count + 1);
@@ -371,7 +382,7 @@ export function RolePermissionPage() {
               theme="solid"
               disabled={readonly || customInvalid || !dirty}
               loading={save.isPending}
-              onClick={() => save.mutate()}
+              onClick={() => save.mutate(false)}
             >
               {save.isPending ? t('permission.saving') : t('permission.save')}
             </Button>

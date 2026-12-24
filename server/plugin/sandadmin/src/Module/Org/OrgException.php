@@ -139,6 +139,16 @@ final class OrgException extends \RuntimeException
         return new self(422, ErrorCodeRegistry::DATA_SCOPE_INVALID, ErrorText::forCode(ErrorCodeRegistry::DATA_SCOPE_INVALID), ['data_scope' => [ErrorText::forCode(ErrorCodeRegistry::DATA_SCOPE_INVALID)]]);
     }
 
+    public static function sudoRequired(): self
+    {
+        return new self(
+            403,
+            ErrorCodeRegistry::SUDO_REQUIRED,
+            ErrorText::forCode(ErrorCodeRegistry::SUDO_REQUIRED),
+            ['confirm' => [ErrorText::forCode(ErrorCodeRegistry::SUDO_REQUIRED)]],
+        );
+    }
+
     public static function idempotency(): self
     {
         return new self(409, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, ErrorText::forCode(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED), []);

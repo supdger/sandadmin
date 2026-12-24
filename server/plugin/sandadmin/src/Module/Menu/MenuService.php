@@ -119,9 +119,10 @@ final class MenuService
     {
         $title = $this->readTitle($body);
         $icon = $this->readIcon($body);
-        $this->assertSiblingFree(null, $title, null);
 
         $stored = $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'menu.group.create', $body, function () use ($title, $icon, $actor, $requestId, $ip, $device): array {
+            $this->lockMenuVersion();
+            $this->assertSiblingFree(null, $title, null);
             $key = 'custom:' . bin2hex(random_bytes(8));
             $this->connection->executeStatement(
                 'INSERT INTO sand_system_menu_custom (menu_key, kind, title, icon, parent_key, url, sort, visible, created_by, updated_by)'
@@ -154,10 +155,11 @@ final class MenuService
         $icon = $this->readIcon($body);
         $url = $this->readUrl($body);
         $parentKey = $this->textOrNull($body['parent_key'] ?? null);
-        $this->assertLinkParent($parentKey);
-        $this->assertSiblingFree($parentKey, $title, null);
 
         $stored = $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'menu.link.create', $body, function () use ($title, $icon, $url, $parentKey, $actor, $requestId, $ip, $device): array {
+            $this->lockMenuVersion();
+            $this->assertLinkParent($parentKey);
+            $this->assertSiblingFree($parentKey, $title, null);
             $key = 'custom:' . bin2hex(random_bytes(8));
             $this->connection->executeStatement(
                 'INSERT INTO sand_system_menu_custom (menu_key, kind, title, icon, parent_key, url, sort, visible, created_by, updated_by)'
@@ -205,22 +207,23 @@ final class MenuService
 
     public function removeNode(string $key, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
     {
-        $custom = $this->customByKey($key);
-        if ($custom === null) {
-            if ($this->isCatalogKey($key)) {
-                throw MenuException::locked('系统菜单不能删除，只能隐藏');
+        $this->connection->transactional(function () use ($key, $actor, $requestId, $ip, $device): void {
+            $this->lockMenuVersion();
+            $custom = $this->customByKey($key);
+            if ($custom === null) {
+                if ($this->isCatalogKey($key)) {
+                    throw MenuException::locked('系统菜单不能删除，只能隐藏');
+                }
+                throw MenuException::notFound();
             }
-            throw MenuException::notFound();
-        }
-        // 只拦当前树里真实存在的子级；插件卸载后留下的 parent_key 覆盖是失效痕迹，
-        // 不能把一个空分组变成永远删不掉。
-        $found = $this->findTreeRow($this->assemble(), $key);
-        $children = $found !== null && is_array($found['node']['children'] ?? null) ? $found['node']['children'] : [];
-        if (count($children) > 0) {
-            throw MenuException::invalid([], '先删掉或移走里面的菜单，再删这个分组');
-        }
-        $title = OrgSql::str($custom['title'] ?? null);
-        $this->connection->transactional(function () use ($key, $actor, $title, $requestId, $ip, $device): void {
+            // 只拦持锁后当前树里真实存在的子级；插件卸载后留下的 parent_key 覆盖是失效痕迹，
+            // 不能把一个空分组变成永远删不掉。
+            $found = $this->findTreeRow($this->assemble(), $key);
+            $children = $found !== null && is_array($found['node']['children'] ?? null) ? $found['node']['children'] : [];
+            if (count($children) > 0) {
+                throw MenuException::invalid([], '先删掉或移走里面的菜单，再删这个分组');
+            }
+            $title = OrgSql::str($custom['title'] ?? null);
             $this->connection->executeStatement('DELETE FROM sand_system_menu_custom WHERE menu_key = ?', [$key]);
             $this->bumpVersion();
             $this->audit->record($actor, 'menu', 'delete', '删除了菜单' . $title, 'menu', $key, $title, $requestId, $ip, $device);
@@ -232,14 +235,16 @@ final class MenuService
      */
     public function moveNode(string $key, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): void
     {
-        $this->assertVersion($body);
         $index = is_numeric($body['index'] ?? null) ? (int) $body['index'] : 0;
         if ($index < 0) {
             throw MenuException::invalid(['index' => ['排序位置不正确']]);
         }
 
         $this->connection->transactional(function () use ($key, $body, $index, $actor, $requestId, $ip, $device): void {
-            // 先锁两张菜单小表，再按同一快照算合并树。index 是取出移动项后的零起插入位置。
+            // 所有结构写先抢同一把 menu.version 行锁，再重验客户端版本；
+            // 然后才锁两张菜单小表并按同一快照算合并树。index 是取出移动项后的零起插入位置。
+            $this->lockMenuVersion();
+            $this->assertVersion($body);
             $customRows = $this->connection->fetchAllAssociative(
                 'SELECT menu_key, kind, parent_key, sort FROM sand_system_menu_custom ORDER BY sort, menu_key FOR UPDATE',
             );
@@ -1449,6 +1454,22 @@ final class MenuService
         }
 
         return 1;
+    }
+
+    /**
+     * 菜单结构写共用的单行事务锁。upsert 会让 InnoDB/PostgreSQL 持有
+     * menu.version 行锁到事务结束；创建、移动、删除都先走这里，检查与写入因而串行。
+     */
+    private function lockMenuVersion(): void
+    {
+        $current = (string) $this->version();
+        $dialect = $this->dialect();
+        $this->connection->executeStatement(
+            'INSERT INTO sand_system_setting (' . $dialect->identifier('key') . ", value, group_code) VALUES ('menu.version', "
+            . $dialect->jsonParameter(':value') . ", 'basic')"
+            . ' ' . $dialect->upsertClause(['key'], ['value' => null, 'update_time' => 'CURRENT_TIMESTAMP']),
+            ['value' => $current],
+        );
     }
 
     private function bumpVersion(): void
