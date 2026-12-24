@@ -16,7 +16,9 @@ use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Connection\DeferredPluginRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Task\Handler\FileCleanupTaskHandler;
 
 /**
  * 任务子系统的运行时装配：存储、投递、执行、处理器清单。
@@ -108,7 +110,7 @@ final readonly class TaskRuntime
         }
         $config = TaskConfig::fromArray($taskConfig);
         $clock = new SystemClock();
-        $resolvedHandlers = $handlers ?? self::hostHandlerFactory();
+        $resolvedHandlers = $handlers ?? self::hostHandlerFactory($registry);
         // 认领过滤器只能使用宿主装配表里的归属，不接受任务载荷或处理器自报；
         // 装配表拿不出归属的工厂什么都不认领。
         $mapped = $resolvedHandlers instanceof MappedTaskHandlerFactory;
@@ -182,12 +184,20 @@ final readonly class TaskRuntime
      *
      * @internal 除运行时装配外，仅供连接注册表启动期强制冻结取同一份宿主装配。
      */
-    public static function hostHandlerFactory(): TaskHandlerFactory
+    public static function hostHandlerFactory(?ConnectionRegistry $registry = null): TaskHandlerFactory
     {
         static $factory = null;
         if (!$factory instanceof TaskHandlerFactory) {
             $config = function_exists('config') ? config('plugin.sandadmin.task') : [];
             $handlers = TaskHandlerCatalog::host();
+            $fileConfig = function_exists('config') ? config('plugin.sandadmin.file') : [];
+            $fileRoot = is_array($fileConfig) ? ($fileConfig['root'] ?? null) : null;
+            if ($registry instanceof ConnectionRegistry && is_string($fileRoot) && $fileRoot !== '') {
+                $handlers['cleanup.files'] = new FileCleanupTaskHandler(
+                    static fn (): \PDO => $registry->hostDatabase()->pdo(),
+                    static fn (): LocalFileStorage => LocalFileStorage::open($fileRoot),
+                );
+            }
             $owners = [];
             foreach (PluginExecutionCatalog::resolveTaskHandlers(is_array($config) ? $config : []) as $type => $binding) {
                 if (isset($handlers[$type])) {

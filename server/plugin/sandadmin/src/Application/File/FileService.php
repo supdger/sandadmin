@@ -123,7 +123,7 @@ final class FileService
 
     /**
      * 一键清理受理：只清 usage_state=unused 且上传超 30 天的文件，
-     * 由 task_run 后台任务执行（执行体随 #57 task_run 合入）。
+     * 由 task_run 后台任务的 cleanup.files 宿主执行体执行。
      *
      * @return array{task_id: string, state: string}
      */

@@ -187,7 +187,7 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
             }
             $this->resolvePluginScope(new DeferredPluginRegistry($this));
             $catalog = $this->resolveExecutionCatalog($this->hostExecutionCatalog());
-            $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory());
+            $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory($this));
             // Worker 只冻结并核验本进程装配，绝不把自身目录指纹写回权威活动代次；
             // 活动代次只能由生命周期单一发布者切换，旧 Worker 因此无法启动后复活成活动代次。
             $this->hostExecutionFrozen = true;
@@ -196,7 +196,7 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         }
         $this->resolvePluginScope();
         $this->resolveExecutionCatalog($this->hostExecutionCatalog());
-        $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory());
+        $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory($this));
     }
 
     /** 宿主权威执行登记表：契约产物 HTTP 绑定 + 宿主 file/stream/task 配置显式登记，与部署期发布同源。 */

@@ -18,6 +18,7 @@ use Sandadmin\Application\File\UploadService;
 use Sandadmin\Domain\File\FileActor;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Domain\File\FileKind;
+use Sandadmin\Domain\File\FileUsage;
 use Sandadmin\Domain\File\FileVisibility;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
@@ -30,7 +31,14 @@ use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Http\SessionPrincipalProvider;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
+use Sandadmin\Task\Handler\FileCleanupTaskHandler;
+use Sandadmin\Task\MappedTaskHandlerFactory;
+use Sandadmin\Task\PdoTaskStore;
 use Sandadmin\Task\PrincipalTaskActorProvider;
+use Sandadmin\Task\SystemClock;
+use Sandadmin\Task\TaskConfig;
+use Sandadmin\Task\TaskExecutor;
+use Sandadmin\Task\TaskState;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 use Sandadmin\Tests\Support\FileKit;
 use support\Request;
@@ -333,6 +341,48 @@ final class FileFlowPgTest extends PgFileCase
             self::fail('应重放首次删除结果');
         } catch (IdempotentReplay) {
         }
+    }
+
+    public function testCleanupTaskRunsAndDeletesUnusedOldFiles(): void
+    {
+        $usage = new \Sandadmin\Domain\File\UsageDraft('announcement', 'old-unused', '旧公告附件');
+        $stream = FileKit::stream(self::PNG);
+        $old = $this->uploads()->upload($stream, null, 'old-unused.png', FileVisibility::Private, $usage, self::$userId);
+        fclose($stream);
+        $this->repository->removeUsage(new FileUsage($old->id, 'announcement', 'old-unused', '旧公告附件'));
+        $aged = self::pdo()->prepare("UPDATE sand_system_file SET create_time = '2000-01-01 00:00:00' WHERE id = :id");
+        $aged->execute(['id' => $old->id]);
+
+        $recentStream = FileKit::stream(self::PNG);
+        $recent = $this->uploads()->upload($recentStream, null, 'recent-unused.png', FileVisibility::Private, $usage, self::$userId);
+        fclose($recentStream);
+        $this->repository->removeUsage(new FileUsage($recent->id, 'announcement', 'old-unused', '旧公告附件'));
+
+        $accepted = $this->service()->cleanup(self::$userId, 'pg-clean-run-1');
+        $handler = new FileCleanupTaskHandler(
+            static fn (): \PDO => self::pdo(),
+            fn (): LocalFileStorage => $this->storage,
+        );
+        $factory = new MappedTaskHandlerFactory(['cleanup.files' => $handler]);
+        $store = new PdoTaskStore(self::pdo(), [], $factory->hostTypes());
+        $executor = new TaskExecutor(
+            $store,
+            $factory,
+            new SystemClock(),
+            'file-cleanup-test-worker',
+            TaskConfig::fromArray([]),
+        );
+
+        $done = $executor->tick();
+        self::assertNotNull($done);
+        self::assertSame($accepted['task_id'], $done->publicId);
+        self::assertSame(TaskState::Succeeded, $done->state, (string) $done->errorMessage);
+        self::assertSame(1, $done->result['deleted_count'] ?? null);
+        self::assertSame($old->sizeBytes, $done->result['freed_bytes'] ?? null);
+        self::assertNull($this->repository->findById($old->id));
+        self::assertFalse($this->storage->exists($old->storageKey));
+        self::assertNotNull($this->repository->findById($recent->id));
+        self::assertTrue($this->storage->exists($recent->storageKey));
     }
 
     public function testCleanupEnqueuesTaskRunRow(): void
