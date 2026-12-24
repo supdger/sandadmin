@@ -11,7 +11,7 @@ use PDO;
 use PDOException;
 
 /** 真实双库连接探针：只让下一次回滚失败，底层服务端会话保持存活，用于验证隔离释放。 */
-final class RollbackFailureProbePdo extends PDO
+final class RollbackProbePdo extends PDO
 {
     private static bool $failNextRollback = false;
 

@@ -27,7 +27,7 @@ use Sandadmin\Infra\Runtime\ProcessRecycle;
 use Sandadmin\Infra\Observability\MetricsRegistry;
 use Sandadmin\Infra\Runtime\WorkerDrain;
 use Sandadmin\Module\Setup\SetupCoordinator;
-use Sandadmin\Tests\Integration\Support\RollbackFailureProbePdo;
+use Sandadmin\Tests\Integration\Support\RollbackProbePdo;
 use Sandadmin\Tests\Support\ManualTicker;
 use Webman\Http\Request;
 use Webman\Http\Response;
@@ -210,7 +210,7 @@ final class ProcessDatabasePgTest extends TestCase
                     $connection->executeStatement('INSERT INTO ' . $table . ' (id) VALUES (1)');
                     self::assertGreaterThan(0, self::lockCount($control, $backendPid), '回滚失败注入前必须先看到真实事务锁');
                     if ($backendPid > 0) {
-                        RollbackFailureProbePdo::failNextRollback();
+                        RollbackProbePdo::failNextRollback();
                         throw new \RuntimeException('force injected rollback failure');
                     }
                 });
@@ -220,7 +220,7 @@ final class ProcessDatabasePgTest extends TestCase
             }
 
             self::assertTrue($database->isBroken(), '注入回滚失败后物理连接必须隔离');
-            self::waitBackendAndLocksGone($control, $backendPid);
+            self::waitRelease($control, $backendPid);
             try {
                 $heldStatement->executeQuery();
                 self::fail('外部保留的 Statement 在物理会话释放后必须失效');
@@ -513,7 +513,7 @@ final class ProcessDatabasePgTest extends TestCase
         return is_numeric($count) ? (int) $count : 0;
     }
 
-    private static function waitBackendAndLocksGone(\PDO $control, int $backendPid): void
+    private static function waitRelease(\PDO $control, int $backendPid): void
     {
         $sessionStatement = $control->prepare('SELECT COUNT(*) FROM pg_stat_activity WHERE pid = :pid');
         $lockStatement = $control->prepare('SELECT COUNT(*) FROM pg_locks WHERE pid = :pid');
@@ -540,7 +540,7 @@ final class ProcessDatabasePgTest extends TestCase
             connector: static function (array $databaseConfig): \PDO {
                 $config = DatabaseConfig::normalize($databaseConfig);
 
-                return new RollbackFailureProbePdo(
+                return new RollbackProbePdo(
                     DatabaseConfig::buildPdoDsn($config),
                     $config['user'],
                     $config['password'],
