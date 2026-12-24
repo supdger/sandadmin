@@ -249,7 +249,7 @@ const RELEASE_DEV_SCAN_WHITELIST = [
     'admin-web/eslint.config.js' => '2027-06-30',
 ];
 
-function releaseDevScanDateValid(string $date): bool
+function releaseExemptionDateValid(string $date): bool
 {
     if (preg_match('/^\d{4}-\d{2}-\d{2}$/', $date) !== 1) {
         return false;
@@ -263,7 +263,7 @@ function releaseDevScanWhitelisted(string $rel, ?string $today = null): bool
 {
     $today ??= gmdate('Y-m-d');
     foreach (RELEASE_DEV_SCAN_WHITELIST as $path => $expires) {
-        if (!releaseDevScanDateValid($expires) || $expires < $today) {
+        if (!releaseExemptionDateValid($expires) || $expires < $today) {
             continue;
         }
         $prefix = rtrim($path, '/');

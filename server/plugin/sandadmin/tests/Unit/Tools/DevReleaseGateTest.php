@@ -182,7 +182,7 @@ final class DevReleaseGateTest extends TestCase
         $whitelist = \RELEASE_DEV_SCAN_WHITELIST;
         self::assertNotSame([], $whitelist);
         foreach ($whitelist as $path => $expires) {
-            self::assertTrue(releaseDevScanDateValid($expires), "豁免未登记合法到期日：{$path}");
+            self::assertTrue(releaseExemptionDateValid($expires), "豁免未登记合法到期日：{$path}");
             self::assertTrue($expires >= gmdate('Y-m-d'), "豁免已到期未复核：{$path}");
         }
 
