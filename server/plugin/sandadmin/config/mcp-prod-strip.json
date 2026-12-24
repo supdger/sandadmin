@@ -1,0 +1,61 @@
+{
+  "schema_version": "1.0.0",
+  "kind": "sandadmin-dev-mcp-production-strip",
+  "owner": "S13",
+  "consumer": "N11 release packaging",
+  "production_strip": {
+    "remove_paths": [
+      "server/plugin/sandadmin/src/Application/Mcp",
+      "server/plugin/sandadmin/src/Domain/Mcp",
+      "server/plugin/sandadmin/src/Infra/Mcp",
+      "server/plugin/sandadmin/src/Http/McpController.php",
+      "server/plugin/sandadmin/config/mcp.php",
+      "server/plugin/sandadmin/config/mcp-prod-strip.json",
+      "server/plugin/sandadmin/tests/Contract/McpBusinessToolsTest.php",
+      "server/plugin/sandadmin/tests/Unit/Application/Mcp",
+      "server/plugin/sandadmin/tests/Unit/Infra/Mcp"
+    ],
+    "strip_sentinel_paths": [
+      "server/plugin/sandadmin/config/route.php"
+    ],
+    "expected_after_strip": {
+      "dev_mcp_routes": 0,
+      "dev_mcp_callable_tools": 0,
+      "dev_crud_entrypoints": 0,
+      "dev_config_residue": 0,
+      "env_re_enable_possible": false
+    },
+    "audit_targets": [
+      "tools/dev-only-paths.txt",
+      "server/plugin/sandadmin/src/Contract/Generated/McpToolRegistry.php dev_only entries",
+      "contract/openapi.yaml x-mcp-tools dev_only entries",
+      "server/plugin/sandadmin/src/Infra/Mcp/Biz/BusinessCatalog.php mappings and runners",
+      "Composer classmap",
+      "admin-web generated types and JavaScript bundles",
+      "dev trust-store and scaffold entrypoints"
+    ],
+    "deferred_remove_paths": [
+      {
+        "path": "server/plugin/sandadmin/src/Contract/Generated/McpToolRegistry.php",
+        "reason": "GeneratedIntegrity currently expects this artifact; N11 must remove it together with the generated-artifact manifest"
+      }
+    ],
+    "deferred_to_n11": [
+      "Composer package/classmap elimination",
+      "admin-web bundle residue scan",
+      "dev trust-store and scaffold entrypoint scan",
+      "generated-artifact integrity manifest adjustment"
+    ]
+  },
+  "runtime_hard_close": {
+    "deny_envs": ["prod", "production"],
+    "requires_dev_build_marker": true,
+    "requires_token_env": "SAND_MCP_DEV_TOKEN",
+    "requires_loopback_peer": true,
+    "write_enabled_default": false,
+    "write_enabled_env": "SAND_MCP_WRITE_ENABLED",
+    "rejects_forwarded_headers": true,
+    "origin_hosts": ["localhost", "127.0.0.1", "::1", "[::1]"],
+    "closed_response": 404
+  }
+}

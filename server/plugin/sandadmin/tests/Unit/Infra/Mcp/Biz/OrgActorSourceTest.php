@@ -23,6 +23,17 @@ final class OrgActorSourceTest extends TestCase
         self::assertNull($actor);
     }
 
+    public function testSuspendedUserIsNotResolved(): void
+    {
+        $connection = $this->createMock(Connection::class);
+        $connection->expects(self::once())
+            ->method('fetchAssociative')
+            ->with(self::callback(static fn (string $sql): bool => str_contains($sql, 'status = 1')), self::anything())
+            ->willReturn(false);
+
+        self::assertNull((new OrgActorSource())->resolve($this->identity(['*']), $connection));
+    }
+
     public function testSuperUserWithFullScopeKeepsSuper(): void
     {
         $connection = $this->createMock(Connection::class);
