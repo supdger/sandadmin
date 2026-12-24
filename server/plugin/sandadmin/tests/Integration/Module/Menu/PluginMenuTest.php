@@ -164,24 +164,24 @@ final class PluginMenuTest extends TestCase
         rmdir($dir);
     }
 
-    public function testSandAiHasFormalGroupAndThreePages(): void
+    public function testZeroPluginHostHasNoBuiltinAiEntries(): void
     {
         $items = $this->service()->sidebarItems($this->super);
-        $group = $this->node($items, 'ai');
-
-        self::assertSame('group', $group['type']);
-        self::assertSame('SandAI', $group['title']);
-        $children = $group['children'] ?? null;
-        self::assertIsArray($children);
         $keys = [];
-        $titles = [];
-        foreach ($children as $child) {
-            self::assertIsArray($child);
-            $keys[] = $child['key'] ?? null;
-            $titles[] = $child['title'] ?? null;
+        foreach ($items as $item) {
+            $keys[] = $item['key'] ?? null;
         }
-        self::assertSame(['ai:conversation', 'ai:provider', 'ai:knowledge'], $keys);
-        self::assertSame(['AI 对话工作台', '模型供应商', '知识库管理'], $titles);
+        self::assertSame(['home', 'system'], $keys);
+        self::assertNull($this->find($items, 'ai'));
+        self::assertNull($this->find($items, 'ai:conversation'));
+        self::assertNull($this->find($items, 'ai:provider'));
+        self::assertNull($this->find($items, 'ai:knowledge'));
+
+        $tree = $this->service()->loadTree(null, null);
+        self::assertNull($this->find($tree['items'], 'ai'));
+        self::assertNull($this->find($tree['items'], 'ai:conversation'));
+        self::assertNull($this->find($tree['items'], 'ai:provider'));
+        self::assertNull($this->find($tree['items'], 'ai:knowledge'));
     }
 
     public function testDeclaredMenusProduceGroupAndPages(): void

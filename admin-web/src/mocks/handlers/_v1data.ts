@@ -350,28 +350,11 @@ export const mockPermissionTree: PermissionGroup[] = [
       },
     ],
   },
-  {
-    group_key: 'ai',
-    group_title: 'SandAI',
-    menus: [
-      {
-        menu_key: 'ai:provider',
-        title: '模型供应商',
-        actions: [
-          { code: 'ai:provider:index', action: 'index', label: '查看' },
-          { code: 'ai:provider:create', action: 'create', label: '新增' },
-          { code: 'ai:provider:update', action: 'update', label: '编辑' },
-          { code: 'ai:provider:delete', action: 'delete', label: '删除' },
-          { code: 'ai:provider:test', action: 'test', label: '测试连接' },
-        ],
-      },
-    ],
-  },
 ];
 
 export function buildMenuTree(): MenuTree {
   return {
-    menu_version: 7,
+    menu_version: 8,
     items: [
       {
         key: 'home',
@@ -411,20 +394,6 @@ export function buildMenuTree(): MenuTree {
           { key: 'system:dict', type: 'page', title: '选项管理', icon: 'list', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/data/dict' },
           { key: 'system:file', type: 'page', title: '文件管理', icon: 'folder', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/data/file' },
           { key: 'system:announcement', type: 'page', title: '公告管理', icon: 'bell', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/data/notice' },
-        ],
-      },
-      {
-        key: 'ai',
-        type: 'group',
-        title: 'SandAI',
-        icon: 'star',
-        source: { kind: 'system' },
-        visible: true,
-        locked: { move: false, hide: false },
-        children: [
-          { key: 'ai:conversation', type: 'page', title: 'AI 对话工作台', icon: 'mail', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ai/workbench' },
-          { key: 'ai:provider', type: 'page', title: '模型供应商', icon: 'setting', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/ai/providers' },
-          { key: 'ai:knowledge', type: 'page', title: '知识库管理', icon: 'book', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ai/knowledge' },
         ],
       },
       {
