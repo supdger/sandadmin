@@ -356,6 +356,11 @@ final class PluginCompatibility
             $warnings = array_merge($warnings, $dbCheck['warnings']);
             $missingOptional = $dbCheck['missing_optional_extensions'];
         }
+        $normalizedDriver = strtolower(trim($driver));
+        if ($manifest->migrations !== null && !array_key_exists($normalizedDriver, $manifest->migrations->directories)) {
+            $problems[] = PackageText::message('migration_driver_dir_missing', ['driver' => $normalizedDriver]);
+            $errorCode ??= ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE;
+        }
 
         $depCheck = self::checkDependencies($manifest, $installedVersions);
         if (!$depCheck['ok']) {

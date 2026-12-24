@@ -134,6 +134,28 @@ final class PluginCompatibilityTest extends TestCase
         self::assertSame(['pg_trgm'], $present['missing_optional_extensions']);
     }
 
+    public function testMigrationDeclarationMustCoverTargetDriver(): void
+    {
+        $manifest = $this->parse([
+            'app' => 'sand-probe',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'databases' => ['pgsql', 'mysql'],
+            'migrations' => [
+                'namespace' => 'sand-probe',
+                'directories' => ['pgsql' => 'database/migrations/pgsql'],
+            ],
+        ]);
+
+        $pg = PluginCompatibility::evaluate($manifest, 'pgsql', '15.8');
+        self::assertTrue($pg['ok'], implode("\n", $pg['problems']));
+
+        $mysql = PluginCompatibility::evaluate($manifest, 'mysql', '8.4.3');
+        self::assertFalse($mysql['ok']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE, $mysql['error_code']);
+        self::assertStringContainsString('mysql', implode("\n", $mysql['problems']));
+    }
+
     public function testDependenciesReverseDependenciesAndDowngrade(): void
     {
         $manifest = $this->parse([
