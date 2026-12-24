@@ -27,7 +27,7 @@ final class OrgAuthority
      * @param list<int> $currentRoleIds
      * @param list<int> $proposedRoleIds
      */
-    public function assertRoleIdsWithinActor(OrgActor $actor, array $currentRoleIds, array $proposedRoleIds): void
+    public function assertRoleIdsWithin(OrgActor $actor, array $currentRoleIds, array $proposedRoleIds): void
     {
         if ($actor->isSuper) {
             return;
@@ -47,7 +47,7 @@ final class OrgAuthority
      * @param list<string>|null $proposedCodes
      * @param list<int>|null $proposedDeptIds
      */
-    public function assertRoleWriteWithinActor(
+    public function assertRoleWriteWithin(
         OrgActor $actor,
         int $roleId,
         ?array $proposedCodes = null,

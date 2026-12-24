@@ -166,6 +166,7 @@ final class AdminInitializer
             AdminInitText::text('auditor_role_remark'),
             'all',
             $this->auditorPermissions(),
+            true,
         );
         $this->seedSettings();
         $this->seedDictTypes();
@@ -228,16 +229,18 @@ final class AdminInitializer
     /**
      * @param list<string> $permissions
      */
-    private function ensureRole(string $name, string $code, string $remark, string $dataScope, array $permissions): void
+    private function ensureRole(string $name, string $code, string $remark, string $dataScope, array $permissions, bool $backfillMissing = false): void
     {
-        $existing = $this->connection->fetchOne(
-            'SELECT id FROM sand_system_role WHERE code = :code OR name = :name ORDER BY id ASC LIMIT 1',
+        $existing = $this->connection->fetchAssociative(
+            'SELECT id, code FROM sand_system_role WHERE code = :code OR name = :name ORDER BY id ASC LIMIT 1',
             ['code' => $code, 'name' => $name],
         );
-        if (is_numeric($existing)) {
-            // 内置系统角色不允许在界面改权限；升级/重复初始化只补新增加的只读码，
-            // 不删除实例上可能存在的其他历史授权，也不回写名称和说明。
-            $this->ensureRolePermissions((int) $existing, $permissions);
+        if (is_array($existing)) {
+            // 只有内置编码本身才视为存量内置角色；同名的用户自建角色保持原样。
+            // 回填只补新增只读码，不删除实例上的历史授权，也不回写名称和说明。
+            if ($backfillMissing && ($existing['code'] ?? null) === $code && is_numeric($existing['id'] ?? null)) {
+                $this->ensureRolePermissions((int) $existing['id'], $permissions);
+            }
             return;
         }
 

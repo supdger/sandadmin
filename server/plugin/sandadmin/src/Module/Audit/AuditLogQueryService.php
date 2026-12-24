@@ -32,13 +32,13 @@ final class AuditLogQueryService
      *
      * @return array{items: list<array<string, mixed>>, total: int, page: int, page_size: int}
      */
-    public function loginLogs(array $query, bool $allowMaskedAccountLookup = false): array
+    public function loginLogs(array $query, bool $allowMaskedLookup = false): array
     {
         $filters = $this->commonFilters($query);
         $dialect = SqlDialect::fromConnection($this->connection);
         $where = [];
         $params = [];
-        if ($filters['keyword'] !== '' && ($allowMaskedAccountLookup || self::ordinaryLoginKeywordUsable($filters['keyword']))) {
+        if ($filters['keyword'] !== '' && ($allowMaskedLookup || self::ordinaryLoginKeywordUsable($filters['keyword']))) {
             // 普通读者只能精确查找展示时完全可见的普通账号；会触发脱敏的
             // 手机号/邮箱候选直接不参与过滤，避免 exact-match + total 变成账号 oracle。
             $where[] = 'lower(username_input) = lower(:keyword)';

@@ -138,7 +138,7 @@ final class UserService
                 $authority = new OrgAuthority($this->connection);
                 $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids'], null, null, []);
                 $flags = $this->flagsForRoles($draft['role_ids']);
-                $authority->assertRoleIdsWithinActor($actor, [], $draft['role_ids']);
+                $authority->assertRoleIdsWithin($actor, [], $draft['role_ids']);
                 $authority->assertConfirmed($authority->roleIdsHighRisk($draft['role_ids']), $body['confirm'] ?? null);
                 $createdId = $this->insertUser($draft, $flags['is_super'], $flags['is_admin'], $actor->userId);
                 $this->replaceRoles($createdId, $draft['role_ids']);
@@ -203,7 +203,7 @@ final class UserService
                 );
                 $flags = $this->flagsForRoles($draft['role_ids']);
                 $authority = new OrgAuthority($this->connection);
-                $authority->assertRoleIdsWithinActor($actor, $lockedRoleIds, $draft['role_ids']);
+                $authority->assertRoleIdsWithin($actor, $lockedRoleIds, $draft['role_ids']);
                 $targetPrivileged = self::truthy($locked['is_super'] ?? false) || self::truthy($locked['is_admin'] ?? false);
                 $authority->assertConfirmed(
                     $targetPrivileged || $authority->roleIdsHighRisk(array_values(array_unique(array_merge($lockedRoleIds, $draft['role_ids'])))),
@@ -474,7 +474,7 @@ final class UserService
             $locked = $this->requireAliveForUpdate($id);
             $lockedRoleIds = array_values(array_unique($this->roleIdsForUser($id)));
             $authority = new OrgAuthority($this->connection);
-            $authority->assertRoleIdsWithinActor($actor, $lockedRoleIds, []);
+            $authority->assertRoleIdsWithin($actor, $lockedRoleIds, []);
             $targetPrivileged = self::truthy($locked['is_super'] ?? false) || self::truthy($locked['is_admin'] ?? false);
             $authority->assertConfirmed($targetPrivileged || $authority->roleIdsHighRisk($lockedRoleIds), $confirmed);
             $this->guardLastAdminLocked($locked, $id, false);
@@ -520,7 +520,7 @@ final class UserService
             $locked = $this->requireAliveForUpdate($id);
             $lockedRoleIds = array_values(array_unique($this->roleIdsForUser($id)));
             $authority = new OrgAuthority($this->connection);
-            $authority->assertRoleIdsWithinActor($actor, $lockedRoleIds, []);
+            $authority->assertRoleIdsWithin($actor, $lockedRoleIds, []);
             $targetPrivileged = self::truthy($locked['is_super'] ?? false) || self::truthy($locked['is_admin'] ?? false);
             $authority->assertConfirmed($targetPrivileged || $authority->roleIdsHighRisk($lockedRoleIds), $confirmed);
             if ($status === 2) {
@@ -560,7 +560,7 @@ final class UserService
             $locked = $this->requireAliveForUpdate($id);
             $lockedRoleIds = array_values(array_unique($this->roleIdsForUser($id)));
             $authority = new OrgAuthority($this->connection);
-            $authority->assertRoleIdsWithinActor($actor, $lockedRoleIds, []);
+            $authority->assertRoleIdsWithin($actor, $lockedRoleIds, []);
             $targetPrivileged = self::truthy($locked['is_super'] ?? false) || self::truthy($locked['is_admin'] ?? false);
             $authority->assertConfirmed($targetPrivileged || $authority->roleIdsHighRisk($lockedRoleIds), $confirmed);
             $nickname = OrgSql::str($locked['nickname'] ?? null);
@@ -590,7 +590,7 @@ final class UserService
             $this->assertRefs($deptId, null, $roleIds, $deptId, null, $lockedRoleIds);
             $flags = $this->flagsForRoles($roleIds);
             $authority = new OrgAuthority($this->connection);
-            $authority->assertRoleIdsWithinActor($actor, $lockedRoleIds, $roleIds);
+            $authority->assertRoleIdsWithin($actor, $lockedRoleIds, $roleIds);
             $targetPrivileged = self::truthy($locked['is_super'] ?? false) || self::truthy($locked['is_admin'] ?? false);
             $authority->assertConfirmed(
                 $targetPrivileged || $authority->roleIdsHighRisk(array_values(array_unique(array_merge($lockedRoleIds, $roleIds)))),

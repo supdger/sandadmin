@@ -19,7 +19,7 @@ use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\UserService;
 
 /** 用户写权限边界、超管保留和高危二次确认的服务级回归。 */
-final class UserServiceWriteGuardTest extends TestCase
+final class UserWriteGuardTest extends TestCase
 {
     private Connection $connection;
 

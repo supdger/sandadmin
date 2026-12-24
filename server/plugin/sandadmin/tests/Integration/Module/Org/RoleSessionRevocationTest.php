@@ -294,6 +294,7 @@ final class RoleSessionRevocationTest extends OrgCase
             'data_scope' => 'self',
             'permission_codes' => [PermissionRegistry::USER_CREATE],
             'base_version' => 1,
+            'confirm' => true,
         ], $this->actor(), 'req-admin-flag-on', '127.0.0.1', 'phpunit');
         self::assertTrue($this->isAdmin($userId));
 
@@ -301,6 +302,7 @@ final class RoleSessionRevocationTest extends OrgCase
             'data_scope' => 'self',
             'permission_codes' => [PermissionRegistry::USER_INDEX],
             'base_version' => 2,
+            'confirm' => true,
         ], $this->actor(), 'req-admin-flag-off', '127.0.0.1', 'phpunit');
         self::assertFalse($this->isAdmin($userId));
     }
@@ -322,7 +324,7 @@ final class RoleSessionRevocationTest extends OrgCase
         self::assertContains(PermissionRegistry::USER_CREATE, $beforePermissions);
         self::assertFalse($this->isAdmin($userId));
 
-        $this->roles()->setStatus($roleId, 2, $this->actor(), 'req-disable-permission-role', '127.0.0.1', 'phpunit');
+        $this->roles()->setStatus($roleId, 2, $this->actor(), 'req-disable-permission-role', '127.0.0.1', 'phpunit', true);
         $after = $this->users()->show($userId);
         $afterPermissions = $after['permissions'];
         self::assertIsArray($afterPermissions);

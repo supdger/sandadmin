@@ -177,13 +177,13 @@ final class PluginMenuTest extends TestCase
         self::assertSame(['home', 'system'], $keys);
         self::assertNull($this->find($items, 'ai'));
         self::assertNull($this->find($items, 'ai:conversation'));
-        self::assertNull($this->find($items, 'ai:provider'));
+        self::assertNull($this->find($items, 'system:user'));
         self::assertNull($this->find($items, 'ai:knowledge'));
 
         $tree = $this->service()->loadTree(null, null);
         self::assertNull($this->find($tree['items'], 'ai'));
         self::assertNull($this->find($tree['items'], 'ai:conversation'));
-        self::assertNull($this->find($tree['items'], 'ai:provider'));
+        self::assertNull($this->find($tree['items'], 'system:user'));
         self::assertNull($this->find($tree['items'], 'ai:knowledge'));
     }
 
@@ -320,7 +320,7 @@ final class PluginMenuTest extends TestCase
         self::assertSame('system:login-log:index', $loginLog['permission']);
         self::assertNull($this->find($items, 'system:dept'));
         self::assertNull($this->find($items, 'system:audit-log'));
-        self::assertNull($this->find($items, 'ai:provider'));
+        self::assertNull($this->find($items, 'system:user'));
 
         $guest = new OrgActor(5, '无系统权限', null, false, []);
         $guestItems = $this->service()->sidebarItems($guest);
@@ -366,23 +366,23 @@ final class PluginMenuTest extends TestCase
         self::assertNotNull($this->find([$system], 'system:plugin'));
     }
 
-    public function testAiCatalogNodeCanBeRenamedAndHidden(): void
+    public function testCatalogNodeCanBeRenamedAndHidden(): void
     {
         try {
-            $this->service()->updateNode('ai:provider', [
+            $this->service()->updateNode('system:user', [
                 'title' => '模型商',
                 'visible' => false,
-            ], $this->super, 'req-ai-menu-override', '127.0.0.1', 'phpunit');
+            ], $this->super, 'req-catalog-menu-override', '127.0.0.1', 'phpunit');
 
             $tree = $this->service()->loadTree(null, null);
-            $provider = $this->node($tree['items'], 'ai:provider');
+            $provider = $this->node($tree['items'], 'system:user');
             self::assertSame('模型商', $provider['title']);
             self::assertSame(false, $provider['visible']);
 
             $sidebar = $this->service()->mergeSidebar($this->service()->sidebarItems($this->super));
-            self::assertNull($this->find($sidebar, 'ai:provider'));
+            self::assertNull($this->find($sidebar, 'system:user'));
         } finally {
-            self::$conn->executeStatement('DELETE FROM sand_system_menu_override WHERE menu_key = ?', ['ai:provider']);
+            self::$conn->executeStatement('DELETE FROM sand_system_menu_override WHERE menu_key = ?', ['system:user']);
         }
     }
 }

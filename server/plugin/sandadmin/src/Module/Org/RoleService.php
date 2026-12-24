@@ -136,7 +136,7 @@ final class RoleService
         try {
             $this->connection->transactional(function () use ($id, $draft, $body, $actor, $before, $statusChanged, $requestId, $ip, $device): void {
                 $authority = new OrgAuthority($this->connection);
-                $authority->assertRoleWriteWithinActor($actor, $id);
+                $authority->assertRoleWriteWithin($actor, $id);
                 $authority->assertConfirmed($authority->roleIdsHighRisk([$id]), $body['confirm'] ?? null);
                 $this->connection->executeStatement(
                     'UPDATE sand_system_role SET name = :name, remark = :remark, status = :status, updated_by = :by, update_time = CURRENT_TIMESTAMP WHERE id = :id',
@@ -188,9 +188,9 @@ final class RoleService
         $replacementName = null;
         $this->connection->transactional(function () use ($id, $replacementRoleId, $actor, $confirmed, $name, $requestId, $ip, $device, &$moved, &$replacementName): void {
             $authority = new OrgAuthority($this->connection);
-            $authority->assertRoleWriteWithinActor($actor, $id);
+            $authority->assertRoleWriteWithin($actor, $id);
             if ($replacementRoleId !== null && $replacementRoleId > 0) {
-                $authority->assertRoleWriteWithinActor($actor, $replacementRoleId);
+                $authority->assertRoleWriteWithin($actor, $replacementRoleId);
             }
             $replacementRisk = $replacementRoleId !== null && $replacementRoleId > 0 && $authority->roleIdsHighRisk([$replacementRoleId]);
             $authority->assertConfirmed($authority->roleIdsHighRisk([$id]) || $replacementRisk, $confirmed);
@@ -260,7 +260,7 @@ final class RoleService
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.copy.' . $id, $body, function () use ($id, $source, $body, $name, $actor, $requestId, $ip, $device): array {
                 $authority = new OrgAuthority($this->connection);
-                $authority->assertRoleWriteWithinActor($actor, $id);
+                $authority->assertRoleWriteWithin($actor, $id);
                 $authority->assertConfirmed($authority->roleIdsHighRisk([$id]), $body['confirm'] ?? null);
                 $copiedRow = $this->dialect()->insertAndReturn(
                     $this->connection,
@@ -304,7 +304,7 @@ final class RoleService
         $statusChanged = $status !== OrgSql::int($row['status'] ?? 1);
         $this->connection->transactional(function () use ($id, $status, $actor, $confirmed, $name, $statusChanged, $requestId, $ip, $device): void {
             $authority = new OrgAuthority($this->connection);
-            $authority->assertRoleWriteWithinActor($actor, $id);
+            $authority->assertRoleWriteWithin($actor, $id);
             $authority->assertConfirmed($authority->roleIdsHighRisk([$id]), $confirmed);
             $this->connection->executeStatement(
                 'UPDATE sand_system_role SET status = :status, update_time = CURRENT_TIMESTAMP WHERE id = :id',
@@ -379,17 +379,18 @@ final class RoleService
         $baseVersion = is_numeric($rawVersion) ? (int) $rawVersion : -1;
         $submittedCodes = $this->submittedCodeList($body);
         $knownCodes = $this->knownPermissionCodes();
+        $effectiveDeptIds = $scope === 'custom' ? $deptIds : [];
         $affected = 0;
         $overreach = false;
         try {
-            $this->connection->transactional(function () use ($id, $scope, $deptIds, $submittedCodes, $knownCodes, $baseVersion, $body, $actor, $requestId, $ip, $device, &$affected, &$overreach): void {
+            $this->connection->transactional(function () use ($id, $scope, $effectiveDeptIds, $submittedCodes, $knownCodes, $baseVersion, $body, $actor, $requestId, $ip, $device, &$affected, &$overreach): void {
                 $row = $this->requireRow($id);
                 $this->assertWritable($row);
                 $name = OrgSql::str($row['name'] ?? null);
                 $existingCodes = $this->assignedPermissionCodes($id);
                 $codes = $this->codeList($submittedCodes, $existingCodes, $knownCodes);
                 if ($scope === 'custom') {
-                    $this->assertDeptIdsExist($deptIds);
+                    $this->assertDeptIdsExist($effectiveDeptIds);
                 }
                 foreach (array_values(array_unique(array_merge($existingCodes, $codes))) as $code) {
                     if (!$actor->can($code)) {
@@ -398,8 +399,8 @@ final class RoleService
                     }
                 }
                 $authority = new OrgAuthority($this->connection);
-                $authority->assertRoleWriteWithinActor($actor, $id, $codes, $scope, $deptIds);
-                $proposedRisk = $authority->definitionHighRisk($authority->proposedDefinition(false, $codes, $scope, $deptIds));
+                $authority->assertRoleWriteWithin($actor, $id, $codes, $scope, $effectiveDeptIds);
+                $proposedRisk = $authority->definitionHighRisk($authority->proposedDefinition(false, $codes, $scope, $effectiveDeptIds));
                 $authority->assertConfirmed($authority->roleIdsHighRisk([$id]) || $proposedRisk, $body['confirm'] ?? null);
                 $this->guardSelfLockout($id, $codes, $actor);
                 $updated = $this->connection->executeStatement(
@@ -422,7 +423,7 @@ final class RoleService
                     $this->connection->insert('sand_system_role_permission', ['role_id' => $id, 'permission_code' => $code]);
                 }
                 $this->connection->executeStatement('DELETE FROM sand_system_role_dept WHERE role_id = ?', [$id]);
-                foreach ($deptIds as $deptId) {
+                foreach ($effectiveDeptIds as $deptId) {
                     $this->connection->insert('sand_system_role_dept', ['role_id' => $id, 'dept_id' => $deptId]);
                 }
                 $this->revokeHolderSessions($id);
