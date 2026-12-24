@@ -87,9 +87,8 @@ final class MenuService
     public function sidebarItems(?OrgActor $actor): array
     {
         // 侧栏基础项由契约 x-sidebar-menus 派生（PermissionRegistry::SIDEBAR）；
-        // ai:* 独立成 SandAI 目录，system:* 留在系统目录。
+        // 宿主不内置业务插件目录，插件项只按 manifest 声明进入菜单。
         $systemChildren = [];
-        $aiChildren = [];
         foreach (PermissionRegistry::SIDEBAR as $menu) {
             $permission = $menu['key'] . ':index';
             if ($actor !== null && !$actor->can($permission)) {
@@ -97,11 +96,7 @@ final class MenuService
             }
             $node = self::sidebarPage($menu['key'], $menu['title'], $menu['icon'], $menu['path']);
             $node['permission'] = $permission;
-            if (str_starts_with($menu['key'], 'ai:')) {
-                $aiChildren[] = $node;
-            } else {
-                $systemChildren[] = $node;
-            }
+            $systemChildren[] = $node;
         }
         foreach ($this->pluginItems($actor, false) as $node) {
             $systemChildren[] = $node;
@@ -112,12 +107,6 @@ final class MenuService
             $system['children'] = $systemChildren;
             $items[] = $system;
         }
-        if ($aiChildren !== []) {
-            $ai = $this->sidebarGroup('ai', 'SandAI', 'star');
-            $ai['children'] = $aiChildren;
-            $items[] = $ai;
-        }
-
         return $items;
     }
 
@@ -567,24 +556,16 @@ final class MenuService
     {
         $home = $this->catalogNode('home', 'page', '工作台', 'home', '/');
         $systemChildren = [];
-        $aiChildren = [];
         foreach (PermissionRegistry::SIDEBAR as $menu) {
-            $node = $this->catalogNode($menu['key'], 'page', $menu['title'], $menu['icon'], $menu['path']);
-            if (str_starts_with($menu['key'], 'ai:')) {
-                $aiChildren[] = $node;
-            } else {
-                $systemChildren[] = $node;
-            }
+            $systemChildren[] = $this->catalogNode($menu['key'], 'page', $menu['title'], $menu['icon'], $menu['path']);
         }
         foreach ($this->pluginItems(null, true) as $node) {
             $systemChildren[] = $node;
         }
         $system = $this->catalogNode('system', 'group', '系统', 'setting', null);
         $system['children'] = $systemChildren;
-        $ai = $this->catalogNode('ai', 'group', 'SandAI', 'star', null);
-        $ai['children'] = $aiChildren;
 
-        return [$home, $system, $ai];
+        return [$home, $system];
     }
 
     /**
@@ -664,7 +645,7 @@ final class MenuService
                 continue;
             }
             $node = $target['node'];
-            $icon = $this->textOrNull($node['icon'] ?? null) ?? ($parentKey === 'ai' ? 'star' : 'setting');
+            $icon = $this->textOrNull($node['icon'] ?? null) ?? 'setting';
             $group = $this->sidebarGroup($parentKey, OrgSql::str($node['title'] ?? null), $icon);
             if (array_key_exists('visible', $node)) {
                 $group['visible'] = $node['visible'];
@@ -1259,7 +1240,7 @@ final class MenuService
 
     private function isCatalogKey(string $key): bool
     {
-        if ($key === 'home' || $key === 'system' || $key === 'ai' || str_starts_with($key, 'system:') || str_starts_with($key, 'ai:') || str_starts_with($key, 'plugin:')) {
+        if ($key === 'home' || $key === 'system' || str_starts_with($key, 'system:') || str_starts_with($key, 'plugin:')) {
             return true;
         }
 

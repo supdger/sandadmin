@@ -18,6 +18,18 @@ const pluginPage: MyMenuNode = {
   plugin: 'sand-hello',
 };
 
+function page(key: string, path: string, permission?: string): MyMenuNode {
+  return {
+    key,
+    type: 'page',
+    title: key,
+    icon: null,
+    path,
+    url: null,
+    permission,
+  };
+}
+
 describe('resolveMenuTitle', () => {
   it('translates plugin titles through the plugin-<code> namespace', () => {
     expect(resolveMenuTitle(pluginPage)).toBe('你好插件');
@@ -34,17 +46,7 @@ describe('resolveMenuTitle', () => {
 });
 
 describe('filterMenuTree', () => {
-  const page = (key: string, path: string): MyMenuNode => ({
-    key,
-    type: 'page',
-    title: key,
-    icon: null,
-    path,
-    url: null,
-    permission: `${key}:index`,
-  });
-
-  it('按查看权限隐藏 SandAI 菜单', () => {
+  it('按节点携带的查看权限隐藏系统菜单', () => {
     const group: MyMenuNode = {
       key: 'system',
       type: 'group',
@@ -53,29 +55,31 @@ describe('filterMenuTree', () => {
       path: null,
       url: null,
       children: [
-        page('system:user', '/system/user'),
-        page('ai:provider', '/system/ai/providers'),
-        page('ai:conversation', '/ai/workbench'),
-        page('ai:knowledge', '/ai/knowledge'),
+        page('system:user', '/system/user', 'system:user:index'),
+        page('system:role', '/system/role', 'system:role:index'),
+        page('system:login-log', '/system/logs/login', 'system:login-log:index'),
       ],
     };
 
-    const withoutAi = filterMenuTree([group], ['system:user:index']);
-    expect(withoutAi[0]?.children?.map((item) => item.key)).toEqual(['system:user']);
+    const filtered = filterMenuTree([group], ['system:user:index', 'system:login-log:index']);
+    expect(filtered[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'system:login-log']);
+    expect(filterMenuTree([group], ['*'])[0]?.children).toHaveLength(3);
+    expect(filterMenuTree([group], [])).toEqual([]);
+  });
 
-    const withAllAi = filterMenuTree(
-      [group],
-      ['system:user:index', 'ai:provider:index', 'ai:conversation:index', 'ai:knowledge:index'],
-    );
-    expect(withAllAi[0]?.children?.map((item) => item.key)).toEqual([
-      'system:user',
-      'ai:provider',
-      'ai:conversation',
-      'ai:knowledge',
+  it('不猜插件菜单权限，未知插件入口原样保留', () => {
+    const filtered = filterMenuTree([pluginPage], []);
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.key).toBe('plugin:sand-hello:home');
+  });
+
+  it('对已不属于宿主的页面菜单 fail-closed，避免空权限或 * 放行出死链', () => {
+    const legacy = page('legacy:removed', '/legacy/removed');
+    expect(filterMenuTree([legacy], ['*'])).toEqual([]);
+    expect(filterMenuTree([page('home', '/'), page('preferences', '/preferences'), legacy], [])).toEqual([
+      expect.objectContaining({ key: 'home' }),
+      expect.objectContaining({ key: 'preferences' }),
     ]);
-
-    const withProvider = filterMenuTree([group], ['system:user:index', 'ai:provider:index']);
-    expect(withProvider[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'ai:provider']);
   });
 });
 
@@ -106,23 +110,5 @@ describe('toNavItems', () => {
     };
     const items = toNavItems([plain]) as Array<{ text?: unknown }>;
     expect(items[0]?.text).toBe('工作台');
-  });
-});
-
-describe('filterMenuTree', () => {
-  const knowledgePage: MyMenuNode = {
-    key: 'ai:knowledge',
-    type: 'page',
-    title: '知识库管理',
-    icon: 'book',
-    path: '/ai/knowledge',
-    url: null,
-    permission: 'ai:knowledge:index',
-  };
-
-  it('keeps the knowledge menu only with ai:knowledge:index', () => {
-    expect(filterMenuTree([knowledgePage], ['ai:knowledge:index'])).toHaveLength(1);
-    expect(filterMenuTree([knowledgePage], ['system:user:index'])).toHaveLength(0);
-    expect(filterMenuTree([knowledgePage], ['*'])).toHaveLength(1);
   });
 });

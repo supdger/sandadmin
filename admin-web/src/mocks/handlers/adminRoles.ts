@@ -40,6 +40,18 @@ function permissionsOf(roleId: string): RolePermissions {
   };
 }
 
+function permissionTreeCodes(): Set<string> {
+  const codes = new Set<string>();
+  for (const group of mockPermissionTree) {
+    for (const menu of group.menus) {
+      for (const action of menu.actions) {
+        codes.add(action.code);
+      }
+    }
+  }
+  return codes;
+}
+
 export default [
   http.get(`${v1Base}/roles`, ({ request }) => {
     const auth = requirePermission(request, ROLE_PERMS.index);
@@ -270,10 +282,12 @@ export default [
         base_version: ['权限配置已被他人修改，请刷新后重试'],
       });
     }
+    const knownCodes = permissionTreeCodes();
+    const hiddenGrants = current.permission_codes.filter((code) => !knownCodes.has(code));
     mockRolePermissions.set(role.id, {
       data_scope: body.data_scope,
       dept_ids: body.dept_ids ?? [],
-      permission_codes: body.permission_codes ?? [],
+      permission_codes: Array.from(new Set([...(body.permission_codes ?? []), ...hiddenGrants])),
       base_version: current.base_version + 1,
     });
     bumpAuthzVersion();

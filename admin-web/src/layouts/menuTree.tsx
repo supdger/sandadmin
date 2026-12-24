@@ -70,10 +70,20 @@ export function toNavItems(menus: MyMenuNode[], depth = 0): NavItems {
 }
 
 // 后端在 /me/menus 节点上携带 permission；这里只做同一口径的兜底显隐，
-// 不在前端另维护一份菜单权限映射，避免两侧漂移。无 permission 的自建节点全员可见。
+// 不在前端另维护一份菜单权限映射，避免两侧漂移。无 permission 的自建/插件节点不猜权限，
+// 但已经不属宿主的未知页面 fail-closed，避免空权限或 * 放行出死链。
+const UNGATED_HOST_MENU_KEYS = new Set(['home', 'preferences']);
+
 function menuVisible(item: MyMenuNode, permissions: Set<string>): boolean {
   const required = item.permission;
-  return !required || permissions.has(required) || permissions.has('*');
+  if (required) {
+    return permissions.has(required) || permissions.has('*');
+  }
+  return item.type !== 'page'
+    || UNGATED_HOST_MENU_KEYS.has(item.key)
+    || Boolean(item.plugin)
+    || item.key.startsWith('plugin:')
+    || item.key.startsWith('custom:');
 }
 
 /** 递归隐藏没有权限的系统菜单；空分组一并去掉。 */

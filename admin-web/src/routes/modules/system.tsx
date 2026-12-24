@@ -1,13 +1,11 @@
 import type { RouteObject } from 'react-router';
 
-import { AiProvidersPage } from '@/pages/system/ai-providers/AiProvidersPage';
 import { AuditLogsPage } from '@/pages/system/logs/AuditLogsPage';
 import { LoginLogsPage } from '@/pages/system/logs/LoginLogsPage';
 import { PluginsPage } from '@/pages/system/plugins/PluginsPage';
 import { SystemUpdatePage } from '@/pages/system/update/SystemUpdatePage';
 import { TasksPage } from '@/pages/system/tasks/TasksPage';
 import {
-  PATH_SYSTEM_AI_PROVIDERS,
   PATH_SYSTEM_AUDIT_LOGS,
   PATH_SYSTEM_LOGIN_LOGS,
   PATH_SYSTEM_PLUGINS,
@@ -41,11 +39,6 @@ const routes: RouteObject[] = [
     path: PATH_SYSTEM_AUDIT_LOGS,
     element: <AuditLogsPage />,
     handle: { title: 'logs:auditTitle', permission: 'system:audit-log:index' },
-  },
-  {
-    path: PATH_SYSTEM_AI_PROVIDERS,
-    element: <AiProvidersPage />,
-    handle: { title: 'aiProviders:title', permission: 'ai:provider:index' },
   },
 ];
 
