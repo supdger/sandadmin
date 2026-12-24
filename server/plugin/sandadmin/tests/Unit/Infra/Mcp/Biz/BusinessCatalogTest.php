@@ -61,7 +61,8 @@ final class BusinessCatalogTest extends TestCase
             $required = $entry['input']['required'] ?? [];
             self::assertIsArray($required, $entry['name']);
             self::assertContains('idempotency_key', $required, $entry['name']);
-            self::assertSame($entry['name'] !== 'biz_role_delete', $entry['input']['additionalProperties'], $entry['name']);
+            $openInput = !in_array($entry['name'], ['biz_role_delete', 'biz_role_update'], true);
+            self::assertSame($openInput, $entry['input']['additionalProperties'], $entry['name']);
             if ($entry['tier'] === ToolTier::Write) {
                 $writes++;
             }
@@ -84,6 +85,22 @@ final class BusinessCatalogTest extends TestCase
             self::assertIsArray($required, $name);
             self::assertContains('status', $required, $name);
         }
+    }
+
+    public function testRoleUpdateDoesNotAdvertiseStatus(): void
+    {
+        foreach (BusinessCatalog::entries() as $entry) {
+            if ($entry['name'] !== 'biz_role_update') {
+                continue;
+            }
+            $properties = $entry['input']['properties'] ?? [];
+            self::assertIsArray($properties);
+            self::assertArrayHasKey('name', $properties);
+            self::assertArrayNotHasKey('status', $properties);
+            self::assertFalse($entry['input']['additionalProperties']);
+            return;
+        }
+        self::fail('biz_role_update 未登记');
     }
 
     public function testRoleDeleteDoesNotAdvertiseReplacement(): void
@@ -117,7 +134,7 @@ final class BusinessCatalogTest extends TestCase
 
     public function testHighRiskToolsAreN4ListOnly(): void
     {
-        $expected = ['users_export', 'users_reset_password', 'users_assign_roles', 'roles_save_permissions'];
+        $expected = ['users_export', 'users_reset_password', 'users_assign_roles', 'roles_save_permissions', 'roles_status'];
         $got = [];
         foreach (BusinessCatalog::entries() as $entry) {
             if ($entry['tier'] === ToolTier::HighRisk) {

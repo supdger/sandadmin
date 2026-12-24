@@ -12,6 +12,7 @@ use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Auth\SessionAuthenticator;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\Security\DatabaseLimitStore;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgException;
@@ -52,6 +53,7 @@ final class SudoService
         if (!is_array($user)) {
             throw OrgException::unauthenticated();
         }
+        $this->assertConfirmAllowed($userId);
         $hash = is_string($user['password_hash'] ?? null) ? $user['password_hash'] : '';
         $actor = new OrgActor(
             $userId,
@@ -141,6 +143,42 @@ final class SudoService
         );
         if ($valid === false || $valid === null) {
             throw OrgException::sudoRequired();
+        }
+    }
+
+    /**
+     * sudo 输入的是真实账号密码，不能只靠登录页限流。确认次数按账号跨会话共享；
+     * 先计数再验密码，并发猜测也不能绕过窗口上限。
+     */
+    private function assertConfirmAllowed(int $userId): void
+    {
+        $limit = 10;
+        $windowSeconds = 600;
+        if (function_exists('config')) {
+            $config = config('plugin.sandadmin.rate_limit');
+            $rule = is_array($config) && is_array($config['sudo'] ?? null) ? $config['sudo'] : [];
+            if (is_int($rule['account_limit'] ?? null)) {
+                $limit = max(1, $rule['account_limit']);
+            }
+            if (is_int($rule['account_window_seconds'] ?? null)) {
+                $windowSeconds = max(1, $rule['account_window_seconds']);
+            }
+        }
+        $decision = (new DatabaseLimitStore($this->connection))->hit(
+            'account',
+            'sudo|user:' . $userId,
+            $limit,
+            $windowSeconds,
+        );
+        if (!$decision->allowed) {
+            $message = ErrorText::forCode(ErrorCodeRegistry::RATE_LIMITED);
+            throw new AuthLoginException(
+                ErrorCodeRegistry::RATE_LIMITED,
+                $message,
+                [],
+                429,
+                max(1, $decision->retryAfterSeconds),
+            );
         }
     }
 

@@ -9,9 +9,11 @@ namespace Sandadmin\Tests\Security;
 
 use PHPUnit\Framework\Attributes\Group;
 use Sandadmin\Contract\Generated\PermissionRegistry;
+use Sandadmin\Domain\Mcp\CallContext;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Http\OrgController;
 use Sandadmin\Http\PrincipalProvider;
+use Sandadmin\Infra\Mcp\Biz\BizDispatch;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgSql;
@@ -134,6 +136,40 @@ final class RbacSecurityTest extends SecurityCase
             . ' WHERE module = \'user\' AND action = \'reset-password\' AND target_id = ? AND succeeded = true',
             [(string) $targetId],
         )));
+
+        $expiredSession = $this->addSessionWithToken($operatorId);
+        $this->conn->update('sand_system_session', [
+            'expire_time' => gmdate('Y-m-d H:i:s', time() - 60),
+        ], ['id' => $expiredSession['id']]);
+        $expired = $this->httpJson('POST', '/api/admin/v1/sudo/confirm', $expiredSession['token'], ['password' => self::PASSWORD]);
+        self::assertSame(401, $expired['status']);
+        self::assertSame('SESSION_EXPIRED', $expired['body']['code'] ?? null);
+
+        $malformed = $this->httpJson('POST', '/api/admin/v1/sudo/confirm', 'not-a-session-token', ['password' => self::PASSWORD]);
+        self::assertSame(401, $malformed['status']);
+        self::assertSame('UNAUTHENTICATED', $malformed['body']['code'] ?? null);
+    }
+
+    public function testSudoConfirmAccountLimited(): void
+    {
+        $this->ensureHttpServer();
+        $deptId = $this->addDept('安测 sudo 限流部');
+        $operatorId = $this->addUser($deptId, '13800121803', '安测 sudo 限流账号', true);
+        $session = $this->addSessionWithToken($operatorId);
+
+        for ($attempt = 1; $attempt <= 10; $attempt++) {
+            $wrong = $this->httpJson('POST', '/api/admin/v1/sudo/confirm', $session['token'], ['password' => 'WrongPass' . $attempt]);
+            self::assertSame(401, $wrong['status']);
+            self::assertSame('CREDENTIAL_INVALID', $wrong['body']['code'] ?? null);
+        }
+
+        $limited = $this->httpJson('POST', '/api/admin/v1/sudo/confirm', $session['token'], ['password' => 'WrongPass11']);
+        self::assertSame(429, $limited['status']);
+        self::assertSame('RATE_LIMITED', $limited['body']['code'] ?? null);
+
+        $correct = $this->httpJson('POST', '/api/admin/v1/sudo/confirm', $session['token'], ['password' => self::PASSWORD]);
+        self::assertSame(429, $correct['status']);
+        self::assertSame('RATE_LIMITED', $correct['body']['code'] ?? null);
     }
 
     public function testDeptScopeEnforced(): void
@@ -190,6 +226,31 @@ final class RbacSecurityTest extends SecurityCase
         try {
             $this->kernel->users->update($insideId, $move, $lead, 'req-sec-move', '127.0.0.1', 'phpunit');
             self::fail('不能把用户移出自己数据范围');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+        }
+    }
+
+    public function testMcpDisableCheckHonorsActorDeptScope(): void
+    {
+        $rootId = $this->addDept('安测 MCP 总部');
+        $outsideId = $this->addDept('安测 MCP 外部');
+        $roleId = $this->addRole('安测 MCP 部门管理员', 'dept_and_child');
+        $this->grant($roleId, PermissionRegistry::USER_UPDATE);
+        $leadId = $this->addUser($rootId, '13800121104', '安测 MCP 部门经理');
+        $outsideUserId = $this->addUser($outsideId, '13800121105', '安测 MCP 外部账号');
+        $this->attachRole($leadId, $roleId);
+        $lead = $this->actorFor($leadId);
+
+        try {
+            BizDispatch::call(
+                $this->kernel,
+                $lead,
+                'users_disable_check',
+                ['user_id' => (string) $outsideUserId],
+                new CallContext('req-sec-mcp-disable-check', '127.0.0.1', 'phpunit'),
+            );
+            self::fail('MCP 停用检查不能泄露数据范围外账号');
         } catch (OrgException $error) {
             self::assertSame(403, $error->status);
         }

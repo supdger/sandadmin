@@ -55,6 +55,7 @@ return [
     'runtime_webman_config_required' => '任务运行时需要 webman 配置环境',
     'schedule_code_invalid' => '任务编码不正确',
     'status_invalid' => '状态不正确',
+    'role_status_requires_confirmation' => '角色启停需要由真人确认，机器调用只能生成待确认请求',
     'task_id_invalid' => '任务编号不正确',
     'task_state_invalid' => '任务状态不正确',
     'task_type_invalid' => '任务类型不正确',

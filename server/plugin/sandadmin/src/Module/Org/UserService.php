@@ -205,7 +205,7 @@ final class UserService
                     throw OrgException::invalid([], ErrorText::detail('user_self_super_demote_forbidden'));
                 }
                 $this->assertSuperTargetWritable($before, $actor, 'update');
-                if ($this->truthy($before['is_super'] ?? false) || $flags['is_super']) {
+                if ($rolesChanged || $this->truthy($before['is_super'] ?? false) || $flags['is_super']) {
                     $this->sudo->assertActive($actor);
                 }
                 $this->connection->executeStatement(

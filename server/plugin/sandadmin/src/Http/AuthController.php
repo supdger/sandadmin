@@ -13,6 +13,8 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Domain\Auth\SessionPolicy;
+use Sandadmin\Domain\Exception\SessionExpiredException;
+use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Infra\Auth\SessionAuthenticator;
 use Sandadmin\Infra\Db\DatabaseFailure;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
@@ -203,8 +205,19 @@ final class AuthController
             );
 
             return $this->send(ApiOutcome::ok($result, $requestId));
+        } catch (SessionExpiredException|UnauthenticatedException $error) {
+            $message = $error->getMessage() === $error->errorCode()
+                ? ErrorText::forCode($error->errorCode())
+                : $error->getMessage();
+
+            return $this->send(ApiOutcome::fail($error->httpStatus(), $error->errorCode(), $message, [], $requestId));
         } catch (AuthLoginException $error) {
-            return $this->send(ApiOutcome::fail($error->httpStatus, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+            $response = $this->send(ApiOutcome::fail($error->httpStatus, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+            if ($error->retryAfterSeconds !== null) {
+                return $response->withHeader('Retry-After', (string) max(1, $error->retryAfterSeconds));
+            }
+
+            return $response;
         } catch (OrgException $error) {
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
         } catch (Throwable $error) {

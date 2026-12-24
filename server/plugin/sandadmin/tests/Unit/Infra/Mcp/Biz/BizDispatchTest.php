@@ -79,6 +79,23 @@ final class BizDispatchTest extends TestCase
         );
     }
 
+    public function testRoleUpdateRejectsStatusBypass(): void
+    {
+        try {
+            BizDispatch::call(
+                BizKernel::fromConnection($this->idempotentConnection()),
+                $this->actor(),
+                'roles_update',
+                ['role_id' => '2', 'name' => '测试角色', 'status' => '2', 'idempotency_key' => 'role_update'],
+                $this->context(),
+            );
+            self::fail('机器调用不得借通用修改直接启停角色');
+        } catch (OrgException $error) {
+            self::assertSame(ErrorCodeRegistry::VALIDATION_FAILED, $error->errorCode);
+            self::assertArrayHasKey('status', $error->fields);
+        }
+    }
+
     public function testRoleDeleteRejectsReplacementGrant(): void
     {
         try {
