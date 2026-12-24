@@ -77,7 +77,7 @@ final class RoleServicePermissionTest extends TestCase
         $connection->executeStatement('CREATE TABLE sand_system_role_permission (role_id INTEGER NOT NULL, permission_code VARCHAR(128) NOT NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_role_dept (role_id INTEGER NOT NULL, dept_id INTEGER NOT NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_user_role (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL)');
-        $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, delete_time DATETIME NULL, authz_version INTEGER NOT NULL DEFAULT 1, update_time DATETIME NULL, nickname VARCHAR(20) NOT NULL DEFAULT \'\', dept_id INTEGER NULL, is_super BOOLEAN NOT NULL DEFAULT 0, must_change_password BOOLEAN NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 1)');
+        $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, delete_time DATETIME NULL, authz_version INTEGER NOT NULL DEFAULT 1, update_time DATETIME NULL, nickname VARCHAR(20) NOT NULL DEFAULT \'\', dept_id INTEGER NULL, is_super BOOLEAN NOT NULL DEFAULT 0, is_admin BOOLEAN NOT NULL DEFAULT 0, must_change_password BOOLEAN NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 1)');
         $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, revoked_time DATETIME NULL, revoked_reason VARCHAR(32) NULL)');
         $connection->executeStatement(
             'CREATE TABLE sand_system_audit_log ('

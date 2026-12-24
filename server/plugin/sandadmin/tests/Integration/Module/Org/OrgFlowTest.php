@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Org;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Http\ScheduleHttp;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
@@ -109,6 +110,30 @@ final class OrgFlowTest extends TestCase
         IntegrationSnowflakeFactory::ensureRuntime();
         self::wipe();
         $this->actor = new OrgActor(0, '测试账号', null, true, ['*']);
+    }
+
+    public function testScopedAdminCanConfigureCreatedRoleWithinOwnScope(): void
+    {
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [
+            PermissionRegistry::ROLE_CREATE,
+            PermissionRegistry::ROLE_PERMISSION_UPDATE,
+            PermissionRegistry::USER_INDEX,
+        ]);
+
+        $created = self::$kernel->roles->create(['name' => '受限新角色'], $limitedActor, 'req-scoped-role-create', '127.0.0.1', null);
+        self::assertSame('self', $created['data_scope']);
+        $roleId = OrgSql::int($created['id']);
+
+        self::$kernel->roles->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_INDEX],
+            'base_version' => 1,
+        ], $limitedActor, 'req-scoped-role-save', '127.0.0.1', null);
+
+        self::assertSame(
+            [PermissionRegistry::USER_INDEX],
+            self::$conn->fetchFirstColumn('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$roleId]),
+        );
     }
 
     public function testUserRenameRereadAndDuplicates(): void

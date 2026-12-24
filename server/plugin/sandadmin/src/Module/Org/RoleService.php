@@ -99,12 +99,13 @@ final class RoleService
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
                 $inserted = $this->dialect()->insertAndReturn(
                     $this->connection,
-                    'INSERT INTO sand_system_role (name, code, remark, status, created_by, updated_by)'
-                    . ' VALUES (:name, :code, :remark, :status, :by, :by)',
+                    'INSERT INTO sand_system_role (name, code, remark, data_scope, status, created_by, updated_by)'
+                    . ' VALUES (:name, :code, :remark, :scope, :status, :by, :by)',
                     [
                         'name' => $draft['name'],
                         'code' => 'role_' . bin2hex(random_bytes(8)),
                         'remark' => $draft['remark'],
+                        'scope' => $actor->isSuper ? 'dept_and_child' : 'self',
                         'status' => $draft['status'],
                         'by' => $actor->writerId(),
                     ],
@@ -725,8 +726,6 @@ final class RoleService
             return;
         }
         $adminCodes = implode(', ', array_map(static fn (string $code): string => "'" . $code . "'", PermissionRegistry::ADMIN_CODES));
-        $adminTrue = $this->dialect()->booleanLiteral(true);
-        $adminFalse = $this->dialect()->booleanLiteral(false);
         $this->connection->executeStatement(
             'UPDATE sand_system_user SET is_admin = CASE WHEN EXISTS ('
             . 'SELECT 1 FROM sand_system_user_role ur'
@@ -734,7 +733,7 @@ final class RoleService
             . ' LEFT JOIN sand_system_role_permission rp ON rp.role_id = r.id'
             . ' WHERE ur.user_id = sand_system_user.id'
             . ' AND (r.is_super OR rp.permission_code IN (' . $adminCodes . '))'
-            . ') THEN ' . $adminTrue . ' ELSE ' . $adminFalse . ' END, update_time = CURRENT_TIMESTAMP'
+            . ') THEN TRUE ELSE FALSE END, update_time = CURRENT_TIMESTAMP'
             . ' WHERE id IN (:ids)',
             ['ids' => $userIds],
             ['ids' => ArrayParameterType::INTEGER],
