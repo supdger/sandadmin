@@ -25,6 +25,7 @@ return [
     'lifecycle_lock_acquire_failed' => '无法锁定插件生命周期：{{file}}',
     'journal_registry_snapshot_missing' => 'journal 未带可识别的账本快照，账本状态无法确认，不能结案',
     'journal_registry_authoritative_installed' => 'journal 未带账本快照，按当前账本已装状态收口：{{app}}',
+    'journal_uninstalled_dir_purged' => '清掉已卸载插件的遗留目录 {{path}}',
     'journal_registry_restore_deferred' => '插件目录未恢复，账本保持卸载态不变',
     'journal_retained' => 'journal 保留待下次恢复 {{id}}',
     'journal_registry_restore_missing' => '账本恢复口缺失，无法恢复插件账本 {{app}}',

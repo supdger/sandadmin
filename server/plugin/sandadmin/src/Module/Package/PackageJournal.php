@@ -139,7 +139,12 @@ final class PackageJournal
                 // 提交决定已落盘，只能向前收口：插件运行目录与备份都必须清完；
                 // 旧版误恢复留下的目录不能再和 uninstalled 账本分裂共存。
                 if (is_string($plugin) && is_dir($plugin)) {
-                    $canFinish = $this->removeGuarded($plugin, $this->pluginRoots($plugin), $notes, '清掉已卸载插件的遗留目录 ' . $plugin);
+                    $canFinish = $this->removeGuarded(
+                        $plugin,
+                        $this->pluginRoots($plugin),
+                        $notes,
+                        PackageText::message('journal_uninstalled_dir_purged', ['path' => $plugin]),
+                    );
                 }
                 if ($canFinish && is_string($backup) && is_dir($backup)) {
                     $canFinish = $this->removeGuarded($backup, [$this->workDir], $notes, '清掉已卸载插件的遗留备份 ' . $backup);
