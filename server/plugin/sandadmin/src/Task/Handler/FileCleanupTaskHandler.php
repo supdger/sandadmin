@@ -45,6 +45,7 @@ final class FileCleanupTaskHandler implements TaskHandler
         $rows = $files->candidates($cutoff);
         $deleted = 0;
         $freed = 0;
+        $handledFiles = 0;
         foreach ($rows as $row) {
             if (!$row['tombstoned'] && !$files->retireActiveFile($row['id'], $cutoff)) {
                 continue;
@@ -57,6 +58,10 @@ final class FileCleanupTaskHandler implements TaskHandler
             }
             if (!$row['tombstoned'] || $objectExisted) {
                 $deleted++;
+            }
+            $handledFiles++;
+            if ($handledFiles % 20 === 0 && $task->stage !== null) {
+                $progress->report($task->stage, min(90, 10 + intdiv($handledFiles * 80, max(1, count($rows)))));
             }
         }
 
