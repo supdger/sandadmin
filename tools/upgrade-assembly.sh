@@ -13,7 +13,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER="$ROOT/server"
-ASSEMBLY="$SERVER/config/plugin/sandadmin/assembly"
+ASSEMBLY="$SERVER/assembly"
 TRUST_ROOT="$SERVER/plugin/sandadmin/config/package-trust-root.json"
 SIGNING_COMMAND="${SAND_ASSEMBLY_SIGNING_COMMAND:-}"
 SIGNING_KID="${SAND_ASSEMBLY_SIGNING_KEY_ID:-}"
@@ -133,7 +133,8 @@ else
 fi
 
 # 宿主聚合产物刷新、候选签名验证与指针激活放在同一次 contract-build 事务里：
-# 候选失败或激活失败会恢复原宿主产物，不让现役装配在重启时被摘要门禁拒启。
+# 先持发布租约再改共享产物；只有自己仍持有租约且候选未激活时才恢复改写前现场，
+# 绝不把旧快照覆盖到另一发布者刚激活的新代次上。
 ARGS=(
     --assembly "$ASSEMBLY"
     --build-kind compiled

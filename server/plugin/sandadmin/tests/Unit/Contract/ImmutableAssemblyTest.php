@@ -669,21 +669,24 @@ YAML);
         $current->release();
     }
 
-    public function testAssemblyRootInsideHostConfigIsExcludedFromHostEntryScan(): void
+    public function testAssemblyRootOutsideConfigTreeIsNeverScannedForPhp(): void
     {
-        $assemblyRoot = $this->workRoot . '/server/config/plugin/sandadmin/assembly';
-        $built = AssemblyBuilder::buildCandidate(
-            $this->workRoot,
-            $assemblyRoot,
-            new AssemblyConfig(releaseId: 'rel_inside_config', managedPlugins: []),
-        );
+        $serverRoot = $this->workRoot . '/server';
+        $assemblyRoot = AssemblyPublisher::defaultRoot($serverRoot);
+        $this->assertSame($serverRoot . '/assembly', $assemblyRoot);
+        $this->assertFalse(str_starts_with($assemblyRoot . '/', $serverRoot . '/config/'));
 
-        $this->assertSame('ok', $built['result']);
-        $manifest = AssemblyManifest::verifyDirectory(
-            $built['candidate_dir'],
-            new AssemblyVerification(serverRoot: $this->workRoot . '/server'),
-        );
-        $this->assertSame('rel_inside_config', $manifest['release_id']);
+        $marker = $this->workRoot . '/rogue-executed';
+        $rogueDir = $assemblyRoot . '/candidates/rel_rogue';
+        mkdir($rogueDir, 0o700, true);
+        $payload = '<?php file_put_contents(' . var_export($marker, true) . ', "executed"); return ["enable" => true];' . "\n";
+        file_put_contents($rogueDir . '/app.php', $payload);
+        file_put_contents($rogueDir . '/route.generated.php', $payload);
+
+        \Webman\Config::clear();
+        \Webman\Config::load($serverRoot . '/config', ['route', 'container']);
+
+        $this->assertFileDoesNotExist($marker);
     }
 
     public function testHostBaselineRequiresInstanceRebuildForInstalledPlugins(): void
@@ -896,6 +899,211 @@ YAML);
         $this->assertDirectoryDoesNotExist($assemblyRoot . '/candidates/rel_failed_refresh');
     }
 
+    public function testRefreshDoesNotOverwriteSharedArtifactsBeforePublishLease(): void
+    {
+        $refresh = ContractBuild::build(
+            $this->workRoot,
+            write: true,
+            managedPlugins: [],
+            runtimeOnly: true,
+        );
+        $this->assertSame('ok', $refresh['result'], implode("\n", array_merge($refresh['problems'], $refresh['conflicts'])));
+        [, $trustFile] = self::ed25519TrustFixture($this->workRoot);
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $routeFile = $this->workRoot . '/server/plugin/sandadmin/config/route.generated.php';
+        $routeBytes = file_get_contents($routeFile);
+        $this->assertIsString($routeBytes);
+
+        self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        mkdir($this->workRoot . '/server/vendor', 0o755, true);
+        file_put_contents(
+            $this->workRoot . '/server/vendor/autoload.php',
+            '<?php require ' . var_export(self::repoRoot() . '/server/vendor/autoload.php', true) . ";\n",
+        );
+        mkdir($this->workRoot . '/tools', 0o755, true);
+        copy(self::repoRoot() . '/tools/contract-build', $this->workRoot . '/tools/contract-build');
+
+        $lease = \Sandadmin\Contract\Build\AssemblyPublishLease::acquire($assemblyRoot, 30.0);
+        try {
+            $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($this->workRoot . '/tools/contract-build')
+                . ' --assembly ' . escapeshellarg($assemblyRoot)
+                . ' --activate --build-kind compiled --plugin-set-mode instance'
+                . ' --managed-plugins sand-hello --refresh-host-artifacts'
+                . ' --release-id rel_blocked_before_lease'
+                . ' --signing-command /bin/false --signing-key-id unit-assembly-v1'
+                . ' --trust-root ' . escapeshellarg($trustFile) . ' 2>&1';
+            $output = [];
+            $exitCode = 0;
+            exec($command, $output, $exitCode);
+        } finally {
+            $lease->release();
+        }
+
+        $this->assertSame(1, $exitCode, implode("\n", $output));
+        $this->assertStringContainsString('ASSEMBLY_LEASE_BUSY', implode("\n", $output));
+        $this->assertSame($routeBytes, file_get_contents($routeFile));
+    }
+
+    public function testConcurrentUpgradeLoserDoesNotRestoreOverWinningGeneration(): void
+    {
+        $refresh = ContractBuild::build(
+            $this->workRoot,
+            write: true,
+            managedPlugins: [],
+            runtimeOnly: true,
+        );
+        $this->assertSame('ok', $refresh['result'], implode("\n", array_merge($refresh['problems'], $refresh['conflicts'])));
+        [$signingKey, $trustFile] = self::ed25519TrustFixture($this->workRoot);
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $baseConfig = new AssemblyConfig(
+            releaseId: 'rel_race_base',
+            managedPlugins: [],
+            buildKind: 'compiled',
+            signingKey: $signingKey,
+            signingKeyId: 'unit-assembly-v1',
+            trustFile: $trustFile,
+            pluginSetMode: 'host_baseline',
+        );
+        $baseline = AssemblyBuilder::buildCandidate($this->workRoot, $assemblyRoot, $baseConfig);
+        $this->assertSame('ok', $baseline['result']);
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+        AssemblyPublisher::activate(
+            $baseline['candidate_dir'],
+            $assemblyRoot,
+            $pointerFile,
+            '',
+            $baseConfig->verification($this->workRoot . '/server'),
+        );
+
+        self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        mkdir($this->workRoot . '/server/vendor', 0o755, true);
+        file_put_contents(
+            $this->workRoot . '/server/vendor/autoload.php',
+            '<?php require ' . var_export(self::repoRoot() . '/server/vendor/autoload.php', true) . ";\n",
+        );
+        mkdir($this->workRoot . '/tools', 0o755, true);
+        copy(self::repoRoot() . '/tools/contract-build', $this->workRoot . '/tools/contract-build');
+
+        $gateFile = $this->workRoot . '/signer-gate';
+        $writeSigner = function (string $path, bool $blocking) use ($signingKey, $gateFile): void {
+            $code = <<<'PHP'
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+if (__BLOCKING__) {
+    while (!is_file(__GATE_FILE__)) {
+        usleep(100000);
+    }
+}
+$payload = file_get_contents($argv[1]);
+$secret = base64_decode('__SECRET__', true);
+if (!is_string($payload) || !is_string($secret)) {
+    exit(2);
+}
+$signature = sodium_crypto_sign_detached($payload, $secret);
+echo json_encode(['alg' => 'Ed25519', 'kid' => $argv[2], 'sig' => base64_encode($signature)], JSON_UNESCAPED_SLASHES);
+PHP;
+            $code = str_replace(
+                ['__BLOCKING__', '__GATE_FILE__', '__SECRET__'],
+                [$blocking ? 'true' : 'false', var_export($gateFile, true), $signingKey],
+                $code,
+            );
+            file_put_contents($path, $code);
+            chmod($path, 0o700);
+        };
+        $blockingSigner = $this->workRoot . '/blocking-signer.php';
+        $immediateSigner = $this->workRoot . '/immediate-signer.php';
+        $writeSigner($blockingSigner, true);
+        $writeSigner($immediateSigner, false);
+
+        $tool = $this->workRoot . '/tools/contract-build';
+        $firstArgs = [
+            PHP_BINARY,
+            $tool,
+            '--assembly', $assemblyRoot,
+            '--activate',
+            '--build-kind', 'compiled',
+            '--plugin-set-mode', 'instance',
+            '--managed-plugins', 'sand-hello',
+            '--refresh-host-artifacts',
+            '--release-id', 'rel_race_stale',
+            '--expected-previous', 'rel_race_base',
+            '--signing-command', $blockingSigner,
+            '--signing-key-id', 'unit-assembly-v1',
+            '--trust-root', $trustFile,
+        ];
+        $process = proc_open(
+            $firstArgs,
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+            $this->workRoot,
+        );
+        $this->assertIsResource($process);
+        fclose($pipes[0]);
+
+        $pluginRoutesFile = $this->workRoot . '/server/plugin/sandadmin/config/plugin-routes.generated.json';
+        $deadline = microtime(true) + 10;
+        $refreshed = false;
+        while (microtime(true) < $deadline) {
+            $raw = is_file($pluginRoutesFile) ? file_get_contents($pluginRoutesFile) : false;
+            if (is_string($raw) && str_contains($raw, 'sand-hello') && is_file($assemblyRoot . '/.publish/lease.json')) {
+                $refreshed = true;
+                break;
+            }
+            $status = proc_get_status($process);
+            if (!$status['running']) {
+                break;
+            }
+            usleep(50000);
+        }
+        $this->assertTrue($refreshed, '第一位升级方未进入签名等待或未刷新宿主产物');
+
+        $leaseFile = $assemblyRoot . '/.publish/lease.json';
+        $lease = json_decode((string) file_get_contents($leaseFile), true);
+        $this->assertIsArray($lease);
+        $lease['expires_at'] = 0.0;
+        file_put_contents($leaseFile, json_encode($lease, JSON_UNESCAPED_SLASHES));
+
+        $secondCommand = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($tool)
+            . ' --assembly ' . escapeshellarg($assemblyRoot)
+            . ' --activate --build-kind compiled --plugin-set-mode instance'
+            . ' --managed-plugins sand-hello --refresh-host-artifacts'
+            . ' --release-id rel_race_winner --expected-previous rel_race_base'
+            . ' --signing-command ' . escapeshellarg($immediateSigner)
+            . ' --signing-key-id unit-assembly-v1'
+            . ' --trust-root ' . escapeshellarg($trustFile) . ' 2>&1';
+        $secondOutput = [];
+        $secondCode = 0;
+        exec($secondCommand, $secondOutput, $secondCode);
+        $this->assertSame(0, $secondCode, implode("\n", $secondOutput));
+
+        file_put_contents($gateFile, 'go');
+        $firstStdout = stream_get_contents($pipes[1]);
+        $firstStderr = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $firstCode = proc_close($process);
+        $firstOutput = (is_string($firstStdout) ? $firstStdout : '') . (is_string($firstStderr) ? $firstStderr : '');
+        $this->assertSame(1, $firstCode, $firstOutput);
+        $this->assertStringContainsString('ASSEMBLY_LEASE_LOST', $firstOutput);
+
+        $verification = new AssemblyVerification(
+            trustFile: $trustFile,
+            expectedPlugins: ['sand-hello'],
+            requireSignature: true,
+            expectedBuildKind: 'compiled',
+            serverRoot: $this->workRoot . '/server',
+        );
+        $active = GeneratedIntegrity::assertAssembly($pointerFile, $verification);
+        $this->assertSame('rel_race_winner', $active['release_id']);
+        $probe = $this->probeRouteGeneration($pointerFile, 'GET', '/api/admin/v1/plugin/sand-hello/notes');
+        $this->assertSame('rel_race_winner', $probe['release_id']);
+        $this->assertSame(1, $probe['route_status']);
+        $this->assertSame('rel_race_winner', $probe['health_release']);
+    }
+
     public function testHostBaselineRejectsManagedPlugins(): void
     {
         $this->expectException(\RuntimeException::class);
@@ -928,12 +1136,12 @@ YAML);
         $this->assertSame('755', decoct(fileperms($lockDir) & 0o777));
     }
 
-    public function testInstalledPluginLedgerIsAuthoritativeAndFiltersOnlyInstalledPlugins(): void
+    public function testInstalledPluginLedgerIsAuthoritativeAndAcceptsEnabledAndLegacyInstalled(): void
     {
         $connection = \Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         $connection->executeStatement('CREATE TABLE sand_system_plugin (code VARCHAR(64), state VARCHAR(32))');
         foreach ([
-            ['sand-zeta', 'installed'],
+            ['sand-zeta', 'enabled'],
             ['sand-hello', 'installed'],
             ['sand-disabled', 'disabled'],
             ['sandadmin', 'installed'],

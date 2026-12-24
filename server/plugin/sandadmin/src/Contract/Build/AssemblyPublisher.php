@@ -19,6 +19,12 @@ final class AssemblyPublisher
 {
     public const POINTER_FILE = 'current.json';
 
+    /** 编译制品随包装配根；必须位于 Webman 配置递归扫描树之外。 */
+    public static function defaultRoot(string $serverRoot): string
+    {
+        return rtrim($serverRoot, '/') . '/assembly';
+    }
+
     /** 统一指针位置：<assemblyRoot>/current.json。 */
     public static function pointerFile(string $assemblyRoot): string
     {
@@ -222,7 +228,7 @@ final class AssemblyPublisher
     private static function inferServerRoot(string $assemblyRoot): ?string
     {
         $normalized = rtrim(str_replace('\\', '/', $assemblyRoot), '/');
-        $suffix = '/config/plugin/sandadmin/assembly';
+        $suffix = '/assembly';
         if (!str_ends_with($normalized, $suffix)) {
             return null;
         }

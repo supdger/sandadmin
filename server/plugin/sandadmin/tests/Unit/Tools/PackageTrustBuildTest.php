@@ -44,11 +44,25 @@ final class PackageTrustBuildTest extends TestCase
         self::assertStringContainsString('package-trust-root-check.php', $content);
         self::assertStringContainsString('$SRC/server/plugin/sandadmin/config/package-trust-root.json', $content);
         self::assertStringContainsString('--assembly-signing-command', $content);
-        self::assertStringContainsString('--plugin-set-mode host_baseline', $content);
+        self::assertStringContainsString('ASSEMBLY_PLUGIN_SET_MODE="host_baseline"', $content);
+        self::assertStringContainsString('--assembly-managed-plugins', $content);
+        self::assertStringContainsString('--assembly-managed-plugins-from-ledger', $content);
+        self::assertStringContainsString('--assembly-plugin-package', $content);
+        self::assertStringContainsString('release-plugin-unpack.php', $content);
+        self::assertStringContainsString('ASSEMBLY_EFFECTIVE_PLUGINS="$ASSEMBLY_MANAGED_PLUGINS"', $content);
+        self::assertStringContainsString('ASSEMBLY_EFFECTIVE_PLUGINS="$ASSEMBLY_PACKAGE_PLUGINS"', $content);
+        self::assertStringContainsString('installedPluginsForServer((string) getenv("SAND_BUILD_EXPORT_SERVER"))', $content);
+        self::assertStringContainsString('--managed-plugins "$ASSEMBLY_EFFECTIVE_PLUGINS" --refresh-host-artifacts', $content);
+        self::assertStringContainsString('--plugin-set-mode "$ASSEMBLY_PLUGIN_SET_MODE"', $content);
+        self::assertStringContainsString('SAND_RELEASE_MANAGED_PLUGINS', $content);
         self::assertStringContainsString('rm -rf "$ASSEMBLY/.publish"', $content);
         self::assertStringContainsString("-name '.publish'", $content);
         self::assertStringContainsString("--exclude='*/.publish'", $content);
         self::assertStringContainsString('if [ -z "$SIGNING_KEY" ] && [ -z "$SIGNING_COMMAND" ]; then', $content);
+
+        $devOnly = file_get_contents($root . '/tools/dev-only-paths.txt');
+        self::assertIsString($devOnly);
+        self::assertStringContainsString('rm tools/release-plugin-unpack.php', $devOnly);
     }
 
     public function testReleaseScriptRefusesArtifactWithoutAssemblySigningInterface(): void
@@ -57,6 +71,19 @@ final class PackageTrustBuildTest extends TestCase
         exec('bash ' . escapeshellarg($script) . ' no-key 2>&1', $output, $code);
         self::assertSame(2, $code, implode("\n", $output));
         self::assertStringContainsString('--assembly-signing-key-file', implode("\n", $output));
+    }
+
+    public function testReleaseScriptRejectsConflictingManagedPluginSelectors(): void
+    {
+        $script = dirname(__DIR__, 6) . '/tools/build-release.sh';
+        exec(
+            'bash ' . escapeshellarg($script)
+                . ' managed-conflict --assembly-managed-plugins sand-hello --assembly-managed-plugins-from-ledger 2>&1',
+            $output,
+            $code,
+        );
+        self::assertSame(2, $code, implode("\n", $output));
+        self::assertStringContainsString('只能二选一', implode("\n", $output));
     }
 
     public function testTrustRootCheckerAcceptsOfficialAndRejectsTestKey(): void
@@ -314,7 +341,8 @@ PHP,
         self::assertStringContainsString('--managed-plugins-from-ledger', $content);
         self::assertStringContainsString('--plugin-set-mode instance', $content);
         self::assertStringContainsString('--signing-command', $content);
-        self::assertStringContainsString('候选失败或激活失败会恢复原宿主产物', $content);
+        self::assertStringContainsString('先持发布租约再改共享产物', $content);
+        self::assertStringContainsString('绝不把旧快照覆盖到另一发布者刚激活的新代次上', $content);
         self::assertStringContainsString('--refresh-host-artifacts', $content);
         self::assertStringContainsString('--max-connections', $content);
         self::assertStringContainsString('--worker-processes', $content);

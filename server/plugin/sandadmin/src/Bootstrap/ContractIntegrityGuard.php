@@ -46,7 +46,7 @@ final class ContractIntegrityGuard implements Bootstrap
     {
         $serverRoot = base_path();
         $compiled = BuildKind::compiled();
-        $defaultRoot = $serverRoot . '/config/plugin/sandadmin/assembly';
+        $defaultRoot = AssemblyPublisher::defaultRoot($serverRoot);
         $defaultPointer = AssemblyPublisher::pointerFile($defaultRoot);
         $pointerEnv = getenv('SAND_ASSEMBLY_POINTER');
         $requireEnv = getenv('SAND_ASSEMBLY_REQUIRED');

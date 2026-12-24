@@ -303,8 +303,8 @@ x-connections:
 
 ## 14. 运行时版本与不可变 `assembly` 装配代次协议
 
-- **装配落位**：构建期装配产物落位 `server/config/plugin/sandadmin/assembly/`，由固定
-  指针 `server/config/plugin/sandadmin/assembly/current.json` 指向当前激活代次；仅在允许构建且
+- **装配落位**：构建期装配产物落位 `server/assembly/`，由固定
+  指针 `server/assembly/current.json` 指向当前激活代次；仅在允许构建且
   具备独立可写卷的环境使用 `server/runtime/assembly/`；生产不可变部署全程只读加载。
 - **代次清单**：每一代不可变目录必须完整包含 `assembly-manifest.json`（含 `release_id`、
   `kernel_version`、`kernel_api_version`、`generator_version`、`host_contract_sha256`、

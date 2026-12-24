@@ -9,11 +9,19 @@
 #   tools/build-release.sh [版本号] [--self-check] [--package-trust-root <path>]
 #       [--assembly-signing-command <signtool> --assembly-signing-key-id <kid>]
 #       [--assembly-signing-key-file <path> --assembly-signing-key-id <kid>]
+#       [--assembly-managed-plugins <csv>|--assembly-managed-plugins-from-ledger]
+#       [--assembly-plugin-package <signed.zip>]...
 #
 # 编译制品启动时只认已签名的装配。正式出包优先走外部签名命令：构建进程只交
 # 待签载荷，不接触生产私钥本体；kid 对应公钥必须在制品信任根内。
 # --assembly-signing-key-file 只作本地演练/应急兼容入口，私钥只读取、不进包。
 # --self-check 不给签名接口时用一次性临时密钥。
+# 默认产 host_baseline 零插件装配；显式受管插件集合或 --assembly-managed-plugins-from-ledger
+# 改产 instance 签名装配。账本模式只把原工作树 .env/环境变量当构建期数据库
+# 输入，读取插件清单后立刻转为显式集合，不把 .env 或密钥复制进制品。
+# 受管插件代码要么已随发布源码树进入 git archive 导出，要么用
+# --assembly-plugin-package 传入已签名离线 zip；zip 验签先于解包，签名侧车固定
+# 为 <zip>.sig，zip 和签名都不进制品。缺省不解包目录、不扫描目录猜测。
 # --self-check 跑完整剔除链与全部自检断言但不打 tar.gz、不产出制品，
 # 供 CI 快档复用本脚本做发布门禁。
 # 打出的包追加登记进 dist/releases.txt（版本号、包名、sha256、构建时间，
@@ -33,6 +41,10 @@ TRUST_ROOT=""
 SIGNING_KEY=""
 SIGNING_KID=""
 SIGNING_COMMAND=""
+ASSEMBLY_MANAGED_PLUGINS=""
+ASSEMBLY_MANAGED_EXPLICIT=0
+ASSEMBLY_MANAGED_FROM_LEDGER=0
+ASSEMBLY_PLUGIN_PACKAGES=()
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --self-check)
@@ -46,6 +58,28 @@ while [ "$#" -gt 0 ]; do
             fi
             TRUST_ROOT="$2"
             shift 2
+            ;;
+        --assembly-plugin-package)
+            if [ "$#" -lt 2 ]; then
+                echo "FAIL $1 缺少参数值" >&2
+                exit 2
+            fi
+            ASSEMBLY_PLUGIN_PACKAGES+=("$2")
+            shift 2
+            ;;
+        --assembly-managed-plugins|--assembly-managed-plugins-from-ledger)
+            if [ "$1" = "--assembly-managed-plugins-from-ledger" ]; then
+                ASSEMBLY_MANAGED_FROM_LEDGER=1
+                shift
+            else
+                if [ "$#" -lt 2 ]; then
+                    echo "FAIL $1 缺少参数值" >&2
+                    exit 2
+                fi
+                ASSEMBLY_MANAGED_PLUGINS="$2"
+                ASSEMBLY_MANAGED_EXPLICIT=1
+                shift 2
+            fi
             ;;
         --assembly-signing-key-file|--assembly-signing-key-id|--assembly-signing-command)
             if [ "$#" -lt 2 ]; then
@@ -71,6 +105,24 @@ if [ -n "$SIGNING_KEY" ] && [ -n "$SIGNING_COMMAND" ]; then
     echo "FAIL --assembly-signing-key-file 与 --assembly-signing-command 只能二选一" >&2
     exit 2
 fi
+if [ "$ASSEMBLY_MANAGED_FROM_LEDGER" = "1" ] && [ "$ASSEMBLY_MANAGED_EXPLICIT" = "1" ]; then
+    echo "FAIL --assembly-managed-plugins 与 --assembly-managed-plugins-from-ledger 只能二选一" >&2
+    exit 2
+fi
+if [ "$ASSEMBLY_MANAGED_EXPLICIT" = "1" ] && [ -z "$ASSEMBLY_MANAGED_PLUGINS" ]; then
+    echo "FAIL --assembly-managed-plugins 缺少插件清单" >&2
+    exit 2
+fi
+for package in "${ASSEMBLY_PLUGIN_PACKAGES[@]}"; do
+    if [ ! -f "$package" ]; then
+        echo "FAIL 受管插件包不存在：$package" >&2
+        exit 2
+    fi
+    if [ ! -f "$package.sig" ]; then
+        echo "FAIL 受管插件包缺少分离签名：$package.sig" >&2
+        exit 2
+    fi
+done
 if [ -n "$SIGNING_KEY$SIGNING_COMMAND" ] || [ -n "$SIGNING_KID" ] || [ "$SELF_CHECK" = "0" ]; then
     if { [ ! -f "$SIGNING_KEY" ] && [ -z "$SIGNING_COMMAND" ]; } || [ -z "$SIGNING_KID" ]; then
         echo "FAIL 出包需要装配外部签名接口：--assembly-signing-command <signtool> --assembly-signing-key-id <kid>（本地演练可用 --assembly-signing-key-file）" >&2
@@ -111,6 +163,13 @@ rm -f "$WORK/sand-webman"
 
 # 骨架发布脚本会回填 windows.php、插件前端测试文件等，需按清单宽容复剔
 php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
+
+ASSEMBLY_PACKAGE_PLUGINS=""
+if [ "${#ASSEMBLY_PLUGIN_PACKAGES[@]}" -gt 0 ]; then
+    echo "== 4/9 前置：验签并注入受管插件离线包"
+    # 在最终 dump-autoload 与前端收集前落位；zip/签名侧车只作输入，不进制品。
+    ASSEMBLY_PACKAGE_PLUGINS="$(php "$ROOT/tools/release-plugin-unpack.php" --src "$SRC" "${ASSEMBLY_PLUGIN_PACKAGES[@]}")"
+fi
 
 echo "== 4/9 剔除第三方测试文件与 vendor 非运行文件"
 # 第三方包自带的测试文件（*.test.*、*.spec.*、__tests__、前端载荷内 tests/）
@@ -157,15 +216,50 @@ $trust["keys"][] = ["kid" => $argv[3], "alg" => "Ed25519", "public_key" => base6
 file_put_contents($argv[2], json_encode($trust, JSON_PRETTY_PRINT));
 ' "$SIGNING_KEY" "$SRC/server/plugin/sandadmin/config/package-trust-root.json" "$SIGNING_KID"
 fi
-ASSEMBLY="$SRC/server/config/plugin/sandadmin/assembly"
+ASSEMBLY="$SRC/server/assembly"
 ASSEMBLY_SIGN_ARGS=(--signing-key-id "$SIGNING_KID")
 if [ -n "$SIGNING_COMMAND" ]; then
     ASSEMBLY_SIGN_ARGS+=(--signing-command "$SIGNING_COMMAND")
 else
     ASSEMBLY_SIGN_ARGS+=(--signing-key-file "$SIGNING_KEY")
 fi
+ASSEMBLY_PLUGIN_SET_MODE="host_baseline"
+ASSEMBLY_PLUGIN_ARGS=()
+ASSEMBLY_EFFECTIVE_PLUGINS="$ASSEMBLY_MANAGED_PLUGINS"
+if [ "$ASSEMBLY_MANAGED_FROM_LEDGER" = "1" ]; then
+    # 只读原工作树的构建期数据库配置；export 树里没有也不该有 .env。
+    ASSEMBLY_EFFECTIVE_PLUGINS="$(SAND_BUILD_SOURCE_SERVER="$ROOT/server" \
+        SAND_BUILD_EXPORT_SERVER="$SRC/server" php -r '
+require getenv("SAND_BUILD_EXPORT_SERVER") . "/vendor/autoload.php";
+$source = getenv("SAND_BUILD_SOURCE_SERVER");
+if (is_string($source) && is_file($source . "/.env") && class_exists(\Dotenv\Dotenv::class)) {
+    if (method_exists(\Dotenv\Dotenv::class, "createUnsafeMutable")) {
+        \Dotenv\Dotenv::createUnsafeMutable($source)->load();
+    } else {
+        \Dotenv\Dotenv::createMutable($source)->load();
+    }
+}
+try {
+    $plugins = Sandadmin\Contract\Build\AssemblyPluginSetProvider::installedPluginsForServer((string) getenv("SAND_BUILD_EXPORT_SERVER"));
+    echo implode(",", $plugins);
+} catch (\Throwable $error) {
+    fwrite(STDERR, "FAIL " . $error->getMessage() . "\n");
+    exit(1);
+}
+')"
+    ASSEMBLY_PLUGIN_SET_MODE="instance"
+    ASSEMBLY_PLUGIN_ARGS+=(--managed-plugins "$ASSEMBLY_EFFECTIVE_PLUGINS" --refresh-host-artifacts)
+elif [ -n "$ASSEMBLY_MANAGED_PLUGINS" ]; then
+    ASSEMBLY_PLUGIN_SET_MODE="instance"
+    ASSEMBLY_PLUGIN_ARGS+=(--managed-plugins "$ASSEMBLY_EFFECTIVE_PLUGINS" --refresh-host-artifacts)
+elif [ -n "$ASSEMBLY_PACKAGE_PLUGINS" ]; then
+    ASSEMBLY_EFFECTIVE_PLUGINS="$ASSEMBLY_PACKAGE_PLUGINS"
+    ASSEMBLY_PLUGIN_SET_MODE="instance"
+    ASSEMBLY_PLUGIN_ARGS+=(--managed-plugins "$ASSEMBLY_EFFECTIVE_PLUGINS" --refresh-host-artifacts)
+fi
 php "$SRC/tools/contract-build" --assembly "$ASSEMBLY" --build-kind compiled \
-    --plugin-set-mode host_baseline "${ASSEMBLY_SIGN_ARGS[@]}" --activate
+    --plugin-set-mode "$ASSEMBLY_PLUGIN_SET_MODE" "${ASSEMBLY_PLUGIN_ARGS[@]}" \
+    "${ASSEMBLY_SIGN_ARGS[@]}" --activate
 # 发布租约只是出包临界区状态，不是运行配置；严禁随制品归档。
 rm -rf "$ASSEMBLY/.publish"
 
@@ -283,6 +377,7 @@ php "$ROOT/tools/check-no-dev-login.php" --dir "$SRC"
 php "$ROOT/tools/check-production-routes.php" "$SRC"
 
 echo "== 9/9 自检：生产启动守卫路径（ProductionDebugGuard）"
+SAND_RELEASE_MANAGED_PLUGINS="$ASSEMBLY_EFFECTIVE_PLUGINS" \
 php -r '
 $root = $argv[1];
 require $root . "/server/vendor/autoload.php";
@@ -297,13 +392,23 @@ if ($dev) {
 }
 $guard::assertDevChainOff("production", $dev, getenv("SAND_DEV_LOGIN"), getenv("SAND_MCP_DEV_TOKEN"));
 echo "PASS 生产启动守卫自检通过\n";
-// 与装配守卫同口径复核最终制品树（新装实例零插件）
+// 与装配守卫同口径复核最终制品树（零插件基线或显式实例插件集合）
 $server = realpath($root . "/server");
+$expectedPlugins = [];
+$managedCsv = getenv("SAND_RELEASE_MANAGED_PLUGINS");
+if (is_string($managedCsv) && trim($managedCsv) !== "") {
+    foreach (explode(",", $managedCsv) as $item) {
+        $item = trim($item);
+        if ($item !== "") {
+            $expectedPlugins[] = $item;
+        }
+    }
+}
 $manifest = Sandadmin\Contract\GeneratedIntegrity::assertAssembly(
-    $server . "/config/plugin/sandadmin/assembly/current.json",
+    $server . "/assembly/current.json",
     Sandadmin\Contract\Build\AssemblyVerification::production(
         $server . "/plugin/sandadmin/config/package-trust-root.json",
-        [],
+        $expectedPlugins,
         $server,
     ),
 );

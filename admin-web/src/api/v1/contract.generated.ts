@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:fa07a6492c08167b5c0c796668b8962e86b4e99434b6cdfdf5ca825b8567b3ae
+// 源哈希: sha256:5a85953c3eeb2ccf128dfd8e4eed9324a53edc4b325f9e9f3fcc5c5fc46a09ac
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */

@@ -59,7 +59,7 @@ final class AssemblyPluginSetProvider
                 return [];
             }
             $rows = $connection->fetchFirstColumn(
-                "SELECT code FROM sand_system_plugin WHERE state = 'installed' ORDER BY code",
+                "SELECT code FROM sand_system_plugin WHERE state IN ('enabled', 'installed') ORDER BY code",
             );
         } catch (\Throwable $error) {
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 权威插件安装状态不可读', 0, $error);

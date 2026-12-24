@@ -74,7 +74,7 @@ if find "$TMP/deploy/sandadmin-e2e" -type d -name '.publish' -print | grep -q .;
 fi
 
 release_id="$(php -r 'echo json_decode((string) file_get_contents($argv[1]), true)["release_id"] ?? "";' \
-    "$SERVER/config/plugin/sandadmin/assembly/current.json")"
+    "$SERVER/assembly/current.json")"
 [ -n "$release_id" ] || fail "制品缺少已激活的 current.json"
 
 # $1 场景名；其余参数原样交给 env
@@ -128,14 +128,14 @@ ENV
     --signing-command "$TMP/assembly-signer" --signing-key-id official-e2e \
     --managed-plugins sand-hello --release-id rel_instance_upgrade_e2e)
 upgraded_release="$(php -r '$m = json_decode((string) file_get_contents($argv[1]), true); echo is_array($m) ? ($m["release_id"] ?? "") : "";' \
-    "$SERVER/config/plugin/sandadmin/assembly/current.json")"
+    "$SERVER/assembly/current.json")"
 [ "$upgraded_release" = "rel_instance_upgrade_e2e" ] || fail "实例装配升级后未激活新代次"
 release_id="$upgraded_release"
 cmp -s "$SERVER/plugin/sand-hello/config/route.php" \
-    "$SERVER/config/plugin/sandadmin/assembly/releases/rel_instance_upgrade_e2e/plugin-routes/sand-hello/route.php" \
+    "$SERVER/assembly/releases/rel_instance_upgrade_e2e/plugin-routes/sand-hello/route.php" \
     || fail "实例升级后的插件 route.php 与装配成员不一致"
 cmp -s "$SERVER/plugin/sand-hello/config/route.generated.php" \
-    "$SERVER/config/plugin/sandadmin/assembly/releases/rel_instance_upgrade_e2e/plugin-routes/sand-hello/route.generated.php" \
+    "$SERVER/assembly/releases/rel_instance_upgrade_e2e/plugin-routes/sand-hello/route.generated.php" \
     || fail "实例升级后的插件 route.generated.php 与装配成员不一致"
 
 runtime_digest_before="$(sha256sum \
@@ -164,16 +164,16 @@ runtime_digest_after="$(sha256sum \
     | sha256sum | awk '{print $1}')"
 [ "$runtime_digest_after" = "$runtime_digest_before" ] || fail "拒绝的实例升级没有恢复原运行期契约产物"
 still_release="$(php -r '$m = json_decode((string) file_get_contents($argv[1]), true); echo is_array($m) ? ($m["release_id"] ?? "") : "";' \
-    "$SERVER/config/plugin/sandadmin/assembly/current.json")"
+    "$SERVER/assembly/current.json")"
 [ "$still_release" = "rel_instance_upgrade_e2e" ] || fail "拒绝的实例升级改动了激活指针"
 
 upgraded_set_mode="$(php -r '$d = json_decode((string) file_get_contents($argv[1]), true); echo is_array($d) ? ($d["plugin_set_mode"] ?? "") : "";' \
-    "$SERVER/config/plugin/sandadmin/assembly/releases/rel_instance_upgrade_e2e/assembly-manifest.json")"
+    "$SERVER/assembly/releases/rel_instance_upgrade_e2e/assembly-manifest.json")"
 [ "$upgraded_set_mode" = "instance" ] || fail "实例装配升级后 plugin_set_mode 不是 instance"
 upgraded_max_connections="$(php -r '$d = json_decode((string) file_get_contents($argv[1]), true); echo is_array($d) && is_int($d["max_connections"] ?? null) ? $d["max_connections"] : "";' \
-    "$SERVER/config/plugin/sandadmin/assembly/releases/rel_instance_upgrade_e2e/assembly-manifest.json")"
+    "$SERVER/assembly/releases/rel_instance_upgrade_e2e/assembly-manifest.json")"
 [ "$upgraded_max_connections" = "32" ] || fail "实例升级没有按 .env 的运行期优先级读取连接容量"
-[ "$(stat -c '%a' "$SERVER/config/plugin/sandadmin/assembly/.publish")" = "755" ] \
+[ "$(stat -c '%a' "$SERVER/assembly/.publish")" = "755" ] \
     || fail "实例升级后的 .publish 租约目录不是 0755"
 echo "PASS 实例插件装配升级：外部签名、验签、原子激活与租约权限通过"
 echo "OK 发布制品装配端到端通过"

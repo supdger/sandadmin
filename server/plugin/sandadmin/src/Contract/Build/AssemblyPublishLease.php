@@ -194,8 +194,8 @@ final class AssemblyPublishLease
     }
 
     /**
-     * 租约目录会被 Webman 配置递归扫描穿过；它不是密钥材料，必须允许
-     * 非特权服务账号读目录。历史 0700 目录在下次发布时原地修正。
+     * 装配根已在 Webman 配置扫描树外；0755 只为兼容部署账号与服务账号
+     * 共同排查发布状态。历史 0700 目录在下次发布时原地修正。
      */
     private static function assertReadableLockDir(string $lockDir): void
     {

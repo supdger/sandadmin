@@ -24,6 +24,7 @@ use Sandadmin\Contract\Build\AssemblyBuilder;
 use Sandadmin\Contract\Build\AssemblyConfig;
 use Sandadmin\Contract\Build\AssemblyManifest;
 use Sandadmin\Contract\Build\AssemblyPluginSetProvider;
+use Sandadmin\Contract\Build\AssemblyPublishLease;
 use Sandadmin\Contract\Build\AssemblyPublisher;
 use Sandadmin\Contract\Build\AssemblyVerification;
 use Sandadmin\Contract\Build\ContractBuild;
@@ -246,6 +247,9 @@ if ($verifyTarget !== null) {
     }
 } elseif ($assemblyRoot !== null) {
     $artifactBackup = null;
+    $publishLease = null;
+    $candidateReleaseId = null;
+    $effectivePointer = AssemblyPublisher::pointerFile($assemblyRoot);
     try {
         $signingKey = null;
         if ($signingKeyFile !== null) {
@@ -273,14 +277,17 @@ if ($verifyTarget !== null) {
             fwrite(STDERR, "生产装配缺少 --trust-root 受信公钥配置\n");
             exit(2);
         }
-        if ($refreshHostArtifacts) {
-            $artifactBackup = RuntimeArtifactBackup::capture($repoRoot, ContractBuild::runtimeArtifactPaths($managedPlugins));
-        }
-        $effectivePointer = AssemblyPublisher::pointerFile($assemblyRoot);
         if ($activateRequested && $activatePointer !== null
             && str_replace('\\', '/', (string) $activatePointer) !== str_replace('\\', '/', $effectivePointer)) {
             fwrite(STDERR, "激活指针统一为 <assemblyRoot>/current.json，不接受其他位置\n");
             exit(2);
+        }
+        if ($activateRequested) {
+            // 共享宿主产物与激活指针都属于发布临界区：先持租约，再写任何共享文件。
+            $publishLease = AssemblyPublishLease::acquire($assemblyRoot, 300.0);
+        }
+        if ($refreshHostArtifacts) {
+            $artifactBackup = RuntimeArtifactBackup::capture($repoRoot, ContractBuild::runtimeArtifactPaths($managedPlugins));
         }
         if ($refreshHostArtifacts) {
             $refreshReport = ContractBuild::build(
@@ -318,41 +325,75 @@ if ($verifyTarget !== null) {
             fwrite(STDERR, '  ' . $problem . "\n");
         }
         if ($report['result'] !== 'ok') {
-            $restoreBackup = $artifactBackup;
-            $artifactBackup = null;
-            $restoreBackup?->restore();
-            fwrite(STDERR, "FAIL 不可变装配构建失败\n");
-            $exitCode = 1;
+            throw new \RuntimeException('不可变装配构建失败');
+        }
+        $candidateReleaseId = is_string($report['release_id'] ?? null) ? $report['release_id'] : null;
+        if ($activateRequested) {
+            $pointer = AssemblyPublisher::activate(
+                $report['candidate_dir'],
+                $assemblyRoot,
+                $effectivePointer,
+                $expectedPrevious,
+                $config->verification($repoRoot . '/server'),
+                $publishLease,
+            );
+            $report['activated'] = $pointer;
+            echo 'PASS 不可变装配构建并原子激活完成（' . $pointer['release_id'] . '）' . "\n";
         } else {
-            if ($activateRequested) {
-                $pointer = AssemblyPublisher::activate(
-                    $report['candidate_dir'],
-                    $assemblyRoot,
-                    $effectivePointer,
-                    $expectedPrevious,
-                    $config->verification($repoRoot . '/server'),
-                );
-                $report['activated'] = $pointer;
-                echo 'PASS 不可变装配构建并原子激活完成（' . $pointer['release_id'] . '）' . "\n";
-            } else {
-                echo 'PASS 不可变装配候选目录构建完成（' . $report['release_id'] . '，' . count($report['artifacts']) . ' 个成员）' . "\n";
-            }
+            echo 'PASS 不可变装配候选目录构建完成（' . $report['release_id'] . '，' . count($report['artifacts']) . ' 个成员）' . "\n";
         }
     } catch (\Throwable $error) {
         if ($artifactBackup instanceof RuntimeArtifactBackup) {
+            $mayRestore = $publishLease instanceof AssemblyPublishLease;
+            $holdingCommit = false;
+            if ($publishLease instanceof AssemblyPublishLease) {
+                try {
+                    // 回滚也占住发布提交临界区，防止恢复过程中租约到期后被另一发布者接管。
+                    $publishLease->beginCommit();
+                    $holdingCommit = true;
+                } catch (\Throwable) {
+                    $mayRestore = false;
+                }
+            }
             try {
-                $artifactBackup->restore();
-            } catch (\Throwable $restoreError) {
-                $error = new \RuntimeException(
-                    $error->getMessage() . '；运行期产物回滚失败：' . $restoreError->getMessage(),
-                    0,
-                    $error,
-                );
+                if ($mayRestore && $candidateReleaseId !== null) {
+                    try {
+                        $activePointer = AssemblyPublisher::readPointer($effectivePointer);
+                        if (($activePointer['release_id'] ?? null) === $candidateReleaseId) {
+                            $mayRestore = false;
+                        }
+                    } catch (\Throwable) {
+                        // 临界区内不存在并发写入方；指针不可读不阻止恢复本进程改写前的产物。
+                    }
+                }
+                if ($mayRestore) {
+                    try {
+                        $artifactBackup->restore();
+                    } catch (\Throwable $restoreError) {
+                        $error = new \RuntimeException(
+                            $error->getMessage() . '；运行期产物回滚失败：' . $restoreError->getMessage(),
+                            0,
+                            $error,
+                        );
+                    }
+                } else {
+                    $error = new \RuntimeException(
+                        $error->getMessage() . '；发布租约已失效或本候选已激活，未回滚共享运行期产物',
+                        0,
+                        $error,
+                    );
+                }
+            } finally {
+                if ($holdingCommit) {
+                    $publishLease?->endCommit();
+                }
             }
         }
         $report = ['result' => 'failed', 'problems' => [$error->getMessage()]];
         fwrite(STDERR, 'FAIL ' . $error->getMessage() . "\n");
         $exitCode = 1;
+    } finally {
+        $publishLease?->release();
     }
 } elseif ($kernelRoot !== null || $pluginsDir !== null) {
     $pluginRoot = $kernelRoot !== null ? $kernelRoot . '/plugin' : (string) $pluginsDir;
