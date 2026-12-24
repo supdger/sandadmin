@@ -13,7 +13,7 @@ use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\LifecycleTask;
 
 /** 生命周期启停终态审计：申请人、申请号、原因与结果必须随终态事务落库。 */
-final class DbalLifecycleQueueAuditTest extends TestCase
+final class LifecycleQueueAuditTest extends TestCase
 {
     public function testEnableFinishWritesSecurityAuditWithActorRequestAndReason(): void
     {
