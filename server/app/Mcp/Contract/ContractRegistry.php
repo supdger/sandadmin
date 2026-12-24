@@ -60,7 +60,8 @@ final class ContractRegistry implements ContractRegistryInterface
 
     /**
      * 注册契约；同模块新版必须以注册表内的权威最新发布基线为参照通过跨版本演进校验。
-     * 冷启动实例只从注入的可信发布历史读取基线；调用方传入基线仅允许作为一致性断言，
+     * 冷启动实例只从经独立最新检查点及全量演进校验的可信发布历史读取基线；
+     * 每次登记均重新确认历史仍有效。调用方传入基线仅允许作为一致性断言，
      * 绝不作为权威来源。可信历史没有该模块时只接受 1.0.0 首次全新发布。
      *
      * @param ModuleBlueprint|array<string, mixed> $contract
@@ -86,6 +87,7 @@ final class ContractRegistry implements ContractRegistryInterface
         }
 
         $baselineDocument = null;
+        $trustedBaselineDocument = $this->publishedHistory->latestPublished($moduleId);
         if ($authoritativeBaselineDocument !== null) {
             if (
                 $suppliedBaselineDocument !== null
@@ -95,7 +97,6 @@ final class ContractRegistry implements ContractRegistryInterface
             }
             $baselineDocument = $authoritativeBaselineDocument;
         } else {
-            $trustedBaselineDocument = $this->publishedHistory->latestPublished($moduleId);
             if ($trustedBaselineDocument !== null) {
                 $trustedBaselineErrors = $this->validator->validate($trustedBaselineDocument);
                 if ($trustedBaselineErrors !== []) {

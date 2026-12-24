@@ -14,12 +14,14 @@ use SodiumException;
  * 带 Ed25519 签名与逐文件摘要校验的只读发布历史目录。
  *
  * 目录形状：history.manifest.json + modules/<module_id>/<sequence>-<schema_version>.json。
- * 签名清单覆盖每个模块的完整发布链；加载时校验签名、连续序号、版本单调递增、文件摘要、
- * 文件内容与清单一致性，以及目录中没有多出来的历史文件。任一条件失败都按历史损坏拒绝。
+ * 签名清单覆盖每个模块的完整发布链，并与独立最新检查点绑定。加载时逐份校验原始 JSON、
+ * 所有相邻版本演进、文件摘要与完整目录；读取时重新核对检查点，拒绝已过期的缓存快照。
+ * v2 新增必填 sequence；旧清单升级必须重新签名，并经独立可信来源登记检查点，
+ * 禁止以待校验的历史目录自举检查点。
  */
 final class SignedContractHistory implements PublishedContractHistoryInterface
 {
-    public const FORMAT = 'sandadmin-mcp-published-contract-history/v1';
+    public const FORMAT = 'sandadmin-mcp-published-contract-history/v2';
 
     private const MODULE_ID_PATTERN = '/\A[a-z][a-z0-9_]{1,63}\z/';
     private const VERSION_PATTERN = '/\A(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\z/';
@@ -28,8 +30,15 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
     /** @var array<string, array<string, mixed>> */
     private readonly array $latestDocuments;
 
-    public function __construct(string $rootDirectory, string $verifyKey)
-    {
+    private readonly int $sequence;
+
+    private readonly string $sha256;
+
+    public function __construct(
+        string $rootDirectory,
+        string $verifyKey,
+        private readonly TrustedHistoryCheckpointInterface $checkpoint,
+    ) {
         if (strlen($verifyKey) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES) {
             throw new InvalidArgumentException('发布历史验签公钥长度不正确');
         }
@@ -39,7 +48,7 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
         }
 
         $manifest = self::readJsonObjectFile($root . '/history.manifest.json', '可信发布历史清单缺失或不是合法 JSON 对象');
-        self::assertExactKeys($manifest, ['format', 'modules', 'signature'], '可信发布历史清单');
+        self::assertExactKeys($manifest, ['format', 'sequence', 'modules', 'signature'], '可信发布历史清单');
         if (($manifest['format'] ?? null) !== self::FORMAT) {
             throw self::corrupted('可信发布历史清单格式不受支持');
         }
@@ -54,25 +63,50 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
 
         $payload = $manifest;
         unset($payload['signature']);
+        $payloadBytes = self::canonicalJson($payload);
         try {
-            $signatureValid = sodium_crypto_sign_verify_detached($signature, self::canonicalJson($payload), $verifyKey);
+            $signatureValid = sodium_crypto_sign_verify_detached($signature, $payloadBytes, $verifyKey);
         } catch (SodiumException) {
             $signatureValid = false;
         }
         if (!$signatureValid) {
             throw self::corrupted('可信发布历史清单签名校验失败');
         }
+        $sequence = $manifest['sequence'] ?? null;
+        if (!is_int($sequence) || $sequence < 0) {
+            throw self::corrupted('可信发布历史清单 sequence 必须是非负整数');
+        }
+        $this->sequence = $sequence;
+        $this->sha256 = hash('sha256', $payloadBytes);
+        $this->assertCurrentCheckpoint();
 
         $modules = $manifest['modules'] ?? null;
         if (!is_array($modules) || !array_is_list($modules)) {
             throw self::corrupted('可信发布历史清单 modules 必须是数组');
         }
-        $this->latestDocuments = self::loadLatestDocuments($root, $modules);
+        $this->latestDocuments = self::loadLatestDocuments($root, $modules, $sequence, new BlueprintValidator());
+        $this->assertCurrentCheckpoint();
     }
 
     public function latestPublished(string $moduleId): ?array
     {
+        $this->assertCurrentCheckpoint();
+
         return $this->latestDocuments[$moduleId] ?? null;
+    }
+
+    private function assertCurrentCheckpoint(): void
+    {
+        $checkpoint = $this->checkpoint->latestCheckpoint();
+        self::assertExactKeys($checkpoint, ['sequence', 'sha256'], '独立最新发布历史检查点');
+        $sequence = $checkpoint['sequence'] ?? null;
+        $sha256 = $checkpoint['sha256'] ?? null;
+        if (!is_int($sequence) || $sequence < 0 || !is_string($sha256) || preg_match(self::SHA256_PATTERN, $sha256) !== 1) {
+            throw self::corrupted('独立最新发布历史检查点格式无效');
+        }
+        if ($sequence !== $this->sequence || !hash_equals($sha256, $this->sha256)) {
+            throw self::corrupted('发布历史快照与独立最新检查点不一致，拒绝旧快照或回滚');
+        }
     }
 
     /**
@@ -89,11 +123,16 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
      * @param list<mixed> $modules
      * @return array<string, array<string, mixed>>
      */
-    private static function loadLatestDocuments(string $root, array $modules): array
-    {
+    private static function loadLatestDocuments(
+        string $root,
+        array $modules,
+        int $sequence,
+        BlueprintValidator $validator,
+    ): array {
         $expectedModuleDirectories = [];
         $latestDocuments = [];
         $previousModuleId = null;
+        $entryCount = 0;
         foreach ($modules as $moduleEntry) {
             if (!is_array($moduleEntry) || array_is_list($moduleEntry)) {
                 throw self::corrupted('可信发布历史模块条目必须是对象');
@@ -111,8 +150,16 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
                 throw self::corrupted('可信发布历史模块清单未按模块标识排序');
             }
             $expectedModuleDirectories[$moduleId] = true;
-            $latestDocuments[$moduleId] = self::loadModuleHistory($root, $moduleId, $moduleEntry['entries'] ?? null);
+            $entries = $moduleEntry['entries'] ?? null;
+            if (!is_array($entries) || !array_is_list($entries) || $entries === []) {
+                throw self::corrupted('模块发布历史 entries 必须是非空数组');
+            }
+            $entryCount += count($entries);
+            $latestDocuments[$moduleId] = self::loadModuleHistory($root, $moduleId, $entries, $validator);
             $previousModuleId = $moduleId;
+        }
+        if ($entryCount !== $sequence) {
+            throw self::corrupted('发布历史清单 sequence 与完整历史条目总数不一致');
         }
         self::assertModuleDirectories($root . '/modules', $expectedModuleDirectories);
 
@@ -153,14 +200,15 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
     }
 
     /**
+     * @param non-empty-list<mixed> $entries
      * @return array<string, mixed>
      */
-    private static function loadModuleHistory(string $root, string $moduleId, mixed $entries): array
-    {
-        if (!is_array($entries) || !array_is_list($entries) || $entries === []) {
-            throw self::corrupted('模块发布历史 entries 必须是非空数组');
-        }
-
+    private static function loadModuleHistory(
+        string $root,
+        string $moduleId,
+        array $entries,
+        BlueprintValidator $validator,
+    ): array {
         $directory = $root . '/modules/' . $moduleId;
         if (!is_dir($directory) || is_link($directory)) {
             throw self::corrupted('模块发布历史目录缺失或不是普通目录');
@@ -183,6 +231,9 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
             if (!is_string($schemaVersion) || preg_match(self::VERSION_PATTERN, $schemaVersion) !== 1) {
                 throw self::corrupted('模块发布历史版本号无效');
             }
+            if ($index === 0 && $schemaVersion !== '1.0.0') {
+                throw self::corrupted('模块发布历史首版必须是 1.0.0');
+            }
             if ($previousVersion !== null && version_compare($schemaVersion, $previousVersion, '<=')) {
                 throw self::corrupted('模块发布历史版本回退或乱序');
             }
@@ -201,9 +252,16 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
             if ($bytes === false || !hash_equals($sha256, hash('sha256', $bytes))) {
                 throw self::corrupted('模块发布历史文件摘要校验失败');
             }
+            self::assertValidBlueprint($validator->validateJson($bytes), '模块发布历史原始契约预检失败');
             $document = self::decodeJsonObject($bytes, '模块发布历史文件不是合法 JSON 对象');
             if (($document['module_id'] ?? null) !== $moduleId || ($document['schema_version'] ?? null) !== $schemaVersion) {
                 throw self::corrupted('模块发布历史文件内容与签名清单不一致');
+            }
+            if ($latestDocument !== null) {
+                self::assertValidBlueprint(
+                    $validator->validateEvolution($latestDocument, $document),
+                    '模块发布历史相邻版本演进校验失败',
+                );
             }
 
             $latestDocument = $document;
@@ -212,6 +270,20 @@ final class SignedContractHistory implements PublishedContractHistoryInterface
         self::assertHistoryFiles($directory, $expectedFiles);
 
         return $latestDocument;
+    }
+
+    /** @param list<ValidationError> $errors */
+    private static function assertValidBlueprint(array $errors, string $prefix): void
+    {
+        if ($errors === []) {
+            return;
+        }
+        $details = [];
+        foreach (array_slice($errors, 0, 5) as $error) {
+            $details[] = $error->code . '@' . $error->jsonPath . '：' . $error->reason;
+        }
+
+        throw self::corrupted($prefix . '：' . implode('；', $details));
     }
 
     /**

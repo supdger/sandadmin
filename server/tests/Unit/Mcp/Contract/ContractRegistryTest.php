@@ -7,11 +7,13 @@ declare(strict_types=1);
 
 namespace app\Tests\Unit\Mcp\Contract;
 
+use app\Mcp\Contract\BlueprintValidator;
 use app\Mcp\Contract\ContractRegistry;
 use app\Mcp\Contract\ModuleBlueprint;
 use app\Mcp\Contract\PublishedContractHistoryException;
 use app\Mcp\Contract\PublishedContractHistoryInterface;
 use app\Mcp\Contract\SignedContractHistory;
+use app\Mcp\Contract\TrustedHistoryCheckpointInterface;
 use InvalidArgumentException;
 use PHPUnit\Framework\TestCase;
 
@@ -167,7 +169,7 @@ final class ContractRegistryTest extends TestCase
     {
         $baseline = self::minimalBlueprint('trusted_evolution_module', true);
         $fixture = $this->createSignedHistory(['trusted_evolution_module' => [$baseline]]);
-        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key']);
+        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
         $registry = new ContractRegistry([], $history);
         $candidate = $baseline;
         $candidate['schema_version'] = '1.1.0';
@@ -183,7 +185,7 @@ final class ContractRegistryTest extends TestCase
         $latestBaseline = $expiredBaseline;
         $latestBaseline['schema_version'] = '1.1.0';
         $fixture = $this->createSignedHistory(['trusted_expired_module' => [$expiredBaseline, $latestBaseline]]);
-        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key']);
+        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
         $registry = new ContractRegistry([], $history);
         $candidate = $latestBaseline;
         $candidate['schema_version'] = '1.2.0';
@@ -197,7 +199,7 @@ final class ContractRegistryTest extends TestCase
     {
         $trustedBaseline = self::minimalBlueprint('trusted_forged_module', true);
         $fixture = $this->createSignedHistory(['trusted_forged_module' => [$trustedBaseline]]);
-        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key']);
+        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
         $registry = new ContractRegistry([], $history);
         $forgedBaseline = $trustedBaseline;
         $forgedFields = self::arrayAt($forgedBaseline, 'fields');
@@ -226,7 +228,7 @@ final class ContractRegistryTest extends TestCase
     public function testColdStartAcceptsInitialPublicationWhenTrustedHistoryHasNoModule(): void
     {
         $fixture = $this->createSignedHistory([]);
-        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key']);
+        $history = new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
         $registry = new ContractRegistry([], $history);
         $initial = self::minimalBlueprint('first_publication_module', true);
 
@@ -256,7 +258,7 @@ final class ContractRegistryTest extends TestCase
         $root = $this->temporaryDirectory();
 
         $this->expectException(PublishedContractHistoryException::class);
-        new SignedContractHistory($root, self::signingKeys()['public']);
+        new SignedContractHistory($root, self::signingKeys()['public'], self::checkpoint(0, str_repeat('0', 64)));
     }
 
     public function testSignedPublishedHistoryRejectsCorruptedPublishedDocument(): void
@@ -266,7 +268,7 @@ final class ContractRegistryTest extends TestCase
         self::writeFile($fixture['root'] . '/modules/corrupted_history_module/1-1.0.0.json', "{}\n");
 
         $this->expectException(PublishedContractHistoryException::class);
-        new SignedContractHistory($fixture['root'], $fixture['verify_key']);
+        new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
     }
 
     public function testSignedPublishedHistoryRejectsReplacedUnsignedManifest(): void
@@ -295,20 +297,21 @@ final class ContractRegistryTest extends TestCase
         self::writeFile($manifestPath, self::jsonBytes($manifest));
 
         $this->expectException(PublishedContractHistoryException::class);
-        new SignedContractHistory($fixture['root'], $fixture['verify_key']);
+        new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
     }
 
     public function testSignedPublishedHistoryRejectsVersionRollback(): void
     {
-        $newer = self::minimalBlueprint('rollback_history_module', true);
-        $newer['schema_version'] = '1.1.0';
+        $first = self::minimalBlueprint('rollback_history_module', true);
+        $newer = $first;
+        $newer['schema_version'] = '1.2.0';
         $older = $newer;
-        $older['schema_version'] = '1.0.0';
-        $fixture = $this->createSignedHistory(['rollback_history_module' => [$newer, $older]]);
+        $older['schema_version'] = '1.1.0';
+        $fixture = $this->createSignedHistory(['rollback_history_module' => [$first, $newer, $older]]);
 
         $this->expectException(PublishedContractHistoryException::class);
         $this->expectExceptionMessage('回退');
-        new SignedContractHistory($fixture['root'], $fixture['verify_key']);
+        new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
     }
 
     public function testSignedPublishedHistoryRejectsSequenceGap(): void
@@ -320,7 +323,250 @@ final class ContractRegistryTest extends TestCase
 
         $this->expectException(PublishedContractHistoryException::class);
         $this->expectExceptionMessage('断档');
-        new SignedContractHistory($fixture['root'], $fixture['verify_key']);
+        new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
+    }
+
+    public function testColdStartRejectsCompleteOldSignedSnapshotAgainstLatestCheckpoint(): void
+    {
+        $first = self::minimalBlueprint('snapshot_module', true);
+        $latest = $first;
+        $latest['schema_version'] = '1.1.0';
+        $keys = self::signingKeys();
+        $old = $this->createSignedHistory(['snapshot_module' => [$first]], $keys);
+        $current = $this->createSignedHistory(['snapshot_module' => [$first, $latest]], $keys);
+        $oldHistory = new SignedContractHistory($old['root'], $old['verify_key'], $old['checkpoint']);
+        self::assertSame($first, $oldHistory->latestPublished('snapshot_module'));
+        $currentHistory = new SignedContractHistory($current['root'], $current['verify_key'], $current['checkpoint']);
+        self::assertSame($latest, $currentHistory->latestPublished('snapshot_module'));
+        $restartedHistory = new SignedContractHistory($current['root'], $current['verify_key'], $current['checkpoint']);
+        self::assertSame($latest, $restartedHistory->latestPublished('snapshot_module'));
+
+        $this->expectException(PublishedContractHistoryException::class);
+        $this->expectExceptionMessage('检查点');
+        new SignedContractHistory($old['root'], $old['verify_key'], $current['checkpoint']);
+    }
+
+    public function testSignedHistoryRejectsOldFormatEvenWithValidSignatureAndMatchingCheckpoint(): void
+    {
+        $fixture = $this->createSignedHistory([], format: 'sandadmin-mcp-published-contract-history/v1');
+
+        $this->expectException(PublishedContractHistoryException::class);
+        $this->expectExceptionMessage('格式');
+        new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
+    }
+
+    public function testSignedHistoryRejectsMissingInitialPublicationDespiteMatchingCheckpoint(): void
+    {
+        $first = self::minimalBlueprint('missing_initial_module', true);
+        $first['schema_version'] = '1.1.0';
+        $fixture = $this->createSignedHistory(['missing_initial_module' => [$first]]);
+
+        $this->expectException(PublishedContractHistoryException::class);
+        $this->expectExceptionMessage('首版必须是 1.0.0');
+        new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
+    }
+
+    public function testColdStartRejectsPrepublicationEmptySignedSnapshotAgainstLatestCheckpoint(): void
+    {
+        $first = self::minimalBlueprint('empty_rollback_module', true);
+        $keys = self::signingKeys();
+        $old = $this->createSignedHistory([], $keys);
+        $current = $this->createSignedHistory(['empty_rollback_module' => [$first]], $keys);
+        $oldHistory = new SignedContractHistory($old['root'], $old['verify_key'], $old['checkpoint']);
+        self::assertNull($oldHistory->latestPublished('empty_rollback_module'));
+
+        $this->expectException(PublishedContractHistoryException::class);
+        $this->expectExceptionMessage('检查点');
+        new SignedContractHistory($old['root'], $old['verify_key'], $current['checkpoint']);
+    }
+
+    public function testColdStartRejectsIndependentSequenceMismatchEvenWhenDigestMatches(): void
+    {
+        $first = self::minimalBlueprint('sequence_mismatch_module', true);
+        $fixture = $this->createSignedHistory(['sequence_mismatch_module' => [$first]]);
+        $checkpoint = $fixture['checkpoint']->latestCheckpoint();
+        $sha256 = $checkpoint['sha256'] ?? null;
+        if (!is_string($sha256)) {
+            throw new \LogicException('测试检查点缺少摘要');
+        }
+
+        $this->expectException(PublishedContractHistoryException::class);
+        $this->expectExceptionMessage('检查点');
+        new SignedContractHistory($fixture['root'], $fixture['verify_key'], self::checkpoint(2, $sha256));
+    }
+
+    public function testColdStartRejectsIndependentDigestMismatchEvenWhenSequenceMatches(): void
+    {
+        $first = self::minimalBlueprint('digest_mismatch_module', true);
+        $fixture = $this->createSignedHistory(['digest_mismatch_module' => [$first]]);
+
+        $this->expectException(PublishedContractHistoryException::class);
+        $this->expectExceptionMessage('检查点');
+        new SignedContractHistory($fixture['root'], $fixture['verify_key'], self::checkpoint(1, str_repeat('0', 64)));
+    }
+
+    public function testHistoryReadRejectsCachedEmptySnapshotAfterIndependentCheckpointAdvances(): void
+    {
+        $first = self::minimalBlueprint('advanced_checkpoint_module', true);
+        $keys = self::signingKeys();
+        $empty = $this->createSignedHistory([], $keys);
+        $current = $this->createSignedHistory(['advanced_checkpoint_module' => [$first]], $keys);
+        $checkpoint = new class($empty['checkpoint']) implements TrustedHistoryCheckpointInterface {
+            public function __construct(public TrustedHistoryCheckpointInterface $current)
+            {
+            }
+
+            public function latestCheckpoint(): array
+            {
+                return $this->current->latestCheckpoint();
+            }
+        };
+        $history = new SignedContractHistory($empty['root'], $empty['verify_key'], $checkpoint);
+        self::assertNull($history->latestPublished('advanced_checkpoint_module'));
+        $registry = new ContractRegistry([], $history);
+        $checkpoint->current = $current['checkpoint'];
+
+        $this->expectException(PublishedContractHistoryException::class);
+        $this->expectExceptionMessage('检查点');
+        $registry->register($first);
+    }
+
+    public function testRegisterRejectsPreviouslyRegisteredModuleAfterIndependentCheckpointAdvances(): void
+    {
+        $first = self::minimalBlueprint('registered_checkpoint_module', true);
+        $second = $first;
+        $second['schema_version'] = '1.1.0';
+        $third = $first;
+        $third['schema_version'] = '1.2.0';
+        $keys = self::signingKeys();
+        $old = $this->createSignedHistory(['registered_checkpoint_module' => [$first]], $keys);
+        $current = $this->createSignedHistory(['registered_checkpoint_module' => [$first, $second]], $keys);
+        $checkpoint = new class($old['checkpoint']) implements TrustedHistoryCheckpointInterface {
+            public function __construct(public TrustedHistoryCheckpointInterface $current)
+            {
+            }
+
+            public function latestCheckpoint(): array
+            {
+                return $this->current->latestCheckpoint();
+            }
+        };
+        $history = new SignedContractHistory($old['root'], $old['verify_key'], $checkpoint);
+        $registry = ContractRegistry::fromDocuments([$second], $history);
+        self::assertSame('1.1.0', $registry->developmentContracts()['registered_checkpoint_module']->schemaVersion);
+        $checkpoint->current = $current['checkpoint'];
+
+        $this->expectException(PublishedContractHistoryException::class);
+        $this->expectExceptionMessage('检查点');
+        $registry->register($third);
+    }
+
+    public function testSignedHistoryRejectsIntermediateFieldIdReplacementDespiteLegalEndpoints(): void
+    {
+        $first = self::minimalBlueprint('intermediate_id_module', true);
+        $middle = $first;
+        $middle['schema_version'] = '1.1.0';
+        $fields = self::arrayAt($middle, 'fields');
+        $label = self::objectAt($fields, 1);
+        $label['field_id'] = 'fld_intermediate_id_module_replacement';
+        $fields[1] = $label;
+        $middle['fields'] = $fields;
+        $last = $first;
+        $last['schema_version'] = '1.2.0';
+
+        $this->assertSignedChainRejected([$first, $middle, $last], 'published_field_id_changed');
+    }
+
+    public function testSignedHistoryRejectsIntermediateClearedTombstoneDespiteLegalEndpoints(): void
+    {
+        $first = self::minimalBlueprint('intermediate_tombstone_module', true);
+        $first['tombstones'] = [
+            ['field_id' => 'fld_intermediate_tombstone_module_old', 'name' => 'old_label', 'deleted_in' => '1.0.0'],
+        ];
+        $second = $first;
+        $second['schema_version'] = '1.1.0';
+        $middle = $first;
+        $middle['schema_version'] = '1.2.0';
+        $middle['tombstones'] = [];
+        $last = $first;
+        $last['schema_version'] = '1.3.0';
+
+        $this->assertSignedChainRejected([$first, $second, $middle, $last], 'tombstone_history_cleared');
+    }
+
+    public function testSignedHistoryRejectsIntermediateSecretNeverDowngradeDespiteLegalEndpoints(): void
+    {
+        $first = self::minimalBlueprint('intermediate_secret_module', true);
+        $fields = self::arrayAt($first, 'fields');
+        $label = self::objectAt($fields, 1);
+        $label['protection'] = 'secret_never';
+        $fields[1] = $label;
+        $first['fields'] = $fields;
+        $middle = $first;
+        $middle['schema_version'] = '1.1.0';
+        $label['protection'] = 'readable';
+        $fields[1] = $label;
+        $middle['fields'] = $fields;
+        $last = $first;
+        $last['schema_version'] = '1.2.0';
+
+        $this->assertSignedChainRejected([$first, $middle, $last], 'secret_never_protection_downgraded');
+    }
+
+    public function testSignedHistoryValidatesOriginalJsonShapeOfEveryHistoricalVersion(): void
+    {
+        $first = self::minimalBlueprint('historical_json_module', true);
+        $middle = $first;
+        $middle['schema_version'] = '1.1.0';
+        $last = $first;
+        $last['schema_version'] = '1.2.0';
+        $rawMiddle = str_replace('"tombstones": []', '"tombstones": {}', self::jsonBytes($middle));
+        self::assertNotSame(self::jsonBytes($middle), $rawMiddle);
+        $validator = new BlueprintValidator();
+        self::assertSame([], $validator->validate($middle));
+        self::assertNotSame([], $validator->validateJson($rawMiddle));
+        $fixture = $this->createSignedHistory(
+            ['historical_json_module' => [$first, $middle, $last]],
+            null,
+            ['historical_json_module' => [1 => $rawMiddle]],
+        );
+
+        $this->expectException(PublishedContractHistoryException::class);
+        $this->expectExceptionMessage('invalid_type');
+        new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
+    }
+
+    /** @param non-empty-list<array<string, mixed>> $chain */
+    private function assertSignedChainRejected(array $chain, string $errorCode): void
+    {
+        $validator = new BlueprintValidator();
+        foreach ($chain as $document) {
+            self::assertSame([], $validator->validateJson(self::jsonBytes($document)));
+        }
+        self::assertSame([], $validator->validateEvolution($chain[0], $chain[count($chain) - 1]));
+        $moduleId = $chain[0]['module_id'] ?? null;
+        if (!is_string($moduleId)) {
+            throw new \LogicException('测试夹具缺少 module_id');
+        }
+        $fixture = $this->createSignedHistory([$moduleId => $chain]);
+
+        $this->expectException(PublishedContractHistoryException::class);
+        $this->expectExceptionMessage($errorCode);
+        new SignedContractHistory($fixture['root'], $fixture['verify_key'], $fixture['checkpoint']);
+    }
+
+    private static function checkpoint(int $sequence, string $sha256): TrustedHistoryCheckpointInterface
+    {
+        return new class($sequence, $sha256) implements TrustedHistoryCheckpointInterface {
+            public function __construct(private readonly int $sequence, private readonly string $sha256)
+            {
+            }
+
+            public function latestCheckpoint(): array
+            {
+                return ['sequence' => $this->sequence, 'sha256' => $this->sha256];
+            }
+        };
     }
 
     public function testCallerSuppliedBaselineCannotOverrideRegisteredHistory(): void
@@ -410,14 +656,21 @@ final class ContractRegistryTest extends TestCase
 
     /**
      * @param array<string, array<int, array<string, mixed>>> $moduleChains
-     * @return array{root: string, verify_key: string}
+     * @param array{public: non-empty-string, secret: non-empty-string}|null $keys
+     * @param array<string, array<int, string>> $rawDocuments
+     * @return array{root: string, verify_key: string, checkpoint: TrustedHistoryCheckpointInterface}
      */
-    private function createSignedHistory(array $moduleChains): array
-    {
+    private function createSignedHistory(
+        array $moduleChains,
+        ?array $keys = null,
+        array $rawDocuments = [],
+        string $format = SignedContractHistory::FORMAT,
+    ): array {
         $root = $this->temporaryDirectory();
-        $keys = self::signingKeys();
+        $keys ??= self::signingKeys();
         ksort($moduleChains, SORT_STRING);
         $manifestModules = [];
+        $snapshotSequence = 0;
         if ($moduleChains !== []) {
             self::ensureDirectory($root . '/modules');
         }
@@ -432,7 +685,8 @@ final class ContractRegistryTest extends TestCase
                     throw new \LogicException('测试夹具缺少 schema_version');
                 }
                 $fileName = (string) $sequence . '-' . $schemaVersion . '.json';
-                $bytes = self::jsonBytes($document);
+                $bytes = $rawDocuments[$moduleId][$index] ?? self::jsonBytes($document);
+                ++$snapshotSequence;
                 self::writeFile($moduleDirectory . '/' . $fileName, $bytes);
                 $entries[] = [
                     'sequence' => $sequence,
@@ -444,18 +698,24 @@ final class ContractRegistryTest extends TestCase
         }
 
         $payload = [
-            'format' => SignedContractHistory::FORMAT,
+            'format' => $format,
+            'sequence' => $snapshotSequence,
             'modules' => $manifestModules,
         ];
         $signature = sodium_crypto_sign_detached(SignedContractHistory::canonicalJson($payload), $keys['secret']);
         $manifest = [
-            'format' => SignedContractHistory::FORMAT,
+            'format' => $format,
+            'sequence' => $snapshotSequence,
             'modules' => $manifestModules,
             'signature' => base64_encode($signature),
         ];
         self::writeFile($root . '/history.manifest.json', self::jsonBytes($manifest));
 
-        return ['root' => $root, 'verify_key' => $keys['public']];
+        return [
+            'root' => $root,
+            'verify_key' => $keys['public'],
+            'checkpoint' => self::checkpoint($snapshotSequence, hash('sha256', SignedContractHistory::canonicalJson($payload))),
+        ];
     }
 
     private function temporaryDirectory(): string
