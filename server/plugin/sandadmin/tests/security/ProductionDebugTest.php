@@ -35,6 +35,7 @@ namespace {
 
     require __DIR__ . '/../../src/Bootstrap/Stderr.php';
     require __DIR__ . '/../../src/Bootstrap/ProductionDebugGuard.php';
+    require __DIR__ . '/../../src/Module/Setup/SetupLayout.php';
     use Sandadmin\Bootstrap\ProductionDebugGuard as G;
     $fail = 0;
     $check = function (bool $ok, string $name) use (&$fail): void {

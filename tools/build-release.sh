@@ -69,12 +69,15 @@ php "$ROOT/tools/strip-dev.php" "$SRC"
 printf '%s\n' '{"build_kind":"compiled"}' > "$SRC/server/build-manifest.json"
 
 echo "== 3/8 composer install --no-dev --optimize-autoloader"
-# webman/console 的安装骨架在部分环境会覆盖 server/webman；先保住仓内入口，
-# composer 结束后立即恢复，保证安装命令的预检分流不进包丢失。
+# webman/console 与 webman-framework 的安装骨架在部分环境会覆盖 server/webman
+# 与 server/start.php；先保住仓内入口，composer 结束后立即恢复，保证安装命令的
+# 预检分流与外置布局引导不进包丢失。
 cp -p "$SRC/server/webman" "$WORK/sand-webman"
+cp -p "$SRC/server/start.php" "$WORK/sand-start.php"
 ( cd "$SRC/server" && composer install --no-dev --optimize-autoloader --no-interaction )
 cp -p "$WORK/sand-webman" "$SRC/server/webman"
-rm -f "$WORK/sand-webman"
+cp -p "$WORK/sand-start.php" "$SRC/server/start.php"
+rm -f "$WORK/sand-webman" "$WORK/sand-start.php"
 
 # 骨架发布脚本会回填 windows.php、插件前端测试文件等，需按清单宽容复剔
 php "$ROOT/tools/strip-dev.php" "$SRC" --reapply

@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Db;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Connections\PrimaryReadReplicaConnection;
 use Doctrine\DBAL\Driver\AbstractMySQLDriver;
 use Doctrine\DBAL\Driver\AbstractPostgreSQLDriver;
 use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
@@ -361,7 +362,7 @@ final class SqlDialect
                 'SET SESSION lock_timeout = 5000',
                 'SET SESSION statement_timeout = ' . $statementTimeout,
             ];
-            if ($purpose === DatabaseSession::PURPOSE_RUNTIME) {
+            if ($purpose !== DatabaseSession::PURPOSE_MIGRATION) {
                 $statements[] = 'SET SESSION idle_in_transaction_session_timeout = 10000';
             }
 
@@ -386,6 +387,11 @@ final class SqlDialect
         }
         if ($driver instanceof AbstractPostgreSQLDriver) {
             return SqlPlatform::Postgresql;
+        }
+        if ($connection instanceof RoutedProcessConnection) {
+            // 平台族从主库账本配置直读，不触发任何连接；走 getDatabasePlatform
+            // 会在版本探测时隐式连上副本。
+            return $connection->primaryDatabase()->isMysql() ? SqlPlatform::Mysql : SqlPlatform::Postgresql;
         }
 
         $platform = $connection->getDatabasePlatform();
@@ -417,7 +423,28 @@ final class SqlDialect
             }
         }
 
+        if ($connection instanceof RoutedProcessConnection) {
+            return self::primaryServerVersion($connection);
+        }
+        if ($connection instanceof PrimaryReadReplicaConnection) {
+            // 元数据解析只允许消耗主库：隐式连接默认命中副本，副本不可达时
+            // 主库健康也没法完成方言解析。其他主从连接没有更好的强一致通道，
+            // 接受本次解析带来的主库粘滞。
+            $connection->ensureConnectedToPrimary();
+        }
+
         return $connection->getServerVersion();
+    }
+
+    /** 主库物理会话的真实版本；连接主库是解析版本号无法回避的合法成本。 */
+    private static function primaryServerVersion(RoutedProcessConnection $connection): string
+    {
+        $version = $connection->primaryDatabase()->pdo()->getAttribute(PDO::ATTR_SERVER_VERSION);
+        if (!is_string($version) || trim($version) === '') {
+            throw new \InvalidArgumentException('数据库版本格式无法识别');
+        }
+
+        return $version;
     }
 
     private static function assertSupportedVersion(SqlPlatform $platform, string $version): void

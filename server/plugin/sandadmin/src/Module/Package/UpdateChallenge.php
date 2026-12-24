@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
+use Sandadmin\Module\Setup\SetupLayout;
 
 /**
  * 回环挑战的签发与应答。挑战值是 32 字节随机数，写进运行目录下的
@@ -31,7 +32,7 @@ final class UpdateChallenge
     {
         $runtime = function_exists('runtime_path')
             ? runtime_path()
-            : dirname(__DIR__, 5) . '/runtime';
+            : SetupLayout::fromServerRoot(dirname(__DIR__, 5))->runtimeRoot;
 
         return new self($runtime . '/system-update/' . self::FILE);
     }

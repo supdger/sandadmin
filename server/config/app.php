@@ -24,7 +24,7 @@ return [
     'default_timezone' => 'Asia/Shanghai',
     'request_class' => Request::class,
     'public_path' => base_path() . DIRECTORY_SEPARATOR . 'public',
-    'runtime_path' => base_path(false) . DIRECTORY_SEPARATOR . 'runtime',
+    'runtime_path' => \Sandadmin\Module\Setup\SetupLayout::fromServerRoot(base_path(false))->runtimeRoot,
     'controller_suffix' => 'Controller',
     'controller_reuse' => false,
     // 插件安装产物根目录（composer 发布到 server/plugin/，非源码权威）

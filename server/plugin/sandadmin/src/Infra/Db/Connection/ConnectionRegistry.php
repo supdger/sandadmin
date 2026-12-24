@@ -11,11 +11,16 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Http\BizKernel;
+use Sandadmin\Infra\Db\ConnectionBudget;
 use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\Observation\SqlLogObserver;
 use Sandadmin\Infra\Db\DatabaseSession;
+use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Db\ReplicaRouter;
+use Sandadmin\Infra\Db\RoutedProcessConnection;
+use Sandadmin\Infra\Db\RoutedProcessDriver;
 use Sandadmin\Infra\Observability\MetricsRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Task\TaskExecutor;
@@ -53,6 +58,14 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
 
     private bool $hostExecutionFrozen = false;
 
+    private readonly ConnectionBudget $budget;
+
+    /** @var array<string, ReplicaRouter> */
+    private array $replicaRouters = [];
+
+    /** @var array<string, Connection> */
+    private array $routedHostConnections = [];
+
     /**
      * @param list<ConnectionDefinition> $definitions
      */
@@ -61,14 +74,20 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         private readonly ConnectionConfigResolver $configs,
         private readonly ?SqlObserverInterface $observer = null,
         private readonly ?MetricsRegistry $metrics = null,
+        ?ConnectionBudget $budget = null,
     ) {
+        $runtimeCapacity = 0;
         foreach ($definitions as $definition) {
             $key = $definition->registryKey();
             if (isset($this->definitions[$key])) {
                 throw new ConnectionAccessException("命名连接 {$key} 重复登记");
             }
             $this->definitions[$key] = $definition;
+            if ($definition->usage !== ConnectionUsage::Migration) {
+                $runtimeCapacity += $definition->connectionsPerProcess;
+            }
         }
+        $this->budget = $budget ?? new ConnectionBudget(max(1, $runtimeCapacity), $metrics);
     }
 
     /**
@@ -113,7 +132,55 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
 
     public function host(string $name = 'default', ConnectionUsage $usage = ConnectionUsage::RuntimeWrite): Connection
     {
+        if ($usage === ConnectionUsage::RuntimeRead) {
+            return $this->hostRead($name);
+        }
+        if ($usage === ConnectionUsage::RuntimeWrite) {
+            return $this->hostWrite($name);
+        }
+
         return $this->hostDatabase($name, $usage)->dbal();
+    }
+
+    /** 普通最终一致读：配置副本且本执行单元未写时走 replica 会话，副本连接故障由路由器回主。 */
+    public function hostRead(string $name = 'default', bool $strong = false): Connection
+    {
+        return $this->replicaRouter($name)->read($strong);
+    }
+
+    /** 写连接恒具备主库能力；是否发生写后读粘滞由真实写操作触发，取连接本身不算写。 */
+    public function hostWrite(string $name = 'default'): Connection
+    {
+        return $this->routedHostConnection($name);
+    }
+
+    /**
+     * 安全只读执行器：从库连接故障在路由器内冷却并回主重放一次。
+     *
+     * @template T
+     * @param \Closure(Connection): T $action
+     * @return T
+     */
+    public function runHostRead(\Closure $action, string $name = 'default', bool $strong = false): mixed
+    {
+        return $this->replicaRouter($name)->runRead($action, $strong);
+    }
+
+    /**
+     * 写执行器：恒走主库，非幂等写不做静默重试。
+     *
+     * @template T
+     * @param \Closure(Connection): T $action
+     * @return T
+     */
+    public function runHostWrite(\Closure $action, string $name = 'default'): mixed
+    {
+        return $this->replicaRouter($name)->runWrite($action);
+    }
+
+    public function connectionBudget(): ConnectionBudget
+    {
+        return $this->budget;
     }
 
     public function forPlugin(
@@ -296,6 +363,12 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
 
     public function beginUse(): void
     {
+        foreach ($this->replicaRouters as $router) {
+            $router->resetRequest();
+        }
+        foreach ($this->routedHostConnections as $connection) {
+            $connection->close();
+        }
         foreach ($this->databases as $database) {
             $database->beginUse();
         }
@@ -313,6 +386,13 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
                 } else {
                     error_log("命名连接 {$key} 收尾清理失败 " . $error::class);
                 }
+            }
+        }
+        // 路由连接的嵌套计数不在进程账本里，物理回滚后仍需复位。
+        foreach ($this->routedHostConnections as $connection) {
+            if ($connection->isTransactionActive()) {
+                $connection->close();
+                $firstFailure ??= new TransactionResidueException('请求结束存在未提交事务，已回滚并拒绝复用该执行结果');
             }
         }
         if ($firstFailure instanceof \Throwable) {
@@ -337,6 +417,69 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
         if ($resolvedDriver !== $definition->driver->value) {
             throw new ConnectionAccessException("命名连接 {$key} 配置驱动与登记驱动不一致");
         }
+    }
+
+    private function routedHostConnection(string $name): Connection
+    {
+        $key = 'host:' . $name . ':' . ConnectionUsage::RuntimeWrite->value;
+        $cached = $this->routedHostConnections[$key] ?? null;
+        if ($cached instanceof Connection) {
+            return $cached;
+        }
+        $writeDatabase = $this->hostDatabase($name, ConnectionUsage::RuntimeWrite);
+        $readKey = 'host:' . $name . ':' . ConnectionUsage::RuntimeRead->value;
+        if (!isset($this->definitions[$readKey])) {
+            $connection = $writeDatabase->dbal();
+            $this->routedHostConnections[$key] = $connection;
+
+            return $connection;
+        }
+        $readDatabase = $this->hostDatabase($name, ConnectionUsage::RuntimeRead);
+        $definition = $this->definitions[$key];
+        $configKey = $definition->runtimeConfigKey;
+        if (!is_string($configKey) || $configKey === '') {
+            throw new ConnectionAccessException("命名连接 {$key} 缺少运行配置引用");
+        }
+        $normalized = DatabaseConfig::normalize($this->configs->resolve($configKey));
+        $platformDriver = $normalized['driver'] === 'pdo_mysql'
+            ? new \Doctrine\DBAL\Driver\PDO\MySQL\Driver()
+            : new \Doctrine\DBAL\Driver\PDO\PgSQL\Driver();
+        $driver = new RoutedProcessDriver($platformDriver, $this->observer);
+        $connection = new RoutedProcessConnection([
+            'driver' => $normalized['driver'],
+            'host' => $normalized['host'],
+            'port' => $normalized['port'],
+            'dbname' => $normalized['dbname'],
+            'user' => $normalized['user'],
+            'password' => $normalized['password'],
+            'charset' => $normalized['charset'],
+            'primary' => ['process_database' => $writeDatabase, 'connection_name' => $key],
+            'replica' => [['process_database' => $readDatabase, 'connection_name' => $readKey]],
+        ], $driver, null, $writeDatabase, $this->metrics);
+        $this->routedHostConnections[$key] = $connection;
+
+        return $connection;
+    }
+
+    private function replicaRouter(string $name): ReplicaRouter
+    {
+        $router = $this->replicaRouters[$name] ?? null;
+        if ($router instanceof ReplicaRouter) {
+            return $router;
+        }
+        $readKey = 'host:' . $name . ':' . ConnectionUsage::RuntimeRead->value;
+        $replicaProvider = isset($this->definitions[$readKey])
+            ? fn (): Connection => $this->hostDatabase($name, ConnectionUsage::RuntimeRead)->dbal()
+            : null;
+        $router = new ReplicaRouter(
+            fn (): Connection => $this->hostDatabase($name, ConnectionUsage::RuntimeWrite)->dbal(),
+            $replicaProvider,
+            ReplicaRouter::DEFAULT_COOLDOWN_SECONDS,
+            $this->metrics,
+        );
+        $this->replicaRouters[$name] = $router;
+
+        return $router;
     }
 
     private function database(
@@ -372,7 +515,10 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
             $config = $this->configs->resolve($configKey);
             self::assertDriverMatches($definition, $config, $key);
             ConnectionTargetGuard::assertMatches($definition, $config, $key);
-            $database = new ProcessDatabase($config, DatabaseSession::PURPOSE_RUNTIME, $this->observer, $key, $this->metrics);
+            $purpose = $usage === ConnectionUsage::RuntimeRead
+                ? DatabaseSession::PURPOSE_REPLICA
+                : DatabaseSession::PURPOSE_RUNTIME;
+            $database = new ProcessDatabase($config, $purpose, $this->observer, $key, $this->metrics, null, null, $this->budget);
             $this->databases[$key] = $database;
         }
         return $database;

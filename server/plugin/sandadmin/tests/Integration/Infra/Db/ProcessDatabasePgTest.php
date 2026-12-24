@@ -10,13 +10,24 @@ namespace Sandadmin\Tests\Integration\Infra\Db;
 use Illuminate\Database\Connection as IlluminateConnection;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
+use Sandadmin\Infra\Db\Connection\ConnectionConfigResolver;
+use Sandadmin\Infra\Db\Connection\ConnectionDefinitionLoader;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\ConnectionUsage;
+use Sandadmin\Infra\Db\ConnectionBudget;
+use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\Db\ProcessNativePdo;
 use Sandadmin\Http\Middleware\RuntimeGuardMiddleware;
 use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Infra\Runtime\ProcessRecycle;
+use Sandadmin\Infra\Observability\MetricsRegistry;
 use Sandadmin\Infra\Runtime\WorkerDrain;
+use Sandadmin\Module\Setup\SetupCoordinator;
+use Sandadmin\Tests\Integration\Support\RollbackProbePdo;
 use Sandadmin\Tests\Support\ManualTicker;
 use Webman\Http\Request;
 use Webman\Http\Response;
@@ -46,7 +57,11 @@ final class ProcessDatabasePgTest extends TestCase
         $dbal = $database->dbal();
 
         self::assertSame(1, self::one($dbal->fetchOne('SELECT 1')));
-        self::assertSame($pdo, $dbal->getNativeConnection());
+        $native = $dbal->getNativeConnection();
+        self::assertInstanceOf(ProcessNativePdo::class, $native);
+        self::assertNotSame($pdo, $native, 'DBAL 原生门面不得泄出底层 PDO 本体');
+        self::assertSame($native, $dbal->getNativeConnection(), '同一代物理会话必须复用同一个原生门面');
+        self::assertSame(self::backendPid($pdo), self::backendPid($native), '原生门面必须落在当前同一服务端会话');
 
         $database->beginUse();
         self::assertSame($pdo, $database->pdo(), '健康连接在下一执行单元仍应复用');
@@ -78,6 +93,161 @@ final class ProcessDatabasePgTest extends TestCase
         self::assertIsArray($session);
         self::assertContains($session['time_zone'] ?? null, ['UTC', 'Etc/UTC'], '重连后必须重新核验会话时区');
         self::assertContains($session['statement_timeout_ok'] ?? null, [true, 't', '1', 1], '重连后必须重新核验 statement_timeout');
+    }
+
+    public function testReplicaConnectionFailureFallsBackToPrimary(): void
+    {
+        $metrics = new MetricsRegistry();
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::registryConfig(), null, $metrics);
+        $routedValue = $registry->host()->fetchOne('SELECT 1');
+        self::assertTrue($routedValue === 1 || $routedValue === '1', '默认逻辑连接的普通读必须在副本故障后回主完成');
+        self::assertStringContainsString('sandadmin_db_replica_fallback_total', $metrics->render());
+        $calls = 0;
+        $result = $registry->runHostRead(static function (\Doctrine\DBAL\Connection $connection) use (&$calls): int {
+            $calls++;
+            $value = $connection->fetchOne('SELECT 1');
+
+            return is_numeric($value) ? (int) $value : 0;
+        });
+
+        self::assertSame(1, $result);
+        self::assertSame(2, $calls, '副本连接失败后必须回主库重放一次安全读');
+    }
+
+    public function testConnectionBudgetRejectsSecondPhysicalConnectionAndRecoversAfterRelease(): void
+    {
+        $metrics = new MetricsRegistry();
+        $config = self::registryConfig(false);
+        $registry = new ConnectionRegistry(
+            ConnectionDefinitionLoader::definitions($config),
+            new ConnectionConfigResolver($config),
+            null,
+            $metrics,
+            new ConnectionBudget(1, $metrics),
+        );
+        $write = $registry->hostDatabase('default', ConnectionUsage::RuntimeWrite);
+        $write->pdo();
+        $read = $registry->hostDatabase('default', ConnectionUsage::RuntimeRead);
+        try {
+            $read->pdo();
+            self::fail('同一进程第二个真实物理连接超过预算时必须拒绝');
+        } catch (ConnectionAccessException) {
+            self::assertStringContainsString('sandadmin_db_budget_rejected_total', $metrics->render());
+        }
+        $write->close();
+        self::assertSame(1, self::one($read->dbal()->fetchOne('SELECT 1')), '释放主库物理连接后读副本必须能占用空出的预算槽');
+        $read->close();
+    }
+
+    public function testCrossInstanceSetupLockIsExclusiveAndReleasedByDisconnect(): void
+    {
+        $holder = self::rawPdo();
+        $competitor = self::rawPdo();
+        self::assertTrue(SetupCoordinator::tryAcquire($holder));
+        self::assertFalse(SetupCoordinator::tryAcquire($competitor), '第二个独立实例在同一数据库上必须抢锁失败');
+
+        SetupCoordinator::release($holder);
+        self::assertTrue(SetupCoordinator::tryAcquire($competitor), '主动释放后另一实例必须能接管初始化');
+        SetupCoordinator::release($competitor);
+
+        self::assertTrue(SetupCoordinator::tryAcquire($holder));
+        $holder = null; // 会话断开时 PostgreSQL 必须自动释放 advisory lock。
+        usleep(100000);
+        self::assertTrue(SetupCoordinator::tryAcquire($competitor), '持锁实例断开后另一实例必须能恢复接管');
+        SetupCoordinator::release($competitor);
+    }
+
+    public function testTransactionCleanupFailureIsMeasuredAndConnectionIsIsolated(): void
+    {
+        $metrics = new MetricsRegistry();
+        $database = new ProcessDatabase(self::config(), DatabaseSession::PURPOSE_RUNTIME, null, 'default', $metrics);
+        $database->beginUse();
+        $connection = $database->dbal();
+        $backendPid = self::backendPid($database->pdo());
+
+        try {
+            $connection->transactional(static function () use ($backendPid): void {
+                if ($backendPid > 0) {
+                    $control = self::rawPdo();
+                    $control->query(sprintf('SELECT pg_terminate_backend(%d)', $backendPid));
+                    self::waitBackendGone($control, $backendPid);
+                    throw new \RuntimeException('force cleanup after backend termination');
+                }
+            });
+            self::fail('事务内异常必须向外抛出');
+        } catch (\RuntimeException $error) {
+            self::assertSame('force cleanup after backend termination', $error->getMessage());
+        }
+
+        self::assertTrue($database->isBroken(), '回滚清理失败后物理连接必须隔离，禁止继续复用');
+        self::assertStringContainsString('sandadmin_db_transaction_cleanup_failures_total', $metrics->render());
+        $database->beginUse();
+        self::assertSame(1, self::one($database->dbal()->fetchOne('SELECT 1')), '隔离后下一执行单元必须能重建新物理连接');
+    }
+
+    public function testRollbackFailureReleasesServerSessionWithHeldStatementAndResult(): void
+    {
+        $control = self::rawPdo();
+        $table = 'sand_connection_release_probe';
+        $control->exec('DROP TABLE IF EXISTS ' . $table);
+        $control->exec('CREATE TABLE ' . $table . ' (id bigint primary key)');
+        $database = self::rollbackFailureDatabase();
+        try {
+            $database->beginUse();
+            $connection = $database->dbal();
+            $backendPid = self::backendPid($database->pdo());
+            $heldStatement = $connection->prepare('SELECT 1');
+            $heldResult = $heldStatement->executeQuery();
+            self::assertSame(1, self::one($heldResult->fetchOne()));
+            $heldNative = $connection->getNativeConnection();
+            self::assertInstanceOf(\PDO::class, $heldNative);
+            $heldNativeStatement = $heldNative->prepare('SELECT 1');
+            self::assertNotFalse($heldNativeStatement);
+            self::assertTrue($heldNativeStatement->execute());
+
+            try {
+                $connection->transactional(static function () use ($connection, $control, $table, $backendPid): void {
+                    $connection->executeStatement('INSERT INTO ' . $table . ' (id) VALUES (1)');
+                    self::assertGreaterThan(0, self::lockCount($control, $backendPid), '回滚失败注入前必须先看到真实事务锁');
+                    if ($backendPid > 0) {
+                        RollbackProbePdo::failNextRollback();
+                        throw new \RuntimeException('force injected rollback failure');
+                    }
+                });
+                self::fail('事务内异常必须向外抛出');
+            } catch (\RuntimeException $error) {
+                self::assertSame('force injected rollback failure', $error->getMessage());
+            }
+
+            self::assertTrue($database->isBroken(), '注入回滚失败后物理连接必须隔离');
+            self::waitRelease($control, $backendPid);
+            try {
+                $heldStatement->executeQuery();
+                self::fail('外部保留的 Statement 在物理会话释放后必须失效');
+            } catch (\Doctrine\DBAL\Exception) {
+            }
+            try {
+                $heldResult->fetchOne();
+                self::fail('外部保留的 Result 在物理会话释放后必须失效');
+            } catch (\Doctrine\DBAL\Exception) {
+            }
+            try {
+                $heldNative->query('SELECT 1');
+                self::fail('外部保留的原生连接门面在物理会话释放后必须失效');
+            } catch (\PDOException) {
+            }
+            try {
+                $heldNativeStatement->execute();
+                self::fail('外部保留的原生 Statement 在物理会话释放后必须失效');
+            } catch (\PDOException) {
+            }
+
+            $database->beginUse();
+            self::assertNotSame($backendPid, self::backendPid($database->pdo()), '下一执行单元必须换用新的服务端会话');
+            self::assertSame(1, self::one($database->dbal()->fetchOne('SELECT 1')));
+        } finally {
+            $control->exec('DROP TABLE IF EXISTS ' . $table);
+        }
     }
 
     public function testTransactionResidueIsRolledBackAndReported(): void
@@ -318,6 +488,68 @@ final class ProcessDatabasePgTest extends TestCase
         return (int) $pid;
     }
 
+    private static function waitBackendGone(\PDO $control, int $backendPid): void
+    {
+        $statement = $control->prepare('SELECT COUNT(*) FROM pg_stat_activity WHERE pid = :pid');
+        self::assertNotFalse($statement);
+        for ($attempt = 0; $attempt < 20; $attempt++) {
+            $statement->execute(['pid' => $backendPid]);
+            $count = $statement->fetchColumn();
+            if (is_numeric($count) && (int) $count === 0) {
+                return;
+            }
+            usleep(100000);
+        }
+        self::fail('数据库后端进程终止没有生效，无法验证回滚清理失败');
+    }
+
+    private static function lockCount(\PDO $control, int $backendPid): int
+    {
+        $statement = $control->prepare('SELECT COUNT(*) FROM pg_locks WHERE pid = :pid');
+        self::assertNotFalse($statement);
+        $statement->execute(['pid' => $backendPid]);
+        $count = $statement->fetchColumn();
+
+        return is_numeric($count) ? (int) $count : 0;
+    }
+
+    private static function waitRelease(\PDO $control, int $backendPid): void
+    {
+        $sessionStatement = $control->prepare('SELECT COUNT(*) FROM pg_stat_activity WHERE pid = :pid');
+        $lockStatement = $control->prepare('SELECT COUNT(*) FROM pg_locks WHERE pid = :pid');
+        self::assertNotFalse($sessionStatement);
+        self::assertNotFalse($lockStatement);
+        for ($attempt = 0; $attempt < 30; $attempt++) {
+            $sessionStatement->execute(['pid' => $backendPid]);
+            $lockStatement->execute(['pid' => $backendPid]);
+            $sessions = $sessionStatement->fetchColumn();
+            $locks = $lockStatement->fetchColumn();
+            if (is_numeric($sessions) && (int) $sessions === 0 && is_numeric($locks) && (int) $locks === 0) {
+                return;
+            }
+            usleep(100000);
+        }
+        self::fail('外部语句与结果仍持有时，旧服务端会话或事务锁没有彻底释放');
+    }
+
+    private static function rollbackFailureDatabase(): ProcessDatabase
+    {
+        return new ProcessDatabase(
+            self::config(),
+            DatabaseSession::PURPOSE_RUNTIME,
+            connector: static function (array $databaseConfig): \PDO {
+                $config = DatabaseConfig::normalize($databaseConfig);
+
+                return new RollbackProbePdo(
+                    DatabaseConfig::buildPdoDsn($config),
+                    $config['user'],
+                    $config['password'],
+                    [\PDO::ATTR_ERRMODE => \PDO::ERRMODE_EXCEPTION],
+                );
+            },
+        );
+    }
+
     private static function thinkConnection(): Pgsql
     {
         $config = self::config();
@@ -340,6 +572,47 @@ final class ProcessDatabasePgTest extends TestCase
     private static function database(): ProcessDatabase
     {
         return new ProcessDatabase(self::config());
+    }
+
+    /** @return array<array-key, mixed> */
+    private static function registryConfig(bool $invalidReplica = true): array
+    {
+        $write = self::config();
+        $read = $write;
+        if ($invalidReplica) {
+            $read['port'] = 1;
+        }
+        $writeTarget = 'pgsql://' . $write['host'] . ':' . $write['port'] . '/' . $write['database'];
+        $readTarget = 'pgsql://' . $read['host'] . ':' . $read['port'] . '/' . $read['database'];
+
+        return [
+            'connections' => [
+                'default' => [
+                    'write' => $write,
+                    'read' => $read,
+                ],
+            ],
+            'connection_definitions' => [
+                [
+                    'name' => 'default',
+                    'owner' => 'host',
+                    'driver' => 'pdo_pgsql',
+                    'usage' => 'runtime_write',
+                    'runtime_config_key' => 'database.connections.default.write',
+                    'migration_target_key' => $writeTarget,
+                    'connections_per_process' => 1,
+                ],
+                [
+                    'name' => 'default',
+                    'owner' => 'host',
+                    'driver' => 'pdo_pgsql',
+                    'usage' => 'runtime_read',
+                    'runtime_config_key' => 'database.connections.default.read',
+                    'migration_target_key' => $readTarget,
+                    'connections_per_process' => 1,
+                ],
+            ],
+        ];
     }
 
     private static function rawPdo(): \PDO

@@ -6,7 +6,10 @@ namespace Sandadmin\Bootstrap;
 
 use InvalidArgumentException;
 use Sandadmin\Domain\Stream\StreamTicker;
+use Sandadmin\Infra\Db\ConnectionBudget;
+use Sandadmin\Infra\Db\ConnectionBudgetException;
 use Sandadmin\Infra\Db\DatabaseConfig;
+use Sandadmin\Infra\Db\DatabaseControl;
 use Sandadmin\Infra\Db\DatabaseFailure;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Runtime\DatabaseStartupCheck;
@@ -33,22 +36,40 @@ final class RuntimeConfigGuard implements Bootstrap
     /**
      * @param array<mixed>|null $config 测试注入；空取五组运行配置
      * @param StreamTicker|null $ticker 测试注入；空走 Workerman\Timer（仅 worker 内可用）
+     * @param null|callable(object): void $halt 测试注入；空让主进程停止，避免 worker 重启风暴
+     * @param null|\Closure(mixed, int): void $databaseHandshake 测试注入；空走真实握手核验
      */
-    public static function start(mixed $worker, ?array $config = null, ?StreamTicker $ticker = null): void
-    {
+    public static function start(
+        mixed $worker,
+        ?array $config = null,
+        ?StreamTicker $ticker = null,
+        ?callable $halt = null,
+        ?\Closure $databaseHandshake = null,
+    ): void {
         $runtimeConfig = $config ?? self::runtimeConfig();
         try {
             StartupConfigValidator::assertValid($runtimeConfig);
         } catch (InvalidArgumentException $error) {
             \Sandadmin\Bootstrap\Stderr::write('[sandadmin] 启动配置校验失败: ' . $error->getMessage() . PHP_EOL);
             if (is_object($worker)) {
-                ProductionDebugGuard::haltMaster($worker);
+                ($halt ?? ProductionDebugGuard::haltMaster(...))($worker);
             }
             throw $error;
         }
 
         if (is_object($worker)) {
-            self::assertDatabaseHandshake($runtimeConfig['database'] ?? null);
+            try {
+                ($databaseHandshake ?? self::assertDatabaseHandshake(...))(
+                    $runtimeConfig['database'] ?? null,
+                    self::configuredProcessCount($runtimeConfig),
+                );
+            } catch (ConnectionBudgetException $error) {
+                // 预算不足是确定性配置失败：重拉 worker 永远治不好，
+                // 与启动配置非法同路——写清诊断后停主进程整体拒启。
+                \Sandadmin\Bootstrap\Stderr::write('[sandadmin] 数据库连接预算核验失败，拒绝启动: ' . $error->getMessage() . PHP_EOL);
+                ($halt ?? ProductionDebugGuard::haltMaster(...))($worker);
+                throw $error;
+            }
             register_shutdown_function(static function (): void {
                 try {
                     ProcessDatabase::fromWebman()?->close();
@@ -73,7 +94,7 @@ final class RuntimeConfigGuard implements Bootstrap
      *
      * @param mixed $database
      */
-    private static function assertDatabaseHandshake(mixed $database): void
+    private static function assertDatabaseHandshake(mixed $database, int $processes): void
     {
         if (!is_array($database)) {
             return;
@@ -94,6 +115,7 @@ final class RuntimeConfigGuard implements Bootstrap
         $pdo = null;
         try {
             $pdo = DatabaseStartupCheck::connect($connection);
+            self::assertConnectionBudget($pdo, $processes);
         } catch (\Throwable $error) {
             if (!DatabaseFailure::isConnectionFailure($error)) {
                 throw $error;
@@ -103,6 +125,53 @@ final class RuntimeConfigGuard implements Bootstrap
             \Sandadmin\Bootstrap\Stderr::write('[sandadmin] 数据库暂不可达，进程继续启动并按未就绪处理：' . $error->getMessage() . PHP_EOL);
         }
         unset($pdo);
+    }
+
+    /** 启动期把契约连接预算与数据库 max_connections 复算接入正式入口；超 70% 红线直接拒启。 */
+    private static function assertConnectionBudget(\PDO $pdo, int $processes): void
+    {
+        $driver = $pdo->getAttribute(\PDO::ATTR_DRIVER_NAME);
+        $sql = $driver === 'mysql' ? 'SELECT @@max_connections' : 'SHOW max_connections';
+        $statement = DatabaseControl::query($pdo, $sql);
+        $maxConnections = $statement instanceof \PDOStatement ? $statement->fetchColumn() : null;
+        if (!is_numeric($maxConnections) || (int) $maxConnections < 1) {
+            throw new ConnectionBudgetException('数据库 max_connections 读取失败，无法核验连接预算');
+        }
+        $budgetFile = base_path() . '/plugin/sandadmin/config/connection-budget.generated.json';
+        try {
+            $report = ConnectionBudget::evaluateFile($budgetFile, max(1, $processes), (int) $maxConnections);
+        } catch (\RuntimeException $error) {
+            throw new ConnectionBudgetException('数据库连接预算产物不可用：' . $error->getMessage(), 0, $error);
+        }
+        if (!$report['ok']) {
+            throw new ConnectionBudgetException(sprintf(
+                '数据库连接预算超红线：需要 %d，安全上限 %d（max_connections=%d），请减少 worker 或提高数据库连接上限',
+                $report['required'],
+                $report['limit'],
+                $report['max_connections'],
+            ));
+        }
+    }
+
+    /** @param array<mixed> $runtimeConfig */
+    private static function configuredProcessCount(array $runtimeConfig): int
+    {
+        $total = 0;
+        $pluginProcess = function_exists('config') ? config('plugin.sandadmin.process', []) : [];
+        foreach (['process' => $runtimeConfig['process'] ?? [], 'plugin_process' => $pluginProcess] as $group) {
+            if (!is_array($group)) {
+                continue;
+            }
+            foreach ($group as $process) {
+                if (!is_array($process) || !isset($process['handler'])) {
+                    continue;
+                }
+                $count = $process['count'] ?? 1;
+                $total += is_int($count) && $count > 0 ? $count : 1;
+            }
+        }
+
+        return max(1, $total);
     }
 
     /** @return array<mixed> */

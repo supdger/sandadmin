@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Auth;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Connections\PrimaryReadReplicaConnection;
 use Sandadmin\Domain\Auth\AuthenticatedUser;
 use Sandadmin\Domain\Auth\Authenticator;
 use Sandadmin\Domain\Auth\SessionPolicy;
@@ -15,7 +16,12 @@ use Sandadmin\Domain\Exception\SessionExpiredException;
 use Sandadmin\Domain\Exception\UnauthenticatedException;
 use Sandadmin\Infra\Db\SqlDialect;
 
-/** sand_system_session 数据库会话校验；只存令牌摘要，成功时刷新活跃时间。 */
+/**
+ * sand_system_session 数据库会话校验；只存令牌摘要，成功时刷新活跃时间。
+ * 吊销必须立即生效：全部读写强一致走主库，副本滞后不许把已吊销会话判活。
+ * 生产装配传入主库绑定连接；万一拿到主从路由连接，退化为主库粘滞——
+ * 心跳写本身就会把该连接钉到主库，提前粘滞不扩大影响面。
+ */
 final readonly class SessionAuthenticator implements Authenticator
 {
     public function __construct(private Connection $connection)
@@ -26,6 +32,9 @@ final readonly class SessionAuthenticator implements Authenticator
     {
         if (preg_match('/^[a-f0-9]{64}$/', $token) !== 1) {
             throw new UnauthenticatedException();
+        }
+        if ($this->connection instanceof PrimaryReadReplicaConnection) {
+            $this->connection->ensureConnectedToPrimary();
         }
         $hash = hash('sha256', $token);
         $exists = $this->connection->fetchOne(
@@ -66,11 +75,23 @@ final readonly class SessionAuthenticator implements Authenticator
         if ($userId === null || $authzVersion === null || $sessionId === null) {
             throw new UnauthenticatedException();
         }
-        $this->connection->executeStatement(
+        $affected = $this->connection->executeStatement(
             'UPDATE sand_system_session SET last_active_time = CURRENT_TIMESTAMP'
             . ' WHERE id = :id AND revoked_time IS NULL',
             ['id' => $sessionId],
         );
+        if ((int) $affected === 0) {
+            // MySQL 受影响行数只计真实变化的行：同秒并发心跳写入同一秒值也算 0 行。
+            // 0 行必须按主库现况仲裁——行已吊销才拒绝；行仍存活说明活跃时间
+            // 本就是当前秒，心跳写与不写都不改变会话状态。
+            $alive = $this->connection->fetchOne(
+                'SELECT 1 FROM sand_system_session WHERE id = :id AND revoked_time IS NULL LIMIT 1',
+                ['id' => $sessionId],
+            );
+            if ($alive === false || $alive === null) {
+                throw new SessionExpiredException();
+            }
+        }
 
         return new AuthenticatedUser((string) $userId, $authzVersion);
     }

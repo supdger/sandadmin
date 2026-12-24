@@ -32,6 +32,11 @@ final class InstallEnvironment
         return SetupEnvironment::envPath();
     }
 
+    public static function runtimePath(string $suffix = ''): string
+    {
+        return SetupEnvironment::runtimePath($suffix);
+    }
+
     /** @return array<string, string> */
     public static function parseEnvFile(string $file): array
     {
