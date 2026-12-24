@@ -16,7 +16,7 @@ use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationRunner;
-use Sandadmin\Module\Package\DbalPluginMigrationExecutor;
+use Sandadmin\Module\Package\DbalMigrationExecutor;
 use Sandadmin\Module\Package\PluginPackageManifest;
 
 /**
@@ -118,7 +118,7 @@ final class ProbeMigrationRunnerTest extends TestCase
         $parsed = PluginPackageManifest::parse($rawManifest);
         self::assertSame([], $parsed['problems']);
         self::assertNotNull($parsed['manifest']);
-        $executor = new DbalPluginMigrationExecutor($this->conn(), 'plugin-package-integration-test', 'phpunit');
+        $executor = new DbalMigrationExecutor($this->conn(), 'plugin-package-integration-test', 'phpunit');
 
         self::assertSame([], $executor->preflight($parsed['manifest']));
         $executor->apply($parsed['manifest'], $pluginRoot);

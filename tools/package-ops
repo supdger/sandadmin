@@ -33,7 +33,7 @@ use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
-use Sandadmin\Module\Package\DbalPluginMigrationExecutor;
+use Sandadmin\Module\Package\DbalMigrationExecutor;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageArchive;
@@ -399,7 +399,7 @@ if ($command === 'recover') {
     }
     $registry = new DbalPluginRegistry($connection);
     $recoveryPoint = is_string($options['recovery-point']) ? $options['recovery-point'] : '';
-    $migrationExecutor = new DbalPluginMigrationExecutor(
+    $migrationExecutor = new DbalMigrationExecutor(
         $connection,
         $recoveryPoint,
         PackageTrustAudit::resolveCliActor(),

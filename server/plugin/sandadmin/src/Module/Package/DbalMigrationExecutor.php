@@ -18,7 +18,7 @@ use Sandadmin\Infra\Migration\MigrationSchema;
  * 用目标数据库连接执行插件迁移。这里只挑选包内对应方言目录并交给统一
  * MigrationRunner；恢复点、迁移锁、意图账本、结构核验全部沿用宿主口径。
  */
-final class DbalPluginMigrationExecutor implements PluginMigrationExecutor
+final class DbalMigrationExecutor implements PluginMigrationExecutor
 {
     private ?MigrationDialect $dialect = null;
 

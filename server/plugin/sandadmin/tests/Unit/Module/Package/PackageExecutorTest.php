@@ -13,7 +13,7 @@ use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PluginDatabaseFacts;
 use Sandadmin\Module\Package\PluginMigrationExecutor;
 use Sandadmin\Module\Package\PluginPackageManifest;
-use Sandadmin\Tests\Support\FakePluginMigrationExecutor;
+use Sandadmin\Tests\Support\FakeMigrationExecutor;
 use Sandadmin\Tests\Support\FakePluginRegistry;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
@@ -136,7 +136,7 @@ final class PackageExecutorTest extends TestCase
             self::assertNotNull($inspect['manifest']);
         }
 
-        $executor = $this->executor(migrationExecutor: new FakePluginMigrationExecutor());
+        $executor = $this->executor(migrationExecutor: new FakeMigrationExecutor());
         $missing = $executor->install($this->probeZip('sand-dependent'), null, allowUnsigned: true);
         self::assertSame('failed', $missing['result']);
         self::assertSame('gate', $missing['stage']);
@@ -299,7 +299,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testInstallWithDeclaredMigrationsRunsMigrationExecutor(): void
     {
-        $migrations = new FakePluginMigrationExecutor();
+        $migrations = new FakeMigrationExecutor();
 
         $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('hello-controlled'), null, allowUnsigned: true);
 
@@ -321,7 +321,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testInstallWithoutDeclaredMigrationsDoesNotRunMigrationExecutor(): void
     {
-        $migrations = new FakePluginMigrationExecutor();
+        $migrations = new FakeMigrationExecutor();
 
         $result = $this->executor(migrationExecutor: $migrations)->install($this->zip('hello-no-migrations'), null, allowUnsigned: true);
 
@@ -331,7 +331,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testMigrationFailureRollsBackFilesAndRegistry(): void
     {
-        $migrations = new FakePluginMigrationExecutor(applyFailure: '迁移失败');
+        $migrations = new FakeMigrationExecutor(applyFailure: '迁移失败');
 
         $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('hello-migration-fails'), null, allowUnsigned: true);
 
@@ -344,7 +344,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testMigrationPreflightFailureKeepsZeroSideEffects(): void
     {
-        $migrations = new FakePluginMigrationExecutor(['缺恢复点']);
+        $migrations = new FakeMigrationExecutor(['缺恢复点']);
 
         $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('hello-no-recovery'), null, allowUnsigned: true);
 
@@ -1060,9 +1060,9 @@ final class PackageExecutorTest extends TestCase
         $source = PackageKit::repoRoot() . '/tests/fixtures/probe-plugins/' . $app;
         $manifestRaw = file_get_contents($source . '/manifest.json');
         self::assertIsString($manifestRaw);
-        $manifestData = json_decode($manifestRaw, true);
-        self::assertIsArray($manifestData);
-        $includeMigrations = isset($manifestData['migrations']);
+        $manifestFields = json_decode($manifestRaw, true);
+        self::assertIsArray($manifestFields);
+        $includeMigrations = isset($manifestFields['migrations']);
         $file = $this->dir . '/' . $app . '.zip';
         $zip = new \ZipArchive();
         if ($zip->open($file, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {

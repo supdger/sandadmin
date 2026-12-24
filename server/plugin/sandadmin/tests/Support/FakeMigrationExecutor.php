@@ -10,7 +10,7 @@ namespace Sandadmin\Tests\Support;
 use Sandadmin\Module\Package\PluginMigrationExecutor;
 use Sandadmin\Module\Package\PluginPackageManifest;
 
-final class FakePluginMigrationExecutor implements PluginMigrationExecutor
+final class FakeMigrationExecutor implements PluginMigrationExecutor
 {
     /** @var list<string> */
     public array $appliedPayloadRoots = [];
