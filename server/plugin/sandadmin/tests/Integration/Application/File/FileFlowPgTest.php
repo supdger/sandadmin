@@ -385,6 +385,80 @@ final class FileFlowPgTest extends PgFileCase
         self::assertTrue($this->storage->exists($recent->storageKey));
     }
 
+    public function testCleanupScanPassesMissingTombstonesAndReachesLaterUnusedFiles(): void
+    {
+        $dialect = SqlDialect::fromPdo(self::pdo());
+        self::pdo()->beginTransaction();
+        try {
+            $insert = self::pdo()->prepare(
+                'INSERT INTO sand_system_file ('
+                . 'original_name, kind, media_type, extension, size_bytes, sha256, storage_key,'
+                . ' visibility, purpose, usage_tracked, uploader_id, create_time, update_time, delete_time'
+                . ') VALUES ('
+                . ':original_name, :kind, :media_type, :extension, :size_bytes, :sha256, :storage_key,'
+                . ' :visibility, :purpose, :usage_tracked, :uploader_id, :create_time, :update_time, :delete_time'
+                . ')'
+            );
+            for ($index = 1; $index <= 501; $index++) {
+                $suffix = dechex($index);
+                $insert->execute([
+                    'original_name' => 'missing-' . $index . '.png',
+                    'kind' => 'image',
+                    'media_type' => 'image/png',
+                    'extension' => 'png',
+                    'size_bytes' => 1,
+                    'sha256' => str_pad($suffix, 64, '0', STR_PAD_LEFT),
+                    'storage_key' => str_pad($suffix, 32, '0', STR_PAD_LEFT),
+                    'visibility' => 'private',
+                    'purpose' => 'attachment',
+                    'usage_tracked' => $dialect->booleanValue(true),
+                    'uploader_id' => self::$userId,
+                    'create_time' => '2000-01-01 00:00:00',
+                    'update_time' => '2000-01-01 00:00:00',
+                    'delete_time' => '2000-01-01 00:00:00',
+                ]);
+            }
+            self::pdo()->commit();
+        } catch (\Throwable $error) {
+            if (self::pdo()->inTransaction()) {
+                self::pdo()->rollBack();
+            }
+            throw $error;
+        }
+
+        $usage = new \Sandadmin\Domain\File\UsageDraft('announcement', 'after-tombstones', '后续旧附件');
+        $activeStream = FileKit::stream(self::PNG);
+        $active = $this->uploads()->upload($activeStream, null, 'after-tombstones.png', FileVisibility::Private, $usage, self::$userId);
+        fclose($activeStream);
+        $this->repository->removeUsage(new FileUsage($active->id, 'announcement', 'after-tombstones', '后续旧附件'));
+        self::pdo()->prepare("UPDATE sand_system_file SET create_time = '2000-01-01 00:00:00' WHERE id = :id")
+            ->execute(['id' => $active->id]);
+
+        $accepted = $this->service()->cleanup(self::$userId, 'pg-clean-past-tombstones');
+        $handler = new FileCleanupTaskHandler(
+            static fn (): \PDO => self::pdo(),
+            fn (): LocalFileStorage => $this->storage,
+        );
+        $factory = new MappedTaskHandlerFactory(['cleanup.files' => $handler]);
+        $store = new PdoTaskStore(self::pdo(), [], $factory->hostTypes());
+        $executor = new TaskExecutor(
+            $store,
+            $factory,
+            new SystemClock(),
+            'file-cleanup-cursor-worker',
+            TaskConfig::fromArray([]),
+        );
+
+        $done = $executor->tick();
+        self::assertNotNull($done);
+        self::assertSame($accepted['task_id'], $done->publicId);
+        self::assertSame(TaskState::Succeeded, $done->state, (string) $done->errorMessage);
+        self::assertSame(502, $done->result['scanned_count'] ?? null);
+        self::assertSame(1, $done->result['deleted_count'] ?? null);
+        self::assertFalse($this->storage->exists($active->storageKey));
+        self::assertNull($this->repository->findById($active->id));
+    }
+
     public function testCleanupEnqueuesTaskRunRow(): void
     {
         $service = $this->service();

@@ -26,17 +26,20 @@ final class PdoFileCleanup
     /**
      * @return list<array{id: int, storage_key: string, size_bytes: int, tombstoned: bool}>
      */
-    public function candidates(\DateTimeImmutable $cutoff): array
+    public function candidates(\DateTimeImmutable $cutoff, int $afterId): array
     {
         $tracked = $this->dialect->isMysql() ? 'usage_tracked = 1' : 'usage_tracked';
         $statement = $this->pdo->prepare(
             'SELECT id, storage_key, size_bytes, delete_time FROM sand_system_file f'
-            . ' WHERE delete_time IS NOT NULL OR ('
+            . ' WHERE f.id > :after_id AND (delete_time IS NOT NULL OR ('
             . "purpose = 'attachment' AND " . $tracked . ' AND create_time <= :cutoff'
             . ' AND NOT EXISTS (SELECT 1 FROM sand_system_file_usage u WHERE u.file_id = f.id)'
-            . ') ORDER BY id LIMIT ' . self::BATCH_LIMIT
+            . ')) ORDER BY f.id LIMIT ' . self::BATCH_LIMIT
         );
-        $statement->execute(['cutoff' => $this->dialect->formatTime($cutoff)]);
+        $statement->execute([
+            'cutoff' => $this->dialect->formatTime($cutoff),
+            'after_id' => $afterId,
+        ]);
         $rows = $statement->fetchAll();
         $candidates = [];
         foreach ($rows as $row) {

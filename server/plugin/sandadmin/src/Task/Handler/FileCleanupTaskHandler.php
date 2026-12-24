@@ -42,33 +42,40 @@ final class FileCleanupTaskHandler implements TaskHandler
     {
         $cutoff = new \DateTimeImmutable('-30 days', new \DateTimeZone('UTC'));
         $files = $this->files();
-        $rows = $files->candidates($cutoff);
+        $afterId = 0;
         $deleted = 0;
         $freed = 0;
-        $handledFiles = 0;
-        foreach ($rows as $row) {
-            if (!$row['tombstoned'] && !$files->retireActiveFile($row['id'], $cutoff)) {
-                continue;
+        $scanned = 0;
+        while (true) {
+            $rows = $files->candidates($cutoff, $afterId);
+            if ($rows === []) {
+                break;
             }
-            $storage = $this->storage();
-            $objectExisted = $storage->exists($row['storage_key']);
-            if ($objectExisted) {
-                $storage->delete($row['storage_key']);
-                $freed += $row['size_bytes'];
-            }
-            if (!$row['tombstoned'] || $objectExisted) {
-                $deleted++;
-            }
-            $handledFiles++;
-            if ($handledFiles % 20 === 0 && $task->stage !== null) {
-                $progress->report($task->stage, min(90, 10 + intdiv($handledFiles * 80, max(1, count($rows)))));
+            foreach ($rows as $row) {
+                $afterId = max($afterId, $row['id']);
+                $scanned++;
+                if ($scanned % 20 === 0 && $task->stage !== null) {
+                    $progress->report($task->stage, min(90, 10 + intdiv($scanned * 80, max(500, $scanned))));
+                }
+                if (!$row['tombstoned'] && !$files->retireActiveFile($row['id'], $cutoff)) {
+                    continue;
+                }
+                $storage = $this->storage();
+                $objectExisted = $storage->exists($row['storage_key']);
+                if ($objectExisted) {
+                    $storage->delete($row['storage_key']);
+                    $freed += $row['size_bytes'];
+                }
+                if (!$row['tombstoned'] || $objectExisted) {
+                    $deleted++;
+                }
             }
         }
 
         return [
             'deleted_count' => $deleted,
             'freed_bytes' => $freed,
-            'scanned_count' => count($rows),
+            'scanned_count' => $scanned,
         ];
     }
 
