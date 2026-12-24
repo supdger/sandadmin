@@ -78,7 +78,7 @@ final class RoleServicePermissionTest extends TestCase
         $connection->executeStatement('CREATE TABLE sand_system_role_dept (role_id INTEGER NOT NULL, dept_id INTEGER NOT NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_user_role (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, delete_time DATETIME NULL, authz_version INTEGER NOT NULL DEFAULT 1, update_time DATETIME NULL, nickname VARCHAR(20) NOT NULL DEFAULT \'\', dept_id INTEGER NULL, is_super BOOLEAN NOT NULL DEFAULT 0, must_change_password BOOLEAN NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 1)');
-        $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, revoked_time DATETIME NULL, revoked_reason VARCHAR(32) NULL)');
+        $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, revoked_time DATETIME NULL, revoked_reason VARCHAR(32) NULL, sudo_until_time DATETIME NULL)');
         $connection->executeStatement(
             'CREATE TABLE sand_system_audit_log ('
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
@@ -283,6 +283,30 @@ final class RoleServicePermissionTest extends TestCase
         self::assertEquals(2, $this->connection->fetchOne('SELECT authz_version FROM sand_system_role WHERE id = ?', [$roleId]));
     }
 
+    public function testSavePermissionsRequiresActiveSudo(): void
+    {
+        $roleId = $this->addRole('高危授权角色');
+        $actor = new OrgActor(0, '未二次验证超管', null, true, ['*']);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::USER_INDEX],
+                'base_version' => 1,
+            ], $actor, 'req-save-sudo-required', '127.0.0.1', 'phpunit');
+            self::fail('角色权限变更必须先完成二次验证');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('SUDO_REQUIRED', $error->errorCode);
+        }
+
+        self::assertSame([], $this->connection->fetchFirstColumn(
+            'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?',
+            [$roleId],
+        ));
+        self::assertEquals(1, $this->connection->fetchOne('SELECT authz_version FROM sand_system_role WHERE id = ?', [$roleId]));
+    }
+
     public function testSavePermissionsRejectsConcurrentOverwriteWithoutRestoringRevokedLegacyGrant(): void
     {
         $this->connection->close();
@@ -336,7 +360,12 @@ final class RoleServicePermissionTest extends TestCase
 
     private function actor(): OrgActor
     {
-        return new OrgActor(0, '测试账号', null, true, ['*']);
+        $this->connection->insert('sand_system_session', [
+            'user_id' => 99,
+            'sudo_until_time' => gmdate('Y-m-d H:i:s', time() + 600),
+        ]);
+
+        return new OrgActor(99, '测试账号', null, true, ['*'], (int) $this->connection->lastInsertId());
     }
 
     private function addRole(string $name): int
