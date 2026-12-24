@@ -52,8 +52,8 @@ final class KernelBizGateway implements BizGateway
     /** @param array<string, mixed> $arguments */
     public function call(McpIdentity $identity, string $operation, array $arguments, CallContext $context): BizReply
     {
-        $permission = BizDispatch::permissions()[$operation] ?? null;
-        if ($permission === null) {
+        $permissions = BizDispatch::permissionOptions()[$operation] ?? null;
+        if ($permissions === null) {
             return BizReply::fail(500, ErrorCodeRegistry::MCP_TOOL_FAILED, '工具执行失败，详情见服务端日志');
         }
         try {
@@ -65,7 +65,14 @@ final class KernelBizGateway implements BizGateway
             if ($actor === null) {
                 return BizReply::fail(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录');
             }
-            if (!$actor->can($permission)) {
+            $allowed = false;
+            foreach ($permissions as $permission) {
+                if ($actor->can($permission)) {
+                    $allowed = true;
+                    break;
+                }
+            }
+            if (!$allowed) {
                 return BizReply::fail(403, ErrorCodeRegistry::PERMISSION_DENIED, '你没有权限做这个操作');
             }
 
