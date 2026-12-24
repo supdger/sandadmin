@@ -18,6 +18,17 @@ const pluginPage: MyMenuNode = {
   plugin: 'sand-hello',
 };
 
+function page(key: string, path: string): MyMenuNode {
+  return {
+    key,
+    type: 'page',
+    title: key,
+    icon: null,
+    path,
+    url: null,
+  };
+}
+
 describe('resolveMenuTitle', () => {
   it('translates plugin titles through the plugin-<code> namespace', () => {
     expect(resolveMenuTitle(pluginPage)).toBe('你好插件');
@@ -34,16 +45,7 @@ describe('resolveMenuTitle', () => {
 });
 
 describe('filterMenuTree', () => {
-  const page = (key: string, path: string): MyMenuNode => ({
-    key,
-    type: 'page',
-    title: key,
-    icon: null,
-    path,
-    url: null,
-  });
-
-  it('按查看权限隐藏 SandAI 菜单', () => {
+  it('按查看权限隐藏宿主系统菜单', () => {
     const group: MyMenuNode = {
       key: 'system',
       type: 'group',
@@ -51,30 +53,46 @@ describe('filterMenuTree', () => {
       icon: 'setting',
       path: null,
       url: null,
+      children: [page('system:user', '/system/user'), page('system:role', '/system/role')],
+    };
+
+    const filtered = filterMenuTree([group], ['system:user:index']);
+    expect(filtered[0]?.children?.map((item) => item.key)).toEqual(['system:user']);
+
+    const withAll = filterMenuTree([group], ['system:user:index', 'system:role:index']);
+    expect(withAll[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'system:role']);
+
+    expect(filterMenuTree([group], ['*'])[0]?.children).toHaveLength(2);
+  });
+
+  it('不猜插件菜单权限，未知插件入口原样保留', () => {
+    const filtered = filterMenuTree([pluginPage], []);
+    expect(filtered).toHaveLength(1);
+    expect(filtered[0]?.key).toBe('plugin:sand-hello:home');
+  });
+
+  it('对已不属于宿主的页面菜单 fail-closed，避免空权限或 * 放行出死链', () => {
+    const legacyGroup: MyMenuNode = {
+      key: 'ai',
+      type: 'group',
+      title: '旧分组',
+      icon: 'star',
+      path: null,
+      url: null,
       children: [
-        page('system:user', '/system/user'),
-        page('ai:provider', '/system/ai/providers'),
         page('ai:conversation', '/ai/workbench'),
-        page('ai:knowledge', '/ai/knowledge'),
+        page('ai:provider', '/system/ai/providers'),
+        page('legacy:removed', '/legacy/removed'),
       ],
     };
 
-    const withoutAi = filterMenuTree([group], ['system:user:index']);
-    expect(withoutAi[0]?.children?.map((item) => item.key)).toEqual(['system:user']);
-
-    const withAllAi = filterMenuTree(
-      [group],
-      ['system:user:index', 'ai:provider:index', 'ai:conversation:index', 'ai:knowledge:index'],
-    );
-    expect(withAllAi[0]?.children?.map((item) => item.key)).toEqual([
-      'system:user',
-      'ai:provider',
-      'ai:conversation',
-      'ai:knowledge',
-    ]);
-
-    const withProvider = filterMenuTree([group], ['system:user:index', 'ai:provider:index']);
-    expect(withProvider[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'ai:provider']);
+    expect(filterMenuTree([legacyGroup], ['*'])).toEqual([]);
+    expect(
+      filterMenuTree(
+        [page('home', '/'), page('preferences', '/preferences'), page('ai:knowledge', '/ai/knowledge')],
+        [],
+      ),
+    ).toEqual([expect.objectContaining({ key: 'home' }), expect.objectContaining({ key: 'preferences' })]);
   });
 });
 
@@ -105,22 +123,5 @@ describe('toNavItems', () => {
     };
     const items = toNavItems([plain]) as Array<{ text?: unknown }>;
     expect(items[0]?.text).toBe('工作台');
-  });
-});
-
-describe('filterMenuTree', () => {
-  const knowledgePage: MyMenuNode = {
-    key: 'ai:knowledge',
-    type: 'page',
-    title: '知识库管理',
-    icon: 'book',
-    path: '/ai/knowledge',
-    url: null,
-  };
-
-  it('keeps the knowledge menu only with ai:knowledge:index', () => {
-    expect(filterMenuTree([knowledgePage], ['ai:knowledge:index'])).toHaveLength(1);
-    expect(filterMenuTree([knowledgePage], ['system:user:index'])).toHaveLength(0);
-    expect(filterMenuTree([knowledgePage], ['*'])).toHaveLength(1);
   });
 });

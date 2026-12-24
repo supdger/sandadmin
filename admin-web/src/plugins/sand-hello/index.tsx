@@ -16,6 +16,15 @@ const sandHello: PluginModule = {
   code: 'sand-hello',
   permission: 'sand_hello:page:read',
   routes,
+  extensions: [
+    {
+      id: 'sand_hello.workbench_card',
+      slot: 'workbench',
+      priority: 10,
+      permission: 'sand_hello:page:read',
+      component: lazy(() => import('./workbench/HelloWorkbenchCard')),
+    },
+  ],
   locales: { 'zh-CN': zhCN },
 };
 
