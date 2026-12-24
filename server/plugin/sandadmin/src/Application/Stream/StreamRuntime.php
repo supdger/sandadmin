@@ -17,7 +17,7 @@ use Sandadmin\Infra\Stream\WorkermanTicker;
  * 控制器取每进程 supervisor 的入口。supervisor 是进程级共享对象：
  * 「每进程挂路数」口径本就按进程计（J-5），里面只放活动会话，
  * 不装请求态数据；请求结束无残留，会话随连接关闭即出账。
- * 按 role 分桶：不同角色（web、ai_stream）各持自己的 profile 与限额，
+ * 按 role 分桶：不同角色（web、long_stream）各持自己的 profile 与限额，
  * 后到的不同 role 不会挪用首个已建桶。
  */
 final class StreamRuntime

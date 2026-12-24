@@ -66,6 +66,108 @@ jobs:
       - name: pre-merge --fast
         run: tools/pre-merge.sh --fast
 
+  # S11 纯净度门禁独立 job：同一份 checkout 在 PG/MySQL 8.4 真实空库
+  # 重放安装迁移并采集实际建表集合，再以 strict 模式校验核心纯净度；
+  # 任一违例非零退出并阻断合并，不用 audit/warning 放行。
+  purity-release-gates:
+    name: purity-release-gates
+    runs-on: ubuntu-latest
+    services:
+      postgres_schema_ref:
+        image: postgres:17
+        env:
+          POSTGRES_PASSWORD: gate_test_pw
+          POSTGRES_DB: sand_schema_ref
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+      mysql_schema_ref:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: gate_test_pw
+          MYSQL_DATABASE: sand_schema_ref
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysqladmin ping -h 127.0.0.1 -uroot -pgate_test_pw"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_pgsql, pdo_mysql
+          tools: composer:v2
+          coverage: none
+
+      - name: Install PHP dependencies
+        run: cd server && composer install --no-interaction --prefer-dist
+
+      - name: Purity checker self-tests
+        run: php tests/purity/run.php
+
+      # build-reference-schema-contract.php 只允许 APP_ENV=test 且拒绝非空库；
+      # 它在同一 checkout 上逐份执行真实迁移，最终表集合来自现场探针，不是手写夹具。
+      - name: PostgreSQL 真实空安装并采集实表证据
+        env:
+          APP_ENV: test
+          SAND_TEST_SCHEMA_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_schema_ref
+        run: |
+          php server/plugin/sandadmin/tests/Integration/Infra/Migration/build-reference-schema-contract.php             --schema-dump=/tmp/core-purity-pgsql.schema-dump.json             > /tmp/schema-contract.pgsql.candidate.json
+          cmp -s /tmp/schema-contract.pgsql.candidate.json server/plugin/sandadmin/database/migrations/schema-contract.json
+
+      - name: MySQL 8.4 真实空安装并采集实表证据
+        env:
+          APP_ENV: test
+          SAND_TEST_SCHEMA_DB_URL: mysql://root:gate_test_pw@127.0.0.1:3306/sand_schema_ref
+        run: |
+          php server/plugin/sandadmin/tests/Integration/Infra/Migration/build-reference-schema-contract.php             --schema-dump=/tmp/core-purity-mysql.schema-dump.json             > /tmp/schema-contract.mysql.candidate.json
+          cmp -s /tmp/schema-contract.mysql.candidate.json server/plugin/sandadmin/database/migrations/mysql/schema-contract.json
+
+      - name: 合并双库实表证据
+        run: |
+          php <<'PHP' > /tmp/core-purity-empty-install.schema-dump.json
+          <?php
+          $pg = json_decode((string) file_get_contents('/tmp/core-purity-pgsql.schema-dump.json'), true);
+          $mysql = json_decode((string) file_get_contents('/tmp/core-purity-mysql.schema-dump.json'), true);
+          $pgTables = is_array($pg) ? ($pg['pgsql']['tables'] ?? null) : null;
+          $mysqlTables = is_array($mysql) ? ($mysql['mysql']['tables'] ?? null) : null;
+          if (!is_array($pgTables) || $pgTables === [] || !is_array($mysqlTables) || $mysqlTables === []) {
+              fwrite(STDERR, "真实空安装证据缺失或实表清单为空\n");
+              exit(1);
+          }
+          echo json_encode([
+              'pgsql' => $pg['pgsql'],
+              'mysql' => $mysql['mysql'],
+          ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE), "\n";
+          PHP
+          php -r '$d=json_decode((string) file_get_contents("/tmp/core-purity-empty-install.schema-dump.json"), true); if (!is_array($d)) { exit(1); } echo "PG 实表 " . count($d["pgsql"]["tables"]) . " 个，MySQL 实表 " . count($d["mysql"]["tables"]) . " 个\n";'
+
+      - name: Core purity strict gate with real empty-install evidence
+        run: |
+          set +e
+          php tools/check-core-purity.php \
+            --mode=strict \
+            --json \
+            --schema-dump=/tmp/core-purity-empty-install.schema-dump.json \
+            | tee /tmp/core-purity-strict.json
+          purity_code=${PIPESTATUS[0]}
+          set -e
+          if [ "$purity_code" -ne 0 ]; then
+            echo "FAIL 核心纯净度 strict 门禁存在违例，按阻断处理"
+            exit "$purity_code"
+          fi
+          php -r '$d=json_decode((string) file_get_contents("/tmp/core-purity-strict.json"), true); if (!is_array($d) || ($d["passed"] ?? null) !== true || ($d["mode"] ?? null) !== "strict") { fwrite(STDERR, "core purity strict report invalid" . PHP_EOL); exit(1); }'
+
   # 测试完整性独立 job 与 pre-merge 内的同一脚本重复是刻意拆分：
   # 分支保护能直接看到“偷懒写法/豁免净增”这一硬门禁，而不是只看到一个快档总失败。
   test-integrity:

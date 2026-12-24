@@ -12,6 +12,7 @@ use PHPUnit\Framework\TestCase;
 $root = dirname(__DIR__, 6);
 require_once $root . '/tools/dev-manifest.php';
 require_once $root . '/tools/check-dev-refs.php';
+require_once $root . '/tools/check-release-artifact.php';
 
 /** 发布包 dev 剔除：清单解析、哨兵剔除与引用扫描的行为契约。 */
 final class DevReleaseGateTest extends TestCase
@@ -176,12 +177,29 @@ final class DevReleaseGateTest extends TestCase
         );
     }
 
+    public function testReleaseScanWhitelistEntriesExpireAutomatically(): void
+    {
+        $whitelist = \RELEASE_DEV_SCAN_WHITELIST;
+        self::assertNotSame([], $whitelist);
+        foreach ($whitelist as $path => $expires) {
+            self::assertTrue(releaseExemptionDateValid($expires), "豁免未登记合法到期日：{$path}");
+            self::assertTrue($expires >= gmdate('Y-m-d'), "豁免已到期未复核：{$path}");
+        }
+
+        $path = array_key_first($whitelist);
+        $expires = $whitelist[$path];
+        self::assertTrue(releaseDevScanWhitelisted($path, $expires));
+        self::assertFalse(releaseDevScanWhitelisted($path, (new \DateTimeImmutable($expires . ' +1 day'))->format('Y-m-d')));
+    }
+
     public function testRealManifestAppliesCleanly(): void
     {
         $root = dirname(__DIR__, 6);
         $manifest = parseDevManifest($root . '/tools/dev-only-paths.txt');
         self::assertNotSame([], $manifest['rm']);
         self::assertNotSame([], $manifest['strip']);
+        self::assertContains('server/tests', $manifest['rm'], '宿主共享测试目录未登记剔除');
+        self::assertNotContains('tools/check-production-routes.php', $manifest['rm'], '制品路由校验器必须随包发布，供部署前验证');
         foreach ($manifest['strip'] as $rel) {
             self::assertFileExists($root . '/' . $rel, "strip 登记的文件不存在：{$rel}");
         }

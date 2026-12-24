@@ -73,15 +73,15 @@ describe('filterMenuTree', () => {
 
   it('对已不属于宿主的页面菜单 fail-closed，避免空权限或 * 放行出死链', () => {
     const legacyGroup: MyMenuNode = {
-      key: 'ai',
+      key: 'legacy',
       type: 'group',
       title: '旧分组',
       icon: 'star',
       path: null,
       url: null,
       children: [
-        page('ai:conversation', '/ai/workbench'),
-        page('ai:provider', '/system/ai/providers'),
+        page('legacy:conversation', '/legacy/workbench'),
+        page('legacy:provider', '/system/legacy/providers'),
         page('legacy:removed', '/legacy/removed'),
       ],
     };
@@ -89,7 +89,7 @@ describe('filterMenuTree', () => {
     expect(filterMenuTree([legacyGroup], ['*'])).toEqual([]);
     expect(
       filterMenuTree(
-        [page('home', '/'), page('preferences', '/preferences'), page('ai:knowledge', '/ai/knowledge')],
+        [page('home', '/'), page('preferences', '/preferences'), page('legacy:knowledge', '/legacy/knowledge')],
         [],
       ),
     ).toEqual([expect.objectContaining({ key: 'home' }), expect.objectContaining({ key: 'preferences' })]);

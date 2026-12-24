@@ -11,7 +11,8 @@
 # --self-check 跑完整剔除链与全部自检断言但不打 tar.gz、不产出制品，
 # 供 CI 快档复用本脚本做发布门禁。
 # 打出的包追加登记进 dist/releases.txt（版本号、包名、sha256、构建时间，
-# 一行一版），并维护 dist/previous 记录上一版版本号，供
+# 一行一版），并配套发布权威文件清单（全量文件 + sha256 + 开发期 CRUD MCP
+# 零残留校验声明）；同时维护 dist/previous 记录上一版版本号，供
 # tools/rollback-release.sh 取回退目标；旧包不清理，至少保留上一版。
 # 版本号默认取 git describe --tags --always（在标签上即纯版本号）。
 # vendor 打进包里：发布形态是开箱即用的编译制品（skill：生产环境不安装、
@@ -48,6 +49,9 @@ VERSION="${VERSION:-$(git -C "$ROOT" describe --tags --always 2>/dev/null || dat
 PKG="sandadmin-$VERSION"
 WORK="$DIST/build-$PKG"
 OUT="$DIST/$PKG.tar.gz"
+TMP_RELEASE_DIR=""
+RELEASE_PUBLISH_STARTED=0
+trap 'if [ "${RELEASE_PUBLISH_STARTED:-0}" = "1" ] && [ -n "${TMP_RELEASE_DIR:-}" ]; then rollback_release_publish; fi; if [ -n "${TMP_RELEASE_DIR:-}" ]; then rm -rf "$TMP_RELEASE_DIR"; fi' EXIT
 
 echo "== 1/8 导出 HEAD 到 $WORK"
 rm -rf "$WORK"
@@ -77,6 +81,11 @@ cp -p "$WORK/sand-webman" "$SRC/server/webman"
 rm -f "$WORK/sand-webman"
 
 # 骨架发布脚本会回填 windows.php、插件前端测试文件等，需按清单宽容复剔
+php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
+# 契约内的独立 dev MCP 工具与 mcp:dev scope 已由哨兵从 openapi.yaml 剔除；
+# vendor 就绪后在制品内重跑契约构建，让 PHP/TS 注册表按生产契约重生成。
+( cd "$SRC" && php tools/contract-build )
+# contract-build 会按开发态全量产物重新铺测试骨架；复剔后再进 vendor/前端剔除链。
 php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
 
 echo "== 4/8 剔除第三方测试文件与 vendor 非运行文件"
@@ -195,6 +204,25 @@ fi
 php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --verify
 php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --check-classmap
 
+# 权威发行清单必须由发包链现场生成：全量文件 + sha256 + 软链接目标 +
+# 开发期 CRUD MCP 零残留校验声明。清单缺失、形状非法、文件漂移或 hash
+# 不符都会让发行制品门禁非零退出，发包直接失败。
+echo "== 6.1/8 生成权威发行清单"
+RELEASE_MANIFEST="$WORK/$PKG.release-manifest.json"
+php "$ROOT/tools/build-release-manifest.php" --src="$SRC" --out="$RELEASE_MANIFEST" --package="$PKG"
+if [ ! -s "$RELEASE_MANIFEST" ]; then
+    echo "FAIL 权威发行清单未生成或为空" >&2
+    exit 1
+fi
+
+# 发行制品门禁先检查实际待发目录：开发 MCP/dev 链、密钥、测试夹具、
+# 实际安装依赖载荷、Webman 目录契约、剔除清单与权威发行清单交叉比对，任一违例直接阻断出包。
+echo "== 6.2/8 发行制品门禁（归档前实际待发目录）"
+php "$ROOT/tools/check-release-artifact.php" \
+    --artifact="$SRC" \
+    --strip-manifest="$ROOT/tools/dev-only-paths.txt" \
+    --release-manifest="$RELEASE_MANIFEST"
+
 echo "== 7/8 自检：PHP 语法与 dev-only 引用扫描"
 find "$SRC" -name '*.php' -not -path '*/vendor/*' -not -path '*/node_modules/*' -print0 \
     | xargs -0 -n 50 php -l > /dev/null
@@ -237,20 +265,68 @@ echo "PASS 生产启动守卫自检通过\n";
 ' "$SRC"
 
 if [ "$SELF_CHECK" = "1" ]; then
-    # --self-check 也产出 SBOM 与 provenance（subjects 只含 sbom），
-    # 供 dependency-audit job 上传 artifact 验证元数据链可用
-    php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION"
+    # --self-check 也产出权威发行清单、SBOM 与 provenance（subjects 只含 sbom），
+    # 供 dependency-audit job 上传 artifact 验证元数据链可用；统一加 self-check
+    # 后缀，绝不覆盖同版本已发布归档配对的正式元数据。
+    cp "$RELEASE_MANIFEST" "$DIST/$PKG.self-check.release-manifest.json"
+    php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION-self-check"
     rm -rf "$WORK"
     # $ 变量名后紧跟全角字符时必须加大括号，否则 bash 把多字节首字节并进变量名
     echo "OK 自检通过（${PKG}，未产出制品）"
     exit 0
 fi
 
-rm -f "$OUT"
-COPYFILE_DISABLE=1 tar -czf "$OUT" -C "$WORK" "$PKG"
+TMP_RELEASE_DIR="$DIST/.release-$PKG.$$"
+rm -rf "$TMP_RELEASE_DIR"
+mkdir -p "$TMP_RELEASE_DIR"
+# 临时归档沿用正式 basename，provenance subject 与最终制品同名；
+# 门禁与元数据都先在临时发布目录完成，正式替换失败时旧回退包与旧元数据保持配对。
+TMP_OUT="$TMP_RELEASE_DIR/$PKG.tar.gz"
+COPYFILE_DISABLE=1 tar -czf "$TMP_OUT" -C "$WORK" "$PKG"
+php "$ROOT/tools/check-release-artifact.php" \
+    --artifact="$TMP_OUT" \
+    --strip-manifest="$ROOT/tools/dev-only-paths.txt" \
+    --release-manifest="$RELEASE_MANIFEST"
+cp "$RELEASE_MANIFEST" "$TMP_RELEASE_DIR/$PKG.release-manifest.json"
 # subjects 含 tar.gz 与 sbom 的 sha256，须在 $WORK 清理前生成
 # （SBOM 读剥离副本内的 lockfile，口径与制品内容一致）
-php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION" --artifact "$OUT"
+php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$TMP_RELEASE_DIR" --version "$VERSION" --artifact "$TMP_OUT"
+
+rollback_release_publish() {
+    local name
+    for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json" "$PKG.release-manifest.json"; do
+        if [ -f "$TMP_RELEASE_DIR/old/$name" ]; then
+            mv -f "$TMP_RELEASE_DIR/old/$name" "$DIST/$name" 2>/dev/null || true
+        else
+            rm -f "$DIST/$name" 2>/dev/null || true
+        fi
+    done
+    RELEASE_PUBLISH_STARTED=0
+}
+
+mkdir -p "$TMP_RELEASE_DIR/old"
+for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json" "$PKG.release-manifest.json"; do
+    if [ -f "$DIST/$name" ]; then
+        ln "$DIST/$name" "$TMP_RELEASE_DIR/old/$name"
+    fi
+done
+RELEASE_PUBLISH_STARTED=1
+mv -f "$TMP_OUT" "$OUT"
+if ! mv -f "$TMP_RELEASE_DIR/$PKG.sbom.json" "$DIST/$PKG.sbom.json"; then
+    rollback_release_publish
+    exit 1
+fi
+if ! mv -f "$TMP_RELEASE_DIR/$PKG.provenance.json" "$DIST/$PKG.provenance.json"; then
+    rollback_release_publish
+    exit 1
+fi
+if ! mv -f "$TMP_RELEASE_DIR/$PKG.release-manifest.json" "$DIST/$PKG.release-manifest.json"; then
+    rollback_release_publish
+    exit 1
+fi
+RELEASE_PUBLISH_STARTED=0
+rm -rf "$TMP_RELEASE_DIR"
+TMP_RELEASE_DIR=""
 rm -rf "$WORK"
 
 # 制品登记：追加不覆盖；previous 写本版之前的最后一版，回退脚本据此取目标

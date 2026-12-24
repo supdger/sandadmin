@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Application\Plugin\PluginManifestLoader;
+use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Module\Menu\MenuService;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
@@ -29,38 +30,13 @@ final class MenuServiceTest extends TestCase
             $keys[] = $item['key'] ?? null;
         }
         self::assertSame(['home', 'system'], $keys);
-        self::assertSame([], $this->matchingKeys($items, static fn(string $key): bool => $key === 'ai' || str_starts_with($key, 'ai:')));
-
         $tree = $service->loadTree(null, null);
-        self::assertSame([], $this->matchingKeys($tree['items'], static fn(string $key): bool => $key === 'ai' || str_starts_with($key, 'ai:')));
-    }
-
-    /**
-     * @param array<mixed, mixed> $items
-     * @param callable(string): bool $matches
-     *
-     * @return list<string>
-     */
-    private function matchingKeys(array $items, callable $matches): array
-    {
-        $found = [];
-        foreach ($items as $item) {
-            if (!is_array($item)) {
-                continue;
-            }
-            $key = $item['key'] ?? null;
-            if (is_string($key) && $matches($key)) {
-                $found[] = $key;
-            }
-            $children = $item['children'] ?? [];
-            if (is_array($children)) {
-                foreach ($this->matchingKeys($children, $matches) as $childKey) {
-                    $found[] = $childKey;
-                }
-            }
-        }
-
-        return $found;
+        self::assertCount(2, $tree['items']);
+        self::assertSame('home', $tree['items'][0]['key'] ?? null);
+        self::assertSame('system', $tree['items'][1]['key'] ?? null);
+        $children = $tree['items'][1]['children'] ?? [];
+        self::assertIsArray($children);
+        self::assertSame(PermissionRegistry::MENU_KEYS, array_column($children, 'key'));
     }
 
     private function service(): MenuService

@@ -143,6 +143,13 @@ bash tests/pre-merge-db-config-test.sh || fail "pre-merge-db-config-test"
 step "dev-only 引用门禁（tools/dev-only-paths.txt）"
 php tools/check-dev-refs.php || fail "check-dev-refs"
 
+# ---------- 8.2 核心纯净度与发行制品门禁自测 ----------
+step "核心纯净度与发行制品检查器自测（含 strict 阻断夹具）"
+php tests/purity/run.php || fail "tests/purity/run.php"
+
+# strict 阻断门禁在 merge-gates.yml 的 purity-release-gates job 中，使用
+# PG/MySQL 真实空安装实表证据执行；本地快档不用手写表名夹具替代。
+
 # ---------- 9. 双库迁移内容门禁 ----------
 step "双库迁移内容门禁（连续序号、配对、冻结摘要、结构单元、外键同型）"
 php tools/check-db-schema.php || fail "check-db-schema"

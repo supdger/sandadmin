@@ -40,6 +40,7 @@ rm server/plugin/sandadmin/config/mcp-prod-strip.json
 rm tools/mcp-selfhost-smoke.sh
 
 # ── 测试与开发期门禁/工具，发布包不携带 ───────────────────────
+rm server/tests
 rm server/plugin/sandadmin/tests
 rm tests
 rm server/plugin/sandadmin/phpunit.xml.dist
@@ -60,10 +61,15 @@ rm tools/strip-dev.php
 rm tools/strip-vendor-tests.php
 rm tools/strip-vendor-extra.php
 rm tools/build-release.sh
+rm tools/build-release-manifest.php
 rm tools/package-trust-root-check.php
 rm tools/pre-merge.sh
 rm tools/check-test-integrity.php
 rm tools/test-integrity-baseline.txt
+rm tools/check-core-purity.php
+rm tools/check-release-artifact.php
+rm tools/error-i18n-baseline.json
+rm tools/plugin-templates/tests
 # 离线包生命周期 CLI 是开发构建专用入口，生产只有查看/启用/停用
 rm tools/package-ops
 rm tools/accept-graceful-drain.php
@@ -85,6 +91,8 @@ rm admin-web/e2e
 rm admin-web/playwright.config.ts
 
 # ── 含哨兵块的生产文件（剔除块后随包发布）─────────────────────
+strip contract/openapi.yaml
+strip server/plugin/sandadmin/contract/openapi.yaml
 strip server/plugin/sandadmin/config/route.php
 strip server/support/bootstrap.php
 strip server/plugin/sandadmin/src/Bootstrap/IdGeneratorGuard.php

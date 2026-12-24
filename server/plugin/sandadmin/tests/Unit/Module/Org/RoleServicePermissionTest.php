@@ -109,22 +109,21 @@ final class RoleServicePermissionTest extends TestCase
     public function testPermissionTreeHasNoHostAiEntries(): void
     {
         foreach ($this->service()->permissionTree()['items'] as $group) {
-            self::assertNotSame('ai', $group['group_key']);
-            self::assertNotSame('SandAI', $group['group_title']);
+            self::assertContains($group['group_key'], ['org', 'system', 'data']);
             $menus = $group['menus'] ?? null;
             self::assertIsArray($menus);
             foreach ($menus as $menu) {
                 self::assertIsArray($menu);
                 $menuKey = $menu['menu_key'] ?? null;
                 self::assertIsString($menuKey);
-                self::assertStringStartsNotWith('ai:', $menuKey);
+                self::assertStringStartsWith('system:', $menuKey);
                 $actions = $menu['actions'] ?? null;
                 self::assertIsArray($actions);
                 foreach ($actions as $action) {
                     self::assertIsArray($action);
                     $code = $action['code'] ?? null;
                     self::assertIsString($code);
-                    self::assertStringStartsNotWith('ai:', $code);
+                    self::assertStringStartsWith('system:', $code);
                 }
             }
         }
@@ -133,7 +132,7 @@ final class RoleServicePermissionTest extends TestCase
     public function testSavePermissionsKeepsLegacyPluginGrants(): void
     {
         $roleId = $this->addRole('兼容授权角色');
-        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'ai:provider:index']);
+        $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'legacy_provider:page:read']);
         $this->connection->insert('sand_system_role_permission', ['role_id' => $roleId, 'permission_code' => 'sand_old:page:read']);
 
         $this->service()->savePermissions($roleId, [
@@ -143,7 +142,7 @@ final class RoleServicePermissionTest extends TestCase
         ], $this->actor(), 'req-save-legacy-permissions', '127.0.0.1', 'phpunit');
 
         self::assertSame(
-            ['ai:provider:index', 'sand_old:page:read', PermissionRegistry::USER_INDEX],
+            ['legacy_provider:page:read', 'sand_old:page:read', PermissionRegistry::USER_INDEX],
             $this->connection->fetchFirstColumn(
                 'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ? ORDER BY permission_code',
                 [$roleId],
