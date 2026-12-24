@@ -62,7 +62,7 @@ final class PackageExecutor
     public function enable(string $app): array
     {
         if (preg_match('/^[a-z0-9]+(-[a-z0-9]+)*$/', $app) !== 1) {
-            return $this->fail($app, null, 'gate', ['插件标识无效，请使用已安装插件的标识'], false);
+            return $this->fail($app, null, 'gate', [PackageText::message('executor_enable_invalid_app')], false);
         }
         try {
             $lock = PackageLifecycleLock::acquire($this->workDir);
@@ -73,18 +73,18 @@ final class PackageExecutor
         $stage = 'gate';
         try {
             if ($this->journal()->settleApp($app) !== []) {
-                return $this->fail($app, null, 'journal', ['插件仍有未完成的恢复记录，请先运行 package-ops recover 并处理提示'], false);
+                return $this->fail($app, null, 'journal', [PackageText::message('executor_enable_pending_journal')], false);
             }
             $snapshot = $this->registry->snapshot($app);
             if ($snapshot === null || $snapshot->state === 'uninstalled') {
-                return $this->fail($app, null, 'gate', ['插件未安装：' . $app], false);
+                return $this->fail($app, null, 'gate', [PackageText::message('executor_plugin_not_installed', ['app' => $app])], false);
             }
             $version = $snapshot->version;
             if (!in_array($snapshot->state, ['disabled', 'enabled'], true)) {
-                return $this->fail($app, $version, 'gate', ['插件当前状态不能启用，请先完成恢复：' . $app], false);
+                return $this->fail($app, $version, 'gate', [PackageText::message('executor_enable_state_invalid', ['app' => $app])], false);
             }
             if (!is_dir($this->pluginDir)) {
-                return $this->fail($app, $version, 'gate', ['插件运行目录缺失，请恢复已安装的插件文件：' . $app], false);
+                return $this->fail($app, $version, 'gate', [PackageText::message('executor_enable_plugin_dir_missing', ['app' => $app])], false);
             }
             $manifestPath = SafeFs::open($this->pluginDir)->resolve($app . '/manifest.json');
             $raw = is_file($manifestPath) ? file_get_contents($manifestPath) : false;
@@ -93,12 +93,12 @@ final class PackageExecutor
             if (!$manifest instanceof PluginPackageManifest
                 || $manifest->app !== $app || $manifest->version !== $version
                 || !hash_equals($snapshot->manifestSha256, hash('sha256', is_string($raw) ? $raw : ''))) {
-                return $this->fail($app, $version, 'gate', ['插件文件与安装记录不一致，请恢复本次安装的原始文件后重试：' . $app], false);
+                return $this->fail($app, $version, 'gate', [PackageText::message('executor_enable_manifest_mismatch', ['app' => $app])], false);
             }
             $problems = $this->gateProblems('enable', $manifest, $version, dirname($manifestPath));
             foreach ($manifest->requires as $dependency => $range) {
                 if ($this->registry->enabledVersion($dependency) === null) {
-                    $problems[] = '依赖插件尚未启用：' . $dependency;
+                    $problems[] = PackageText::message('executor_enable_dependency_disabled', ['app' => $dependency]);
                 }
             }
             if ($problems !== []) {
@@ -112,12 +112,12 @@ final class PackageExecutor
             $stage = 'enable';
             $this->registry->recordEnable($app, $snapshot->stateVersion);
             if ($this->registry->enabledVersion($app) !== $version) {
-                return $this->fail($app, $version, 'enable', ['插件状态已变化，请重新检查后重试：' . $app], false);
+                return $this->fail($app, $version, 'enable', [PackageText::message('executor_enable_state_changed', ['app' => $app])], false);
             }
 
             return $this->report('ok', $app, $version, 'done', [], false, false, false);
         } catch (\Throwable $error) {
-            return $this->fail($app, $version, $stage, ['启用未完成，可修复原因后重试：' . $error->getMessage()], false);
+            return $this->fail($app, $version, $stage, [PackageText::message('executor_enable_failed', ['message' => $error->getMessage()])], false);
         } finally {
             $lock->release();
         }

@@ -344,7 +344,7 @@ final class PackageJournal
         $committed = in_array('committed', $data['steps'], true) && !$rollingBack;
         $bound = $data['operation_id'] === $id && $fingerprint !== null;
         if (!$bound && ($data['operation_id'] !== null || $data['directory_fingerprint'] !== null)) {
-            $notes[] = '卸载日志的操作标识或目录指纹无效，保留待核查';
+            $notes[] = PackageText::message('journal_uninstall_identity_invalid');
 
             return false;
         }
@@ -358,7 +358,7 @@ final class PackageJournal
                     && $actual['manifest_sha256'] === null;
                 if (is_string($path) && (is_dir($path) || is_link($path))
                     && $actual !== $fingerprint && !$partiallyPurgedBackup) {
-                    $notes[] = '插件目录已属于其他安装代次，保留旧卸载日志待核查';
+                    $notes[] = PackageText::message('journal_uninstall_dir_generation_mismatch');
 
                     return false;
                 }
@@ -395,7 +395,7 @@ final class PackageJournal
             // 无身份的旧版已提交日志只可清隔离备份，不能删除现有运行目录。
             return true;
         }
-        $notes[] = '无法确认旧卸载日志的安装代次，目录与账本保持原样';
+        $notes[] = PackageText::message('journal_uninstall_generation_unverified');
 
         return false;
     }
@@ -454,7 +454,7 @@ final class PackageJournal
                 if ($snapshot->stateVersion === null || $current->stateVersion !== $snapshot->stateVersion + 1
                     || $current->state !== 'uninstalled' || $current->version !== $snapshot->version
                     || $current->manifestSha256 !== $snapshot->manifestSha256) {
-                    $notes[] = '插件账本已属于其他安装代次，旧快照保持不变';
+                    $notes[] = PackageText::message('journal_registry_generation_mismatch');
 
                     return false;
                 }

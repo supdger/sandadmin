@@ -176,7 +176,7 @@ final class DbalPluginRegistry implements PluginRegistry
                 ] + ($expectedStateVersion !== null ? ['expected_state_version' => $expectedStateVersion] : []),
             );
             if ($expectedStateVersion !== null && $changed !== 1) {
-                throw new \RuntimeException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
+                throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
             }
             $residue = new PluginResidue($connection);
             if ($snapshot->state === 'uninstalled') {

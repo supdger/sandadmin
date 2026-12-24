@@ -171,7 +171,7 @@ final class MemoryPluginRegistry implements PluginRegistry
     {
         if (isset($this->rows[$app])) {
             if ($expectedStateVersion !== null && $this->rows[$app]['state_version'] !== $expectedStateVersion) {
-                throw new \RuntimeException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
+                throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
             }
             $this->rows[$app] = [
                 'name' => $snapshot->name,
