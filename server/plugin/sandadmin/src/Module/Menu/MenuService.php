@@ -1467,8 +1467,11 @@ final class MenuService
         $this->connection->executeStatement(
             'INSERT INTO sand_system_setting (' . $dialect->identifier('key') . ", value, group_code) VALUES ('menu.version', "
             . $dialect->jsonParameter(':value') . ", 'basic')"
-            . ' ' . $dialect->upsertClause(['key'], ['value' => null, 'update_time' => 'CURRENT_TIMESTAMP']),
+            . ' ' . $dialect->upsertNothingClause(['key']),
             ['value' => $current],
+        );
+        $this->connection->fetchOne(
+            'SELECT value FROM sand_system_setting WHERE ' . $dialect->identifier('key') . " = 'menu.version' FOR UPDATE",
         );
     }
 

@@ -455,7 +455,7 @@ final class MenuFlowTest extends TestCase
     private static function lockMenuVersionRow(Connection $connection): void
     {
         $key = SqlDialect::fromConnection($connection)->identifier('key');
-        $connection->executeStatement("UPDATE sand_system_setting SET value = value WHERE {$key} = 'menu.version'");
+        $connection->fetchOne("SELECT value FROM sand_system_setting WHERE {$key} = 'menu.version' FOR UPDATE");
     }
 
     private static function shortLockTimeout(Connection $connection): void
