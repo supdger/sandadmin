@@ -39,6 +39,8 @@ final class ReleasePluginUnpackTest extends TestCase
         self::assertSame('sand-hello', implode('', $output));
         self::assertFileExists($src . '/server/plugin/sand-hello/manifest.json');
         self::assertFileExists($src . '/server/plugin/sand-hello/contract/openapi.yaml');
+        self::assertFileExists($src . '/server/plugin/sand-hello/plugin-web/sand-hello/index.tsx');
+        self::assertDirectoryDoesNotExist($src . '/admin-web/src/plugins/sand-hello');
         self::assertFileDoesNotExist($src . '/server/plugin/sand-hello.zip');
         self::assertFileDoesNotExist($src . '/server/plugin/sand-hello.zip.sig');
     }
@@ -51,6 +53,7 @@ final class ReleasePluginUnpackTest extends TestCase
         self::assertSame(1, $code, implode("\n", $output));
         self::assertStringContainsString('验签失败', implode("\n", $output));
         self::assertDirectoryDoesNotExist($src . '/server/plugin/sand-hello');
+        self::assertFileExists($src . '/admin-web/src/plugins/sand-hello/index.tsx');
     }
 
     /** @return array{string, string} */
@@ -82,6 +85,8 @@ final class ReleasePluginUnpackTest extends TestCase
             $src . '/server/plugin/sandadmin/config/package-trust-root.json',
             json_encode($trust, JSON_UNESCAPED_SLASHES),
         );
+        mkdir($src . '/admin-web/src/plugins/sand-hello', 0755, true);
+        file_put_contents($src . '/admin-web/src/plugins/sand-hello/index.tsx', 'stale host copy');
 
         $zip = $this->dir . '/sand-hello-' . ($validSignature ? 'valid' : 'bad') . '.zip';
         $fixture = $root . '/server/plugin/sandadmin/tests/Fixtures/plugin/sand-hello';
@@ -91,6 +96,10 @@ final class ReleasePluginUnpackTest extends TestCase
         $archive->addFile($fixture . '/contract/openapi.yaml', 'plugin/sand-hello/contract/openapi.yaml');
         $archive->addFile($fixture . '/config/route.php', 'plugin/sand-hello/config/route.php');
         $archive->addFile($fixture . '/config/route.generated.php', 'plugin/sand-hello/config/route.generated.php');
+        $archive->addFile(
+            $root . '/admin-web/src/plugins/sand-hello/index.tsx',
+            'plugin/sand-hello/plugin-web/sand-hello/index.tsx',
+        );
         $archive->close();
 
         $bytes = file_get_contents($zip);

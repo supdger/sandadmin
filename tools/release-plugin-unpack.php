@@ -11,6 +11,7 @@ declare(strict_types=1);
 //   php tools/release-plugin-unpack.php --src <发布导出树> <plugin.zip> [...]
 // stdout 只输出逗号分隔的插件 app 列表，供 build-release.sh 生成受管集合。
 
+use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Module\Package\PackageArchive;
 use Sandadmin\Module\Package\PackageSignature;
 use Sandadmin\Module\Package\PackageTrustStore;
@@ -72,6 +73,12 @@ foreach ($packages as $package) {
             exit(1);
         }
         PackageArchive::unpack($package, $seen['payload'], $target, $seen['manifest']);
+        // 已验签 zip 是该插件前端的唯一权威；清掉导出树里随源码带入的同名单元，
+        // 否则构建期收集器会把它们当未受管文件并拒绝覆盖。
+        $collectedRoot = $src . '/admin-web/src/plugins';
+        if (is_dir($collectedRoot)) {
+            SafeFs::removeTreeGuarded($collectedRoot . '/' . $app, [$collectedRoot]);
+        }
         $apps[] = $app;
     } catch (Throwable $error) {
         fwrite(STDERR, 'FAIL 受管插件包注入失败：' . $error->getMessage() . "\n");
