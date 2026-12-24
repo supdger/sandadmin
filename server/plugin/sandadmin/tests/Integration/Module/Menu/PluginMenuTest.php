@@ -177,13 +177,13 @@ final class PluginMenuTest extends TestCase
         self::assertSame(['home', 'system'], $keys);
         self::assertNull($this->find($items, 'ai'));
         self::assertNull($this->find($items, 'ai:conversation'));
-        self::assertNull($this->find($items, 'system:user'));
+        self::assertNull($this->find($items, 'ai:provider'));
         self::assertNull($this->find($items, 'ai:knowledge'));
 
         $tree = $this->service()->loadTree(null, null);
         self::assertNull($this->find($tree['items'], 'ai'));
         self::assertNull($this->find($tree['items'], 'ai:conversation'));
-        self::assertNull($this->find($tree['items'], 'system:user'));
+        self::assertNull($this->find($tree['items'], 'ai:provider'));
         self::assertNull($this->find($tree['items'], 'ai:knowledge'));
     }
 
@@ -320,7 +320,7 @@ final class PluginMenuTest extends TestCase
         self::assertSame('system:login-log:index', $loginLog['permission']);
         self::assertNull($this->find($items, 'system:dept'));
         self::assertNull($this->find($items, 'system:audit-log'));
-        self::assertNull($this->find($items, 'system:user'));
+        self::assertNull($this->find($items, 'ai:provider'));
 
         $guest = new OrgActor(5, '无系统权限', null, false, []);
         $guestItems = $this->service()->sidebarItems($guest);
