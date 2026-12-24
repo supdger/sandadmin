@@ -1457,8 +1457,8 @@ final class MenuService
     }
 
     /**
-     * 菜单结构写共用的单行事务锁。upsert 会让 InnoDB/PostgreSQL 持有
-     * menu.version 行锁到事务结束；创建、移动、删除都先走这里，检查与写入因而串行。
+     * 菜单结构写共用的单行事务锁。只在缺行时补 menu.version，再用
+     * SELECT FOR UPDATE 持锁到事务结束；创建、移动、删除都先走这里，检查与写入因而串行。
      */
     private function lockMenuVersion(): void
     {
