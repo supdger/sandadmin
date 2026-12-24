@@ -10,23 +10,23 @@
                 "0001": {
                     "down": {
                         "name": "0001_create_record.down.sql",
-                        "sha256": "1d96b1726d1a41a34dc6c7bedff3ba1e711d1126cc19e2e52bc252eb1c46085f",
+                        "sha256": "fb1b98affbcfd5391fd15503b0ed96edd7c01c0963dea115229a79d519093d8b",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "1262de6f97bbdb47ea483236f42bb25cecac1eea56d18601af24bddb74b49a9c"
+                                "sha256": "37f83b893b4a288178ce6940af5fb2751019404d88fac2b55c8cf522cb091ac4"
                             }
                         ]
                     },
                     "up": {
                         "name": "0001_create_record.sql",
-                        "sha256": "daf5c17a9197ad01665259647318990d97bfa13702869adcc27cc74d4737ac03",
+                        "sha256": "216672bfa424eda39a060c086ea991450ff606667cbacc68b84b9f9eacb8f0f3",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "098aee6ad7cea26498ac6c255f76ba80a2e1bc5bb40e5afcfcf04a5ecdd6a374"
+                                "sha256": "3c2ef042638a5e1f1a7c919253165f4a4c3c4e0f1397e9ed292f21313c0d16e1"
                             }
                         ]
                     }
@@ -150,7 +150,6 @@
                 }
             }
         }
-    },
-    "x_n00_transition": "插件迁移发行接入前的脚手架参考结构；发行 ZIP 暂不携带 migrations，仅限源码与测试夹具入口使用"
+    }
 }
 

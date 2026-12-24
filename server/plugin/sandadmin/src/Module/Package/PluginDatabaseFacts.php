@@ -55,6 +55,9 @@ final class PluginDatabaseFacts
             throw new \RuntimeException(PackageText::message('db_facts_version_unavailable'), 0, $error);
         }
         $serverVersion = is_string($rawVersion) ? trim($rawVersion) : '';
+        if ($driver === 'mysql' && stripos($serverVersion, 'mariadb') !== false) {
+            throw new \RuntimeException(PackageText::message('db_facts_driver_unsupported', ['driver' => 'mariadb']));
+        }
         if ($serverVersion === '' || preg_match('/^\d+(?:\.\d+){0,2}/', $serverVersion) !== 1) {
             throw new \RuntimeException(PackageText::message('db_facts_version_unavailable'));
         }

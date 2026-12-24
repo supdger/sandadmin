@@ -124,6 +124,19 @@ final class PluginPackageManifestTest extends TestCase
         self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE, $parsed['error_code']);
     }
 
+    public function testNamespaceMayOmitTrailingBackslashLikeScaffoldOutput(): void
+    {
+        $parsed = PluginPackageManifest::parse($this->manifest([
+            'app' => 'sand-probe',
+            'namespace' => 'plugin\\sandprobe\\src',
+            'table_prefix' => 'sand_probe_',
+        ]));
+
+        self::assertSame([], $parsed['problems']);
+        self::assertNotNull($parsed['manifest']);
+        self::assertSame('plugin\\sandprobe\\src', $parsed['manifest']->phpNamespace);
+    }
+
     public function testNamespaceAndTablePrefixEnforced(): void
     {
         $valid = PluginPackageManifest::parse($this->manifest([

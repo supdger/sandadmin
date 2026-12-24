@@ -188,7 +188,13 @@ final class PackageKit
         array $objectsByVersion = [],
     ): string {
         $files = [];
-        $versions = [];
+        $versions = [
+            '0000' => [
+                'complete' => true,
+                'evidence' => 'phpunit-empty-boundary',
+                'objects' => new \stdClass(),
+            ],
+        ];
         $downTerminal = [];
         foreach ($sqlFiles as $name => $sql) {
             if (preg_match('/^(\d{4})_[a-z0-9_]+(\.down)?\.sql$/', $name, $match) !== 1) {

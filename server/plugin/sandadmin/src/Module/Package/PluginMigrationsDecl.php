@@ -106,6 +106,26 @@ final class PluginMigrationsDecl
         return false;
     }
 
+    /**
+     * 判断目录条目是否只是已登记迁移目录的父级容器。
+     * zip 常会显式携带 database/migrations/ 这类中间目录；容器本身不是迁移文件，
+     * 只要它的某个已声明子目录受控，就不应按未登记迁移路径拒绝。
+     */
+    public function coversContainerPath(string $relativePath): bool
+    {
+        $trimmed = trim($relativePath, '/');
+        if ($trimmed === '') {
+            return false;
+        }
+        foreach ($this->directories as $dir) {
+            if (str_starts_with($dir, $trimmed . '/')) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** @return list<string> 去重后的全部受控迁移目录相对路径 */
     public function uniqueDirectories(): array
     {

@@ -11,7 +11,9 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Package\PackageArchive;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PluginDatabaseFacts;
+use Sandadmin\Module\Package\PluginMigrationExecutor;
 use Sandadmin\Module\Package\PluginPackageManifest;
+use Sandadmin\Tests\Support\FakePluginMigrationExecutor;
 use Sandadmin\Tests\Support\FakePluginRegistry;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
@@ -123,7 +125,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testProbePackagesPassRealAdmissionAndDependencyGate(): void
     {
-        foreach (['sand-probe', 'sand-probe-pg', 'sand-probe-dependent', 'sand-probe-conflict'] as $app) {
+        foreach (['sand-probe', 'sand-pg-probe', 'sand-dependent', 'sand-probe-conflict'] as $app) {
             $raw = file_get_contents(PackageKit::repoRoot() . '/tests/fixtures/probe-plugins/' . $app . '/manifest.json');
             self::assertIsString($raw);
             $parsed = PluginPackageManifest::parse($raw);
@@ -134,12 +136,13 @@ final class PackageExecutorTest extends TestCase
             self::assertNotNull($inspect['manifest']);
         }
 
-        $missing = $this->executor()->install($this->probeZip('sand-probe-dependent'), null, allowUnsigned: true);
+        $executor = $this->executor(migrationExecutor: new FakePluginMigrationExecutor());
+        $missing = $executor->install($this->probeZip('sand-dependent'), null, allowUnsigned: true);
         self::assertSame('failed', $missing['result']);
         self::assertSame('gate', $missing['stage']);
         self::assertStringContainsString('sand-probe', implode("\n", $missing['problems']));
 
-        $standard = $this->executor()->install($this->probeZip('sand-probe'), null, allowUnsigned: true);
+        $standard = $executor->install($this->probeZip('sand-probe'), null, allowUnsigned: true);
         self::assertSame('ok', $standard['result'], implode("\n", $standard['problems']));
         $routes = file_get_contents($this->repoDir . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
         self::assertIsString($routes);
@@ -153,10 +156,10 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('single', $probeBindings[0]['permission_kind'] ?? null);
         self::assertSame(['sand_probe:record:read'], $probeBindings[0]['permission_codes'] ?? null);
 
-        $satisfied = $this->executor()->install($this->probeZip('sand-probe-dependent'), null, allowUnsigned: true);
+        $satisfied = $executor->install($this->probeZip('sand-dependent'), null, allowUnsigned: true);
         self::assertSame('ok', $satisfied['result'], implode("\n", $satisfied['problems']));
 
-        $pgOnly = $this->executor()->install($this->probeZip('sand-probe-pg'), null, allowUnsigned: true);
+        $pgOnly = $executor->install($this->probeZip('sand-pg-probe'), null, allowUnsigned: true);
         self::assertSame('ok', $pgOnly['result'], implode("\n", $pgOnly['problems']));
     }
 
@@ -222,16 +225,29 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
     }
 
-    public function testInstallFailsClosedWhenInstalledDependencyManifestUnreadable(): void
+    public function testFreshInstallDoesNotReadInstalledDependencyManifests(): void
     {
-        // 账本说 sand-iam 已装但磁盘清单缺失：反向依赖事实不明，任何新包准入都拒绝。
+        // 账本说 sand-iam 已装但磁盘清单缺失：新装包不需要反向依赖事实，
+        // 不能被一个与本次安装无关的坏插件卡住。
         $this->registry->recordInstall('sand-iam', 'sand-iam', '0.8.4', 'x');
 
         $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
 
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+    }
+
+    public function testUpgradeFailsClosedWhenInstalledDependencyManifestUnreadable(): void
+    {
+        $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+        self::assertSame('ok', $first['result'], implode("\n", $first['problems']));
+        $this->registry->recordInstall('sand-iam', 'sand-iam', '0.8.4', 'x');
+
+        $result = $this->executor()->upgrade($this->zip('hello-2', ['version' => '0.2.0']), null, allowUnsigned: true);
+
         self::assertSame('failed', $result['result']);
         self::assertSame('gate', $result['stage']);
         self::assertStringContainsString('依赖不明', implode("\n", $result['problems']));
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
     }
 
     public function testInstallRejectsBannedEntries(): void
@@ -247,7 +263,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testInstallRejectsPackageWithMigrations(): void
     {
-        // 迁移执行器未实现前的过渡闸：带 migrations 的包装了也建不出表，
+        // 未登记 migrations 路径仍是硬拒绝：它不受受控迁移声明保护，
         // install 在 inspect 阶段拒收，零副作用且 error_code 可机读
         $zip = $this->zip('migrations', null, ['plugin/sand-hello/migrations/0001_init.sql' => 'create table t(id int)']);
 
@@ -262,7 +278,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testUpgradeRejectsPackageWithMigrations(): void
     {
-        // install/upgrade 共用 applyPackage 一处闸：升级带 migrations 的包同样拒，
+        // install/upgrade 共用 applyPackage 一处闸：升级携带未登记 migrations 路径同样拒，
         // 已装旧版原样保留
         $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
         self::assertSame('ok', $first['result'], implode("\n", $first['problems']));
@@ -279,6 +295,64 @@ final class PackageExecutorTest extends TestCase
         $manifest = file_get_contents($this->pluginPath('sand-hello') . '/manifest.json');
         self::assertIsString($manifest);
         self::assertStringContainsString('0.1.0', $manifest);
+    }
+
+    public function testInstallWithDeclaredMigrationsRunsMigrationExecutor(): void
+    {
+        $migrations = new FakePluginMigrationExecutor();
+
+        $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('hello-controlled'), null, allowUnsigned: true);
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        self::assertSame([$this->pluginPath('sand-hello')], $migrations->appliedPayloadRoots);
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        self::assertFileExists($this->pluginPath('sand-hello') . '/database/migrations/0001_create_item.sql');
+    }
+
+    public function testInstallWithDeclaredMigrationsFailsClosedWithoutExecutor(): void
+    {
+        $result = $this->executor()->install($this->controlledMigrationZip('hello-no-executor'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertStringContainsString('迁移执行器', implode("\n", $result['problems']));
+        $this->assertNoSideEffects('sand-hello');
+    }
+
+    public function testInstallWithoutDeclaredMigrationsDoesNotRunMigrationExecutor(): void
+    {
+        $migrations = new FakePluginMigrationExecutor();
+
+        $result = $this->executor(migrationExecutor: $migrations)->install($this->zip('hello-no-migrations'), null, allowUnsigned: true);
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        self::assertSame([], $migrations->appliedPayloadRoots);
+    }
+
+    public function testMigrationFailureRollsBackFilesAndRegistry(): void
+    {
+        $migrations = new FakePluginMigrationExecutor(applyFailure: '迁移失败');
+
+        $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('hello-migration-fails'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('migrate', $result['stage']);
+        self::assertSame([$this->pluginPath('sand-hello')], $migrations->appliedPayloadRoots);
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+        self::assertNull($this->registry->installedVersion('sand-hello'));
+    }
+
+    public function testMigrationPreflightFailureKeepsZeroSideEffects(): void
+    {
+        $migrations = new FakePluginMigrationExecutor(['缺恢复点']);
+
+        $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('hello-no-recovery'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertStringContainsString('缺恢复点', implode("\n", $result['problems']));
+        self::assertSame([], $migrations->appliedPayloadRoots);
+        $this->assertNoSideEffects('sand-hello');
     }
 
     public function testInstallTwiceRejected(): void
@@ -406,6 +480,30 @@ final class PackageExecutorTest extends TestCase
 
         self::assertSame('failed', $result['result']);
         self::assertSame('gate', $result['stage']);
+    }
+
+    public function testUninstallRejectsWhenAnotherPluginRequiresTarget(): void
+    {
+        $installed = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        $this->registry->recordInstall('sand-needs', 'sand-needs', '0.1.0', 'x');
+        if (!mkdir($this->pluginPath('sand-needs'), 0755, true) && !is_dir($this->pluginPath('sand-needs'))) {
+            self::fail('无法创建依赖方插件目录');
+        }
+        file_put_contents($this->pluginPath('sand-needs') . '/manifest.json', PackageKit::fixtureManifest('sand-hello', [
+            'app' => 'sand-needs',
+            'namespace' => 'plugin\\sandneeds\\src\\',
+            'table_prefix' => 'sand_needs_',
+            'requires' => ['sand-hello' => '0.1.0,0.1.0'],
+        ]));
+
+        $result = $this->executor()->uninstall('sand-hello', 'keep');
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertStringContainsString('sand-needs', implode("\n", $result['problems']));
+        self::assertDirectoryExists($this->pluginPath('sand-hello'));
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
     }
 
     public function testRecoverCleansInterruptedInstall(): void
@@ -663,6 +761,7 @@ final class PackageExecutorTest extends TestCase
         if (!is_dir($this->pluginPath('sand-hello')) && !mkdir($this->pluginPath('sand-hello'), 0755, true)) {
             self::fail('无法创建插件目录');
         }
+        file_put_contents($this->pluginPath('sand-hello') . '/manifest.json', PackageKit::fixtureManifest('sand-hello'));
         $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, PluginDatabaseFacts::of('pgsql', '15.8'), $this->manifestPath());
 
         $result = $executor->uninstall('sand-hello', 'keep');
@@ -925,7 +1024,7 @@ final class PackageExecutorTest extends TestCase
         self::assertTrue($leftovers === false || $leftovers === [], 'work-dir 有残留文件');
     }
 
-    private function executor(string $dbDriver = 'pgsql'): PackageExecutor
+    private function executor(string $dbDriver = 'pgsql', ?PluginMigrationExecutor $migrationExecutor = null): PackageExecutor
     {
         return new PackageExecutor(
             $this->registry,
@@ -934,6 +1033,8 @@ final class PackageExecutorTest extends TestCase
             $this->dir . '/work',
             PluginDatabaseFacts::of($dbDriver, $dbDriver === 'mysql' ? '8.4.3' : '15.8'),
             $this->manifestPath(),
+            null,
+            $migrationExecutor,
         );
     }
 
@@ -957,6 +1058,11 @@ final class PackageExecutorTest extends TestCase
     private function probeZip(string $app): string
     {
         $source = PackageKit::repoRoot() . '/tests/fixtures/probe-plugins/' . $app;
+        $manifestRaw = file_get_contents($source . '/manifest.json');
+        self::assertIsString($manifestRaw);
+        $manifestData = json_decode($manifestRaw, true);
+        self::assertIsArray($manifestData);
+        $includeMigrations = isset($manifestData['migrations']);
         $file = $this->dir . '/' . $app . '.zip';
         $zip = new \ZipArchive();
         if ($zip->open($file, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
@@ -983,7 +1089,10 @@ final class PackageExecutorTest extends TestCase
                 continue;
             }
             $relative = str_replace('\\', '/', substr($item->getPathname(), strlen($source) + 1));
-            if (str_starts_with($relative, 'database/migrations/')) {
+            if ((!$includeMigrations && str_starts_with($relative, 'database/migrations/'))
+                || str_starts_with($relative, 'app/')
+                || str_starts_with($relative, 'tests/')
+                || in_array($relative, ['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE', 'README.md', '.gitignore'], true)) {
                 continue;
             }
             $files[$relative] = $item->getPathname();
@@ -1000,6 +1109,47 @@ final class PackageExecutorTest extends TestCase
         self::assertIsString($checksumJson);
         $zip->addFromString('checksums.json', $checksumJson . "\n");
         $zip->close();
+
+        return $file;
+    }
+
+    /** 打一份声明了受控迁移且契约完整的 sand-hello 测试包。 */
+    private function controlledMigrationZip(string $name): string
+    {
+        $upSql = <<<'SQL'
+            -- target_version: 0.1.0
+            -- change_kind: compatible
+            -- 迁移版本（release_version）：0.1.0
+            CREATE TABLE sand_hello_item (id INT PRIMARY KEY);
+            SQL;
+        $downSql = <<<'SQL'
+            -- target_version: 0.1.0
+            -- change_kind: compatible
+            -- 迁移版本（release_version）：0.1.0
+            DROP TABLE sand_hello_item;
+            SQL;
+        $sqlFiles = [
+            '0001_create_item.sql' => $upSql,
+            '0001_create_item.down.sql' => $downSql,
+        ];
+        $contract = PackageKit::migrationSchemaContract(
+            'sand-hello',
+            'pgsql',
+            $sqlFiles,
+            ['table:public.sand_hello_item'],
+        );
+        $file = $this->dir . '/' . $name . '.zip';
+        PackageKit::fixtureZip($file, 'sand-hello', PackageKit::fixtureManifest('sand-hello', [
+            'databases' => ['pgsql'],
+            'migrations' => [
+                'namespace' => 'sand-hello',
+                'directories' => ['pgsql' => 'database/migrations'],
+            ],
+        ]), [
+            'plugin/sand-hello/database/migrations/schema-contract.json' => $contract,
+            'plugin/sand-hello/database/migrations/0001_create_item.sql' => $upSql,
+            'plugin/sand-hello/database/migrations/0001_create_item.down.sql' => $downSql,
+        ]);
 
         return $file;
     }

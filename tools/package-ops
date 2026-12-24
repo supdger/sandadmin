@@ -8,8 +8,8 @@ declare(strict_types=1);
 
 // 离线包生命周期薄壳：全部逻辑在 Sandadmin\Module\Package，这里只解析参数。
 //   php tools/package-ops check <zip> [--sha256 X]           只校验不解包
-//   php tools/package-ops install <zip> [--sha256 X]
-//   php tools/package-ops upgrade <zip> [--sha256 X]
+//   php tools/package-ops install <zip> [--sha256 X] [--recovery-point R]
+//   php tools/package-ops upgrade <zip> [--sha256 X] [--recovery-point R]
 //   php tools/package-ops uninstall <app> [--data keep|export-delete|delete]
 //   php tools/package-ops trust-add <kid> <pubkey-file>
 //   php tools/package-ops trust-list
@@ -33,6 +33,7 @@ use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
+use Sandadmin\Module\Package\DbalPluginMigrationExecutor;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageArchive;
@@ -60,7 +61,7 @@ function hasPackageDbEnv(): bool
     return getenv('DB_PASSWORD') !== false;
 }
 
-function openPackageDb(bool $memoryHint): Connection
+function openPackageDb(bool $memoryHint, bool $mountLegacyPolicy = true): Connection
 {
     $dbUrl = getenv('SAND_DB_URL');
     $params = null;
@@ -108,11 +109,13 @@ function openPackageDb(bool $memoryHint): Connection
         fwrite(STDERR, PackageText::message('cli_db_missing', ['hint' => '']) . "\n");
         exit(2);
     }
-    try {
-        LegacyIdPolicy::mountPdo($native);
-    } catch (\Throwable $error) {
-        fwrite(STDERR, '  ' . $error->getMessage() . "\n");
-        exit(1);
+    if ($mountLegacyPolicy) {
+        try {
+            LegacyIdPolicy::mountPdo($native);
+        } catch (\Throwable $error) {
+            fwrite(STDERR, '  ' . $error->getMessage() . "\n");
+            exit(1);
+        }
     }
 
     return $connection;
@@ -170,6 +173,7 @@ $options = [
     'work-dir' => null,
     'trust-dir' => null,
     'registry' => null,
+    'recovery-point' => null,
 ];
 // 无值旗标：出现即置 true，不吃下一个参数
 $flags = ['allow-unsigned'];
@@ -313,7 +317,7 @@ if ($command === 'check') {
         exit(1);
     }
 
-    $connection = openPackageDb(false);
+    $connection = openPackageDb(false, false);
     try {
         $facts = PluginDatabaseFacts::probe($connection);
     } catch (\RuntimeException $error) {
@@ -323,11 +327,16 @@ if ($command === 'check') {
     $manifest = $seen['manifest'];
     $registry = new DbalPluginRegistry($connection);
     $installedVersions = $registry->installedVersions();
-    $installedRequires = PluginInstalledManifests::requires($pluginDir, $installedVersions);
-    if ($installedRequires === null) {
-        fwrite(STDERR, '  ' . PackageText::message('installed_requires_unavailable') . "\n");
-        fwrite(STDERR, PackageText::message('cli_check_failed') . "\n");
-        exit(1);
+    $currentVersion = $registry->installedVersion($manifest->app);
+    $installedRequires = [];
+    if ($currentVersion !== null) {
+        $loadedRequires = PluginInstalledManifests::requires($pluginDir, $installedVersions);
+        if ($loadedRequires === null) {
+            fwrite(STDERR, '  ' . PackageText::message('installed_requires_unavailable') . "\n");
+            fwrite(STDERR, PackageText::message('cli_check_failed') . "\n");
+            exit(1);
+        }
+        $installedRequires = $loadedRequires;
     }
     $compatibility = PluginCompatibility::evaluate(
         $manifest,
@@ -336,7 +345,7 @@ if ($command === 'check') {
         $facts->extensions,
         $installedVersions,
         $registry->occupiedApps(),
-        $registry->installedVersion($manifest->app),
+        $currentVersion,
         $installedRequires,
     );
     if (!$compatibility['ok']) {
@@ -366,6 +375,7 @@ if ($command === 'check') {
 // 只从同一个目标连接实测；--registry memory 是本地演练，因缺少真实事实会在安装闸 fail-closed。
 $registry = null;
 $databaseFacts = null;
+$migrationExecutor = null;
 if ($command === 'recover') {
     $registry = new MemoryPluginRegistry();
 } elseif ($options['registry'] === 'memory') {
@@ -388,6 +398,12 @@ if ($command === 'recover') {
         exit(1);
     }
     $registry = new DbalPluginRegistry($connection);
+    $recoveryPoint = is_string($options['recovery-point']) ? $options['recovery-point'] : '';
+    $migrationExecutor = new DbalPluginMigrationExecutor(
+        $connection,
+        $recoveryPoint,
+        PackageTrustAudit::resolveCliActor(),
+    );
 }
 
 // 构建清单是生命周期闸：发布制品把它改写为 compiled；就算有人把本工具
@@ -400,6 +416,7 @@ $executor = new PackageExecutor(
     $databaseFacts,
     $buildManifest,
     $trustStore,
+    $migrationExecutor,
 );
 
 if ($command === 'recover') {

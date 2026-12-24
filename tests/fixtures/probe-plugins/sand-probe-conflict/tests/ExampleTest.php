@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 require_once dirname(__DIR__) . '/src/Service/ExampleService.php';
 
-use plugin\sandprobe\src\Service\ExampleService;
+use plugin\sandprobeconflict\src\Service\ExampleService;
 
 $summary = (new ExampleService())->summary();
 if (($summary['plugin'] ?? null) !== 'sand-probe') {

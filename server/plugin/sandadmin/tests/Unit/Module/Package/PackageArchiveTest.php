@@ -263,7 +263,8 @@ final class PackageArchiveTest extends TestCase
         $seen = PackageArchive::inspect($file, null, ['max_entries' => 4]);
 
         self::assertNull($seen['manifest']);
-        self::assertStringContainsString('条目数', implode("\n", $seen['problems']));
+        self::assertCount(1, $seen['problems'], '条目数硬上限必须先于逐条扫描返回');
+        self::assertStringContainsString('条目数', $seen['problems'][0]);
     }
 
     public function testTotalSizeLimitRejected(): void
@@ -919,6 +920,20 @@ final class PackageArchiveTest extends TestCase
         $seenReserved = PackageArchive::inspect($reservedNsZip, null);
         self::assertNull($seenReserved['manifest']);
         self::assertSame(ErrorCodeRegistry::PLUGIN_NAMESPACE_RESERVED, $seenReserved['error_code']);
+    }
+
+    public function testOversizedPhpFileFailsNamespaceInspectionClosed(): void
+    {
+        $file = $this->zip('oversized-php');
+        PackageKit::fixtureZip($file, 'sand-hello', null, [
+            'plugin/sand-hello/src/Big.php' => "<?php\n/*" . random_bytes(2097153) . '*/',
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $seen['error_code']);
+        self::assertStringContainsString('无法完成命名空间检查', implode("\n", $seen['problems']));
     }
 
     public function testEmptyPlaceholderSbomOrLockfileRejected(): void

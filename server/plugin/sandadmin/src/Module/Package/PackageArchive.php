@@ -31,6 +31,7 @@ final class PackageArchive
         'manifest.json',
         'composer.lock',
         'sbom.cdx.json',
+        'checksums.json',
         'license',
         'readme.md',
     ];
@@ -92,6 +93,21 @@ final class PackageArchive
             return ['manifest' => null, 'payload' => null, 'problems' => array_merge($problems, ['安装包不是可读取的 zip 文件']), 'error_code' => null];
         }
 
+        $maxEntries = $limits['max_entries'] ?? self::MAX_ENTRIES;
+        if ($zip->numFiles > $maxEntries) {
+            $entryCount = $zip->numFiles;
+            $zip->close();
+
+            return [
+                'manifest' => null,
+                'payload' => null,
+                'problems' => array_merge($problems, [PackageText::message('archive_entry_count_exceeded', [
+                    'count' => (string) $entryCount,
+                    'max' => (string) $maxEntries,
+                ])]),
+                'error_code' => null,
+            ];
+        }
         $catalog = self::catalogEntries($zip);
         $names = $catalog['names'];
         $entries = $catalog['entries'];
@@ -99,7 +115,7 @@ final class PackageArchive
             $problems[] = $issue;
         }
         $limitArgs = [
-            $limits['max_entries'] ?? self::MAX_ENTRIES,
+            $maxEntries,
             $limits['max_total_bytes'] ?? self::MAX_TOTAL_BYTES,
             $limits['max_ratio'] ?? self::MAX_RATIO,
         ];
@@ -309,7 +325,8 @@ final class PackageArchive
                     continue;
                 }
                 if (self::isMigrationsEntry($name)
-                    && ($manifest->migrations === null || !$manifest->migrations->coversRelativePath($relative))) {
+                    && ($manifest->migrations === null || !$manifest->migrations->coversRelativePath($relative))
+                    && !($entry['kind'] === 'dir' && $manifest->migrations !== null && $manifest->migrations->coversContainerPath($relative))) {
                     throw new \RuntimeException(PackageText::message('archive_unpack_undeclared_migration', ['name' => $name]));
                 }
                 if ($entry['kind'] === 'dir') {
@@ -374,7 +391,10 @@ final class PackageArchive
     ): array {
         $problems = [];
         if ($zip->numFiles > $maxEntries) {
-            $problems[] = '条目数 ' . $zip->numFiles . ' 超过上限 ' . $maxEntries;
+            $problems[] = PackageText::message('archive_entry_count_exceeded', [
+                'count' => (string) $zip->numFiles,
+                'max' => (string) $maxEntries,
+            ]);
         }
         $totalSize = 0;
         for ($i = 0; $i < $zip->numFiles; $i++) {
@@ -718,7 +738,8 @@ final class PackageArchive
                 continue;
             }
             $relative = substr($name, strlen($payloadPrefix));
-            if (!$decl->coversRelativePath($relative)) {
+            if (!$decl->coversRelativePath($relative)
+                && !(str_ends_with($relative, '/') && $decl->coversContainerPath($relative))) {
                 $problems[] = PackageText::message('archive_migration_unlisted_path', ['name' => $name]);
                 $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
             }
@@ -1168,6 +1189,8 @@ final class PackageArchive
             }
             $source = self::readEntryBounded($zip, $name, self::INSPECTION_FILE_MAX_BYTES);
             if ($source === null) {
+                $problems[] = PackageText::message('archive_php_unreadable', ['name' => $name]);
+                $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
                 continue;
             }
             if (preg_match('/^\s*namespace\s+([A-Za-z_][A-Za-z0-9_\\\\]*)\s*[;{]/m', $source, $matches) !== 1) {

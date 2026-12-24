@@ -73,6 +73,9 @@ function spcMinVersionOk(string $candidate, string $minimum): bool
 function spcDependencyRangeValid(string $range): bool
 {
     $ends = explode(',', trim($range));
+    if (count($ends) === 1) {
+        return spcSemver(trim($ends[0]));
+    }
     if (count($ends) !== 2) {
         return false;
     }
@@ -177,7 +180,7 @@ function spcCheckManifest(string $pluginDir, array $manifest, array &$errors): v
         }
     }
 
-    foreach (['version', 'license', 'kernel_api_min', 'kernel_api_max', 'table_prefix', 'namespace', 'source_dir'] as $field) {
+    foreach (['version', 'license', 'kernel_api_min', 'table_prefix', 'namespace', 'source_dir'] as $field) {
         if (!array_key_exists($field, $manifest)) {
             spcError($errors, 'E_MANIFEST_FIELD', 'manifest 缺少必需字段：' . $field, 'manifest.json');
         }
@@ -193,8 +196,8 @@ function spcCheckManifest(string $pluginDir, array $manifest, array &$errors): v
         spcError($errors, 'E_KERNEL_API', 'kernel_api_min 必须是 1.x 语义化版本', 'manifest.json');
     }
     $max = $manifest['kernel_api_max'] ?? null;
-    if (!is_string($max) || !spcSemver($max) || !is_string($min) || spcCompareVersion($min, $max) > 0 || spcVersionParts($min)[0] !== spcVersionParts($max)[0]) {
-        spcError($errors, 'E_KERNEL_API', 'kernel_api_min/kernel_api_max 必须都是语义化版本，且 min ≤ max、同主版本', 'manifest.json');
+    if ($max !== null && (!is_string($max) || !spcSemver($max) || !is_string($min) || spcCompareVersion($min, $max) > 0 || spcVersionParts($min)[0] !== spcVersionParts($max)[0])) {
+        spcError($errors, 'E_KERNEL_API', 'kernel_api_max 存在时必须是语义化版本，且 min ≤ max、同主版本', 'manifest.json');
     }
 
     $databases = $manifest['databases'] ?? null;
@@ -362,8 +365,35 @@ function spcCheckManifest(string $pluginDir, array $manifest, array &$errors): v
     }
 
     $migrations = $manifest['migrations'] ?? null;
-    if (!empty($migrations)) {
-        spcError($errors, 'E_MIGRATION', '发行清单不得声明 migrations；N00 迁移内容只允许留在源码/测试夹具入口，不得进入发行载荷', 'manifest.json');
+    $hasMigrationFiles = is_dir($pluginDir . '/database/migrations');
+    if (!is_array($migrations)) {
+        if ($hasMigrationFiles) {
+            spcError($errors, 'E_MIGRATION', '存在 database/migrations 时发行清单必须声明受控 migrations', 'manifest.json');
+        }
+    } else {
+        if (!$hasMigrationFiles) {
+            spcError($errors, 'E_MIGRATION', '声明 migrations 但缺少 database/migrations 目录', 'manifest.json');
+        }
+        if (($migrations['namespace'] ?? null) !== $app) {
+            spcError($errors, 'E_MIGRATION', 'migrations.namespace 必须与插件 app 一致', 'manifest.json');
+        }
+        $directories = $migrations['directories'] ?? null;
+        if (!is_array($directories) || array_is_list($directories)) {
+            spcError($errors, 'E_MIGRATION', 'migrations.directories 必须是驱动到目录的对象', 'manifest.json');
+        } else {
+            $expectedDirectories = [];
+            foreach (is_array($manifest['databases'] ?? null) ? $manifest['databases'] : [] as $database) {
+                if (is_string($database) && in_array($database, ['pgsql', 'mysql'], true)) {
+                    $expectedDirectories[$database] = 'database/migrations/' . $database;
+                }
+            }
+            $actualDirectories = $directories;
+            ksort($actualDirectories);
+            ksort($expectedDirectories);
+            if ($actualDirectories !== $expectedDirectories) {
+                spcError($errors, 'E_MIGRATION', 'migrations.directories 必须按数据库声明 database/migrations/<driver>', 'manifest.json');
+            }
+        }
     }
 
 
@@ -394,9 +424,13 @@ function spcCheckManifest(string $pluginDir, array $manifest, array &$errors): v
 }
 
 /** @param list<array{code:string,message:string,path:string|null}> $errors */
-function spcCheckStructure(string $pluginDir, array $manifest, array &$errors): void
+function spcCheckStructure(string $pluginDir, array $manifest, array &$errors, bool $releasePayload = false): void
 {
-    foreach (['README.md', 'LICENSE', 'composer.lock', 'sbom.cdx.json', 'config/app.php', 'config/route.php', 'config/route.generated.php', 'contract/openapi.yaml', 'src', 'tests'] as $relative) {
+    $required = ['README.md', 'LICENSE', 'composer.lock', 'sbom.cdx.json', 'config/app.php', 'config/route.php', 'config/route.generated.php', 'contract/openapi.yaml', 'src'];
+    if (!$releasePayload) {
+        $required[] = 'tests';
+    }
+    foreach ($required as $relative) {
         if (!file_exists($pluginDir . '/' . $relative)) {
             spcError($errors, 'E_STRUCTURE_MISSING', '缺少必需路径：' . $relative, $relative);
         }
@@ -590,12 +624,6 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
         }
         $name = str_replace('\\', '/', $stat['name']);
         $names[] = $name;
-        foreach (explode('/', strtolower($name)) as $segment) {
-            if ($segment === 'migrations') {
-                spcError($errors, 'E_MIGRATION', '发行 ZIP 不得携带 migrations 迁移载荷：' . $name);
-                break;
-            }
-        }
         if (!str_ends_with($name, '/')) {
             $archiveFiles[$name] = true;
         }
@@ -621,7 +649,7 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
             spcError($errors, 'E_ZIP_UNSAFE', 'ZIP 含软链接条目：' . $name);
         }
     }
-    foreach (['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE', 'checksums.json'] as $rootFile) {
+    foreach (['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE', 'README.md', 'checksums.json'] as $rootFile) {
         if (!in_array($rootFile, $names, true)) {
             spcError($errors, 'E_ZIP_LAYOUT', '发行 ZIP 缺少根文件：' . $rootFile);
         }
@@ -679,9 +707,16 @@ function spcPrepareZip(string $zipPath, array &$errors): ?array
         return null;
     }
     $rootManifest = spcReadJsonFile($extractDir . '/manifest.json');
-    $payloadManifest = spcReadJsonFile($extractDir . '/' . rtrim($payloadPrefix, '/') . '/manifest.json');
-    if (!is_array($rootManifest) || !is_array($payloadManifest) || $rootManifest != $payloadManifest) {
-        spcError($errors, 'E_ZIP_LAYOUT', 'ZIP 根 manifest.json 与载荷 manifest.json 不一致');
+    if (!is_array($rootManifest)) {
+        spcError($errors, 'E_ZIP_LAYOUT', 'ZIP 根 manifest.json 缺失或不是合法 JSON 对象');
+    }
+    $payloadRoot = $extractDir . '/' . rtrim($payloadPrefix, '/');
+    foreach (['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE', 'README.md'] as $rootFile) {
+        $rootPath = $extractDir . '/' . $rootFile;
+        $payloadPath = $payloadRoot . '/' . $rootFile;
+        if (is_file($rootPath) && !file_exists($payloadPath) && copy($rootPath, $payloadPath) === false) {
+            spcError($errors, 'E_INPUT', '无法同步发行根文件用于载荷体检：' . $rootFile);
+        }
     }
 
     $checksumRaw = $zip->getFromName('checksums.json');
@@ -779,7 +814,7 @@ if ($pluginRoot !== null && is_dir($pluginRoot)) {
         spcError($errors, 'E_MANIFEST_JSON', 'manifest.json 缺失或不是合法 JSON 对象', 'manifest.json');
     } else {
         spcCheckManifest($pluginRoot, $manifest, $errors);
-        spcCheckStructure($pluginRoot, $manifest, $errors);
+        spcCheckStructure($pluginRoot, $manifest, $errors, $targetType === 'zip');
         spcCheckFiles($pluginRoot, $manifest, $errors);
     }
     $files = spcScanFiles($pluginRoot);

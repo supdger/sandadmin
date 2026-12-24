@@ -174,7 +174,6 @@ function spmcWriteExampleContract(string $migrationDir, string $namespace, strin
     $document = [
         'dialect' => $dialect->value,
         'format_version' => 1,
-        'x_n00_transition' => '插件迁移发行接入前的脚手架参考结构；发行 ZIP 暂不携带 migrations，仅限源码与测试夹具入口使用',
         'namespaces' => [
             $namespace => [
                 'down_terminal' => ['0001' => '0000'],

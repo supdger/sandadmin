@@ -13,7 +13,7 @@ use Sandadmin\Infra\File\SafeFs;
 
 /**
  * 离线包安装/升级/卸载执行器（CLI 通道）。顺序：构建闸 → Ed25519 验签
- * → 检查 zip → 安装闸 → journal → 解包暂存 → 落位 → 记账本 → 契约收集。
+ * → 检查 zip → 安装闸 → journal → 解包暂存 → 落位 → 迁移执行 → 记账本 → 契约收集。
  * 验签在解包前，拒绝零副作用；失败回滚，进程中断由 journal 恢复。
  * signature_verified 真验签通过才为 true，未签名放行（仅未编译版 +
  * 显式 allowUnsigned）为 false。buildManifest 是构建清单路径，缺失或
@@ -33,6 +33,7 @@ final class PackageExecutor
         private readonly ?PluginDatabaseFacts $databaseFacts,
         private readonly string $buildManifest,
         ?PackageTrustStore $trustStore = null,
+        private readonly ?PluginMigrationExecutor $migrationExecutor = null,
     ) {
         $this->trustStore = $trustStore ?? PackageTrustStore::forRepo($repoRoot, $buildManifest);
     }
@@ -80,6 +81,14 @@ final class PackageExecutor
         $pluginPath = $this->pluginDir . '/' . $app;
         if (!is_dir($pluginPath)) {
             return $this->fail($app, $current, 'gate', ['插件有安装记录但运行目录缺失：' . $pluginPath], false);
+        }
+        $installedRequires = PluginInstalledManifests::requires($this->pluginDir, $this->registry->installedVersions());
+        if ($installedRequires === null) {
+            return $this->fail($app, $current, 'gate', [PackageText::message('installed_requires_unavailable')], false);
+        }
+        $reverseCheck = PluginCompatibility::checkReverseDependencies($app, $installedRequires);
+        if (!$reverseCheck['ok']) {
+            return $this->fail($app, $current, 'gate', $reverseCheck['problems'], false);
         }
 
         $journal = $this->journal();
@@ -361,6 +370,11 @@ final class PackageExecutor
             }
             SafeFs::moveGuarded($staged, $pluginPath, [$this->workDir], [$this->pluginDir]);
             $journal->mark($id, 'placed');
+            $stage = 'migrate';
+            if ($manifest->migrations !== null && $this->migrationExecutor !== null) {
+                $this->migrationExecutor->apply($manifest, $pluginPath);
+                $journal->mark($id, 'migrated');
+            }
             $stage = 'register';
             $digest = hash_file('sha256', $pluginPath . '/manifest.json');
             $this->registry->recordInstall($app, $app, $manifest->version, is_string($digest) ? $digest : '');
@@ -422,13 +436,25 @@ final class PackageExecutor
             }
         }
         $installedVersions = $this->registry->installedVersions();
-        $installedRequires = PluginInstalledManifests::requires($this->pluginDir, $installedVersions);
-        if ($installedRequires === null) {
-            $problems[] = PackageText::message('installed_requires_unavailable');
+        $installedRequires = [];
+        if ($kind === 'upgrade' && $current !== null) {
+            $loadedRequires = PluginInstalledManifests::requires($this->pluginDir, $installedVersions);
+            if ($loadedRequires === null) {
+                $problems[] = PackageText::message('installed_requires_unavailable');
+            } else {
+                $installedRequires = $loadedRequires;
+            }
+        }
+        if ($manifest->migrations !== null) {
+            if ($this->migrationExecutor === null) {
+                $problems[] = PackageText::message('migration_executor_unavailable');
+            } else {
+                $problems = array_merge($problems, $this->migrationExecutor->preflight($manifest));
+            }
         }
         if ($this->databaseFacts === null) {
             $problems[] = PackageText::message('db_facts_unavailable');
-        } elseif ($installedRequires !== null) {
+        } else {
             $compatibility = PluginCompatibility::evaluate(
                 $manifest,
                 $this->databaseFacts->driver,

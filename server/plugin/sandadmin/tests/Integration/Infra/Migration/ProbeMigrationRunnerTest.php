@@ -16,6 +16,8 @@ use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationRunner;
+use Sandadmin\Module\Package\DbalPluginMigrationExecutor;
+use Sandadmin\Module\Package\PluginPackageManifest;
 
 /**
  * 探针插件迁移真库闭环：隔离空库升级、回退到 0000、再升级。
@@ -104,6 +106,28 @@ final class ProbeMigrationRunnerTest extends TestCase
         $status = $runner->status();
         self::assertSame([], $status['pending']);
         self::assertCount(1, $status['rows']);
+        self::assertSame('applied', $status['rows'][0]->status);
+    }
+
+    public function testDbalPackageExecutorAppliesControlledMigrationsThroughUnifiedRunner(): void
+    {
+        $this->resetSchema();
+        $pluginRoot = dirname(__DIR__, 7) . '/tests/fixtures/probe-plugins/' . self::APP;
+        $rawManifest = file_get_contents($pluginRoot . '/manifest.json');
+        self::assertIsString($rawManifest);
+        $parsed = PluginPackageManifest::parse($rawManifest);
+        self::assertSame([], $parsed['problems']);
+        self::assertNotNull($parsed['manifest']);
+        $executor = new DbalPluginMigrationExecutor($this->conn(), 'plugin-package-integration-test', 'phpunit');
+
+        self::assertSame([], $executor->preflight($parsed['manifest']));
+        $executor->apply($parsed['manifest'], $pluginRoot);
+
+        self::assertTrue($this->tableExists(self::TABLE));
+        $status = $this->runner()->status();
+        self::assertSame([], $status['pending']);
+        self::assertCount(1, $status['rows']);
+        self::assertSame(self::APP, $status['rows'][0]->namespace);
         self::assertSame('applied', $status['rows'][0]->status);
     }
 

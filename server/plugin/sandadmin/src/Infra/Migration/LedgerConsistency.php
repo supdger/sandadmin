@@ -9,6 +9,8 @@ namespace Sandadmin\Infra\Migration;
 
 /**
  * 半成品库检测：账本与迁移文件目录逐项核对，纯函数、可单测。
+ * 共享账本里目录外命名空间（宿主或其他插件）只拦截 failed/非法状态；
+ * 本目录覆盖的命名空间仍逐版本核对文件、checksum 与序列。
  * 违例即半成品库——执行器必须拒绝继续，并给出修复指引。
  */
 final class LedgerConsistency
@@ -23,9 +25,11 @@ final class LedgerConsistency
         $problems = [];
         $fileByKey = [];
         $versionsByNs = [];
+        $catalogNamespaces = [];
         foreach ($files as $file) {
             $fileByKey[$file->namespace . '' . $file->version] = $file;
             $versionsByNs[$file->namespace][] = $file->version;
+            $catalogNamespaces[$file->namespace] = true;
         }
 
         $rowsByNs = [];
@@ -41,8 +45,10 @@ final class LedgerConsistency
                 $problems[] = "账本 {$row->namespace}/{$row->version} 的 status 非法：{$row->status}";
             }
             if ($file === null) {
-                $problems[] = "账本 {$row->namespace}/{$row->version}"
-                    . "（{$row->filename}）在迁移目录里找不到对应文件";
+                if (isset($catalogNamespaces[$row->namespace])) {
+                    $problems[] = "账本 {$row->namespace}/{$row->version}"
+                        . "（{$row->filename}）在迁移目录里找不到对应文件";
+                }
                 continue;
             }
             if ($row->status === 'applied'

@@ -155,7 +155,7 @@ final class PluginPackageManifest
         $phpNamespace = null;
         if (array_key_exists('namespace', $data) && $data['namespace'] !== null) {
             $rawNamespace = $data['namespace'];
-            if (!is_string($rawNamespace) || !str_ends_with($rawNamespace, '\\')) {
+            if (!is_string($rawNamespace) || trim($rawNamespace, '\\') === '') {
                 $problems[] = PackageText::message('manifest_namespace_invalid');
             } else {
                 $nsCheck = PluginNamingGuard::validatePhpNamespace($rawNamespace, $app !== '' ? $app : null);

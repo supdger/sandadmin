@@ -3,7 +3,7 @@
 declare(strict_types=1);
 
 spl_autoload_register(static function (string $class): void {
-    $prefix = 'plugin\sandprobe\src\\';
+    $prefix = 'plugin\sandprobeconflict\src\\';
     if (!str_starts_with($class, $prefix)) {
         return;
     }
