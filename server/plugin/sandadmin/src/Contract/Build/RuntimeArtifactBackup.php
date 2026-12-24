@@ -7,7 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Contract\Build;
 
-/** 装配升级前的宿主运行期产物快照；激活失败时按原字节恢复。 */
+/** 宿主运行期契约产物快照；用于激活失败恢复，也可签名封入本代次供回退恢复。 */
 final class RuntimeArtifactBackup
 {
     /** @param array<string, string|null> $files 仓内相对路径 => 原字节（null 表示原文件不存在） */
@@ -112,6 +112,16 @@ final class RuntimeArtifactBackup
         }
 
         return new self(rtrim($repoRoot, '/'), $files);
+    }
+
+    /** 签名封入某一代次的快照必须描述该代次的完整文件内容，不允许用“缺失”充当目标状态。 */
+    public function assertComplete(): void
+    {
+        foreach ($this->files as $relative => $bytes) {
+            if ($bytes === null) {
+                throw new \RuntimeException('运行期契约产物快照缺少目标文件内容：' . $relative);
+            }
+        }
     }
 
     /** @return list<string> */

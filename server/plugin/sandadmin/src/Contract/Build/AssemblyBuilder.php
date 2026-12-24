@@ -170,6 +170,7 @@ final class AssemblyBuilder
 
         if ($config->runtimeBackup !== null) {
             $runtimeBackup = RuntimeArtifactBackup::fromDocument($repoRoot, $config->runtimeBackup);
+            $runtimeBackup->assertComplete();
             $expectedBackupPaths = ContractBuild::runtimeArtifactPaths($config->managedPlugins);
             $actualBackupPaths = $runtimeBackup->paths();
             sort($expectedBackupPaths);

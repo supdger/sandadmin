@@ -132,18 +132,22 @@ final class AssemblyPublisher
                 throw new \RuntimeException('ASSEMBLY_MISMATCH: 没有可回退的历史装配代次');
             }
 
-            $currentReleaseDir = self::releaseDir($assemblyRoot, $current['release_id']);
-            $currentVerification = new AssemblyVerification(
+            $releaseDir = self::releaseDir($assemblyRoot, $releaseId);
+            // 先按目标代次自身验签并核对成员摘要，但不核对当前宿主文件：回退前宿主文件
+            // 合法地属于新代次。只有目标成员可信后，才允许读取其中的运行期产物快照。
+            $targetArtifactVerification = new AssemblyVerification(
                 trustFile: $verification->trustFile,
-                expectedPlugins: null,
+                expectedPlugins: $verification->expectedPlugins,
                 requireSignature: $verification->requireSignature,
                 expectedBuildKind: $verification->expectedBuildKind,
+                maxConnections: $verification->maxConnections,
+                workerProcesses: $verification->workerProcesses,
             );
-            AssemblyManifest::verifyDirectory($currentReleaseDir, $currentVerification);
+            AssemblyManifest::verifyDirectory($releaseDir, $targetArtifactVerification);
 
             /** @var array{0: RuntimeArtifactBackup, 1: RuntimeArtifactBackup}|null $runtimeBackups */
             $runtimeBackups = null;
-            $backupFile = $currentReleaseDir . '/runtime-backup.json';
+            $backupFile = $releaseDir . '/runtime-backup.json';
             if (is_file($backupFile)) {
                 $serverRoot = $verification->serverRoot ?? self::inferServerRoot($assemblyRoot);
                 if ($serverRoot === null) {
@@ -163,11 +167,10 @@ final class AssemblyPublisher
                     $document[$key] = $value;
                 }
                 $rollbackBackup = RuntimeArtifactBackup::fromDocument($repoRoot, $document);
+                $rollbackBackup->assertComplete();
                 $currentBackup = RuntimeArtifactBackup::capture($repoRoot, $rollbackBackup->paths());
                 $runtimeBackups = [$rollbackBackup, $currentBackup];
             }
-
-            $releaseDir = self::releaseDir($assemblyRoot, $releaseId);
             if ($runtimeBackups === null) {
                 AssemblyManifest::verifyDirectory($releaseDir, $verification);
             }

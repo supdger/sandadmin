@@ -236,10 +236,11 @@ PHP,
         $assemblyRoot = $this->workRoot . '/assembly';
         $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
 
+        $baseBackup = $this->refreshRuntimeArtifacts([]);
         $first = AssemblyBuilder::buildCandidate(
             $this->workRoot,
             $assemblyRoot,
-            new AssemblyConfig(releaseId: 'rel_base', managedPlugins: []),
+            new AssemblyConfig(releaseId: 'rel_base', managedPlugins: [], runtimeBackup: $baseBackup),
         );
         AssemblyPublisher::activate($first['candidate_dir'], $assemblyRoot, $pointerFile);
 
@@ -269,6 +270,60 @@ PHP,
         $this->assertSame('rel_base', $rolled['release_id']);
         $verified = GeneratedIntegrity::assertAssembly($pointerFile, $rollbackVerification);
         $this->assertSame('rel_base', $verified['release_id']);
+    }
+
+    public function testRollbackRestoresSelectedGenerationRuntimeArtifacts(): void
+    {
+        self::copyTree(self::fixtureDir('sand-hello'), $this->workRoot . '/server/plugin/sand-hello');
+        $assemblyRoot = $this->workRoot . '/assembly';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+        $verification = new AssemblyVerification(
+            expectedPlugins: ['sand-hello'],
+            serverRoot: $this->workRoot . '/server',
+        );
+
+        $baseBackup = $this->refreshRuntimeArtifacts(['sand-hello']);
+        $base = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_chain_base', managedPlugins: ['sand-hello'], runtimeBackup: $baseBackup),
+        );
+        AssemblyPublisher::activate($base['candidate_dir'], $assemblyRoot, $pointerFile, '');
+        $routeFile = $this->workRoot . '/server/plugin/sandadmin/config/route.generated.php';
+        $baseRouteBytes = file_get_contents($routeFile);
+        $baseContractBytes = file_get_contents($this->workRoot . '/contract/openapi.yaml');
+        $this->assertIsString($baseRouteBytes);
+        $this->assertIsString($baseContractBytes);
+
+        file_put_contents($this->workRoot . '/contract/openapi.yaml', "\n# chain second\n", FILE_APPEND);
+        $secondBackup = $this->refreshRuntimeArtifacts(['sand-hello']);
+        $second = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_chain_second', managedPlugins: ['sand-hello'], runtimeBackup: $secondBackup),
+        );
+        AssemblyPublisher::activate($second['candidate_dir'], $assemblyRoot, $pointerFile, 'rel_chain_base');
+
+        file_put_contents($this->workRoot . '/contract/openapi.yaml', "\n# chain third\n", FILE_APPEND);
+        $thirdBackup = $this->refreshRuntimeArtifacts(['sand-hello']);
+        $third = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $assemblyRoot,
+            new AssemblyConfig(releaseId: 'rel_chain_third', managedPlugins: ['sand-hello'], runtimeBackup: $thirdBackup),
+        );
+        AssemblyPublisher::activate($third['candidate_dir'], $assemblyRoot, $pointerFile, 'rel_chain_second');
+        $thirdRouteBytes = file_get_contents($routeFile);
+        $this->assertIsString($thirdRouteBytes);
+        $this->assertNotSame($baseRouteBytes, $thirdRouteBytes);
+
+        // 装配回退发生在宿主制品已回退到目标代次之后；仓内契约源由制品回退负责，
+        // 装配层负责恢复随目标代次签名封入的运行期生成物。
+        file_put_contents($this->workRoot . '/contract/openapi.yaml', $baseContractBytes);
+        $rolled = AssemblyPublisher::rollback($assemblyRoot, $pointerFile, 'rel_chain_base', $verification);
+        $this->assertSame('rel_chain_base', $rolled['release_id']);
+        $this->assertSame($baseRouteBytes, file_get_contents($routeFile));
+        $verified = GeneratedIntegrity::assertAssembly($pointerFile, $verification);
+        $this->assertSame('rel_chain_base', $verified['release_id']);
     }
 
     public function testPluginConflictsBlockedBeforeRelease(): void
@@ -1058,10 +1113,11 @@ YAML);
         $assemblyRoot = $this->workRoot . '/assembly';
         $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
 
+        $baseBackup = $this->refreshRuntimeArtifacts([]);
         $base = AssemblyBuilder::buildCandidate(
             $this->workRoot,
             $assemblyRoot,
-            new AssemblyConfig(releaseId: 'rel_route_base', managedPlugins: []),
+            new AssemblyConfig(releaseId: 'rel_route_base', managedPlugins: [], runtimeBackup: $baseBackup),
         );
         AssemblyPublisher::activate($base['candidate_dir'], $assemblyRoot, $pointerFile, '');
         $before = $this->probeRouteGeneration($pointerFile, 'GET', '/api/admin/v1/plugin/sand-hello/notes');
@@ -1187,7 +1243,6 @@ PHP;
      */
     private function refreshRuntimeArtifacts(array $managedPlugins): array
     {
-        $backup = RuntimeArtifactBackup::capture($this->workRoot, ContractBuild::runtimeArtifactPaths($managedPlugins));
         $report = ContractBuild::build(
             $this->workRoot,
             write: true,
@@ -1195,6 +1250,7 @@ PHP;
             runtimeOnly: true,
         );
         $this->assertSame('ok', $report['result'], implode("\n", array_merge($report['problems'], $report['conflicts'])));
+        $backup = RuntimeArtifactBackup::capture($this->workRoot, ContractBuild::runtimeArtifactPaths($managedPlugins));
 
         return $backup->toDocument();
     }

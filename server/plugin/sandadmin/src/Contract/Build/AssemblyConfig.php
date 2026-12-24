@@ -20,7 +20,7 @@ final class AssemblyConfig
      * @param array<string, string> $pluginVersions 可选插件版本覆盖（app => version）
      * @param ?int $maxConnections 数据库总连接容量；与 workerProcesses 一起按多进程核对
      * @param string $pluginSetMode host_baseline 为干净宿主发行基线；instance 为实例账本重编装配
-     * @param array<string, mixed>|null $runtimeBackup 激活前运行期产物快照；随清单签名保护，供回退恢复
+     * @param array<string, mixed>|null $runtimeBackup 本代次运行期产物快照；随清单签名保护，供回退恢复
      */
     public function __construct(
         public readonly string $releaseId = '',
