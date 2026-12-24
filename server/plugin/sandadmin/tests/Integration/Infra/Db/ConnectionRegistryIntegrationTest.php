@@ -11,6 +11,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Http\BizKernel;
+use Sandadmin\Http\PrincipalProvider;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionUsage;
@@ -23,6 +24,7 @@ use Sandadmin\Infra\Db\Observation\SqlOutcome;
 use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Application\Plugin\PluginHttpInvokerInterface;
+use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Task\MappedTaskHandlerFactory;
 use Sandadmin\Task\PluginTaskHandler;
@@ -170,6 +172,8 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                 'path' => '/inventory/ping',
                 'handler' => self::INVENTORY_HANDLER,
                 'plugin' => 'inventory',
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:ping:read'],
                 'invoker' => IntegrationHttpInvoker::instance(),
             ]],
             [],
@@ -195,7 +199,7 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                 $createdUserId = $actorUserId;
             }
             // 1. HTTP 入口：由 BizKernel 绑定当前请求与插件主体
-            $bizKernel = BizKernel::fromRegistry($registry, $plugins, $executionCatalog);
+            $bizKernel = BizKernel::fromRegistry($registry, $plugins, $executionCatalog, IntegrationFixedPrincipalProvider::authorized());
             try {
                 $bizKernel->dispatchPluginHttp(
                     'GET',
@@ -425,11 +429,13 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             'path' => '/inventory/ping',
             'handler' => self::INVENTORY_HANDLER,
             'plugin' => 'inventory',
+            'permission_kind' => 'single',
+            'permission_codes' => ['sand_inventory:ping:read'],
             'invoker' => IntegrationHttpInvoker::instance(),
         ]]);
 
         try {
-            $kernel = BizKernel::fromRegistry($registry, $plugins, $catalog);
+            $kernel = BizKernel::fromRegistry($registry, $plugins, $catalog, IntegrationFixedPrincipalProvider::authorized());
             $controlResponse = $kernel->dispatchPluginHttp(
                 'GET',
                 '/inventory/ping',
@@ -445,6 +451,8 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                 'path' => '/inventory/ping',
                 'handler' => 'inventory\\Http\\OrderController::ping',
                 'plugin' => 'inventory',
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:ping:read'],
             ]]);
             InventoryOrderController::$entered = false;
             try {
@@ -461,12 +469,16 @@ final class ConnectionRegistryIntegrationTest extends TestCase
                     'path' => '/inventory/ping',
                     'handler' => self::INVENTORY_HANDLER,
                     'plugin' => 'inventory',
+                    'permission_kind' => 'single',
+                    'permission_codes' => ['sand_inventory:ping:read'],
                 ],
                 [
                     'method' => 'GET',
                     'path' => '/inventory/evil',
                     'handler' => self::INVENTORY_HANDLER,
                     'plugin' => 'inventory',
+                    'permission_kind' => 'single',
+                    'permission_codes' => ['sand_inventory:ping:read'],
                 ],
             ]);
             try {
@@ -687,6 +699,24 @@ final class ConnectionRegistryIntegrationTest extends TestCase
 }
 
 /** @internal 集成测试插件 HTTP 静态执行器。 */
+/** 集成测试固定操作人：连接注册表用例只验执行域，不重复验会话解析。 */
+final class IntegrationFixedPrincipalProvider implements PrincipalProvider
+{
+    private function __construct(private readonly OrgActor $actor)
+    {
+    }
+
+    public static function authorized(): self
+    {
+        return new self(new OrgActor(1, 'integration-tester', null, false, ['sand_inventory:ping:read']));
+    }
+
+    public function resolve(object $request): OrgActor
+    {
+        return $this->actor;
+    }
+}
+
 final class IntegrationHttpInvoker implements PluginHttpInvokerInterface
 {
     private static ?self $instance = null;

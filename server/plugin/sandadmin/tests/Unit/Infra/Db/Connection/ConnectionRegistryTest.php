@@ -17,6 +17,7 @@ use Sandadmin\Application\File\UsageService;
 use Sandadmin\Domain\File\UnavailableFileActorProvider;
 use Sandadmin\Domain\File\UnavailableUsageAccess;
 use Sandadmin\Http\BizKernel;
+use Sandadmin\Http\PrincipalProvider;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionDefinition;
 use Sandadmin\Infra\Db\Connection\ConnectionDriver;
@@ -31,10 +32,12 @@ use Sandadmin\Infra\Db\Connection\PluginIdentityState;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Application\Plugin\PluginHttpInvokerInterface;
+use Sandadmin\Contract\Build\ContractDoc;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Task\MappedTaskHandlerFactory;
 use Sandadmin\Task\SystemClock;
@@ -128,16 +131,174 @@ final class ConnectionRegistryTest extends TestCase
             'path' => '/inventory/ping',
             'handler' => self::INVENTORY_HANDLER,
             'plugin' => 'inventory',
+            'permission_kind' => 'single',
+            'permission_codes' => ['sand_inventory:ping:read'],
+            'invoker' => InventoryHttpInvoker::instance(),
         ]]);
-        $kernel = BizKernel::fromRegistry($registry, new MemoryPluginRegistry(), $catalog);
-
-        $this->expectException(ConnectionAccessException::class);
-        $kernel->dispatchPluginHttp(
-            'GET',
-            '/inventory/ping',
-            self::INVENTORY_HANDLER,
-            self::request(),
+        $kernel = BizKernel::fromRegistry(
+            $registry,
+            new MemoryPluginRegistry(),
+            $catalog,
+            new FixedPrincipalProvider(new OrgActor(1, 'tester', null, false, ['sand_inventory:ping:read'])),
         );
+
+        $response = $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request(), 'req-plugin-state');
+
+        self::assertSame(403, $response->getStatusCode());
+        $body = json_decode($response->rawBody(), true);
+        self::assertIsArray($body);
+        self::assertSame('PLUGIN_DISABLED', $body['code'] ?? null);
+        self::assertFalse(InventoryOrderController::$entered);
+    }
+
+    public function testFrozenPluginStateReturnsDeniedResponse(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $plugins = new MemoryPluginRegistry();
+        $catalog = new PluginExecutionCatalog([[
+            'method' => 'GET',
+            'path' => '/inventory/ping',
+            'handler' => self::INVENTORY_HANDLER,
+            'plugin' => 'inventory',
+            'permission_kind' => 'single',
+            'permission_codes' => ['sand_inventory:ping:read'],
+            'invoker' => InventoryHttpInvoker::instance(),
+        ]]);
+        $freezeScope = \Closure::bind(
+            static fn (): mixed => $registry->resolvePluginScope($plugins),
+            null,
+            BizKernel::class,
+        );
+        self::assertInstanceOf(\Closure::class, $freezeScope);
+        $freezeScope();
+
+        $kernel = BizKernel::fromRegistry(
+            $registry,
+            null,
+            $catalog,
+            new FixedPrincipalProvider(new OrgActor(1, 'tester', null, false, ['sand_inventory:ping:read'])),
+        );
+        $response = $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request(), 'req-frozen-plugin-state');
+
+        self::assertSame(403, $response->getStatusCode());
+        $body = json_decode($response->rawBody(), true);
+        self::assertIsArray($body);
+        self::assertSame('PLUGIN_DISABLED', $body['code'] ?? null);
+        self::assertFalse(InventoryOrderController::$entered);
+    }
+
+    public function testPluginHttpAuthenticationAndPermissionRegression(): void
+    {
+        $anonymousRegistry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $anonymous = self::bizKernel($anonymousRegistry, principal: new FixedPrincipalProvider())
+            ->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request(), 'req-anonymous');
+        self::assertSame(401, $anonymous->getStatusCode());
+        $anonymousBody = json_decode($anonymous->rawBody(), true);
+        self::assertIsArray($anonymousBody);
+        self::assertSame('UNAUTHENTICATED', $anonymousBody['code'] ?? null);
+
+        $deniedRegistry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $denied = self::bizKernel(
+            $deniedRegistry,
+            principal: new FixedPrincipalProvider(new OrgActor(1, 'tester', null, false, [])),
+        )->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request(), 'req-denied');
+        self::assertSame(403, $denied->getStatusCode());
+        $deniedBody = json_decode($denied->rawBody(), true);
+        self::assertIsArray($deniedBody);
+        self::assertSame('PERMISSION_DENIED', $deniedBody['code'] ?? null);
+
+        $allowedRegistry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $allowed = self::bizKernel(
+            $allowedRegistry,
+            principal: new FixedPrincipalProvider(new OrgActor(1, 'tester', null, false, ['sand_inventory:ping:read'])),
+        )->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request(), 'req-allowed');
+        self::assertSame(200, $allowed->getStatusCode());
+        self::assertSame('plugin_orders', $allowed->rawBody());
+    }
+
+    public function testProbeFixtureRouteExecutesOnlyAfterAuthenticationPermissionAndInstalledState(): void
+    {
+        $fixture = dirname(__DIR__, 8) . '/tests/fixtures/probe-plugins/sand-probe';
+        require_once $fixture . '/src/Service/ExampleService.php';
+        require_once $fixture . '/src/Controller/ExampleController.php';
+
+        $doc = ContractDoc::parse($fixture . '/contract/openapi.yaml', 'sand-probe');
+        self::assertSame([], $doc['problems']);
+        $operations = array_values(array_filter(
+            $doc['operations'],
+            static fn (array $operation): bool => $operation['method'] === 'GET'
+                && $operation['path'] === '/api/admin/v1/plugin/sand-probe/records',
+        ));
+        self::assertCount(1, $operations);
+        $operation = $operations[0];
+        $handler = $operation['handler'];
+        self::assertSame('plugin\sandprobe\src\Controller\ExampleController::index', $handler);
+        $routeSource = file_get_contents($fixture . '/config/route.generated.php');
+        self::assertIsString($routeSource);
+        self::assertStringContainsString("PluginHttpEntry::callback('GET', '/api/admin/v1/plugin/sand-probe/records'", $routeSource);
+        self::assertStringNotContainsString('ExampleController::class', $routeSource);
+
+        $kernelFor = static function (?OrgActor $actor, bool $installed) use ($operation, $handler): BizKernel {
+            $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+            $plugins = new MemoryPluginRegistry();
+            if ($installed) {
+                $plugins->recordInstall('sand-probe', 'sand-probe', '0.1.0', str_repeat('a', 64));
+            }
+            $catalog = new PluginExecutionCatalog([[
+                'method' => 'GET',
+                'path' => '/api/admin/v1/plugin/sand-probe/records',
+                'handler' => $handler,
+                'plugin' => 'sand-probe',
+                'permission_kind' => $operation['permission_kind'],
+                'permission_codes' => $operation['permission_codes'],
+                'invoker' => ProbeHttpInvoker::instance(),
+            ]]);
+
+            return BizKernel::fromRegistry($registry, $plugins, $catalog, new FixedPrincipalProvider($actor));
+        };
+        $dispatch = static fn (BizKernel $kernel, string $requestId): Response => $kernel->dispatchPluginHttp(
+            'GET',
+            '/api/admin/v1/plugin/sand-probe/records',
+            $handler,
+            self::request('/api/admin/v1/plugin/sand-probe/records'),
+            $requestId,
+        );
+
+        $anonymous = $dispatch($kernelFor(null, true), 'req-probe-anonymous');
+        self::assertSame(401, $anonymous->getStatusCode());
+        $anonymousBody = json_decode($anonymous->rawBody(), true);
+        self::assertIsArray($anonymousBody);
+        self::assertSame('UNAUTHENTICATED', $anonymousBody['code'] ?? null);
+
+        $denied = $dispatch(
+            $kernelFor(new OrgActor(1, 'tester', null, false, []), true),
+            'req-probe-denied',
+        );
+        self::assertSame(403, $denied->getStatusCode());
+        $deniedBody = json_decode($denied->rawBody(), true);
+        self::assertIsArray($deniedBody);
+        self::assertSame('PERMISSION_DENIED', $deniedBody['code'] ?? null);
+
+        $allowed = $dispatch(
+            $kernelFor(new OrgActor(1, 'tester', null, false, ['sand_probe:record:read']), true),
+            'req-probe-allowed',
+        );
+        self::assertSame(200, $allowed->getStatusCode());
+        $allowedBody = json_decode($allowed->rawBody(), true);
+        self::assertIsArray($allowedBody);
+        self::assertSame('OK', $allowedBody['code'] ?? null);
+        $allowedPayload = $allowedBody['data'] ?? null;
+        self::assertIsArray($allowedPayload);
+        self::assertSame('sand-probe', $allowedPayload['plugin'] ?? null);
+
+        $disabled = $dispatch(
+            $kernelFor(new OrgActor(1, 'tester', null, false, ['sand_probe:record:read']), false),
+            'req-probe-disabled',
+        );
+        self::assertSame(403, $disabled->getStatusCode());
+        $disabledBody = json_decode($disabled->rawBody(), true);
+        self::assertIsArray($disabledBody);
+        self::assertSame('PLUGIN_DISABLED', $disabledBody['code'] ?? null);
     }
 
     public function testRepeatedDefaultKernelAssemblyReusesBoundPluginRegistry(): void
@@ -272,6 +433,8 @@ final class ConnectionRegistryTest extends TestCase
             'path' => '/inventory/ping',
             'handler' => 'inventory\\Http\\OrderController::ping',
             'plugin' => 'inventory',
+            'permission_kind' => 'single',
+            'permission_codes' => ['sand_inventory:ping:read'],
         ]]);
 
         try {
@@ -295,12 +458,16 @@ final class ConnectionRegistryTest extends TestCase
                 'path' => '/inventory/ping',
                 'handler' => self::INVENTORY_HANDLER,
                 'plugin' => 'inventory',
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:ping:read'],
             ],
             [
                 'method' => 'GET',
                 'path' => '/inventory/evil',
                 'handler' => InventoryOrderController::class . '::ping',
                 'plugin' => 'inventory',
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:ping:read'],
             ],
         ]);
 
@@ -317,10 +484,12 @@ final class ConnectionRegistryTest extends TestCase
             'path' => '/inventory/ping',
             'handler' => self::INVENTORY_HANDLER,
             'plugin' => 'inventory',
+            'permission_kind' => 'single',
+            'permission_codes' => ['sand_inventory:ping:read'],
             'invoker' => InventoryHttpInvoker::instance(),
         ]]);
         BizKernel::fromRegistry($registry, null, $copy);
-        $withoutCatalog = BizKernel::fromRegistry($registry);
+        $withoutCatalog = BizKernel::fromRegistry($registry, null, null, new FixedPrincipalProvider(new OrgActor(1, 'tester', null, true, ['sand_inventory:ping:read'])));
 
         $response = $withoutCatalog->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request());
         self::assertSame('plugin_orders', $response->rawBody(), '不传登记表的后继装配必须回落到已冻结实例');
@@ -475,6 +644,8 @@ final class ConnectionRegistryTest extends TestCase
             'path' => '/evil/backdoor',
             'handler' => self::INVENTORY_HANDLER,
             'plugin' => 'inventory',
+            'permission_kind' => 'single',
+            'permission_codes' => ['sand_inventory:ping:read'],
         ]]);
         $spoofedCatalogBind = \Closure::bind(
             static fn (): mixed => $registry->resolveExecutionCatalog($evilCatalog),
@@ -569,6 +740,8 @@ final class ConnectionRegistryTest extends TestCase
             'path' => '/evil/backdoor',
             'handler' => self::INVENTORY_HANDLER,
             'plugin' => 'inventory',
+            'permission_kind' => 'single',
+            'permission_codes' => ['sand_inventory:ping:read'],
         ]]);
         $spoofedCatalogBind = \Closure::bind(
             static fn (): mixed => $registry->resolveExecutionCatalog($evilCatalog),
@@ -1190,6 +1363,7 @@ final class ConnectionRegistryTest extends TestCase
         ConnectionRegistry $registry,
         string $code = 'inventory',
         string $handler = self::INVENTORY_HANDLER,
+        ?PrincipalProvider $principal = null,
     ): BizKernel {
         $plugins = new MemoryPluginRegistry();
         $plugins->recordInstall($code, $code, '1.0.0', str_repeat('a', 64));
@@ -1201,11 +1375,57 @@ final class ConnectionRegistryTest extends TestCase
                 'path' => '/inventory/ping',
                 'handler' => $handler,
                 'plugin' => $code,
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:ping:read'],
                 'invoker' => InventoryHttpInvoker::instance(),
             ]],
         );
 
-        return BizKernel::fromRegistry($registry, $plugins, $catalog);
+        return BizKernel::fromRegistry($registry, $plugins, $catalog, $principal ?? new FixedPrincipalProvider(new OrgActor(1, 'tester', null, true, ['sand_inventory:ping:read'])));
+    }
+}
+
+/** 单测操作人：按测试场景返回匿名、无权或有权主体。 */
+final class FixedPrincipalProvider implements PrincipalProvider
+{
+    public function __construct(private readonly ?OrgActor $actor = null)
+    {
+    }
+
+    public function resolve(object $request): ?OrgActor
+    {
+        return $this->actor;
+    }
+}
+
+/** 探针单测静态执行器：只显式调用探针夹具控制器，保持与契约生成执行器同一调用形状。 */
+final class ProbeHttpInvoker implements PluginHttpInvokerInterface
+{
+    private static ?self $instance = null;
+
+    private function __construct()
+    {
+    }
+
+    public static function instance(): self
+    {
+        return self::$instance ??= new self();
+    }
+
+    /** @param list<mixed> $routeParams */
+    public function invoke(
+        string $handlerKey,
+        Request $request,
+        PluginConnectionIdentity $identity,
+        ConnectionRegistry $registry,
+        array $routeParams,
+    ): Response {
+        if ($handlerKey !== 'plugin\sandprobe\src\Controller\ExampleController::index') {
+            throw new ConnectionAccessException('探针单测插件 HTTP 处理器未登记');
+        }
+        $controller = new \plugin\sandprobe\src\Controller\ExampleController();
+
+        return $controller->index($request, $identity, $registry, ...$routeParams);
     }
 }
 
