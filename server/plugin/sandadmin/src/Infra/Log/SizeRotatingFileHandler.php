@@ -75,7 +75,7 @@ final class SizeRotatingFileHandler extends StreamHandler
         try {
             $this->rollToCurrentDate();
             $this->closeStaleStream();
-            $this->pruneBeforeCreatingCurrentFile();
+            $this->reserveCurrentFileSlot();
             $this->rotateWhenOversized(strlen($formatted));
             parent::write($record);
         } finally {
@@ -168,7 +168,7 @@ final class SizeRotatingFileHandler extends StreamHandler
     }
 
     /** 调用方必须已持有 rotationLock；重启后首次创建当天文件前，先给活动文件留出保留名额。 */
-    private function pruneBeforeCreatingCurrentFile(): void
+    private function reserveCurrentFileSlot(): void
     {
         $current = $this->url;
         if ($current === null) {
