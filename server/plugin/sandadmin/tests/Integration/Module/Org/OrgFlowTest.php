@@ -725,7 +725,7 @@ final class OrgFlowTest extends TestCase
             $token = $this->sudoToken(
                 SudoOperation::PluginInstall,
                 'flow',
-                ['plugin_code' => 'flow', 'target_version' => null],
+                [],
                 $owner,
             );
             $accepted = $ops->install(
@@ -827,7 +827,7 @@ final class OrgFlowTest extends TestCase
             $token = $this->sudoToken(
                 SudoOperation::PluginUninstall,
                 'flow',
-                ['plugin_code' => 'flow', 'purge_data' => false],
+                ['purge_data' => false],
                 $owner,
             );
             $ops = $this->packageOps();

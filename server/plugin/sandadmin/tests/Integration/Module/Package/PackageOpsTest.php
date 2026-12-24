@@ -23,6 +23,7 @@ use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Support\IntegrationSudo;
 use Sandadmin\Tests\Support\LifecycleFixture;
+use Sandadmin\Tests\Support\PackageKit;
 use Sandadmin\Tests\Support\UserFixture;
 
 /**
@@ -182,6 +183,33 @@ final class PackageOpsTest extends TestCase
         self::assertIsArray($data);
 
         return self::rows($data['items'] ?? null);
+    }
+
+
+    private function validPackageBytes(): string
+    {
+        $zipFile = tempnam(sys_get_temp_dir(), 'sand-valid-package-');
+        self::assertIsString($zipFile);
+        try {
+            PackageKit::makeZip($zipFile, [
+                'manifest.json' => (string) json_encode([
+                    'app' => 'flow',
+                    'version' => '1.0.0',
+                    'kernel_api_min' => '1.0.0',
+                    'kernel_api_max' => '1.9.9',
+                    'databases' => ['pgsql', 'mysql'],
+                ], JSON_UNESCAPED_SLASHES),
+                'server/index.php' => '<?php // fixture',
+            ]);
+            $bytes = file_get_contents($zipFile);
+            self::assertIsString($bytes);
+
+            return $bytes;
+        } finally {
+            if (is_file($zipFile)) {
+                unlink($zipFile);
+            }
+        }
     }
 
     /** @return array<string, mixed> */
@@ -531,7 +559,7 @@ final class PackageOpsTest extends TestCase
     public function testUploadEnqueuesQuarantinedPackageWithoutWebSideEffects(): void
     {
         $this->opsOn();
-        $bytes = "PK\x03\x04" . str_repeat('quarantine-me', 32);
+        $bytes = $this->validPackageBytes();
         $packageHash = hash('sha256', $bytes);
         $payload = ['mode' => 'install', 'plugin_code' => 'flow', 'package_sha256' => $packageHash];
         $token = $this->sudoToken(SudoOperation::PluginInstall, 'flow', $payload, null, $packageHash);
