@@ -450,6 +450,7 @@ final class DevWriteGuardTest extends TestCase
             self::assertSame(strlen($content), $result['bytes']);
             self::assertSame($content, file_get_contents($root . '/' . $path));
         }
+        self::assertSame([], glob(dirname($root . '/' . $path) . '/.sand-dev-write-*'));
     }
 
     public function testHumanSaveAfterCommitReviewIsNotOverwritten(): void
@@ -502,6 +503,35 @@ final class DevWriteGuardTest extends TestCase
             self::assertSame('original generated content', file_get_contents($movedParent . '/' . $file));
             $this->assertOriginalLedger($state, $path);
         }
+    }
+
+    public function testHumanSaveOrReplacementDuringFinalCommitReviewIsRestoredAndNeverOverwritten(): void
+    {
+        foreach (['save-final', 'replace-final'] as $action) {
+            [$root, $state, $path, $executionId] = $this->registeredUpdate();
+            self::assertSame(
+                'WRITE_MANUAL_MODIFICATION_DETECTED',
+                $this->runInterleavedWrite($root, $state, $path, $executionId, $action),
+            );
+            self::assertSame('human final content', file_get_contents($root . '/' . $path));
+            self::assertSame([], glob(dirname($root . '/' . $path) . '/.sand-dev-write-*'));
+            $this->assertOriginalLedger($state, $path);
+        }
+    }
+
+    public function testTargetCreatedInsidePublicationGapIsNeverOverwrittenAndOriginalIsPreserved(): void
+    {
+        [$root, $state, $path, $executionId] = $this->registeredUpdate();
+        self::assertSame(
+            'WRITE_MANUAL_MODIFICATION_DETECTED',
+            $this->runInterleavedWrite($root, $state, $path, $executionId, 'publish-conflict'),
+        );
+        self::assertSame('human concurrent content', file_get_contents($root . '/' . $path));
+        $preserved = glob(dirname($root . '/' . $path) . '/.sand-dev-write-backup-*/target');
+        self::assertIsArray($preserved);
+        self::assertCount(1, $preserved);
+        self::assertSame('original generated content', file_get_contents($preserved[0]));
+        $this->assertOriginalLedger($state, $path);
     }
 
     public function testHardLinkedExistingTargetIsNeverModified(): void
@@ -733,15 +763,25 @@ function fstat($handle): array|false
     }
     if (
         !$mutated
-        && in_array($arguments[6], ['parent-move-final', 'parent-replace-final'], true)
         && stream_get_meta_data($handle)['uri'] === $parent
         && $parentChecks === 7
     ) {
         // 第七次父目录句柄复核正是原子替换前最后一次路径绑定检查。
-        $mutated = true;
-        rename($parent, $parent . '-moved');
-        if ($arguments[6] === 'parent-replace-final') {
-            mkdir($parent);
+        if (in_array($arguments[6], ['parent-move-final', 'parent-replace-final'], true)) {
+            $mutated = true;
+            rename($parent, $parent . '-moved');
+            if ($arguments[6] === 'parent-replace-final') {
+                mkdir($parent);
+            }
+        }
+        if ($arguments[6] === 'save-final') {
+            $mutated = true;
+            file_put_contents($target, 'human final content');
+        }
+        if ($arguments[6] === 'replace-final') {
+            $mutated = true;
+            file_put_contents($target . '.human', 'human final content');
+            rename($target . '.human', $target);
         }
     }
     return $stat;
@@ -759,6 +799,11 @@ function fwrite($handle, string $data): int|false
 function link(string $from, string $to): bool
 {
     $arguments = $GLOBALS['argv'];
+    $target = $arguments[2] . '/' . $arguments[5];
+    if ($arguments[6] === 'publish-conflict' && $to === $target && str_ends_with($from, '.tmp')) {
+        file_put_contents($to, 'human concurrent content');
+        return false;
+    }
     if ($arguments[6] === 'parent-link' || $arguments[6] === 'symlink-link') {
         $parent = dirname($to);
         rename($parent, $parent . '-moved');

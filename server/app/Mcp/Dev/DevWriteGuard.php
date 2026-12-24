@@ -404,9 +404,18 @@ final class DevWriteGuard
                         '原子替换前目标句柄状态发生变化，写入已中止。',
                     );
                 }
-                $this->assertCommitParent($executionId, $path, $absolute, $directoryHandle, $parent, $content);
-                if (!@rename($temporary, $absolute)) {
-                    throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '目标不支持原子替换落盘，写入已中止', ['path' => $path]);
+                $this->publishReplacingExistingTarget(
+                    $executionId,
+                    $path,
+                    $absolute,
+                    $temporary,
+                    $expected,
+                    $parent,
+                    $directoryHandle,
+                    $content,
+                );
+                if (!$this->removeOwnedTemporary($temporary, $targetHandle)) {
+                    throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '临时文件清理失败，账本未更新', ['path' => $path]);
                 }
                 $temporary = null;
             } else {
@@ -458,6 +467,109 @@ final class DevWriteGuard
             }
             fclose($directoryHandle);
         }
+    }
+
+    /**
+     * 把现有目标先移到独占备份目录，再用硬链接独占放入新内容。
+     * 任何并发人工替换最多被移到备份名，绝不被新内容覆盖；目标空档内出现新文件时发布失败。
+     *
+     * @param TargetState $expected
+     * @param ParentState $parent
+     * @param resource $directoryHandle
+     */
+    private function publishReplacingExistingTarget(
+        string $executionId,
+        string $path,
+        string $absolute,
+        string $temporary,
+        array $expected,
+        array $parent,
+        $directoryHandle,
+        string $content,
+    ): void {
+        $backupDirectory = dirname($absolute) . '/.sand-dev-write-backup-' . bin2hex(random_bytes(6));
+        if (!@mkdir($backupDirectory, 0700)) {
+            throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '无法创建独占备份目录，写入已中止', ['path' => $path]);
+        }
+        $backup = $backupDirectory . '/target';
+        $movedAside = false;
+        $asideState = null;
+        try {
+            $this->assertCommitParent($executionId, $path, $absolute, $directoryHandle, $parent, $content);
+            if (!@rename($absolute, $backup)) {
+                throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '无法移开现有目标，写入已中止', ['path' => $path]);
+            }
+            $movedAside = true;
+            $asideState = $this->inspectTargetState($backup, $path);
+            if (!$this->sameTargetState($expected, $asideState)) {
+                throw $this->manualModificationException(
+                    $executionId,
+                    $path,
+                    $expected['sha256'],
+                    $asideState['sha256'],
+                    $content,
+                    '原子替换前目标文件被人工修改、替换或删除，写入已中止。',
+                );
+            }
+            $this->assertCommitParent($executionId, $path, $absolute, $directoryHandle, $parent, $content);
+            if (!@link($temporary, $absolute)) {
+                clearstatcache(true, $absolute);
+                if (file_exists($absolute) || is_link($absolute)) {
+                    throw $this->manualModificationException(
+                        $executionId,
+                        $path,
+                        $expected['sha256'],
+                        null,
+                        $content,
+                        '目标空档内出现新文件，写入已中止；人工文件未被覆盖。',
+                    );
+                }
+                throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '目标不支持独占硬链接替换，写入已中止', ['path' => $path]);
+            }
+            $this->discardAsideOriginal($backup, $asideState, $path);
+            $movedAside = false;
+        } finally {
+            if ($movedAside) {
+                if ($asideState !== null && $this->restoreAsideTarget($backup, $absolute, $asideState, $path)) {
+                    @rmdir($backupDirectory);
+                }
+            } else {
+                @rmdir($backupDirectory);
+            }
+        }
+    }
+
+    /** @param TargetState $asideState */
+    private function discardAsideOriginal(string $backup, array $asideState, string $path): void
+    {
+        try {
+            $current = $this->inspectTargetState($backup, $path);
+            if ($this->sameTargetState($asideState, $current)) {
+                @unlink($backup);
+            }
+        } catch (WriteGuardException) {
+            // 备份只用于失败恢复；发布成功后清理失败不改变已发布结果。
+        }
+    }
+
+    /** @param TargetState $asideState */
+    private function restoreAsideTarget(string $backup, string $absolute, array $asideState, string $path): bool
+    {
+        clearstatcache(true, $absolute);
+        if (file_exists($absolute) || is_link($absolute)) {
+            return false;
+        }
+        try {
+            $current = $this->inspectTargetState($backup, $path);
+        } catch (WriteGuardException) {
+            return false;
+        }
+        if (!$this->sameTargetState($asideState, $current) || !@link($backup, $absolute)) {
+            return false;
+        }
+        @unlink($backup);
+
+        return true;
     }
 
     /** @param resource $handle */
