@@ -284,9 +284,10 @@ final class MigrationSchema
      *
      * @param array<string, mixed> $objects
      * @param list<string> $managedKeys
+     * @param bool $includeSystemObjects 为 true 时把未登记 sand_system_* 对象也纳入宿主边界核验
      * @return array<string, mixed>
      */
-    public static function filterRelevantObjects(array $objects, array $managedKeys): array
+    public static function filterRelevantObjects(array $objects, array $managedKeys, bool $includeSystemObjects = true): array
     {
         $managed = [];
         foreach ($managedKeys as $key) {
@@ -306,7 +307,7 @@ final class MigrationSchema
             $include = isset($managed[$key]);
             if (!$include && str_starts_with($key, 'table:')) {
                 $table = self::tableNameFromKey($key);
-                if (preg_match('/^sand_system_[a-z0-9_]+$/', $table) === 1) {
+                if ($includeSystemObjects && preg_match('/^sand_system_[a-z0-9_]+$/', $table) === 1) {
                     $include = true;
                 }
                 if (!$include && is_array($object) && isset($object['constraints']) && is_array($object['constraints'])) {

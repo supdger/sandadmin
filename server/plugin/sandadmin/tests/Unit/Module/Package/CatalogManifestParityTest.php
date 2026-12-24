@@ -41,7 +41,8 @@ final class CatalogManifestParityTest extends TestCase
     public static function compatibilityCases(): iterable
     {
         yield '正例：同主版本闭区间' => ['1.0.0', '1.9.9', '1.0.0,1.9.9', true];
-        yield '反例：缺少内核上限' => ['1.0.0', null, '1.0.0,1.9.9', false];
+        yield '正例：省略内核上限按同主版本向上兼容' => ['1.0.0', null, '1.0.0,1.9.9', true];
+        yield '正例：依赖单下限按同主版本向上兼容' => ['1.0.0', '1.9.9', '1.0.0', true];
         yield '反例：内核区间颠倒' => ['1.9.9', '1.0.0', '1.0.0,1.9.9', false];
         yield '反例：内核区间跨主版本' => ['1.0.0', '2.0.0', '1.0.0,1.9.9', false];
         yield '反例：依赖仍用比较器范围' => ['1.0.0', '1.9.9', '>=1.0.0 <2.0.0', false];

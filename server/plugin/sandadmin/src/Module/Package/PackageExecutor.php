@@ -8,13 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Sandadmin\Contract\Build\ContractBuild;
-use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\BuildKind;
 use Sandadmin\Infra\File\SafeFs;
 
 /**
  * 离线包安装/升级/卸载执行器（CLI 通道）。顺序：构建闸 → Ed25519 验签
- * → 检查 zip → 安装闸 → journal → 解包暂存 → 落位 → 记账本 → 契约收集。
+ * → 检查 zip → 安装闸 → journal → 解包暂存 → 落位 → 契约预检 → 迁移执行 → 记账本 → 契约收集。
  * 验签在解包前，拒绝零副作用；失败回滚，进程中断由 journal 恢复。
  * signature_verified 真验签通过才为 true，未签名放行（仅未编译版 +
  * 显式 allowUnsigned）为 false。buildManifest 是构建清单路径，缺失或
@@ -31,9 +30,10 @@ final class PackageExecutor
         private readonly string $repoRoot,
         private readonly string $pluginDir,
         private readonly string $workDir,
-        private readonly string $dbDriver,
+        private readonly ?PluginDatabaseFacts $databaseFacts,
         private readonly string $buildManifest,
         ?PackageTrustStore $trustStore = null,
+        private readonly ?PluginMigrationExecutor $migrationExecutor = null,
     ) {
         $this->trustStore = $trustStore ?? PackageTrustStore::forRepo($repoRoot, $buildManifest);
     }
@@ -82,6 +82,14 @@ final class PackageExecutor
         if (!is_dir($pluginPath)) {
             return $this->fail($app, $current, 'gate', ['插件有安装记录但运行目录缺失：' . $pluginPath], false);
         }
+        $installedRequires = PluginInstalledManifests::requires($this->pluginDir, $this->registry->installedVersions());
+        if ($installedRequires === null) {
+            return $this->fail($app, $current, 'gate', [PackageText::message('installed_requires_unavailable')], false);
+        }
+        $reverseCheck = PluginCompatibility::checkReverseDependencies($app, $installedRequires);
+        if (!$reverseCheck['ok']) {
+            return $this->fail($app, $current, 'gate', $reverseCheck['problems'], false);
+        }
 
         $journal = $this->journal();
         try {
@@ -106,7 +114,7 @@ final class PackageExecutor
             $report = ContractBuild::collectPlugins($this->repoRoot);
             if ($report['result'] !== 'ok') {
                 $pending = array_merge($report['problems'], $report['conflicts']);
-                throw new \RuntimeException('插件契约收集未通过');
+                throw new \RuntimeException(PackageText::message('contract_collect_failed'));
             }
             SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             $journal->mark($id, 'purged');
@@ -246,7 +254,7 @@ final class PackageExecutor
 
     /**
      * 顺序：编译闸 → 隔离复制 → 副本验签 → 副本 inspect → 安装闸 → journal
-     * → 副本解包暂存 → 落位 → 记账 → 契约收集 → 清隔离目录。
+     * → 副本解包暂存 → 落位 → 契约预检 → 迁移 → 记账 → 契约收集 → 清隔离目录。
      * TOCTOU 消解：zip 先流式拷入本操作独占的 iso-<hex> 隔离目录，之后
      * 验签/检查/解包只操作隔离副本，原路径不再使用；验签失败零载荷写入，
      * 隔离副本随清理回收，清理失败如实进 problems 不吞掉。
@@ -260,19 +268,18 @@ final class PackageExecutor
         bool $allowUnsigned,
         string $kind,
     ): array {
-        $shaOk = $this->shaMatches($zipFile, $sha256);
         if ($this->isLocked()) {
-            return $this->fail(null, null, 'gate', ['编译版或生产宿主不执行插件安装与升级'], $shaOk);
+            return $this->fail(null, null, 'gate', ['编译版或生产宿主不执行插件安装与升级'], false);
         }
         try {
             $isolation = $this->isolatePackage($zipFile);
         } catch (\Throwable $error) {
-            return $this->fail(null, null, 'isolate', ['操作中断：' . $error->getMessage()], $shaOk);
+            return $this->fail(null, null, 'isolate', ['操作中断：' . $error->getMessage()], false);
         }
         try {
-            $result = $this->applyIsolated($isolation . '/package.zip', $sha256, $signatureFile, $allowUnsigned, $kind, $shaOk);
+            $result = $this->applyIsolated($isolation . '/package.zip', $sha256, $signatureFile, $allowUnsigned, $kind);
         } catch (\Throwable $error) {
-            $result = $this->fail(null, null, 'isolate', ['操作中断：' . $error->getMessage()], $shaOk);
+            $result = $this->fail(null, null, 'isolate', ['操作中断：' . $error->getMessage()], false);
         }
         try {
             SafeFs::removeTreeGuarded($isolation, [$this->workDir]);
@@ -312,16 +319,19 @@ final class PackageExecutor
         ?string $signatureFile,
         bool $allowUnsigned,
         string $kind,
-        bool $shaOk,
     ): array {
-        // 先验签再解包：此时 zip 目录项都还没解析、零载荷写入，
-        // 编译版闸在前面已整体拒绝，allowUnsigned 的口子进不了生产
+        // 同一份隔离副本按固定顺序准入：可信预期摘要 → Ed25519 验签 → 严格 D02 结构检查。
+        // 摘要不符先拒绝，不进入验签/解包；验签失败零载荷写入。
+        $shaOk = $this->shaMatches($zipFile, $sha256);
+        if ($sha256 !== null && !$shaOk) {
+            return $this->fail(null, null, 'sha256', [PackageText::message('supply_sha256_mismatch')], false);
+        }
         $signature = PackageSignature::checkPackage($zipFile, $signatureFile, $this->trustStore->load(), $allowUnsigned);
         if ($signature['problems'] !== []) {
             return $this->fail(null, null, 'signature', $signature['problems'], $shaOk);
         }
-        $seen = PackageArchive::inspect($zipFile, $sha256);
-        if ($seen['manifest'] === null || $seen['payload'] === null) {
+        $seen = PackageArchive::inspectStandardRelease($zipFile, $sha256);
+        if ($seen['manifest'] === null || $seen['payload'] === null || !isset($seen['entries'])) {
             // inspect 命中的结构化拒因（如带 migrations 的包）透传成 error_code，
             // 其余问题为 null；install/upgrade 共用此路，两边同时生效
             return $this->fail(null, null, 'inspect', $seen['problems'], $shaOk, $seen['error_code']);
@@ -348,7 +358,7 @@ final class PackageExecutor
         $pending = [];
         try {
             $this->ensurePluginDir();
-            PackageArchive::unpack($zipFile, $seen['payload'], $staged, $manifest);
+            PackageArchive::unpack($zipFile, $seen['payload'], $staged, $manifest, [], $seen['entries']);
             $journal->setPaths($id, staged: $staged);
             $journal->mark($id, 'staged');
             $stage = 'place';
@@ -360,6 +370,17 @@ final class PackageExecutor
             }
             SafeFs::moveGuarded($staged, $pluginPath, [$this->workDir], [$this->pluginDir]);
             $journal->mark($id, 'placed');
+            $stage = 'collect';
+            $precheck = ContractBuild::validatePlugins($this->repoRoot);
+            if ($precheck['result'] !== 'ok') {
+                $pending = array_merge($precheck['problems'], $precheck['conflicts']);
+                throw new \RuntimeException(PackageText::message('contract_collect_failed'));
+            }
+            $stage = 'migrate';
+            if ($manifest->migrations !== null && $this->migrationExecutor !== null) {
+                $this->migrationExecutor->apply($manifest, $pluginPath);
+                $journal->mark($id, 'migrated');
+            }
             $stage = 'register';
             $digest = hash_file('sha256', $pluginPath . '/manifest.json');
             $this->registry->recordInstall($app, $app, $manifest->version, is_string($digest) ? $digest : '');
@@ -369,7 +390,7 @@ final class PackageExecutor
             $report = ContractBuild::collectPlugins($this->repoRoot);
             if ($report['result'] !== 'ok') {
                 $pending = array_merge($report['problems'], $report['conflicts']);
-                throw new \RuntimeException('插件契约收集未通过');
+                throw new \RuntimeException(PackageText::message('contract_collect_failed'));
             }
             if (is_dir($backup)) {
                 SafeFs::removeTreeGuarded($backup, [$this->workDir]);
@@ -420,29 +441,42 @@ final class PackageExecutor
                 $problems[] = '插件有安装记录但运行目录缺失：' . $pluginPath;
             }
         }
-        if (!KernelApiVersion::satisfies($manifest->kernelApiMin, $manifest->kernelApiMax)) {
-            $problems[] = '插件要求 kernel_api ' . $manifest->kernelApiMin . '~' . $manifest->kernelApiMax
-                . '，当前宿主 ' . KernelApiVersion::CURRENT;
+        $installedVersions = $this->registry->installedVersions();
+        $installedRequires = [];
+        if ($kind === 'upgrade' && $current !== null) {
+            $loadedRequires = PluginInstalledManifests::requires($this->pluginDir, $installedVersions);
+            if ($loadedRequires === null) {
+                $problems[] = PackageText::message('installed_requires_unavailable');
+            } else {
+                $installedRequires = $loadedRequires;
+            }
         }
-        if (!in_array($this->dbDriver, $manifest->databases, true)) {
-            $problems[] = '插件不支持目标数据库 ' . $this->dbDriver . '（声明：' . implode(',', $manifest->databases) . '）';
+        if ($manifest->migrations !== null) {
+            if ($this->migrationExecutor === null) {
+                $problems[] = PackageText::message('migration_executor_unavailable');
+            } else {
+                $problems = array_merge($problems, $this->migrationExecutor->preflight($manifest));
+            }
         }
-        $installed = $this->registry->installedVersions();
-        foreach ($manifest->requires as $dep => $range) {
-            $ends = explode(',', $range);
-            $depMin = trim($ends[0]);
-            $depMax = trim($ends[1] ?? '');
-            $depVersion = $installed[$dep] ?? null;
-            if ($depVersion === null) {
-                $problems[] = '依赖插件未安装：' . $dep . '（要求 ' . $range . '）';
-            } elseif (!KernelApiVersion::isSemver($depVersion)
-                || KernelApiVersion::compare($depVersion, $depMin) < 0
-                || KernelApiVersion::compare($depVersion, $depMax) > 0) {
-                $problems[] = '依赖插件 ' . $dep . ' 版本 ' . $depVersion . ' 不在区间 ' . $range;
+        if ($this->databaseFacts === null) {
+            $problems[] = PackageText::message('db_facts_unavailable');
+        } else {
+            $compatibility = PluginCompatibility::evaluate(
+                $manifest,
+                $this->databaseFacts->driver,
+                $this->databaseFacts->serverVersion,
+                $this->databaseFacts->extensions,
+                $installedVersions,
+                $this->registry->occupiedApps(),
+                $current,
+                $installedRequires,
+            );
+            if (!$compatibility['ok']) {
+                $problems = array_merge($problems, $compatibility['problems']);
             }
         }
 
-        return $problems;
+        return array_values(array_unique($problems));
     }
 
     /**

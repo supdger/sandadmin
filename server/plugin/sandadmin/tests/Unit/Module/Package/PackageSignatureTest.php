@@ -256,4 +256,26 @@ final class PackageSignatureTest extends TestCase
 
         return [$file, $signatureFile, $signature];
     }
+
+    public function testCheckPackageWithDigestReturnsKidAndRejectsBadDigestBeforeSignature(): void
+    {
+        [$file, $signatureFile] = $this->signedContent(PackageSigningKit::TEST_KID);
+        $digest = hash_file('sha256', $file);
+        self::assertIsString($digest);
+        $store = $this->repoStore('development');
+
+        self::assertTrue($store->hasUsableKeys());
+        self::assertFalse($this->repoStore('compiled')->hasUsableKeys());
+
+        $ok = PackageSignature::checkPackageWithDigest($file, $digest, $signatureFile, $store->load(), false);
+        self::assertTrue($ok['verified']);
+        self::assertSame($digest, $ok['sha256']);
+        self::assertSame(PackageSigningKit::TEST_KID, $ok['kid']);
+        self::assertSame(PackageTrustKey::SOURCE_TEST, $ok['source']);
+        self::assertNull($ok['error_code']);
+
+        $badDigest = PackageSignature::checkPackageWithDigest($file, str_repeat('0', 64), $signatureFile, $store->load(), false);
+        self::assertFalse($badDigest['verified']);
+        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $badDigest['error_code']);
+    }
 }

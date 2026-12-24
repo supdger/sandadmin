@@ -149,9 +149,11 @@ try {
         && ($manifest['databases'] ?? null) === ['pgsql', 'mysql']
         && ($manifest['supported_databases'] ?? null) === ['pgsql', 'mysql']
         && ($manifest['uninstall']['data_policy'] ?? null) === 'retain'
-        && ($manifest['kernel_api_max'] ?? null) === '1.9.9'
-        && !isset($manifest['migrations'])
-        && ($manifest['x_n00_migration_fixture']['release_payload'] ?? null) === false
+        && !isset($manifest['kernel_api_max'])
+        && isset($manifest['migrations'])
+        && ($manifest['migrations']['namespace'] ?? null) === 'sand-demo'
+        && ($manifest['migrations']['directories'] ?? null) === ['pgsql' => 'database/migrations/pgsql', 'mysql' => 'database/migrations/mysql']
+        && !isset($manifest['x_n00_migration_fixture'])
         && ($manifest['ai']['optional'] ?? null) === true
         && !isset($manifest['requires']['sand-ai']),
         '双库、保留数据与可选 AI 声明正确',
@@ -227,6 +229,24 @@ try {
     );
     sstAssert(is_dir($mysqlDir . '/database/migrations/mysql') && !file_exists($mysqlDir . '/database/migrations/pgsql/0001_create_record.sql'), '仅 MySQL 骨架不含 PG 迁移', 'PG 迁移未被裁剪', $pass, $fail);
 
+    $bareDir = $workDir . '/bare/inventory';
+    $bareZip = $workDir . '/inventory-0.1.0.zip';
+    sstMustRun(
+        $php . ' ' . escapeshellarg($init) . ' --app=inventory --db=pgsql --out=' . escapeshellarg($workDir . '/bare') . ' --zip=' . escapeshellarg($bareZip),
+        '裸 slug 插件骨架可生成并打包',
+        $pass,
+        $fail,
+    );
+    $bareManifest = sstJsonFile($bareDir . '/manifest.json');
+    sstAssert(
+        is_array($bareManifest) && ($bareManifest['table_prefix'] ?? null) === 'sand_inventory_',
+        '裸 slug 使用宿主统一 sand_ 表前缀',
+        is_array($bareManifest) ? (string) ($bareManifest['table_prefix'] ?? 'missing') : 'manifest 无法解析',
+        $pass,
+        $fail,
+    );
+    sstMustRun($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($bareDir), '裸 slug 骨架校验 PASS', $pass, $fail);
+
     $zipNames = sstZipNames($demoZip);
     sstAssert(
         in_array('manifest.json', $zipNames, true)
@@ -249,9 +269,11 @@ try {
         $fail,
     );
     sstAssert(
-        count(array_filter($zipNames, static fn(string $name): bool => in_array('migrations', explode('/', strtolower($name)), true))) === 0,
-        '发行 ZIP 不携带 N00 迁移载荷',
-        '发现 migrations ZIP 条目',
+        count(array_filter($zipNames, static fn(string $name): bool => str_starts_with($name, 'plugin/sand-demo/database/migrations/'))) > 0
+        && in_array('plugin/sand-demo/database/migrations/pgsql/0001_create_record.sql', $zipNames, true)
+        && in_array('plugin/sand-demo/database/migrations/mysql/0001_create_record.sql', $zipNames, true),
+        '发行 ZIP 携带声明过的迁移载荷',
+        '缺少 migrations ZIP 条目',
         $pass,
         $fail,
     );
@@ -259,6 +281,29 @@ try {
     $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($demoZip), $lines);
     $zipCheck = sstJsonOutput($lines);
     sstAssert($status === 0 && is_array($zipCheck) && ($zipCheck['ok'] ?? false) === true, '校验器对合法发行 ZIP PASS', implode("\n", $lines), $pass, $fail);
+
+    $admissionScript = $workDir . '/admission-check.php';
+    file_put_contents($admissionScript, <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+require $argv[1] . '/server/vendor/autoload.php';
+
+$seen = Sandadmin\Module\Package\PackageArchive::inspectStandardRelease($argv[2], null);
+echo json_encode([
+    'ok' => $seen['manifest'] !== null && $seen['problems'] === [],
+    'problems' => $seen['problems'],
+], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+PHP);
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($admissionScript) . ' ' . escapeshellarg($repoRoot) . ' ' . escapeshellarg($demoZip), $lines);
+    $admission = sstJsonOutput($lines);
+    sstAssert($status === 0 && is_array($admission) && ($admission['ok'] ?? false) === true, '生成 ZIP 通过主干真实包准入', implode("\n", $lines), $pass, $fail);
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($admissionScript) . ' ' . escapeshellarg($repoRoot) . ' ' . escapeshellarg($bareZip), $lines);
+    $bareAdmission = sstJsonOutput($lines);
+    sstAssert($status === 0 && is_array($bareAdmission) && ($bareAdmission['ok'] ?? false) === true, '裸 slug ZIP 通过主干真实包准入', implode("\n", $lines), $pass, $fail);
 
     $checkoutDir = $workDir . '/checkout';
     mkdir($checkoutDir, 0755, true);
@@ -298,18 +343,18 @@ try {
     $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($badChecksumZip), $lines);
     sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_CHECKSUM'), '校验清单越界路径被拦截', implode("\n", $lines), $pass, $fail);
 
-    foreach (['sand-probe', 'sand-probe-pg', 'sand-probe-dependent'] as $probe) {
+    foreach (['sand-probe', 'sand-pg-probe', 'sand-dependent'] as $probe) {
         $lines = [];
         $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($probeRoot . '/' . $probe), $lines);
         $probeCheck = sstJsonOutput($lines);
         sstAssert($status === 0 && is_array($probeCheck) && ($probeCheck['ok'] ?? false) === true, '探针插件 PASS ' . $probe, implode("\n", $lines), $pass, $fail);
     }
     $probeManifest = sstJsonFile($probeRoot . '/sand-probe/manifest.json');
-    $pgManifest = sstJsonFile($probeRoot . '/sand-probe-pg/manifest.json');
-    $dependentManifest = sstJsonFile($probeRoot . '/sand-probe-dependent/manifest.json');
+    $pgManifest = sstJsonFile($probeRoot . '/sand-pg-probe/manifest.json');
+    $dependentManifest = sstJsonFile($probeRoot . '/sand-dependent/manifest.json');
     sstAssert(is_array($probeManifest) && isset($probeManifest['frontend'], $probeManifest['menus']) && is_file($probeRoot . '/sand-probe/plugin-web/sand-probe/index.tsx') && is_file($probeRoot . '/sand-probe/plugin-web/sand-probe/routes.ts'), 'sand-probe 含最小前端、菜单与路由', 'sand-probe 前端声明缺失', $pass, $fail);
-    sstAssert(is_array($pgManifest) && ($pgManifest['databases'] ?? null) === ['pgsql'], 'sand-probe-pg 仅声明 PostgreSQL', 'databases 声明不符', $pass, $fail);
-    sstAssert(is_array($dependentManifest) && is_string($dependentManifest['requires']['sand-probe'] ?? null), 'sand-probe-dependent 显式依赖 sand-probe', 'requires.sand-probe 缺失', $pass, $fail);
+    sstAssert(is_array($pgManifest) && ($pgManifest['databases'] ?? null) === ['pgsql'], 'sand-pg-probe 仅声明 PostgreSQL', 'databases 声明不符', $pass, $fail);
+    sstAssert(is_array($dependentManifest) && is_string($dependentManifest['requires']['sand-probe'] ?? null), 'sand-dependent 显式依赖 sand-probe', 'requires.sand-probe 缺失', $pass, $fail);
 
     $lines = [];
     $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($probeRoot . '/sand-probe-conflict'), $lines);
@@ -343,6 +388,14 @@ try {
     $lines = [];
     $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($badDependency), $lines);
     sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_DEPENDENCY_SYNTAX'), '非法依赖区间被拦截', implode("\n", $lines), $pass, $fail);
+
+    $missingDialect = $workDir . '/missing-dialect';
+    mkdir($missingDialect, 0755, true);
+    sstMustRun('cp -a ' . escapeshellarg($demoDir) . '/. ' . escapeshellarg($missingDialect) . '/', '准备缺失方言迁移负例', $pass, $fail);
+    sstRemoveTree($missingDialect . '/database/migrations/mysql');
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($missingDialect), $lines);
+    sstAssert($status !== 0 && str_contains(implode("\n", $lines), '方言目录缺失'), '缺失方言迁移目录被拦截', implode("\n", $lines), $pass, $fail);
 
     $lines = [];
     $status = sstRun($php . ' ' . escapeshellarg($init) . ' --app=sand-system --out=' . escapeshellarg($workDir . '/reserved'), $lines);

@@ -94,7 +94,8 @@ final class MigrationCommand
                     );
                 }
                 $dir = self::resolveMigrationsDir($baseDir, $dialect);
-                $catalog = MigrationCatalog::load(['host' => $dir]);
+                $namespace = $options['namespace'] ?? 'host';
+                $catalog = MigrationCatalog::load([$namespace => $dir]);
                 $actor = self::actor($environment);
                 $runner = new MigrationRunner(
                     $conn,
@@ -192,12 +193,12 @@ final class MigrationCommand
     private static function parseOptions(array $args, string $command): array
     {
         $allowed = [
-            'up' => ['dsn', 'migrations', 'recovery-point', 'to', 'connection'],
+            'up' => ['dsn', 'migrations', 'recovery-point', 'to', 'namespace', 'connection'],
             'down' => ['dsn', 'migrations', 'recovery-point', 'to', 'namespace', 'connection'],
-            'status' => ['dsn', 'migrations', 'connection'],
-            'diagnose' => ['dsn', 'migrations', 'attempt', 'connection'],
+            'status' => ['dsn', 'migrations', 'namespace', 'connection'],
+            'diagnose' => ['dsn', 'migrations', 'attempt', 'namespace', 'connection'],
             'reconcile' => [
-                'dsn', 'migrations', 'attempt', 'resolve', 'evidence', 'connection',
+                'dsn', 'migrations', 'attempt', 'resolve', 'evidence', 'namespace', 'connection',
                 'adopt-legacy-baseline', 'recovery-point',
             ],
         ][$command];
@@ -625,13 +626,14 @@ final class MigrationCommand
             用法：php plugin/sandadmin/bin/migrate.php <命令> [选项]
               status                         只读打印物理目标、账本、pending 与开放意图
               diagnose [--attempt=<id>]       只读打印结构清单问题、开放意图与可结案动作
-              up --recovery-point=<ref> [--to=0007]
+              up --recovery-point=<ref> [--to=0007] [--namespace=host]
               down --recovery-point=<ref> --to=0003 [--namespace=host]
-              reconcile --attempt=<id> --resolve=abort|finalize --evidence=<ref>
+              reconcile --attempt=<id> --resolve=abort|finalize --evidence=<ref> [--namespace=host]
               reconcile --adopt-legacy-baseline --recovery-point=<ref> --evidence=<ref>
             选项：
               --dsn=<scheme://u:p@host:port/db>  常规连接串；down 禁止显式传入
               --migrations=<dir>                 迁移目录，默认 server/plugin/sandadmin/database/migrations
+              --namespace=<namespace>            迁移命名空间；插件结案时与包内 migrations.namespace 一致
             退出码：0 成功/一致；1 基础设施；2 用法；3 锁占用；4 不一致/开放意图/结果未知；
                     5 已知执行失败且开放意图保留；6 down 门禁拒绝
             TXT);

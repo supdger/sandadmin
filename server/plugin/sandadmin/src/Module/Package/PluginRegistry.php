@@ -22,6 +22,12 @@ interface PluginRegistry
      */
     public function installedVersions(): array;
 
+    /**
+     * 已安装及已卸载但仍保留账本/数据的插件标识全集；命名与表前缀保护用。
+     * @return list<string>
+     */
+    public function occupiedApps(): array;
+
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void;
 
     /** purge 为真删行，否则置 uninstalled 保留行（数据处理口径是 keep 的账本对应）。 */

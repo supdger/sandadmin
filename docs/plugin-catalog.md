@@ -86,10 +86,10 @@ MCP 工具前缀或错误码前缀。
 | `artifact.size_bytes` | zip 真实字节数 |
 | `artifact.signature` | 分离签名元数据，含算法、公钥标识、`.sig` 或 `.asc` 签名地址和签名文件摘要 |
 | `artifact.sbom` | 可选但推荐的外部 SBOM 元数据；包内 SBOM 仍是必带物 |
-| `kernel_api.min` / `kernel_api.max` | 与 `manifest.json` 相同口径；两个边界都必填，`min ≤ max` 且不跨主版本 |
+| `kernel_api.min` / `kernel_api.max` | 与 `manifest.json` 相同口径；`min` 必填，`max` 仅在有真实不兼容上限时填写；有 `max` 时 `min ≤ max` 且不跨主版本 |
 | `database_requirements` | 按 `pgsql`/`mysql` 分别声明最低版本和扩展要求 |
 | `unsupported_database_notices` | 对不支持的驱动提供可直接展示的大白话说明 |
-| `requires` | 可选插件依赖，形态为 `{ "插件slug": "min,max" }` 闭区间；`min ≤ max` 且不跨主版本，无依赖时省略 |
+| `requires` | 可选插件依赖，形态为 `{ "插件slug": "min,max" }` 闭区间或单下限 `"min"`；`min ≤ max` 且不跨主版本，无依赖时省略 |
 | `notes` | 真实发行说明摘要，不写占位文字 |
 
 目录中的下载地址、文件名、tag、摘要、字节数和签名字段必须彼此一致。服务端使用
@@ -141,11 +141,11 @@ N00 的数据库底线是 PostgreSQL 15+ 与 MySQL 8.4 LTS+。插件默认应尽
 
 - `kernel_api.min` 必须来自插件真实使用到的 stable contract / controlled service
   API，不得为了扩大可装范围随意降低。
-- `kernel_api.max` 同样必填，必须与包内 `manifest.json` 一致；`min ≤ max` 且不跨主版本，
+- `kernel_api.max` 仅在真实不兼容边界出现时填写，必须与包内 `manifest.json` 一致；填写时 `min ≤ max` 且不跨主版本，
   不得为了形式随意填写未核验的上限。
 - 插件只能依赖 N00 `kernel-api-surface.json` 中的 `stable_contract` 与
   `controlled_service`；目录审查时发现依赖内部实现类或直查宿主原始表，禁止上架。
-- `requires` 只声明真实插件依赖，区间只能写宿主 manifest 同款 `min,max` 闭区间；
+- `requires` 只声明真实插件依赖，区间只能写宿主 manifest 同款 `min,max` 闭区间或单下限 `min`；
   `min ≤ max` 且不跨主版本。无依赖必须省略该字段，不写空对象。
 - 依赖求解必须按 `pgsql` 与 `mysql` 分别验证：每个声明支持的数据库上都要存在一套
   未退役、可新装、满足版本与数据库约束的无环版本组合；retired 条目只作历史元数据，

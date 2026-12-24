@@ -226,6 +226,27 @@ final class ContractBuild
     }
 
     /**
+     * 插件生命周期迁移前预检：只做契约收集、解析与冲突检查，不落任何产物。
+     * 这样契约类拒绝发生在数据库迁移前；最终产物仍由 collectPlugins 在迁移与记账后落位。
+     * @return array{result: string, problems: list<string>, conflicts: list<string>, warnings: list<string>}
+     */
+    public static function validatePlugins(string $repoRoot): array
+    {
+        $collection = self::collect($repoRoot, $repoRoot . '/server');
+        $conflicts = [];
+        if ($collection['problems'] === []) {
+            $conflicts = ConflictCheck::check($collection['docs'], $collection['plugin_stems']);
+        }
+
+        return [
+            'result' => $collection['problems'] === [] && $conflicts === [] ? 'ok' : 'failed',
+            'problems' => $collection['problems'],
+            'conflicts' => $conflicts,
+            'warnings' => array_merge($collection['warnings'], $collection['problems'], $conflicts),
+        ];
+    }
+
+    /**
      * 插件装/升/卸后由生命周期调用：重跑收集与产物落位。
      * warnings 是全部提示（含 problems/conflicts），调用方写失败原因时
      * 只取 problems + conflicts，免得把「无契约片段走旧机制」写进错误。

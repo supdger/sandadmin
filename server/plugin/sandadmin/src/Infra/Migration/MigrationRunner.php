@@ -1072,10 +1072,14 @@ final class MigrationRunner
         $schema = $this->requireVerifiedSchema();
         $expected = $schema->expectedObjects($namespace, $version);
         $actualAll = MigrationSchema::probeObjects($this->conn, $this->dialect());
-        if ($version === '0000') {
+        if ($version === '0000' && $namespace === 'host') {
             $this->assertBoundaryObjects($actualAll, []);
         }
-        $actual = MigrationSchema::filterRelevantObjects($actualAll, $schema->managedObjectKeys($namespace));
+        $actual = MigrationSchema::filterRelevantObjects(
+            $actualAll,
+            $schema->managedObjectKeys($namespace),
+            $namespace === 'host',
+        );
         $differences = MigrationSchema::diff($expected, $actual);
         if ($differences !== []) {
             $paths = array_map(

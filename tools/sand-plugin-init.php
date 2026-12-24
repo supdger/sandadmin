@@ -256,15 +256,49 @@ function spiBuildZip(string $sourceDir, string $zipPath): void
         spiFail('待打包源码目录不存在：' . $sourceDir);
     }
     $app = spiReadManifestApp($sourceDir);
-    foreach (['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE'] as $rootFile) {
+    foreach (['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE', 'README.md'] as $rootFile) {
         if (!is_file($sourceDir . '/' . $rootFile)) {
             spiFail('发行包缺少根文件来源：' . $rootFile);
         }
     }
-    $sourceFiles = array_values(array_filter(
-        spiSourceFiles($sourceDir),
-        static fn (array $file): bool => !str_starts_with($file['path'], 'database/migrations/'),
-    ));
+    $rootOnlyFiles = ['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE', 'README.md', '.gitignore'];
+    $developmentOnlyPrefixes = ['app/', 'tests/', 'output/'];
+    $payloadPrefixes = [
+        'src/',
+        'contract/',
+        'config/',
+        'database/migrations/',
+        'resource/',
+        'plugin-web/' . $app . '/',
+    ];
+    $sourceFiles = [];
+    foreach (spiSourceFiles($sourceDir) as $file) {
+        $path = $file['path'];
+        if (in_array($path, $rootOnlyFiles, true)) {
+            continue;
+        }
+        $developmentOnly = false;
+        foreach ($developmentOnlyPrefixes as $prefix) {
+            if (str_starts_with($path, $prefix)) {
+                $developmentOnly = true;
+                break;
+            }
+        }
+        if ($developmentOnly) {
+            continue;
+        }
+        $releasePayload = false;
+        foreach ($payloadPrefixes as $prefix) {
+            if (str_starts_with($path, $prefix)) {
+                $releasePayload = true;
+                break;
+            }
+        }
+        if (!$releasePayload) {
+            spiFail('源码目录含不属于 D02 发行载荷的路径：' . $path);
+        }
+        $sourceFiles[] = $file;
+    }
     $checker = dirname(__FILE__) . '/sand-plugin-check.php';
     if (is_file($checker)) {
         $checkLines = [];
@@ -305,7 +339,7 @@ function spiBuildZip(string $sourceDir, string $zipPath): void
         $checksums[$zipName] = $hash;
     };
 
-    foreach (['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE'] as $rootFile) {
+    foreach (['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE', 'README.md'] as $rootFile) {
         $addFile($sourceDir . '/' . $rootFile, $rootFile);
     }
     foreach ($sourceFiles as $file) {

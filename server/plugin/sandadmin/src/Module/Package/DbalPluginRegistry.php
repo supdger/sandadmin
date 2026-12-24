@@ -50,6 +50,20 @@ final class DbalPluginRegistry implements PluginRegistry
         return $versions;
     }
 
+    /** @return list<string> */
+    public function occupiedApps(): array
+    {
+        $rows = $this->connection->fetchFirstColumn('SELECT code FROM sand_system_plugin ORDER BY code');
+        $apps = [];
+        foreach ($rows as $app) {
+            if (is_string($app) && $app !== '') {
+                $apps[] = $app;
+            }
+        }
+
+        return $apps;
+    }
+
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
         $this->connection->transactional(function (Connection $connection) use ($app, $name, $version, $manifestSha256): void {

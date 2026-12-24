@@ -195,11 +195,11 @@ final class PackageArchiveTest extends TestCase
         self::assertNotNull($payload);
 
         $target = $this->dir . '/staged';
-        PackageArchive::unpack($file, $payload, $target, $manifest);
+        PackageArchive::unpack($file, $payload, $target, $manifest, [], $this->entriesForZip($file));
 
         self::assertFileExists($target . '/manifest.json');
         self::assertFileExists($target . '/contract/openapi.yaml');
-        self::assertFileExists($target . '/app/controller/NoteController.php');
+        self::assertFileExists($target . '/src/controller/NoteController.php');
         $written = file_get_contents($target . '/manifest.json');
         self::assertIsString($written);
         $parsed = PluginPackageManifest::parse($written);
@@ -263,7 +263,8 @@ final class PackageArchiveTest extends TestCase
         $seen = PackageArchive::inspect($file, null, ['max_entries' => 4]);
 
         self::assertNull($seen['manifest']);
-        self::assertStringContainsString('条目数', implode("\n", $seen['problems']));
+        self::assertCount(1, $seen['problems'], '条目数硬上限必须先于逐条扫描返回');
+        self::assertStringContainsString('条目数', $seen['problems'][0]);
     }
 
     public function testTotalSizeLimitRejected(): void
@@ -324,7 +325,7 @@ final class PackageArchiveTest extends TestCase
 
         try {
             // 合法包 + 测试小上限：unpack 自己的上限闸必须挡住，与 inspect 无关
-            PackageArchive::unpack($file, $payload, $target, $manifest, ['max_entries' => 1]);
+            PackageArchive::unpack($file, $payload, $target, $manifest, ['max_entries' => 1], $this->entriesForZip($file));
             self::fail('unpack 上限闸未拦住超限包');
         } catch (\RuntimeException $error) {
             self::assertStringContainsString('上限', $error->getMessage());
@@ -348,7 +349,7 @@ final class PackageArchiveTest extends TestCase
         $target = $this->dir . '/staged-partial';
 
         try {
-            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest);
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [], $this->entriesForZip($file));
             self::fail('缺清单的 unpack 未被拒绝');
         } catch (\RuntimeException $error) {
             self::assertStringContainsString('manifest.json', $error->getMessage());
@@ -391,7 +392,7 @@ final class PackageArchiveTest extends TestCase
             PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
                 'max_total_bytes' => 1024 * 1024,
                 'max_ratio' => 100000.0,
-            ]);
+            ], $this->entriesForZip($file));
             self::fail('伪造声明尺寸的 unpack 未被总大小上限拦住');
         } catch (\RuntimeException $error) {
             self::assertStringContainsString('解压总大小超过上限', $error->getMessage());
@@ -417,7 +418,7 @@ final class PackageArchiveTest extends TestCase
             PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
                 'max_total_bytes' => 64 * 1024 * 1024,
                 'max_ratio' => 10.0,
-            ]);
+            ], $this->entriesForZip($file));
             self::fail('伪造声明尺寸的 unpack 未被压缩比复核拦住');
         } catch (\RuntimeException $error) {
             self::assertStringContainsString('压缩比', $error->getMessage());
@@ -443,7 +444,7 @@ final class PackageArchiveTest extends TestCase
             PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
                 'max_total_bytes' => 64 * 1024 * 1024,
                 'max_ratio' => 100000.0,
-            ]);
+            ], $this->entriesForZip($file));
             self::fail('声明与实际不符的 unpack 未被拒绝');
         } catch (\RuntimeException $error) {
             self::assertStringContainsString('不符', $error->getMessage());
@@ -465,7 +466,7 @@ final class PackageArchiveTest extends TestCase
         $target = $this->dir . '/staged-forged-default';
 
         try {
-            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest);
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [], $this->entriesForZip($file));
             self::fail('缺省上限下伪造声明尺寸的 unpack 未被拒绝');
         } catch (\RuntimeException $error) {
             self::assertNotSame('', $error->getMessage());
@@ -489,7 +490,7 @@ final class PackageArchiveTest extends TestCase
         $target = $this->dir . '/staged-forged-comp';
 
         try {
-            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest);
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [], $this->entriesForZip($file));
             self::fail('伪造 comp_size 的 unpack 未被拒绝');
         } catch (\RuntimeException $error) {
             self::assertStringContainsString('压缩比', $error->getMessage());
@@ -519,7 +520,7 @@ final class PackageArchiveTest extends TestCase
         PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
             'max_total_bytes' => 64 * 1024 * 1024,
             'max_ratio' => 10.0,
-        ]);
+        ], $this->entriesForZip($file));
 
         self::assertFileExists($target . '/data.bin');
         self::assertSame(300 * 1024, filesize($target . '/data.bin'));
@@ -542,7 +543,7 @@ final class PackageArchiveTest extends TestCase
             PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
                 'max_total_bytes' => 4096,
                 'max_ratio' => 100000.0,
-            ]);
+            ], $this->entriesForZip($file));
             self::fail('根清单超预算的 unpack 未被拒绝');
         } catch (\RuntimeException $error) {
             self::assertStringContainsString('解压总大小超过上限', $error->getMessage());
@@ -567,7 +568,7 @@ final class PackageArchiveTest extends TestCase
             PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $manifest, [
                 'max_total_bytes' => 64 * 1024 * 1024,
                 'max_ratio' => 100000.0,
-            ]);
+            ], $this->entriesForZip($file));
             self::fail('根清单声明与实际不符的 unpack 未被拒绝');
         } catch (\RuntimeException $error) {
             self::assertStringContainsString('不符', $error->getMessage());
@@ -591,7 +592,7 @@ final class PackageArchiveTest extends TestCase
         PackageArchive::unpack($file, $payload, $target, $manifest, [
             'max_total_bytes' => 1024 * 1024,
             'max_ratio' => 100.0,
-        ]);
+        ], $this->entriesForZip($file));
 
         self::assertFileExists($target . '/manifest.json');
     }
@@ -679,6 +680,443 @@ final class PackageArchiveTest extends TestCase
 
         self::assertNull($seen['manifest']);
         self::assertNull($seen['error_code']);
+    }
+
+    public function testStandardReleaseDualDbWithControlledMigrationsPassesAndUnpacks(): void
+    {
+        $file = $this->zip('sand-probe-release');
+        $manifestJson = json_encode([
+            'app' => 'sand-probe',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'databases' => ['pgsql', 'mysql'],
+            'database_requirements' => [
+                'pgsql' => ['min_version' => '15', 'extensions' => ['required' => [], 'optional' => []]],
+                'mysql' => ['min_version' => '8.4', 'extensions' => ['required' => [], 'optional' => []]],
+            ],
+            'namespace' => 'plugin\\sandprobe\\src\\',
+            'source_dir' => 'src',
+            'table_prefix' => 'sand_probe_',
+            'migrations' => [
+                'namespace' => 'sand-probe',
+                'directories' => [
+                    'pgsql' => 'database/migrations',
+                    'mysql' => 'database/migrations/mysql',
+                ],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $pgSql = 'CREATE TABLE sand_probe_item (id INT PRIMARY KEY);';
+        $mysqlSql = 'CREATE TABLE sand_probe_item (id INT PRIMARY KEY);';
+        $pgContract = PackageKit::migrationSchemaContract(
+            'sand-probe',
+            'pgsql',
+            ['0001_init.sql' => $pgSql],
+            ['table:public.sand_probe_item'],
+        );
+        $mysqlContract = PackageKit::migrationSchemaContract(
+            'sand-probe',
+            'mysql',
+            ['0001_init.sql' => $mysqlSql],
+            ['table:mysql.sand_probe_item'],
+        );
+
+        PackageKit::makeZip($file, [
+            'manifest.json' => $manifestJson,
+            'composer.lock' => self::validComposerLock(),
+            'sbom.cdx.json' => self::validSbom('sand-probe'),
+            'LICENSE' => "MIT License\n",
+            'plugin/sand-probe/src/ProbeController.php' => "<?php\nnamespace plugin\\sandprobe\\src;\nfinal class ProbeController {}\n",
+            'plugin/sand-probe/contract/openapi.yaml' => "openapi: 3.1.0\n",
+            'plugin/sand-probe/database/migrations/schema-contract.json' => $pgContract,
+            'plugin/sand-probe/database/migrations/0001_init.sql' => $pgSql,
+            'plugin/sand-probe/database/migrations/mysql/schema-contract.json' => $mysqlContract,
+            'plugin/sand-probe/database/migrations/mysql/0001_init.sql' => $mysqlSql,
+        ]);
+        // 真实 zip 工具常显式写目录条目；这些受控分支目录不得被误判成未登记载荷
+        $zip = new \ZipArchive();
+        self::assertTrue($zip->open($file) === true);
+        foreach ([
+            'plugin/sand-probe/src/',
+            'plugin/sand-probe/contract/',
+            'plugin/sand-probe/database/',
+            'plugin/sand-probe/database/migrations/',
+            'plugin/sand-probe/database/migrations/mysql/',
+        ] as $dirEntry) {
+            self::assertTrue($zip->addEmptyDir($dirEntry));
+        }
+        $zip->close();
+
+        $seen = PackageArchive::inspectStandardRelease($file, hash_file('sha256', $file) ?: null);
+
+        self::assertSame([], $seen['problems'], implode("\n", $seen['problems']));
+        self::assertNull($seen['error_code']);
+        self::assertSame('plugin/sand-probe/', $seen['payload']);
+        self::assertNotNull($seen['manifest']);
+
+        $target = $this->dir . '/staged-probe';
+        $validatedEntries = $seen['entries'] ?? null;
+        self::assertIsArray($validatedEntries);
+        PackageArchive::unpack($file, $seen['payload'], $target, $seen['manifest'], [], $validatedEntries);
+        self::assertFileExists($target . '/database/migrations/0001_init.sql');
+        self::assertFileExists($target . '/database/migrations/mysql/0001_init.sql');
+        self::assertFileExists($target . '/src/ProbeController.php');
+    }
+
+    public function testMigrationContractValidatesDownTerminal(): void
+    {
+        $upSql = 'CREATE TABLE sand_probe_item (id INT PRIMARY KEY);';
+        $downSql = 'DROP TABLE sand_probe_item;';
+        $sqlFiles = [
+            '0001_init.sql' => $upSql,
+            '0001_init.down.sql' => $downSql,
+        ];
+        $makeManifest = static fn(): string => json_encode([
+            'app' => 'sand-probe',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'databases' => ['pgsql'],
+            'namespace' => 'plugin\\sandprobe\\src\\',
+            'source_dir' => 'src',
+            'table_prefix' => 'sand_probe_',
+            'migrations' => [
+                'namespace' => 'sand-probe',
+                'directories' => ['pgsql' => 'database/migrations'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+        $makeZip = function (string $file, string $contract) use ($makeManifest, $sqlFiles): void {
+            PackageKit::makeZip($file, [
+                'manifest.json' => $makeManifest(),
+                'composer.lock' => self::validComposerLock(),
+                'sbom.cdx.json' => self::validSbom('sand-probe'),
+                'LICENSE' => "MIT License\n",
+                'plugin/sand-probe/src/Probe.php' => "<?php\nnamespace plugin\\sandprobe\\src;\nfinal class Probe {}\n",
+                'plugin/sand-probe/contract/openapi.yaml' => "openapi: 3.1.0\n",
+                'plugin/sand-probe/database/migrations/schema-contract.json' => $contract,
+                'plugin/sand-probe/database/migrations/0001_init.sql' => $sqlFiles['0001_init.sql'],
+                'plugin/sand-probe/database/migrations/0001_init.down.sql' => $sqlFiles['0001_init.down.sql'],
+            ]);
+        };
+
+        $validZip = $this->zip('migration-down-valid');
+        $validContract = PackageKit::migrationSchemaContract('sand-probe', 'pgsql', $sqlFiles, ['table:public.sand_probe_item']);
+        $makeZip($validZip, $validContract);
+        $valid = PackageArchive::inspectStandardRelease($validZip, null);
+        self::assertSame([], $valid['problems'], implode("\n", $valid['problems']));
+
+        $brokenContract = json_decode($validContract, true);
+        self::assertIsArray($brokenContract);
+        $namespaces = $brokenContract['namespaces'] ?? null;
+        self::assertIsArray($namespaces);
+        $namespace = $namespaces['sand-probe'] ?? null;
+        self::assertIsArray($namespace);
+        $downTerminal = $namespace['down_terminal'] ?? null;
+        self::assertIsArray($downTerminal);
+        $downTerminal['0001'] = '9999';
+        $namespace['down_terminal'] = $downTerminal;
+        $namespaces['sand-probe'] = $namespace;
+        $brokenContract['namespaces'] = $namespaces;
+        $brokenZip = $this->zip('migration-down-broken');
+        $makeZip($brokenZip, json_encode($brokenContract, JSON_THROW_ON_ERROR));
+        $broken = PackageArchive::inspectStandardRelease($brokenZip, null);
+        self::assertNull($broken['manifest']);
+        self::assertStringContainsString('down 终态', implode("\n", $broken['problems']));
+    }
+
+    public function testStandardReleasePgOnlyPluginPasses(): void
+    {
+        $file = $this->zip('sand-ai-release');
+        $manifestJson = json_encode([
+            'app' => 'sand-ai',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'databases' => ['pgsql'],
+            'database_requirements' => [
+                'pgsql' => ['min_version' => '15', 'extensions' => ['required' => [], 'optional' => ['pgvector']]],
+            ],
+            'namespace' => 'plugin\\sandai\\src\\',
+            'source_dir' => 'src',
+            'table_prefix' => 'sand_ai_',
+            'migrations' => [
+                'namespace' => 'sand-ai',
+                'directories' => ['pgsql' => 'database/migrations'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $sql = 'CREATE TABLE sand_ai_provider (id BIGINT PRIMARY KEY);';
+        $schemaContract = PackageKit::migrationSchemaContract(
+            'sand-ai',
+            'pgsql',
+            ['0001_init.sql' => $sql],
+            ['table:public.sand_ai_provider'],
+        );
+
+        PackageKit::makeZip($file, [
+            'manifest.json' => $manifestJson,
+            'composer.lock' => self::validComposerLock(),
+            'sbom.cdx.json' => self::validSbom('sand-ai'),
+            'LICENSE' => "MIT License\n",
+            'plugin/sand-ai/src/AiService.php' => "<?php\nnamespace plugin\\sandai\\src;\nfinal class AiService {}\n",
+            'plugin/sand-ai/contract/openapi.yaml' => "openapi: 3.1.0\n",
+            'plugin/sand-ai/database/migrations/schema-contract.json' => $schemaContract,
+            'plugin/sand-ai/database/migrations/0001_init.sql' => $sql,
+        ]);
+
+        $seen = PackageArchive::inspectStandardRelease($file, null);
+
+        self::assertSame([], $seen['problems'], implode("\n", $seen['problems']));
+        self::assertSame('sand-ai', $seen['manifest']?->app);
+    }
+
+    public function testControlledMigrationRejectsHostTableAccessAndDangerousSql(): void
+    {
+        $file = $this->zip('evil-migration');
+        $manifestJson = json_encode([
+            'app' => 'sand-probe',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'databases' => ['pgsql'],
+            'migrations' => [
+                'namespace' => 'sand-probe',
+                'directories' => ['pgsql' => 'database/migrations'],
+            ],
+        ], JSON_THROW_ON_ERROR);
+
+        $evilSql = 'ALTER TABLE sand_system_user ADD COLUMN hacked INT;';
+        $schemaContract = PackageKit::migrationSchemaContract(
+            'sand-probe',
+            'pgsql',
+            ['0001_evil.sql' => $evilSql],
+            ['table:public.sand_probe_item'],
+        );
+
+        PackageKit::makeZip($file, [
+            'manifest.json' => $manifestJson,
+            'plugin/sand-probe/src/Probe.php' => "<?php\nnamespace plugin\\sandprobe\\src;\nfinal class Probe {}\n",
+            'plugin/sand-probe/database/migrations/schema-contract.json' => $schemaContract,
+            'plugin/sand-probe/database/migrations/0001_evil.sql' => $evilSql,
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, $seen['error_code']);
+    }
+
+    public function testUnregisteredPayloadAndReservedNamespaceRejected(): void
+    {
+        $unregisteredZip = $this->zip('unregistered');
+        PackageKit::fixtureZip($unregisteredZip, 'sand-hello', null, [
+            'scripts/backdoor.php' => '<?php echo 1;',
+        ]);
+        $seenUnregistered = PackageArchive::inspect($unregisteredZip, null);
+        self::assertNull($seenUnregistered['manifest']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $seenUnregistered['error_code']);
+
+        $reservedNsZip = $this->zip('reserved-ns');
+        PackageKit::fixtureZip($reservedNsZip, 'sand-hello', null, [
+            'plugin/sand-hello/src/Evil.php' => "<?php\nnamespace Sandadmin\\Module\\Hijack;\nfinal class Evil {}\n",
+        ]);
+        $seenReserved = PackageArchive::inspect($reservedNsZip, null);
+        self::assertNull($seenReserved['manifest']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_NAMESPACE_RESERVED, $seenReserved['error_code']);
+    }
+
+    public function testOversizedPhpFileFailsNamespaceInspectionClosed(): void
+    {
+        $file = $this->zip('oversized-php');
+        PackageKit::fixtureZip($file, 'sand-hello', null, [
+            'plugin/sand-hello/src/Big.php' => "<?php\n/*" . random_bytes(2097153) . '*/',
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $seen['error_code']);
+        self::assertStringContainsString('无法完成命名空间检查', implode("\n", $seen['problems']));
+    }
+
+    public function testEmptyPlaceholderSbomOrLockfileRejected(): void
+    {
+        $file = $this->zip('empty-supply');
+        PackageKit::fixtureZip($file, 'sand-hello', null, [
+            'composer.lock' => '',
+            'sbom.cdx.json' => '{}',
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $seen['error_code']);
+        $text = implode("\n", $seen['problems']);
+        self::assertStringContainsString('composer.lock', $text);
+        self::assertStringContainsString('sbom.cdx.json', $text);
+    }
+
+    public function testSymlinkEntryExplicitlyRejectedAndNeverUnpacked(): void
+    {
+        $file = $this->zip('symlink-entry');
+        $this->makeZipWithModes($file, [
+            'plugin/sand-hello/src/link.php' => ['<?php', 0120666],
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertStringContainsString('符号链接', implode("\n", $seen['problems']));
+
+        $target = $this->dir . '/staged-symlink';
+        try {
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $target, $this->helloManifest(), [], $this->entriesForZip($file));
+            self::fail('符号链接条目 unpack 未被拒绝');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('符号链接', $error->getMessage());
+        }
+        self::assertDirectoryDoesNotExist($target);
+    }
+
+    public function testFifoEntryExplicitlyRejected(): void
+    {
+        $file = $this->zip('fifo-entry');
+        $this->makeZipWithModes($file, [
+            'plugin/sand-hello/src/pipe' => ['x', 0010644],
+        ]);
+
+        $seen = PackageArchive::inspect($file, null);
+
+        self::assertNull($seen['manifest']);
+        self::assertStringContainsString('不是普通文件或目录', implode("\n", $seen['problems']));
+    }
+
+    public function testNormalizedPathCollisionsExplicitlyRejected(): void
+    {
+        foreach ([
+            'case' => [
+                'plugin/sand-hello/src/Foo.php' => '<?php',
+                'plugin/sand-hello/src/foo.php' => '<?php',
+            ],
+            'windows-tail' => [
+                'plugin/sand-hello/src/Foo.php' => '<?php',
+                'plugin/sand-hello/src/foo.php ' => '<?php',
+            ],
+            'file-dir-prefix' => [
+                'plugin/sand-hello/src' => 'x',
+                'plugin/sand-hello/src/x.php' => '<?php',
+            ],
+        ] as $name => $entries) {
+            $file = $this->zip('collision-' . $name);
+            PackageKit::makeZip($file, array_merge([
+                'manifest.json' => PackageKit::fixtureManifest('sand-hello'),
+            ], $entries));
+
+            $seen = PackageArchive::inspect($file, null);
+
+            self::assertNull($seen['manifest'], $name);
+            $text = implode("\n", $seen['problems']);
+            self::assertTrue(
+                str_contains($text, '规范化路径冲突') || str_contains($text, '尾点或尾空格'),
+                $name . '：' . $text,
+            );
+        }
+    }
+
+    public function testUnpackRejectsMissingValidatedEntrySet(): void
+    {
+        $file = $this->zip('entry-set-missing');
+        PackageKit::fixtureZip($file, 'sand-hello');
+
+        try {
+            PackageArchive::unpack($file, 'plugin/sand-hello/', $this->dir . '/staged-entry-missing', $this->helloManifest());
+            self::fail('缺少已验条目集合的 unpack 未被拒绝');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('同一份已验条目集合', $error->getMessage());
+        }
+    }
+
+    public function testUnpackRejectsIncompleteValidatedEntrySet(): void
+    {
+        $file = $this->zip('entry-set');
+        PackageKit::fixtureZip($file, 'sand-hello');
+        $seen = PackageArchive::inspect($file, null);
+        self::assertSame([], $seen['problems']);
+        $validatedEntries = $seen['entries'] ?? null;
+        self::assertIsArray($validatedEntries);
+        $manifest = $seen['manifest'];
+        self::assertNotNull($manifest);
+
+        try {
+            PackageArchive::unpack(
+                $file,
+                (string) $seen['payload'],
+                $this->dir . '/staged-entry-set',
+                $manifest,
+                [],
+                array_slice($validatedEntries, 1),
+            );
+            self::fail('不完整的已验条目集合未被拒绝');
+        } catch (\RuntimeException $error) {
+            self::assertStringContainsString('条目集合不完整', $error->getMessage());
+        }
+    }
+
+    /** @return list<array{index: int, name: string, kind: string}> */
+    private function entriesForZip(string $file): array
+    {
+        $zip = new \ZipArchive();
+        if ($zip->open($file, \ZipArchive::RDONLY) !== true) {
+            self::fail('无法读取测试 zip');
+        }
+        $entries = [];
+        for ($index = 0; $index < $zip->numFiles; $index++) {
+            $name = $zip->getNameIndex($index);
+            self::assertIsString($name);
+            $entries[] = ['index' => $index, 'name' => $name, 'kind' => str_ends_with($name, '/') ? 'dir' : 'file'];
+        }
+        $zip->close();
+
+        return $entries;
+    }
+
+    /**
+     * @param array<string, array{string, int}> $entries 条目 => [内容, POSIX mode]
+     */
+    private function makeZipWithModes(string $file, array $entries): void
+    {
+        $zip = new \ZipArchive();
+        if ($zip->open($file, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
+            self::fail('无法创建属性测试 zip');
+        }
+        $zip->addFromString('manifest.json', PackageKit::fixtureManifest('sand-hello'));
+        foreach ($entries as $name => [$content, $mode]) {
+            $zip->addFromString($name, $content);
+            self::assertTrue($zip->setExternalAttributesName($name, \ZipArchive::OPSYS_UNIX, $mode << 16));
+        }
+        $zip->close();
+    }
+
+    private static function validComposerLock(): string
+    {
+        return json_encode([
+            'content-hash' => str_repeat('a', 32),
+            'packages' => [],
+            'packages-dev' => [],
+        ], JSON_THROW_ON_ERROR);
+    }
+
+    private static function validSbom(string $name): string
+    {
+        return json_encode([
+            'bomFormat' => 'CycloneDX',
+            'specVersion' => '1.5',
+            'version' => 1,
+            'metadata' => [
+                'component' => [
+                    'type' => 'application',
+                    'name' => $name,
+                ],
+            ],
+            'components' => [],
+        ], JSON_THROW_ON_ERROR);
     }
 
     private function helloManifest(): PluginPackageManifest

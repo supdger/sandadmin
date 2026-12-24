@@ -64,7 +64,7 @@ final class PackageOpsCliTest extends TestCase
             $script = PackageKit::repoRoot() . '/tools/package-ops';
             $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
                 . ' install ' . escapeshellarg($zip)
-                . ' --db pgsql --work-dir ' . escapeshellarg($root . '/work')
+                . ' --work-dir ' . escapeshellarg($root . '/work')
                 . ' --plugin-dir ' . escapeshellarg($root . '/plugin')
                 . ' --trust-dir ' . escapeshellarg($root . '/trust')
                 . ' --allow-unsigned 2>&1';
@@ -122,6 +122,19 @@ final class PackageOpsCliTest extends TestCase
         self::assertStringContainsString('操作中断：', $stderr);
         self::assertStringNotContainsString('协议不支持', $stderr);
         self::assertStringNotContainsString('p4ckage-secret', $stderr);
+    }
+
+    public function testIndependentDbOptionIsRetired(): void
+    {
+        $script = PackageKit::repoRoot() . '/tools/package-ops';
+        $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+            . ' check /tmp/no-package.zip --db pgsql 2>&1';
+
+        exec($command, $output, $code);
+
+        $stderr = implode("\n", $output);
+        self::assertSame(2, $code, $stderr);
+        self::assertStringContainsString('未知参数：--db', $stderr);
     }
 
     public function testPubkeyOptionIsRetired(): void
