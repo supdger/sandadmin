@@ -14,7 +14,6 @@ use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationDownDeniedException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
-use Sandadmin\Module\Auth\AdminInitializer;
 
 /**
  * 迁移执行器 CLI（plugin/sandadmin/bin/migrate.php）：迁移只走 CLI，不开 HTTP。
@@ -137,10 +136,6 @@ final class MigrationCommand
                 }
                 if ($command === 'up') {
                     $report = $runner->upgrade($options['to'] ?? null);
-                    if (!isset($options['connection']) && !isset($options['migrations'])) {
-                        (new AdminInitializer($conn))->reconcileAuditorPermissions();
-                        echo "内置审计员权限对账完成\n";
-                    }
                     self::printReport('升级', $report);
 
                     return 0;

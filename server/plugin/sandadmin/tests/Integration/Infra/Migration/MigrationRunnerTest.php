@@ -27,6 +27,7 @@ use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
+use Sandadmin\Module\Auth\AdminInitializer;
 
 /**
  * 迁移执行器真库验证：空库 → 0001…0040 → 回退到 0003 → 再升级到 0040，
@@ -438,7 +439,7 @@ final class MigrationRunnerTest extends TestCase
     }
 
 
-    public function testCommandUpgradeReconcilesAuditorPermissionsWithoutPendingMigrations(): void
+    public function testAuditorPermissionReconciliationCoversExistingInstances(): void
     {
         $this->resetSchema();
         $this->runner()->upgrade();
@@ -458,19 +459,9 @@ final class MigrationRunnerTest extends TestCase
             'permission_code' => 'system:user:index',
         ]);
 
-        ob_start();
-        try {
-            $exit = MigrationCommand::execute(
-                ['migrate.php', 'up', '--dsn=' . (string) self::$url, '--recovery-point=integration-auditor-reconcile'],
-                dirname(__DIR__, 6),
-            );
-        } finally {
-            $output = ob_get_clean();
-        }
+        (new AdminInitializer($this->conn()))->reconcileAuditorPermissions();
+        (new AdminInitializer($this->conn()))->reconcileAuditorPermissions();
 
-        self::assertSame(0, $exit);
-        self::assertIsString($output);
-        self::assertStringContainsString('内置审计员权限对账完成', $output);
         self::assertSame(
             [PermissionRegistry::AUDIT_LOG_INDEX, PermissionRegistry::LOGIN_LOG_INDEX, 'system:user:index'],
             $this->conn()->fetchFirstColumn(
