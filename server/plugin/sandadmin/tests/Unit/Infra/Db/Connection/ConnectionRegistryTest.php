@@ -216,7 +216,7 @@ final class ConnectionRegistryTest extends TestCase
         self::assertSame('plugin_orders', $allowed->rawBody());
     }
 
-    public function testProbeFixtureRouteExecutesOnlyAfterAuthenticationPermissionAndInstalledState(): void
+    public function testProbeFixtureRouteExecutesOnlyAfterAuthenticationPermissionAndEnabledState(): void
     {
         $fixture = dirname(__DIR__, 8) . '/tests/fixtures/probe-plugins/sand-probe';
         require_once $fixture . '/src/Service/ExampleService.php';
@@ -238,11 +238,12 @@ final class ConnectionRegistryTest extends TestCase
         self::assertStringContainsString("PluginHttpEntry::callback('GET', '/api/admin/v1/plugin/sand-probe/records'", $routeSource);
         self::assertStringNotContainsString('ExampleController::class', $routeSource);
 
-        $kernelFor = static function (?OrgActor $actor, bool $installed) use ($operation, $handler): BizKernel {
+        $kernelFor = static function (?OrgActor $actor, bool $enabled) use ($operation, $handler): BizKernel {
             $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
             $plugins = new MemoryPluginRegistry();
-            if ($installed) {
-                $plugins->recordInstall('sand-probe', 'sand-probe', '0.1.0', str_repeat('a', 64));
+            $plugins->recordInstall('sand-probe', 'sand-probe', '0.1.0', str_repeat('a', 64));
+            if ($enabled) {
+                $plugins->recordEnable('sand-probe');
             }
             $catalog = new PluginExecutionCatalog([[
                 'method' => 'GET',
