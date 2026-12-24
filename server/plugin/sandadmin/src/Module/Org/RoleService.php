@@ -330,8 +330,9 @@ final class RoleService
      */
     public function savePermissions(int $id, array $body, OrgActor $actor, string $requestId, ?string $ip, ?string $device): array
     {
-        $row = $this->requireRow($id);
-        $this->assertWritable($row);
+        $guardRow = $this->requireRoleGuardRow($id);
+        $this->assertWritable($guardRow);
+        $name = OrgSql::str($guardRow['name'] ?? null);
         $scope = OrgInput::requiredText($body, 'data_scope');
         if (!in_array($scope, self::SCOPES, true)) {
             throw OrgException::scopeInvalid();
@@ -340,12 +341,14 @@ final class RoleService
         if (($scope === 'custom' || $scope === 'dept') && $deptIds === [] && $scope === 'custom') {
             throw OrgException::deptRequired();
         }
-        $existingCodes = $this->assignedPermissionCodes($id);
-        $knownCodes = $this->knownPermissionCodes();
-        $codes = $this->codeList($body, $existingCodes, $knownCodes);
-        $name = OrgSql::str($row['name'] ?? null);
-        foreach ($codes as $code) {
-            if (isset($knownCodes[$code]) && !$actor->can($code)) {
+        if (!array_key_exists('base_version', $body)) {
+            throw OrgException::invalid(['base_version' => ['缺少版本号']]);
+        }
+        $rawVersion = $body['base_version'];
+        $baseVersion = is_numeric($rawVersion) ? (int) $rawVersion : -1;
+        $submittedCodes = $this->submittedCodeList($body);
+        foreach ($submittedCodes as $code) {
+            if (!$actor->can($code)) {
                 $this->audit->record(
                     $actor,
                     'role',
@@ -363,26 +366,30 @@ final class RoleService
                 throw OrgException::denied();
             }
         }
-        $version = OrgInput::optionalId($body, 'base_version') ?? 0;
-        if (!array_key_exists('base_version', $body)) {
-            throw OrgException::invalid(['base_version' => ['缺少版本号']]);
-        }
-        $rawVersion = $body['base_version'];
-        $baseVersion = is_numeric($rawVersion) ? (int) $rawVersion : -1;
-        if ($baseVersion !== OrgSql::int($row['authz_version'] ?? 0)) {
-            throw OrgException::stale();
-        }
-        unset($version);
-        $this->guardSelfLockout($id, $codes, $actor);
-        $legacyCodes = [];
-        foreach ($existingCodes as $code) {
-            if (!isset($knownCodes[$code]) && !in_array($code, PermissionRegistry::CODES, true)) {
-                $legacyCodes[] = $code;
-            }
-        }
-        $storedCodes = array_values(array_unique(array_merge($codes, $legacyCodes)));
+        $knownCodes = $this->knownPermissionCodes();
         $affected = 0;
-        $this->connection->transactional(function () use ($id, $scope, $deptIds, $storedCodes, $actor, $name, $requestId, $ip, $device, &$affected): void {
+        $this->connection->transactional(function () use ($id, $scope, $deptIds, $submittedCodes, $knownCodes, $baseVersion, $actor, $requestId, $ip, $device, &$affected): void {
+            $updated = $this->connection->executeStatement(
+                'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP'
+                . ' WHERE id = :id AND authz_version = :base_version',
+                ['scope' => $scope, 'id' => $id, 'base_version' => $baseVersion],
+            );
+            if ($updated !== 1) {
+                throw OrgException::stale();
+            }
+            $row = $this->requireRow($id);
+            $this->assertWritable($row);
+            $name = OrgSql::str($row['name'] ?? null);
+            $existingCodes = $this->assignedPermissionCodes($id);
+            $codes = $this->codeList($submittedCodes, $existingCodes, $knownCodes);
+            $this->guardSelfLockout($id, $codes, $actor);
+            $legacyCodes = [];
+            foreach ($existingCodes as $code) {
+                if (!isset($knownCodes[$code]) && !in_array($code, PermissionRegistry::CODES, true)) {
+                    $legacyCodes[] = $code;
+                }
+            }
+            $storedCodes = array_values(array_unique(array_merge($codes, $legacyCodes)));
             $this->connection->executeStatement('DELETE FROM sand_system_role_permission WHERE role_id = ?', [$id]);
             foreach ($storedCodes as $code) {
                 $this->connection->insert('sand_system_role_permission', ['role_id' => $id, 'permission_code' => $code]);
@@ -391,10 +398,6 @@ final class RoleService
             foreach ($deptIds as $deptId) {
                 $this->connection->insert('sand_system_role_dept', ['role_id' => $id, 'dept_id' => $deptId]);
             }
-            $this->connection->executeStatement(
-                'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP WHERE id = :id',
-                ['scope' => $scope, 'id' => $id],
-            );
             $this->revokeHolderSessions($id);
             $affected = OrgSql::int($this->connection->fetchOne(
                 'SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = ?',
@@ -469,6 +472,20 @@ final class RoleService
             'SELECT id, name, remark, is_system, is_super, status, data_scope, authz_version, update_time,'
             . ' (SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = sand_system_role.id) AS user_count'
             . ' FROM sand_system_role WHERE id = ?',
+            [$id],
+        );
+        if ($row === false) {
+            throw OrgException::roleNotFound();
+        }
+
+        return $row;
+    }
+
+    /** @return array<string, mixed> */
+    private function requireRoleGuardRow(int $id): array
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT id, name, is_system, is_super FROM sand_system_role WHERE id = ?',
             [$id],
         );
         if ($row === false) {
@@ -556,30 +573,47 @@ final class RoleService
     }
 
     /**
-     * 权限树外的存量码只许提交，不许新增。插件卸载、契约下线或兼容期内的
-     * 旧授权由保存流程自动保留；当前宿主权限码以提交清单为准。
-     *
      * @param array<string, mixed> $body
-     * @param list<string> $existingCodes
-     * @param array<string, true> $knownCodes
      *
      * @return list<string>
      */
-    private function codeList(array $body, array $existingCodes, array $knownCodes): array
+    private function submittedCodeList(array $body): array
     {
+        $invalid = OrgException::invalid(['permission_codes' => ['权限清单不正确']]);
         if (!isset($body['permission_codes']) || !is_array($body['permission_codes'])) {
-            throw OrgException::invalid(['permission_codes' => ['权限清单不正确']]);
+            throw $invalid;
         }
-        $existing = array_fill_keys($existingCodes, true);
         $codes = [];
         foreach ($body['permission_codes'] as $code) {
-            if (!is_string($code) || (!isset($knownCodes[$code]) && !isset($existing[$code]))) {
-                throw OrgException::invalid(['permission_codes' => ['有不认识的权限']]);
+            if (!is_string($code)) {
+                throw $invalid;
             }
             $codes[] = $code;
         }
 
         return array_values(array_unique($codes));
+    }
+
+    /**
+     * 权限树外的存量码只许提交，不许新增。插件卸载、契约下线或兼容期内的
+     * 旧授权由保存流程自动保留；当前宿主权限码以提交清单为准。
+     *
+     * @param list<string> $submittedCodes
+     * @param list<string> $existingCodes
+     * @param array<string, true> $knownCodes
+     *
+     * @return list<string>
+     */
+    private function codeList(array $submittedCodes, array $existingCodes, array $knownCodes): array
+    {
+        $existing = array_fill_keys($existingCodes, true);
+        foreach ($submittedCodes as $code) {
+            if (!isset($knownCodes[$code]) && !isset($existing[$code])) {
+                throw OrgException::invalid(['permission_codes' => ['有不认识的权限']]);
+            }
+        }
+
+        return $submittedCodes;
     }
 
     private function revokeHolderSessions(int $roleId): void
