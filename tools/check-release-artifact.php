@@ -230,9 +230,10 @@ function releaseGlobMatch(string $pattern, string $path): bool
     return preg_match('#^' . $regex . '$#', $path) === 1;
 }
 
-/** 生产启动守卫与说明文档按既有 dev 链门禁口径允许提到被禁止的开发符号。 */
+/** 生产启动守卫、制品路由校验与说明文档按既有 dev 链门禁口径允许提到被禁止的开发符号。 */
 const RELEASE_DEV_SCAN_WHITELIST = [
     'server/plugin/sandadmin/src/Bootstrap/ProductionDebugGuard.php',
+    'tools/check-production-routes.php',
     'RELEASE-NOTES-0.2.4.md',
     'RELEASE-CHECKLIST.md',
     'admin-web/README.md',

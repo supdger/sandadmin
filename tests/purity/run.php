@@ -405,6 +405,26 @@ try {
     );
 
     purityTestCase(
+        '制品路由校验器提到 dev 路由不误判执行载荷',
+        static function (string $base) use ($cleanArtifact): string {
+            purityTestCopyTree($cleanArtifact, $base . '/artifact');
+            purityTestWrite(
+                $base . '/artifact/tools/check-production-routes.php',
+                "<?php\n// DevLoginController McpController /api/admin/mcp dev-login 只是路由校验规则\n",
+            );
+            return $base . '/artifact';
+        },
+        $releaseScript,
+        ['--artifact={target}', '--json'],
+        0,
+        true,
+        [],
+        null,
+        $failures,
+        $passed,
+    );
+
+    purityTestCase(
         '未知扩展名文件不再静默跳过',
         static function (string $base) use ($cleanCore): string {
             purityTestCopyTree($cleanCore, $base . '/root');

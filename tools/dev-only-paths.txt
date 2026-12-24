@@ -40,6 +40,7 @@ rm server/plugin/sandadmin/config/mcp-prod-strip.json
 rm tools/mcp-selfhost-smoke.sh
 
 # ── 测试与开发期门禁/工具，发布包不携带 ───────────────────────
+rm server/tests
 rm server/plugin/sandadmin/tests
 rm tests
 rm server/plugin/sandadmin/phpunit.xml.dist
