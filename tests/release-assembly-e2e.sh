@@ -133,6 +133,8 @@ runtime_digest_before="$(sha256sum \
     "$SERVER/plugin/sandadmin/config/route.generated.php" \
     "$SERVER/plugin/sandadmin/config/plugin-routes.generated.json" \
     "$SERVER/plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php" \
+    "$SERVER/plugin/sand-hello/config/route.php" \
+    "$SERVER/plugin/sand-hello/config/route.generated.php" \
     | sha256sum | awk '{print $1}')"
 set +e
 rejected_output="$(cd "$TMP/deploy/sandadmin-e2e" && bash tools/upgrade-assembly.sh \
@@ -148,8 +150,10 @@ runtime_digest_after="$(sha256sum \
     "$SERVER/plugin/sandadmin/config/route.generated.php" \
     "$SERVER/plugin/sandadmin/config/plugin-routes.generated.json" \
     "$SERVER/plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php" \
+    "$SERVER/plugin/sand-hello/config/route.php" \
+    "$SERVER/plugin/sand-hello/config/route.generated.php" \
     | sha256sum | awk '{print $1}')"
-[ "$runtime_digest_after" = "$runtime_digest_before" ] || fail "拒绝的实例升级没有恢复原宿主契约产物"
+[ "$runtime_digest_after" = "$runtime_digest_before" ] || fail "拒绝的实例升级没有恢复原运行期契约产物"
 still_release="$(php -r '$m = json_decode((string) file_get_contents($argv[1]), true); echo is_array($m) ? ($m["release_id"] ?? "") : "";' \
     "$SERVER/config/plugin/sandadmin/assembly/current.json")"
 [ "$still_release" = "rel_instance_upgrade_e2e" ] || fail "拒绝的实例升级改动了激活指针"

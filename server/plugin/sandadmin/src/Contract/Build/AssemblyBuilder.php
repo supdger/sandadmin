@@ -169,7 +169,14 @@ final class AssemblyBuilder
         );
 
         if ($config->runtimeBackup !== null) {
-            RuntimeArtifactBackup::fromDocument($repoRoot, $config->runtimeBackup);
+            $runtimeBackup = RuntimeArtifactBackup::fromDocument($repoRoot, $config->runtimeBackup);
+            $expectedBackupPaths = ContractBuild::runtimeArtifactPaths($config->managedPlugins);
+            $actualBackupPaths = $runtimeBackup->paths();
+            sort($expectedBackupPaths);
+            sort($actualBackupPaths);
+            if ($actualBackupPaths !== $expectedBackupPaths) {
+                throw new \RuntimeException('运行期契约产物快照路径集合与本次受管插件不一致');
+            }
             $members['runtime-backup.json'] = AssemblyManifest::encodeJson($config->runtimeBackup);
         }
 
