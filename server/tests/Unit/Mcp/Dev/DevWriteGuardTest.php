@@ -534,6 +534,35 @@ final class DevWriteGuardTest extends TestCase
         $this->assertOriginalLedger($state, $path);
     }
 
+    public function testDirectoryReplacementDuringFinalCommitReviewIsMovedBackWithoutOverwriting(): void
+    {
+        [$root, $state, $path, $executionId] = $this->registeredUpdate();
+        self::assertSame(
+            'WRITE_MANUAL_MODIFICATION_DETECTED',
+            $this->runInterleavedWrite($root, $state, $path, $executionId, 'directory-final'),
+        );
+        self::assertDirectoryExists($root . '/' . $path);
+        self::assertSame([], glob(dirname($root . '/' . $path) . '/.sand-dev-write-*'));
+        $this->assertOriginalLedger($state, $path);
+    }
+
+    public function testTemporaryDisappearingAfterPublicationDoesNotMakeLedgerStale(): void
+    {
+        [$root, $state, $path, $executionId] = $this->registeredUpdate();
+        self::assertSame(
+            'ok',
+            $this->runInterleavedWrite($root, $state, $path, $executionId, 'cleanup-vanish'),
+        );
+        self::assertSame('candidate content', file_get_contents($root . '/' . $path));
+        $ledger = json_decode((string) file_get_contents($state . '/write-ledger.json'), true);
+        self::assertIsArray($ledger);
+        $files = $ledger['files'] ?? null;
+        self::assertIsArray($files);
+        $entry = $files[$path] ?? null;
+        self::assertIsArray($entry);
+        self::assertSame(hash('sha256', 'candidate content'), $entry['sha256'] ?? null);
+    }
+
     public function testHardLinkedExistingTargetIsNeverModified(): void
     {
         [$root, $state, $path, $executionId] = $this->registeredUpdate();
@@ -783,6 +812,11 @@ function fstat($handle): array|false
             file_put_contents($target . '.human', 'human final content');
             rename($target . '.human', $target);
         }
+        if ($arguments[6] === 'directory-final') {
+            $mutated = true;
+            unlink($target);
+            mkdir($target);
+        }
     }
     return $stat;
 }
@@ -803,6 +837,13 @@ function link(string $from, string $to): bool
     if ($arguments[6] === 'publish-conflict' && $to === $target && str_ends_with($from, '.tmp')) {
         file_put_contents($to, 'human concurrent content');
         return false;
+    }
+    if ($arguments[6] === 'cleanup-vanish' && $to === $target && str_ends_with($from, '.tmp')) {
+        $linked = \link($from, $to);
+        if ($linked) {
+            unlink($from);
+        }
+        return $linked;
     }
     if ($arguments[6] === 'parent-link' || $arguments[6] === 'symlink-link') {
         $parent = dirname($to);

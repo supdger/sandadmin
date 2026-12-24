@@ -414,9 +414,8 @@ final class DevWriteGuard
                     $directoryHandle,
                     $content,
                 );
-                if (!$this->removeOwnedTemporary($temporary, $targetHandle)) {
-                    throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '临时文件清理失败，账本未更新', ['path' => $path]);
-                }
+                // 此时新内容已经独占发布；临时名是否被外部动过都不再影响账本真实性，只做尽力清理。
+                $this->removeOwnedTemporary($temporary, $targetHandle);
                 $temporary = null;
             } else {
                 // 源和目标同目录；父目录被移走时源路径也失效，link 不会向替代目录发布。
@@ -500,7 +499,7 @@ final class DevWriteGuard
                 throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '无法移开现有目标，写入已中止', ['path' => $path]);
             }
             $movedAside = true;
-            $asideState = $this->inspectTargetState($backup, $path);
+            $asideState = $this->inspectAsideState($backup, $path);
             if (!$this->sameTargetState($expected, $asideState)) {
                 throw $this->manualModificationException(
                     $executionId,
@@ -552,6 +551,44 @@ final class DevWriteGuard
         }
     }
 
+    /**
+     * 备份里可能是并发人工放入的目录；不能用 inspectTargetState 的“必须普通文件”口径挡住恢复。
+     *
+     * @return TargetState
+     */
+    private function inspectAsideState(string $backup, string $path): array
+    {
+        clearstatcache(true, $backup);
+        $stat = @lstat($backup);
+        if ($stat === false) {
+            return [
+                'exists' => false,
+                'sha256' => null,
+                'device' => null,
+                'inode' => null,
+                'mtime' => null,
+                'size' => null,
+            ];
+        }
+        $fields = $this->statFields($stat, $path);
+        $hash = null;
+        if (($stat['mode'] & 0170000) === 0100000) {
+            $hash = hash_file('sha256', $backup);
+            if (!is_string($hash)) {
+                throw new WriteGuardException('WRITE_TARGET_UNREADABLE', '备份文件不可读，写入已中止', ['path' => $path]);
+            }
+        }
+
+        return [
+            'exists' => true,
+            'sha256' => $hash,
+            'device' => $fields['device'],
+            'inode' => $fields['inode'],
+            'mtime' => $fields['mtime'],
+            'size' => $fields['size'],
+        ];
+    }
+
     /** @param TargetState $asideState */
     private function restoreAsideTarget(string $backup, string $absolute, array $asideState, string $path): bool
     {
@@ -560,16 +597,28 @@ final class DevWriteGuard
             return false;
         }
         try {
-            $current = $this->inspectTargetState($backup, $path);
+            $current = $this->inspectAsideState($backup, $path);
         } catch (WriteGuardException) {
             return false;
         }
-        if (!$this->sameTargetState($asideState, $current) || !@link($backup, $absolute)) {
+        if (!$this->sameTargetState($asideState, $current)) {
             return false;
         }
-        @unlink($backup);
+        $stat = @lstat($backup);
+        if ($stat === false) {
+            return false;
+        }
+        $type = $stat['mode'] & 0170000;
+        if ($type === 0100000) {
+            if (!@link($backup, $absolute)) {
+                return false;
+            }
+            @unlink($backup);
 
-        return true;
+            return true;
+        }
+        // rename 目录不会覆盖普通文件或非空目录；空目录没有文件内容可丢。
+        return $type === 0040000 && @rename($backup, $absolute);
     }
 
     /** @param resource $handle */
