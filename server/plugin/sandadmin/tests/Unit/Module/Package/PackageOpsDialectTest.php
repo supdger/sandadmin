@@ -136,7 +136,9 @@ final class PackageOpsDialectTest extends TestCase
         self::assertIsArray($executed);
         self::assertSame(0, $executed['params']['purge'] ?? null);
         self::assertSame(2, $executed['params']['authz_version'] ?? null);
-        $executorPayload = json_decode((string) ($executed['params']['payload'] ?? ''), true);
+        $payloadJson = $executed['params']['payload'] ?? null;
+        self::assertIsString($payloadJson);
+        $executorPayload = json_decode($payloadJson, true);
         self::assertIsArray($executorPayload);
         self::assertSame(SudoScope::hashPayload($browserPayload), $executorPayload['request_hash'] ?? null);
         self::assertArrayNotHasKey('zip', $executorPayload);
