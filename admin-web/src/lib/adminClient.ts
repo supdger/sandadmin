@@ -241,7 +241,7 @@ function waitForSudoRetry<T>(error: AdminApiError, retry: () => Promise<T>): Pro
   });
 }
 
-async function failOrRetryAfterSudo<T>(error: AdminApiError, retry: () => Promise<T>): Promise<T> {
+async function retryAfterSudo<T>(error: AdminApiError, retry: () => Promise<T>): Promise<T> {
   if (error.code === 'SUDO_REQUIRED') {
     return waitForSudoRetry(error, retry);
   }
@@ -343,7 +343,7 @@ async function request<T>(
         system: false,
         retryAfterMs,
       });
-      return failOrRetryAfterSudo(error, () => request(method, path, body, options));
+      return retryAfterSudo(error, () => request(method, path, body, options));
     }
 
     // 成功信封唯一合法形态：{code:'OK', message, data, request_id}；
@@ -433,7 +433,7 @@ async function requestDownload(
         system: status >= 500,
         retryAfterMs,
       });
-      return failOrRetryAfterSudo(error, () => requestDownload(path, options));
+      return retryAfterSudo(error, () => requestDownload(path, options));
     }
 
     const disposition = res.headers.get('content-disposition') ?? '';
@@ -549,7 +549,7 @@ export async function adminUpload<T>(
         system: false,
         retryAfterMs,
       });
-      return failOrRetryAfterSudo(error, () => adminUpload(path, form, options));
+      return retryAfterSudo(error, () => adminUpload(path, form, options));
     }
 
     if (

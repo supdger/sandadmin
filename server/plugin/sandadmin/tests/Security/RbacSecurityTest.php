@@ -139,7 +139,8 @@ final class RbacSecurityTest extends SecurityCase
 
         $expiredSession = $this->addSessionWithToken($operatorId);
         $this->conn->update('sand_system_session', [
-            'expire_time' => gmdate('Y-m-d H:i:s', time() - 60),
+            'create_time' => gmdate('Y-m-d H:i:s', time() - 7200),
+            'expire_time' => gmdate('Y-m-d H:i:s', time() - 3600),
         ], ['id' => $expiredSession['id']]);
         $expired = $this->httpJson('POST', '/api/admin/v1/sudo/confirm', $expiredSession['token'], ['password' => self::PASSWORD]);
         self::assertSame(401, $expired['status']);
