@@ -214,6 +214,8 @@ final class TaskStorePgTest extends PgTaskCase
         }
 
         $store->reportProgress($task->publicId, 'w1', '导出中', 60, $now->modify('+10 seconds'), 60);
+        // 同秒同值心跳在 MySQL 是零行变更，但仍属于持有者的有效续租。
+        $store->reportProgress($task->publicId, 'w1', '导出中', 60, $now->modify('+10 seconds'), 60);
         $running = $store->findByPublicId($task->publicId);
         self::assertSame(60, $running?->progress);
         self::assertSame('导出中', $running->stage);

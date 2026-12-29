@@ -411,6 +411,26 @@ final class PdoTaskStore implements TaskStore
             'worker' => $workerId,
         ]);
         if ($statement->rowCount() !== 1) {
+            $this->assertProgressOwner($publicId, $workerId);
+        }
+    }
+
+    /**
+     * MySQL 对同秒同值心跳会返回 0 行变更；这并不代表 WHERE 没匹配，
+     * 只在零变更时补查归属，真正换 worker/终态仍按租约失效拒绝。
+     */
+    private function assertProgressOwner(string $publicId, string $workerId): void
+    {
+        $statement = $this->prepare(
+            'SELECT state, locked_by FROM ' . self::TABLE
+            . ' WHERE public_id = ' . $this->dialect->uuidParameter(':public_id')
+        );
+        $statement->execute(['public_id' => $publicId]);
+        $row = $this->row($statement);
+        if (!is_array($row)
+            || self::readString($row['state'] ?? null) !== TaskState::Running->value
+            || self::nullableText($row['locked_by'] ?? null) !== $workerId
+        ) {
             self::throwLeaseExpired();
         }
     }
