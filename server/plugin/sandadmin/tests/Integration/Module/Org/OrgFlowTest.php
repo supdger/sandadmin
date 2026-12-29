@@ -1052,17 +1052,28 @@ final class OrgFlowTest extends TestCase
     /** @param list<string> $permissions */
     private function newLimitedSudoActor(string $username, string $phone, string $nickname, array $permissions): OrgActor
     {
+        self::$conn->insert('sand_system_role', [
+            'name' => '授权范围' . $username,
+            'code' => 'scope_' . $username,
+            'data_scope' => 'all',
+            'status' => 1,
+        ]);
+        $visibilityRoleId = (int) self::$conn->lastInsertId();
         self::$conn->insert('sand_system_user', [
             'username' => $username,
             'phone' => $phone,
             'nickname' => $nickname,
             'password_hash' => password_hash('temp-pass-1', PASSWORD_ARGON2ID),
             'dept_id' => $this->actor->deptId,
-            'is_super' => false,
-            'is_admin' => true,
+            'is_super' => 0,
+            'is_admin' => 1,
             'status' => 1,
         ]);
         $userId = (int) self::$conn->lastInsertId();
+        self::$conn->insert('sand_system_user_role', [
+            'user_id' => $userId,
+            'role_id' => $visibilityRoleId,
+        ]);
         $sessionId = $this->addSudoSession($userId);
 
         return new OrgActor($userId, $nickname, $this->actor->deptId, false, $permissions, $sessionId);
