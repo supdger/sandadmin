@@ -148,7 +148,7 @@ final class RoleService
         $before = $this->requireRow($id);
         $name = OrgSql::str($before['name'] ?? null);
         try {
-            $this->connection->transactional(function () use ($id, $body, $actor, $before, $requestId, $ip, $device): void {
+            $this->withHolderLockOrder($id, function (array $holderRows) use ($id, $body, $actor, $before, $requestId, $ip, $device): void {
                 $locked = $this->connection->fetchAssociative(
                     'SELECT id, is_system, is_super, status FROM sand_system_role WHERE id = :id FOR UPDATE',
                     ['id' => $id],
@@ -157,6 +157,7 @@ final class RoleService
                     throw OrgException::roleNotFound();
                 }
                 $this->assertWritable($locked);
+                $this->assertCurrentHoldersLocked($id, $holderRows);
                 (new OrgAuthority($this->connection))->assertRoleWriteWithin($actor, $id);
                 $draft = $this->draft($body);
                 $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($locked['status'] ?? 1));
@@ -215,100 +216,82 @@ final class RoleService
         $moved = 0;
         $replacementName = null;
         try {
-            $attempt = 0;
-            while (true) {
-                $attempt++;
-                try {
-                    $this->connection->transactional(function () use ($id, $replacementRoleId, $actor, $name, $requestId, $ip, $device, &$moved, &$replacementName): void {
-                        $moved = 0;
-                        $replacementName = null;
-                        $this->lockActiveSuperUsers();
-                        $holderRows = $this->lockHolderRows($id);
-                        $lockIds = [$id];
-                        if ($replacementRoleId !== null && $replacementRoleId > 0 && $replacementRoleId !== $id) {
-                            $lockIds[] = $replacementRoleId;
-                        }
-                        $lockedRoles = $this->lockRoleRows($lockIds);
-                        $lockedRole = $lockedRoles[$id] ?? null;
-                        if ($lockedRole === null) {
-                            throw OrgException::roleNotFound();
-                        }
-                        $this->assertWritable($lockedRole);
-                        $authority = new OrgAuthority($this->connection);
-                        $authority->assertRoleWriteWithin($actor, $id);
-                        $userIds = $this->holderUserIds($id);
-                        foreach ($userIds as $userId) {
-                            if (!isset($holderRows[$userId])) {
-                                throw OrgException::stale();
-                            }
-                        }
-                        $moved = count($userIds);
-                        if ($moved > 0) {
-                            if ($replacementRoleId === null || $replacementRoleId <= 0) {
-                                $reason = '还有 ' . $moved . ' 个人在用这个角色，先给他们换一个角色再删除';
-                                throw OrgException::invalid(['replacement_role_id' => [$reason]], $reason);
-                            }
-                            if ($replacementRoleId === $id) {
-                                throw OrgException::invalid(
-                                    ['replacement_role_id' => ['不能换成正在删除的这个角色']],
-                                    '不能换成正在删除的这个角色',
-                                );
-                            }
-                            $replacement = $lockedRoles[$replacementRoleId] ?? null;
-                            if ($replacement === null) {
-                                throw OrgException::roleNotFound();
-                            }
-                            if (OrgSql::int($replacement['status'] ?? 1) !== 1) {
-                                throw OrgException::invalid(
-                                    ['replacement_role_id' => [ErrorText::detail('role_replacement_disabled')]],
-                                    ErrorText::detail('role_replacement_disabled'),
-                                );
-                            }
-                            $replacementName = OrgSql::str($replacement['name'] ?? null);
-                            $replacementIsSuper = $this->truthy($replacement['is_super'] ?? false);
-                            foreach ($userIds as $userId) {
-                                $target = $holderRows[$userId] ?? null;
-                                if ($target === null) {
-                                    throw OrgException::stale();
-                                }
-                                $nextRoleIds = [];
-                                foreach ($this->userAuthorization->roleIdsForUser($userId) as $roleId) {
-                                    if ($roleId !== $id) {
-                                        $nextRoleIds[] = $roleId;
-                                    }
-                                }
-                                if (!in_array($replacementRoleId, $nextRoleIds, true)) {
-                                    $nextRoleIds[] = $replacementRoleId;
-                                }
-                                sort($nextRoleIds);
-                                $deptId = ($target['dept_id'] ?? null) === null ? null : OrgSql::int($target['dept_id']);
-                                $this->userAuthorization->assertWriteWithinActor($target, $actor, $nextRoleIds, $deptId);
-                            }
-                            if ($replacementIsSuper) {
-                                $this->sudo->assertActive($actor);
-                            }
-                            $this->connection->executeStatement(
-                                'INSERT INTO sand_system_user_role (user_id, role_id)'
-                                . ' SELECT ur.user_id, :new_id FROM sand_system_user_role ur'
-                                . ' JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL'
-                                . ' WHERE ur.role_id = :old_id'
-                                . ' AND NOT EXISTS (SELECT 1 FROM sand_system_user_role held WHERE held.user_id = ur.user_id AND held.role_id = :new_id)',
-                                ['new_id' => $replacementRoleId, 'old_id' => $id],
-                            );
-                            $this->revokeHolderSessions($id);
-                        }
-                        $this->connection->executeStatement('DELETE FROM sand_system_role WHERE id = ?', [$id]);
-                        $this->refreshAdminFlags($userIds);
-                        $detail = $replacementName === null ? '删除了角色' . $name : '删除了角色' . $name . '，' . $moved . '个人换成了' . $replacementName;
-                        $this->audit->record($actor, 'role', 'delete', $detail, 'role', (string) $id, $name, $requestId, $ip, $device);
-                    });
-                    break;
-                } catch (OrgException $error) {
-                    if ($error->errorCode !== ErrorCodeRegistry::STALE_VERSION || $attempt >= 3) {
-                        throw $error;
-                    }
+            $this->withHolderLockOrder($id, function (array $holderRows) use ($id, $replacementRoleId, $actor, $name, $requestId, $ip, $device, &$moved, &$replacementName): void {
+                $moved = 0;
+                $replacementName = null;
+                $lockIds = [$id];
+                if ($replacementRoleId !== null && $replacementRoleId > 0 && $replacementRoleId !== $id) {
+                    $lockIds[] = $replacementRoleId;
                 }
-            }
+                $lockedRoles = $this->lockRoleRows($lockIds);
+                $lockedRole = $lockedRoles[$id] ?? null;
+                if ($lockedRole === null) {
+                    throw OrgException::roleNotFound();
+                }
+                $this->assertWritable($lockedRole);
+                $authority = new OrgAuthority($this->connection);
+                $authority->assertRoleWriteWithin($actor, $id);
+                $userIds = $this->assertCurrentHoldersLocked($id, $holderRows);
+                $moved = count($userIds);
+                if ($moved > 0) {
+                    if ($replacementRoleId === null || $replacementRoleId <= 0) {
+                        $reason = '还有 ' . $moved . ' 个人在用这个角色，先给他们换一个角色再删除';
+                        throw OrgException::invalid(['replacement_role_id' => [$reason]], $reason);
+                    }
+                    if ($replacementRoleId === $id) {
+                        throw OrgException::invalid(
+                            ['replacement_role_id' => ['不能换成正在删除的这个角色']],
+                            '不能换成正在删除的这个角色',
+                        );
+                    }
+                    $replacement = $lockedRoles[$replacementRoleId] ?? null;
+                    if ($replacement === null) {
+                        throw OrgException::roleNotFound();
+                    }
+                    if (OrgSql::int($replacement['status'] ?? 1) !== 1) {
+                        throw OrgException::invalid(
+                            ['replacement_role_id' => [ErrorText::detail('role_replacement_disabled')]],
+                            ErrorText::detail('role_replacement_disabled'),
+                        );
+                    }
+                    $replacementName = OrgSql::str($replacement['name'] ?? null);
+                    $replacementIsSuper = $this->truthy($replacement['is_super'] ?? false);
+                    foreach ($userIds as $userId) {
+                        $target = $holderRows[$userId] ?? null;
+                        if ($target === null) {
+                            throw new RoleHolderSetChanged();
+                        }
+                        $nextRoleIds = [];
+                        foreach ($this->userAuthorization->roleIdsForUser($userId) as $roleId) {
+                            if ($roleId !== $id) {
+                                $nextRoleIds[] = $roleId;
+                            }
+                        }
+                        if (!in_array($replacementRoleId, $nextRoleIds, true)) {
+                            $nextRoleIds[] = $replacementRoleId;
+                        }
+                        sort($nextRoleIds);
+                        $deptId = ($target['dept_id'] ?? null) === null ? null : OrgSql::int($target['dept_id']);
+                        $this->userAuthorization->assertWriteWithinActor($target, $actor, $nextRoleIds, $deptId);
+                    }
+                    if ($replacementIsSuper) {
+                        $this->sudo->assertActive($actor);
+                    }
+                    $this->connection->executeStatement(
+                        'INSERT INTO sand_system_user_role (user_id, role_id)'
+                        . ' SELECT ur.user_id, :new_id FROM sand_system_user_role ur'
+                        . ' JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL'
+                        . ' WHERE ur.role_id = :old_id'
+                        . ' AND NOT EXISTS (SELECT 1 FROM sand_system_user_role held WHERE held.user_id = ur.user_id AND held.role_id = :new_id)',
+                        ['new_id' => $replacementRoleId, 'old_id' => $id],
+                    );
+                    $this->revokeHolderSessions($id);
+                }
+                $this->connection->executeStatement('DELETE FROM sand_system_role WHERE id = ?', [$id]);
+                $this->refreshAdminFlags($userIds);
+                $detail = $replacementName === null ? '删除了角色' . $name : '删除了角色' . $name . '，' . $moved . '个人换成了' . $replacementName;
+                $this->audit->record($actor, 'role', 'delete', $detail, 'role', (string) $id, $name, $requestId, $ip, $device);
+            });
         } catch (\Throwable $error) {
             if ($error instanceof OrgException) {
                 $this->recordDenied($error, $actor, 'delete', 'role', (string) $id, $name, $requestId, $ip, $device);
@@ -383,7 +366,7 @@ final class RoleService
         $row = $this->requireRow($id);
         $name = OrgSql::str($row['name'] ?? null);
         try {
-            $this->connection->transactional(function () use ($id, $status, $actor, $name, $requestId, $ip, $device): void {
+            $this->withHolderLockOrder($id, function (array $holderRows) use ($id, $status, $actor, $name, $requestId, $ip, $device): void {
                 $locked = $this->connection->fetchAssociative(
                     'SELECT id, is_system, is_super, status FROM sand_system_role WHERE id = :id FOR UPDATE',
                     ['id' => $id],
@@ -392,6 +375,7 @@ final class RoleService
                     throw OrgException::roleNotFound();
                 }
                 $this->assertWritable($locked);
+                $this->assertCurrentHoldersLocked($id, $holderRows);
                 (new OrgAuthority($this->connection))->assertRoleWriteWithin($actor, $id);
                 $this->sudo->assertActive($actor);
                 $statusChanged = $status !== OrgSql::int($locked['status'] ?? 1);
@@ -478,13 +462,14 @@ final class RoleService
         $affected = 0;
         $overreach = false;
         try {
-            $this->connection->transactional(function () use ($id, $scope, $effectiveDeptIds, $submittedCodes, $knownCodes, $baseVersion, $actor, $requestId, $ip, $device, &$affected, &$overreach): void {
+            $this->withHolderLockOrder($id, function (array $holderRows) use ($id, $scope, $effectiveDeptIds, $submittedCodes, $knownCodes, $baseVersion, $actor, $requestId, $ip, $device, &$affected, &$overreach): void {
                 $lockedRoles = $this->lockRoleRows([$id]);
                 $row = $lockedRoles[$id] ?? null;
                 if ($row === null) {
                     throw OrgException::roleNotFound();
                 }
                 $this->assertWritable($row);
+                $userIds = $this->assertCurrentHoldersLocked($id, $holderRows);
                 $name = OrgSql::str($row['name'] ?? null);
                 $existingCodes = $this->assignedPermissionCodes($id);
                 $codes = $this->codeList($submittedCodes, $existingCodes, $knownCodes);
@@ -526,10 +511,7 @@ final class RoleService
                 }
                 $this->revokeHolderSessions($id);
                 $this->refreshHolderAdminFlags($id);
-                $affected = OrgSql::int($this->connection->fetchOne(
-                    'SELECT COUNT(*) FROM sand_system_user_role ur JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL WHERE ur.role_id = ?',
-                    [$id],
-                ));
+                $affected = count($userIds);
                 $this->audit->record($actor, 'role', 'update', '保存了角色' . $name . '的权限', 'role', (string) $id, $name, $requestId, $ip, $device);
             });
         } catch (\Throwable $error) {
@@ -695,6 +677,51 @@ final class RoleService
     }
 
     /**
+     * 角色写和用户写统一先用户后角色。名单在持角色锁后变长时整笔回滚重试，
+     * 重试会从最新的持有人名单重新按顺序加锁。
+     *
+     * @param \Closure(array<int, array<string, mixed>>): void $work
+     */
+    private function withHolderLockOrder(int $roleId, \Closure $work): void
+    {
+        $attempt = 0;
+        while (true) {
+            $attempt++;
+            try {
+                $this->connection->transactional(function () use ($roleId, $work): void {
+                    $this->lockActiveSuperUsers();
+                    $work->__invoke($this->lockHolderRows($roleId));
+                });
+                return;
+            } catch (RoleHolderSetChanged) {
+                if ($attempt >= 3) {
+                    throw OrgException::stale();
+                }
+            }
+        }
+    }
+
+    /**
+     * 角色行锁到手后重新确认没有新持有人；新持有人还没按顺序锁用户行，
+     * 只能交给外层重试，不能在这里倒回去补锁。
+     *
+     * @param array<int, array<string, mixed>> $holderRows
+     *
+     * @return list<int>
+     */
+    private function assertCurrentHoldersLocked(int $roleId, array $holderRows): array
+    {
+        $userIds = $this->holderUserIds($roleId);
+        foreach ($userIds as $userId) {
+            if (!isset($holderRows[$userId])) {
+                throw new RoleHolderSetChanged();
+            }
+        }
+
+        return $userIds;
+    }
+
+    /**
      * 先按编号锁住删除前的持有人。角色锁到手后如果名单变长，外层会回滚重试，
      * 不能在这种情况下持角色锁后回头补锁用户。
      *
@@ -708,7 +735,7 @@ final class RoleService
                 $rows[$userId] = $this->userAuthorization->lockUser($userId);
             } catch (OrgException $error) {
                 if ($error->errorCode === ErrorCodeRegistry::USER_NOT_FOUND) {
-                    throw OrgException::stale();
+                    throw new RoleHolderSetChanged();
                 }
                 throw $error;
             }

@@ -63,7 +63,7 @@ final class ProbeConnection extends Connection
 }
 
 /** 在真正锁用户前先发出信号，让父进程确认删除流程还没碰角色行。 */
-final class UserLockProbeConnection extends Connection
+final class UserLockProbe extends Connection
 {
     private ?string $hitFile = null;
 
@@ -274,7 +274,7 @@ final class RoleSessionRevocationTest extends OrgCase
             $code = 1;
             try {
                 $params = DatabaseUrlParser::parse($url);
-                $params['wrapperClass'] = UserLockProbeConnection::class;
+                $params['wrapperClass'] = UserLockProbe::class;
                 $child = DriverManager::getConnection($params);
                 $child->probeHitFile($hitFile);
                 $roles = new RoleService($child, new OrgAudit($child), new OrgIdempotency(null));
