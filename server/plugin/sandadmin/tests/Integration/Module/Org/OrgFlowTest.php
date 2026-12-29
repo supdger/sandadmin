@@ -114,7 +114,7 @@ final class OrgFlowTest extends TestCase
 
     public function testScopedAdminCanConfigureCreatedRoleWithinOwnScope(): void
     {
-        $limitedActor = new OrgActor(0, '受限管理员', null, false, [
+        $limitedActor = $this->newScopedSudoActor([
             PermissionRegistry::ROLE_CREATE,
             PermissionRegistry::ROLE_PERMISSION_UPDATE,
             PermissionRegistry::USER_INDEX,
@@ -947,6 +947,30 @@ final class OrgFlowTest extends TestCase
         $sessionId = $this->addSudoSession($ownerId);
 
         return new OrgActor($ownerId, $nickname, null, true, ['*'], $sessionId);
+    }
+
+    /** @param list<string> $permissions */
+    private function newScopedSudoActor(array $permissions): OrgActor
+    {
+        self::$conn->insert('sand_system_dept', [
+            'name' => '甲测受限管理员部门',
+            'status' => 1,
+        ]);
+        $deptId = (int) self::$conn->lastInsertId();
+        self::$conn->insert('sand_system_user', [
+            'username' => 'scopedadmin',
+            'phone' => '13700009902',
+            'nickname' => '受限管理员',
+            'password_hash' => password_hash('temp-pass-1', PASSWORD_ARGON2ID),
+            'dept_id' => $deptId,
+            'is_super' => 0,
+            'is_admin' => 1,
+            'status' => 1,
+        ]);
+        $userId = (int) self::$conn->lastInsertId();
+        $sessionId = $this->addSudoSession($userId);
+
+        return new OrgActor($userId, '受限管理员', $deptId, false, $permissions, $sessionId);
     }
 
     private function newSudoActor(string $username, string $phone, string $nickname): OrgActor
