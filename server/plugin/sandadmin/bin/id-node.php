@@ -18,13 +18,14 @@ if (class_exists(\Dotenv\Dotenv::class) && is_file($envFile)) {
 }
 
 use Sandadmin\Bootstrap\IdGeneratorGuard;
+use Sandadmin\Bootstrap\KernelApp;
 use Sandadmin\Infra\Id\SnowflakeConfig;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 
 if (is_file(dirname(__DIR__, 3) . '/support/gssencmode.php')) {
     require_once dirname(__DIR__, 3) . '/support/gssencmode.php';
 }
-if (class_exists(\Webman\Config::class)) {
+if (class_exists(\Webman\Config::class) && !KernelApp::mount(dirname(__DIR__, 3), ['route', 'container'])) {
     \Webman\Config::load(dirname(__DIR__, 3) . '/config', ['route', 'container']);
     \Webman\Config::load(dirname(__DIR__, 3) . '/plugin/sandadmin/config', ['route', 'container'], 'plugin.sandadmin');
 }

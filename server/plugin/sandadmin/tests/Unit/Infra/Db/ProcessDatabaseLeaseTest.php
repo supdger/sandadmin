@@ -131,6 +131,66 @@ final class ProcessDatabaseLeaseTest extends TestCase
         self::assertSame(1, self::numericOne($fresh->fetchColumn()));
     }
 
+    public function testLeasedStatementIteratorDoesNotPinPhysicalSessionAndInvalidates(): void
+    {
+        $budget = new ConnectionBudget(1);
+        $database = $this->database($budget);
+        $database->pdo();
+        $sessionRef = \WeakReference::create($this->sessions[0]);
+        $this->sessions = [];
+
+        $native = $database->dbal()->getNativeConnection();
+        self::assertInstanceOf(ProcessNativePdo::class, $native);
+
+        $complete = $native->query('SELECT 1 AS n UNION ALL SELECT 2 AS n');
+        self::assertNotFalse($complete);
+        $complete->setFetchMode(PDO::FETCH_ASSOC);
+        $rows = [];
+        foreach ($complete as $index => $row) {
+            self::assertIsInt($index);
+            $rows[$index] = $row;
+        }
+        self::assertSame([
+            0 => ['n' => 1],
+            1 => ['n' => 2],
+        ], $rows);
+
+        $midStream = $native->query('SELECT 10 AS n UNION ALL SELECT 20 AS n');
+        self::assertNotFalse($midStream);
+        $midStream->setFetchMode(PDO::FETCH_ASSOC);
+        $midIterator = $midStream->getIterator();
+        $midIterator->rewind();
+        self::assertTrue($midIterator->valid());
+        self::assertSame(0, $midIterator->key());
+        self::assertSame(['n' => 10], $midIterator->current());
+
+        $pending = $native->query('SELECT 30 AS n');
+        self::assertNotFalse($pending);
+        $pendingIterator = $pending->getIterator();
+
+        $database->pdo()->beginTransaction();
+        $database->close();
+
+        self::assertSame(0, $budget->active(), '外部持有语句迭代器也不得阻止预算释放');
+        self::assertNull($sessionRef->get(), '外部持有语句迭代器不得继续钉住底层物理 PDO 连接');
+
+        try {
+            $midIterator->next();
+            self::fail('会话作废后继续推进迭代器必须失败');
+        } catch (\PDOException) {
+        }
+        try {
+            $pendingIterator->rewind();
+            self::fail('会话作废后启动已获取的迭代器必须失败');
+        } catch (\PDOException) {
+        }
+        try {
+            $pending->getIterator();
+            self::fail('会话作废后再次获取迭代器必须失败');
+        } catch (\PDOException) {
+        }
+    }
+
     /** @var list<PDO> */
     private array $sessions = [];
 

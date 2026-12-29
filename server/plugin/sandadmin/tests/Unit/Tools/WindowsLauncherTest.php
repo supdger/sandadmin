@@ -91,12 +91,13 @@ final class WindowsLauncherTest extends TestCase
             self::fail('windows.php 缺少进程脚本 heredoc 模板');
         }
         $template = $match[1];
-        $template = strtr($template, [
+
+        return strtr($template, [
+            '\\\\' => '\\',
+            '\\$' => '$',
             '$processParam' => 'demo',
             '$configParam' => "config('process')['demo']",
             '$autoloadFile' => var_export($autoloadFile, true),
         ]);
-
-        return str_replace('\\$', '$', $template);
     }
 }

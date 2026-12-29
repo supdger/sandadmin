@@ -129,9 +129,23 @@ final class LeasedPdoStatement extends PDOStatement
         return true;
     }
 
+    /** @return Iterator<int, mixed> */
     public function getIterator(): Iterator
     {
-        return $this->statement()->getIterator();
+        // 先校验租约有效，不把裸 PDOStatement 交给原生迭代器，避免外部持有迭代器时钉死底层会话。
+        $this->statement();
+
+        return $this->iterate();
+    }
+
+    /** @return \Generator<int, mixed, mixed, void> */
+    private function iterate(): \Generator
+    {
+        $index = 0;
+        while (($row = $this->statement()->fetch()) !== false) {
+            yield $index => $row;
+            $index++;
+        }
     }
 
     private function statement(): PDOStatement
