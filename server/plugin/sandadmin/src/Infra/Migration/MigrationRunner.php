@@ -1143,6 +1143,10 @@ final class MigrationRunner
         if (!in_array($attempt->state, [MigrationAttempt::STATE_EXECUTING, MigrationAttempt::STATE_SQL_DONE], true)) {
             throw new MigrationConsistencyException("迁移意图状态 {$attempt->state} 不允许 finalize");
         }
+        $file = $this->fileForAttempt($attempt);
+        if (MigrationRetirement::isRetired($file) && $attempt->completedSteps !== $attempt->stepCount) {
+            throw new MigrationConsistencyException('退役迁移缺少完整执行回执，当前结构清单不能代替缺失的提交证据');
+        }
         $terminalVersion = $this->resolveTerminalBoundary($attempt);
         $this->assertOriginalLedgerBoundary($attempt);
         $this->assertStructureAt($attempt->namespace, $terminalVersion);
@@ -1154,7 +1158,6 @@ final class MigrationRunner
         if ($this->dialect() === MigrationDialect::Postgres && !$isBaseline) {
             throw new MigrationConsistencyException('PostgreSQL 开放意图没有可单独补记账的终态事务证据，禁止 finalize');
         }
-        $file = $this->fileForAttempt($attempt);
         $this->assertProtectedSession();
         if ($this->dialect() === MigrationDialect::Mysql) {
             // MySQL DDL 会隐式提交。finalize 先把单条原子建表/ALTER 做完并复核形状，

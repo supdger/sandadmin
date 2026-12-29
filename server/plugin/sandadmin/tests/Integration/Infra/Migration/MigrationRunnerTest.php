@@ -288,6 +288,77 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame([], $evolvedRunner->status()['open_attempts']);
     }
 
+    /** 退役迁移缺逐语句回执时，不能因为新清单不再检查 AI 表而误记成功。 */
+    public function testRetiredAttemptRequiresStepReceiptForFinalize(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $runner->upgrade('0014');
+        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
+        $file = null;
+        foreach ($catalog->forNamespace('host') as $item) {
+            if ($item->version === '0015') {
+                $file = $item;
+                break;
+            }
+        }
+        self::assertNotNull($file);
+        $schema = MigrationSchema::fromFile(self::migrationsDir() . '/schema-contract.json');
+        $target = MigrationDownPolicy::probeTarget($this->conn(), self::dialect());
+        $planHash = (new \ReflectionMethod($runner, 'planHash'))
+            ->invoke($runner, 'up', [$file], $schema, $target);
+        $stepCount = (new \ReflectionMethod($runner, 'stepCount'))
+            ->invoke($runner, $file, 'up');
+        $targetHash = (new \ReflectionMethod(MigrationRunner::class, 'hashCanonical'))
+            ->invoke(null, $target);
+        self::assertIsString($planHash);
+        self::assertIsInt($stepCount);
+        self::assertIsString($targetHash);
+        $attempt = MigrationAttempt::prepared(
+            bin2hex(random_bytes(16)),
+            'host',
+            '0015',
+            'up',
+            'migrate',
+            $file->name,
+            $file->checksum,
+            $file->checksum,
+            $targetHash,
+            $schema->manifestHash(),
+            $planHash,
+            'integration-retired-recovery',
+            'phpunit',
+            $stepCount,
+            self::dialect(),
+        );
+        $journal = new MigrationJournal($this->conn());
+        $journal->insertPrepared($attempt);
+        $journal->markExecuting($attempt);
+
+        try {
+            $runner->reconcile($attempt->id, 'finalize', 'integration-retired-finalize');
+            self::fail('退役迁移缺少完整执行回执时 finalize 必须拒绝');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('退役迁移缺少完整执行回执', $exception->getMessage());
+        }
+        self::assertCount(1, $runner->status()['open_attempts']);
+        self::assertSame(0, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0015'"
+        ));
+
+        if (self::dialect() === MigrationDialect::Mysql) {
+            for ($step = 1; $step <= $stepCount; ++$step) {
+                $journal->confirmStep($attempt, $step);
+            }
+            $journal->markSqlDone($attempt);
+            $runner->reconcile($attempt->id, 'finalize', 'integration-retired-finalize');
+            self::assertSame([], $runner->status()['open_attempts']);
+            self::assertSame(1, $this->countRows(
+                "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0015'"
+            ));
+        }
+    }
+
     /**
      * 真实宿主迁移加两份探针迁移（0042/0043），结构清单按本库实测探针补齐。
      *
