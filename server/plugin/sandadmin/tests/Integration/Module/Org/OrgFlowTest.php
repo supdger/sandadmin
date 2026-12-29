@@ -295,7 +295,7 @@ final class OrgFlowTest extends TestCase
         $role = self::$kernel->roles->create(['name' => '甲测审计授权角色'], $this->actor, 'req-ag-1', '127.0.0.1', null);
         $roleId = OrgSql::int($role['id']);
         // 操作人本人不持有全局审计读取时，哪怕拥有其它权限也不得把它转授给角色。
-        $plain = new OrgActor(0, '普通操作人', null, false, ['system:user:index']);
+        $plain = $this->newLimitedSudoActor('auditplain', '13700009111', '普通操作人', ['system:user:index']);
         $perms = self::$kernel->roles->permissions($roleId);
         try {
             self::$kernel->roles->savePermissions($roleId, [
@@ -315,7 +315,7 @@ final class OrgFlowTest extends TestCase
         $this->assertSame('拒绝了角色甲测审计授权角色的越级权限保存', $deniedAudit['action_text']);
 
         // 本人显式持有该权限（非超管）时可以落账，证明收口没有收紧成超管专属。
-        $holder = new OrgActor(0, '审计持有人', null, false, ['system:audit:global-read']);
+        $holder = $this->newLimitedSudoActor('auditholder', '13700009112', '审计持有人', ['system:audit:global-read']);
         $perms = self::$kernel->roles->permissions($roleId);
         $saved = self::$kernel->roles->savePermissions($roleId, [
             'data_scope' => 'self',
@@ -1047,6 +1047,25 @@ final class OrgFlowTest extends TestCase
         $sessionId = $this->addSudoSession($userId);
 
         return new OrgActor($userId, $nickname, $deptId, true, ['*'], $sessionId);
+    }
+
+    /** @param list<string> $permissions */
+    private function newLimitedSudoActor(string $username, string $phone, string $nickname, array $permissions): OrgActor
+    {
+        self::$conn->insert('sand_system_user', [
+            'username' => $username,
+            'phone' => $phone,
+            'nickname' => $nickname,
+            'password_hash' => password_hash('temp-pass-1', PASSWORD_ARGON2ID),
+            'dept_id' => $this->actor->deptId,
+            'is_super' => false,
+            'is_admin' => true,
+            'status' => 1,
+        ]);
+        $userId = (int) self::$conn->lastInsertId();
+        $sessionId = $this->addSudoSession($userId);
+
+        return new OrgActor($userId, $nickname, $this->actor->deptId, false, $permissions, $sessionId);
     }
 
     private function addSudoSession(int $userId): int
