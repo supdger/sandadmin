@@ -1057,6 +1057,16 @@ paths:
       x-handler: 'Sandadmin\Http\AuthController::logout'
       x-permission: authenticated
       responses: {'200': {description: 契约信封}}
+  /api/admin/v1/sudo/confirm:
+    post:
+      operationId: sudoConfirm
+      summary: 确认 sudo 二次验证
+      description: 重输当前账号密码，把当前会话提权到 10 分钟 sudo 窗口；窗口只绑定本会话，会话吊销或轮换即失效。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::sudoConfirm'
+      x-permission: authenticated
+      x-error-codes: [CREDENTIAL_INVALID]
+      responses: {'200': {description: 契约信封}}
   /api/admin/v1/auth/me:
     get:
       operationId: authMe
@@ -1276,7 +1286,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersStore'
       x-permission: system:user:create
-      x-error-codes: [USERNAME_TAKEN, IDEMPOTENCY_KEY_REUSED]
+      x-error-codes: [USERNAME_TAKEN, IDEMPOTENCY_KEY_REUSED, SUDO_REQUIRED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/users/export:
     post:
@@ -1285,6 +1295,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersExport'
       x-permission: system:user:export
+      x-error-codes: [SUDO_REQUIRED]
       responses: {'200': {description: 契约信封（TaskAccepted）}}
   /api/admin/v1/users/{user_id}:
     get:
@@ -1303,7 +1314,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersUpdate'
       x-permission: system:user:update
-      x-error-codes: [USER_NOT_FOUND, USERNAME_TAKEN, STALE_VERSION]
+      x-error-codes: [USER_NOT_FOUND, USERNAME_TAKEN, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1324,7 +1335,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersStatus'
       x-permission: system:user:update
-      x-error-codes: [USER_NOT_FOUND, USER_DISABLE_BLOCKED, LAST_ADMIN, STALE_VERSION]
+      x-error-codes: [USER_NOT_FOUND, USER_DISABLE_BLOCKED, LAST_ADMIN, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1348,7 +1359,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersResetPassword'
       x-permission: system:user:reset-password
-      x-error-codes: [USER_NOT_FOUND, LAST_ADMIN]
+      x-error-codes: [USER_NOT_FOUND, LAST_ADMIN, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1359,7 +1370,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersRoles'
       x-permission: system:user:assign-role
-      x-error-codes: [USER_NOT_FOUND, NOT_FOUND]
+      x-error-codes: [USER_NOT_FOUND, NOT_FOUND, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1484,7 +1495,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesUpdate'
       x-permission: system:role:update
-      x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, SYSTEM_ROLE_READONLY, STALE_VERSION, DEPT_REQUIRED, DATA_SCOPE_INVALID]
+      x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, SYSTEM_ROLE_READONLY, STALE_VERSION, DEPT_REQUIRED, DATA_SCOPE_INVALID, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1494,7 +1505,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesDestroy'
       x-permission: system:role:delete
-      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION]
+      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1516,7 +1527,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesStatus'
       x-permission: system:role:update
-      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION]
+      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1537,7 +1548,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesSavePermissions'
       x-permission: system:role:permission:update
-      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, SELF_LOCKOUT, STALE_VERSION]
+      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, SELF_LOCKOUT, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1720,7 +1731,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upgradeAll'
       x-permission: super
-      x-error-codes: [PLUGIN_BUSY, UPDATE_NOT_AVAILABLE, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_BUSY, UPDATE_NOT_AVAILABLE, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/plugins/upload:
     post:
@@ -1729,7 +1740,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upload'
       x-permission: super
-      x-error-codes: [PLUGIN_PACKAGE_INVALID, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, PLUGIN_ALREADY_INSTALLED]
+      x-error-codes: [PLUGIN_PACKAGE_INVALID, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, PLUGIN_ALREADY_INSTALLED, SUDO_REQUIRED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/plugins/{plugin_code}:
     get:
@@ -1749,7 +1760,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::install'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_ALREADY_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_ALREADY_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1760,7 +1771,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upgrade'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1771,7 +1782,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::uninstall'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1810,7 +1821,7 @@ paths:
       tags: [system]
       x-handler: 'Sandadmin\Http\PackageController::startUpdate'
       x-permission: super
-      x-error-codes: [SYSTEM_UPDATE_OPERATION_FORBIDDEN, PLUGIN_BUSY, UPDATE_NOT_AVAILABLE]
+      x-error-codes: [SYSTEM_UPDATE_OPERATION_FORBIDDEN, PLUGIN_BUSY, UPDATE_NOT_AVAILABLE, SUDO_REQUIRED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/scheduled-tasks/{code}:
     put:

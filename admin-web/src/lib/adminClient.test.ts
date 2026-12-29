@@ -351,6 +351,19 @@ describe('adminClient', () => {
     unsubscribe();
   });
 
+  it('does not emit session:expired for a wrong sudo password', async () => {
+    const handler = vi.fn();
+    const unsubscribe = onAppEvent('session:expired', handler);
+    server.use(
+      http.post(`${base}/test/wrong-sudo-password`, () =>
+        fail(401, { code: 'CREDENTIAL_INVALID', message: '密码不对，请重新输入' }),
+      ),
+    );
+    await adminPost('/test/wrong-sudo-password', {}).catch(() => undefined);
+    expect(handler).not.toHaveBeenCalled();
+    unsubscribe();
+  });
+
   it('emits sudo:required when the contract returns SUDO_REQUIRED', async () => {
     const handler = vi.fn();
     const unsubscribe = onAppEvent('sudo:required', handler);
@@ -360,7 +373,31 @@ describe('adminClient', () => {
       ),
     );
     const err = await adminPost('/test/sudo', {}).catch((e: unknown) => e);
-    expect(handler).toHaveBeenCalledWith({ error: err });
+    expect(handler).toHaveBeenCalledOnce();
+    expect(handler.mock.calls[0][0].error).toBe(err);
+    unsubscribe();
+  });
+
+  it('retries the original request after the sudo prompt accepts it', async () => {
+    let calls = 0;
+    server.use(
+      http.post(`${base}/test/sudo-retry`, () => {
+        calls += 1;
+        if (calls === 1) {
+          return fail(403, { code: 'SUDO_REQUIRED', message: '该操作需要再次验证' });
+        }
+        return ok({ continued: true });
+      }),
+    );
+    const unsubscribe = onAppEvent('sudo:required', (prompt) => {
+      prompt.accept();
+      queueMicrotask(() => {
+        void prompt.retry();
+      });
+    });
+
+    await expect(adminPost('/test/sudo-retry', { keep: 'same-body' })).resolves.toEqual({ continued: true });
+    expect(calls).toBe(2);
     unsubscribe();
   });
 
