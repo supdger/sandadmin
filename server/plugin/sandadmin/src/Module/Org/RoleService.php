@@ -10,6 +10,8 @@ namespace Sandadmin\Module\Org;
 use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Db\SqlDialect;
@@ -214,7 +216,7 @@ final class RoleService
         try {
             $this->connection->transactional(function () use ($id, $replacementRoleId, $actor, $name, $requestId, $ip, $device, &$moved, &$replacementName): void {
                 $lockedRole = $this->connection->fetchAssociative(
-                    'SELECT id, name, is_system, is_super, status FROM sand_system_role WHERE id = :id FOR UPDATE',
+                    'SELECT id, name, is_system, is_super, status FROM sand_system_role WHERE id = :id' . $this->forUpdateClause(),
                     ['id' => $id],
                 );
                 if (!is_array($lockedRole)) {
@@ -223,9 +225,6 @@ final class RoleService
                 $this->assertWritable($lockedRole);
                 $authority = new OrgAuthority($this->connection);
                 $authority->assertRoleWriteWithin($actor, $id);
-                if ($replacementRoleId !== null && $replacementRoleId > 0) {
-                    $authority->assertRoleWriteWithin($actor, $replacementRoleId);
-                }
                 $holders = $this->connection->fetchFirstColumn(
                     'SELECT ur.user_id FROM sand_system_user_role ur'
                     . ' JOIN sand_system_user u ON u.id = ur.user_id AND u.delete_time IS NULL'
@@ -690,6 +689,13 @@ final class RoleService
     private function truthy(mixed $value): bool
     {
         return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
+    }
+
+    private function forUpdateClause(): string
+    {
+        $platform = $this->connection->getDatabasePlatform();
+
+        return $platform instanceof PostgreSQLPlatform || $platform instanceof AbstractMySQLPlatform ? ' FOR UPDATE' : '';
     }
 
     /** @return array<string, mixed> */
