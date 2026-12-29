@@ -245,9 +245,62 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
         $batchId = $runner->upgrade()['batch_id'];
+        self::assertIsString($batchId);
         $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
         $schema = MigrationSchema::fromFile(self::migrationsDir() . '/schema-contract.json');
         $target = MigrationDownPolicy::probeTarget($this->conn(), self::dialect());
+        $template = $this->conn()->fetchAssociative(
+            "SELECT * FROM sand_system_migration_attempt WHERE batch_id = :batch AND version = '0014'",
+            ['batch' => $batchId],
+        );
+        self::assertIsArray($template);
+        $targetHash = $template['target_hash'] ?? null;
+        $manifestHash = $template['manifest_hash'] ?? null;
+        $templatePlanHash = $template['plan_hash'] ?? null;
+        $recoveryRef = $template['recovery_ref'] ?? null;
+        $actor = $template['actor'] ?? null;
+        $createTime = $template['create_time'] ?? null;
+        $updateTime = $template['update_time'] ?? null;
+        self::assertIsString($targetHash);
+        self::assertIsString($manifestHash);
+        self::assertIsString($templatePlanHash);
+        self::assertIsString($recoveryRef);
+        self::assertIsString($actor);
+        self::assertIsString($createTime);
+        self::assertIsString($updateTime);
+        $journal = new MigrationJournal($this->conn());
+        foreach ($catalog->forNamespace('host') as $file) {
+            if (!MigrationRetirement::isRetired($file)) {
+                continue;
+            }
+            // 退役规则生效前的完整升级批次会留下 0015–0040 的已结案意图；
+            // 当前执行器跳过这些版本，测试按原批次边界补出这段历史证据。
+            $journal->insertPrepared(new MigrationAttempt(
+                bin2hex(random_bytes(16)),
+                $batchId,
+                'host',
+                $file->version,
+                'up',
+                'migrate',
+                $file->name,
+                $file->checksum,
+                $file->checksum,
+                $targetHash,
+                $manifestHash,
+                $templatePlanHash,
+                $recoveryRef,
+                $actor,
+                MigrationAttempt::STATE_SUCCEEDED,
+                null,
+                1,
+                1,
+                null,
+                null,
+                null,
+                $createTime,
+                $updateTime,
+            ));
+        }
         $planHash = (new \ReflectionMethod($runner, 'planHash'))
             ->invoke($runner, 'up', $catalog->forNamespace('host'), $schema, $target);
         $this->conn()->executeStatement(
