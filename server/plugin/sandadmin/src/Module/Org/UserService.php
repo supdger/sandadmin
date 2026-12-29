@@ -9,8 +9,6 @@ namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
-use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
-use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\Generated\PermissionRegistry;
@@ -1107,16 +1105,7 @@ final class UserService
     /** 所有可能改写超管边界的写共用同一份活跃超管行锁，并发降权会串行后再计数。 */
     private function lockActiveSuperUsers(): void
     {
-        $this->connection->fetchAllAssociative(
-            'SELECT id FROM sand_system_user WHERE is_super AND status = 1 AND delete_time IS NULL ORDER BY id' . $this->forUpdateClause(),
-        );
-    }
-
-    private function forUpdateClause(): string
-    {
-        $platform = $this->connection->getDatabasePlatform();
-
-        return $platform instanceof PostgreSQLPlatform || $platform instanceof AbstractMySQLPlatform ? ' FOR UPDATE' : '';
+        OrgWriteLock::acquire($this->connection);
     }
 
     /** @param array<string, mixed> $row */

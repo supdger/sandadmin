@@ -672,9 +672,7 @@ final class RoleService
     /** 用户写路径先锁活跃超管和持有人，再锁角色；删除角色沿用同一顺序，避免两类写互相等待。 */
     private function lockActiveSuperUsers(): void
     {
-        $this->connection->fetchAllAssociative(
-            'SELECT id FROM sand_system_user WHERE is_super AND status = 1 AND delete_time IS NULL ORDER BY id' . $this->forUpdateClause(),
-        );
+        OrgWriteLock::acquire($this->connection);
     }
 
     /**
