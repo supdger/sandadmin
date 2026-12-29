@@ -549,7 +549,10 @@ final class AssemblyIntegrityGuard
 
     private static function assertReadOnlyNode(string $path, string $root): void
     {
-        if (is_writable($path)) {
+        // 不能问 is_writable()：root 在 0555/0444 上仍会因 CAP_DAC_OVERRIDE 被判可写，
+        // 而生产首装文档正是 sudo 执行。不可变口径直接看权限位，任何写位都拒启。
+        $permissions = fileperms($path);
+        if (!is_int($permissions) || ($permissions & 0o222) !== 0) {
             throw KernelLocationException::invalidAssembly($root, '生产装配根必须整体只读，禁止可写装配文件或目录');
         }
     }
