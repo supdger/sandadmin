@@ -58,6 +58,26 @@ final class UserWriteGuardTest extends TestCase
         )));
     }
 
+    public function testDisabledHighRoleStillFailsPermissionBoundaryBeforeValidation(): void
+    {
+        $userId = $this->addUser('13800010007');
+        $highRoleId = $this->addRole('停用高权角色', 'self', false);
+        $this->connection->executeStatement('UPDATE sand_system_role SET status = 0 WHERE id = ?', [$highRoleId]);
+        $this->connection->insert('sand_system_role_permission', [
+            'role_id' => $highRoleId,
+            'permission_code' => PermissionRegistry::USER_CREATE,
+        ]);
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [PermissionRegistry::USER_ASSIGN_ROLE]);
+
+        try {
+            $this->service()->assignRoles($userId, [$highRoleId], $limitedActor, 'req-assign-disabled-high', '127.0.0.1', 'phpunit');
+            self::fail('停用角色也不能绕过权限边界');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+    }
+
     public function testNonSuperCannotRewriteUserWhoseCurrentRoleExceedsAuthority(): void
     {
         $userId = $this->addUser('13800010002');

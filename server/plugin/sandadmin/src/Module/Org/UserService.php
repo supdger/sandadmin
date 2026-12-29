@@ -622,8 +622,8 @@ final class UserService
                     throw OrgException::deptNotFound();
                 }
                 $beforeRoleIds = $this->authorization->roleIdsForUser($id);
-                $this->assertRefs($deptId, null, $roleIds, $deptId, null, $beforeRoleIds);
                 $this->authorization->assertWriteWithinActor($row, $actor, $roleIds, $deptId);
+                $this->assertRefs($deptId, null, $roleIds, $deptId, null, $beforeRoleIds);
                 $flags = $this->flagsForRoles($roleIds);
                 $stillEnabled = OrgSql::int($row['status'] ?? 1) === 1;
                 $this->guardLastAdminLocked($row, $id, $stillEnabled && $flags['is_super']);
