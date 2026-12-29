@@ -583,6 +583,7 @@ final class UserService
         self::assertNotWeak($password, 'password');
         try {
             $this->connection->transactional(function () use ($id, $password, $actor, $requestId, $ip, $device): void {
+                $this->lockActiveSuperUsers();
                 $row = $this->authorization->lockUser($id);
                 $this->authorization->assertWriteWithinActor($row, $actor);
                 $this->assertSuperTargetWritable($row, $actor, 'reset-password');

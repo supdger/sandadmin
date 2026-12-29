@@ -199,6 +199,29 @@ final class UserWriteGuardTest extends TestCase
         self::assertLessThan($rolePos, $superPos);
     }
 
+    public function testResetPasswordLocksActiveSupersBeforeTarget(): void
+    {
+        $userId = $this->addUser('13800010009');
+
+        $this->service()->resetPassword($userId, 'N3w-pass-9922', $this->superActor(), 'req-reset-lock-order', '127.0.0.1', 'phpunit');
+
+        $connection = $this->connection;
+        self::assertInstanceOf(OrderProbeConnection::class, $connection);
+        $superPos = null;
+        $targetPos = null;
+        foreach ($connection->queries() as $index => $sql) {
+            if ($superPos === null && str_contains($sql, 'FROM sand_system_user WHERE is_super')) {
+                $superPos = $index;
+            }
+            if ($targetPos === null && str_contains($sql, 'FROM sand_system_user WHERE id = :id') && str_contains($sql, 'FOR UPDATE')) {
+                $targetPos = $index;
+            }
+        }
+        self::assertNotNull($superPos, '重设密码必须先锁活跃超管');
+        self::assertNotNull($targetPos, '重设密码必须再锁目标用户');
+        self::assertLessThan($targetPos, $superPos);
+    }
+
     private function service(): UserService
     {
         return new UserService($this->connection, new OrgAudit($this->connection), new OrgIdempotency(null));
