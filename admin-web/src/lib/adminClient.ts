@@ -196,7 +196,7 @@ function readRetryAfter(res: Response): number | undefined {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
 }
 
-/** 401 分流用的契约错误码；HTTP 401 本身也按会话失效处理。 */
+/** 只有这两个契约码代表会话本身失效；sudo 密码错误是表单内业务错误。 */
 const SESSION_EXPIRED_CODES = new Set(['UNAUTHENTICATED', 'SESSION_EXPIRED']);
 
 /**
@@ -204,12 +204,49 @@ const SESSION_EXPIRED_CODES = new Set(['UNAUTHENTICATED', 'SESSION_EXPIRED']);
  * 503+Retry-After 不在此列——它是要重试的临时故障，不当登出。
  */
 function dispatchAdminError(error: AdminApiError): void {
-  if (error.httpStatus === 401 || SESSION_EXPIRED_CODES.has(error.code)) {
+  if (SESSION_EXPIRED_CODES.has(error.code)) {
     eventBus.emit('session:expired', { message: error.message });
   }
+}
+
+/**
+ * SUDO_REQUIRED 不是最终失败：全局弹窗认领后等待用户重输密码，
+ * 成功就用同一份请求体重试并把结果交还原调用方；取消或没人认领才按原错误失败。
+ */
+function waitForSudoRetry<T>(error: AdminApiError, retry: () => Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    let accepted = false;
+    eventBus.emit('sudo:required', {
+      error,
+      accept: () => {
+        accepted = true;
+      },
+      retry: async () => {
+        try {
+          const result = await retry();
+          resolve(result);
+          return result;
+        } catch (retryError) {
+          reject(retryError);
+          throw retryError;
+        }
+      },
+      cancel: () => {
+        reject(error);
+      },
+    });
+    if (!accepted) {
+      reject(error);
+    }
+  });
+}
+
+async function retryAfterSudo<T>(error: AdminApiError, retry: () => Promise<T>): Promise<T> {
   if (error.code === 'SUDO_REQUIRED') {
-    eventBus.emit('sudo:required', { error });
+    return waitForSudoRetry(error, retry);
   }
+  dispatchAdminError(error);
+  throw error;
 }
 
 interface SuccessEnvelope {
@@ -306,8 +343,7 @@ async function request<T>(
         system: false,
         retryAfterMs,
       });
-      dispatchAdminError(error);
-      throw error;
+      return retryAfterSudo(error, () => request(method, path, body, options));
     }
 
     // 成功信封唯一合法形态：{code:'OK', message, data, request_id}；
@@ -397,8 +433,7 @@ async function requestDownload(
         system: status >= 500,
         retryAfterMs,
       });
-      dispatchAdminError(error);
-      throw error;
+      return retryAfterSudo(error, () => requestDownload(path, options));
     }
 
     const disposition = res.headers.get('content-disposition') ?? '';
@@ -514,8 +549,7 @@ export async function adminUpload<T>(
         system: false,
         retryAfterMs,
       });
-      dispatchAdminError(error);
-      throw error;
+      return retryAfterSudo(error, () => adminUpload(path, form, options));
     }
 
     if (

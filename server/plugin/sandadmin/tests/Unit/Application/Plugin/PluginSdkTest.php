@@ -186,7 +186,7 @@ final class PluginSdkTest extends TestCase
                 (new RoleService($this->connection, new OrgAudit($this->connection), new OrgIdempotency(null)))->savePermissions(
                     20,
                     ['data_scope' => 'self', 'permission_codes' => [$capability], 'base_version' => 1],
-                    new OrgActor(1, 'root', null, true, ['*']),
+                    new OrgActor(1, 'root', null, true, ['*'], 1),
                     'req_grant_audit',
                     null,
                     null,
@@ -329,7 +329,8 @@ final class PluginSdkTest extends TestCase
 
         $connection->executeStatement('CREATE TABLE sand_system_role (id INTEGER PRIMARY KEY, name TEXT, code TEXT, status INTEGER, remark TEXT, is_system INTEGER DEFAULT 0, is_super INTEGER DEFAULT 0, data_scope TEXT DEFAULT \'self\', authz_version INTEGER DEFAULT 1, update_time TEXT)');
         $connection->executeStatement('CREATE TABLE sand_system_role_dept (role_id INTEGER, dept_id INTEGER)');
-        $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY, user_id INTEGER, revoked_time TEXT, revoked_reason TEXT)');
+        $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY, user_id INTEGER, revoked_time TEXT, revoked_reason TEXT, sudo_until_time TEXT)');
+        $connection->executeStatement("INSERT INTO sand_system_session (id, user_id, revoked_time, revoked_reason, sudo_until_time) VALUES (1, 1, NULL, NULL, '2099-01-01 00:00:00')");
         $connection->executeStatement("INSERT INTO sand_system_role (id, name, code, status) VALUES (20, '运营', 'ops', 1)");
 
         $connection->executeStatement('CREATE TABLE sand_system_user_role (user_id INTEGER, role_id INTEGER)');

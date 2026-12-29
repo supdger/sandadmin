@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:e64274b0edac4ad2c82ecd03ef8ed3a8f65fb099289b824b603474f72631601e
+// 源哈希: sha256:e12b446620b2b560676bf93d261ffb99bbd5b691596de68f75e0f239a5c8d43b
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -70,6 +70,7 @@ final class ContractSurfaceTest extends TestCase
             'POST /api/admin/v1/auth/captcha/verify',
             'POST /api/admin/v1/auth/login',
             'POST /api/admin/v1/auth/logout',
+            'POST /api/admin/v1/sudo/confirm',
             'GET /api/admin/v1/auth/me',
             'GET /api/admin/v1/auth/password-policy',
             'POST /api/admin/v1/auth/password/change',

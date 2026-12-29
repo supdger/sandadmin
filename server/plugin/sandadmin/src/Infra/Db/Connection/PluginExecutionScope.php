@@ -375,7 +375,7 @@ final class PluginExecutionScope
             $stateVersion,
             $this->assemblyReleaseId(),
             $context->requestId,
-            $user instanceof \Sandadmin\Domain\Auth\AuthenticatedUser && $user->sessionId !== null ? $user->sessionId : 'anonymous',
+            $user instanceof \Sandadmin\Domain\Auth\AuthenticatedUser && $user->sessionId !== null ? (string) $user->sessionId : 'anonymous',
         );
     }
 

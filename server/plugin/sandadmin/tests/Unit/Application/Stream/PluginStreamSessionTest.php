@@ -404,7 +404,7 @@ final class PluginStreamSessionTest extends TestCase
     ): StreamSession {
         $contexts = new RequestContextStore();
         $contexts->set(new RequestContext(
-            new AuthenticatedUser($actorId, $authzVersion, '42042'),
+            new AuthenticatedUser($actorId, $authzVersion, 42042),
             $requestId,
         ));
         try {

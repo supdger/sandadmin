@@ -161,6 +161,7 @@ final class StreamSupervisor
         ) {
             throw new ConnectionAccessException('plugin stream requires a trusted authenticated host session');
         }
+        $sessionId = (string) $user->sessionId;
         $identity = new PluginKernelIdentity(
             $pluginCode,
             $user->id,
@@ -169,18 +170,18 @@ final class StreamSupervisor
             $stateVersion,
             $releaseId,
             $requestContext->requestId,
-            $user->sessionId,
+            $sessionId,
         );
 
         return $this->open(
             $user->id,
             $user->authzVersion,
             $writer,
-            $executionScope->streamPermissionProbe($user->sessionId),
+            $executionScope->streamPermissionProbe($sessionId),
             StreamExecutionContext::forPlugin($identity, $deadline),
             $pluginProbe,
             $executionScope,
-            $user->sessionId,
+            $sessionId,
         );
     }
 

@@ -186,4 +186,15 @@ final class DevReleaseGateTest extends TestCase
             self::assertFileExists($root . '/' . $rel, "strip 登记的文件不存在：{$rel}");
         }
     }
+
+    public function testRealManifestRemovesDevMcpDocsButKeepsProductionDocs(): void
+    {
+        $root = dirname(__DIR__, 6);
+        $manifest = parseDevManifest($root . '/tools/dev-only-paths.txt');
+
+        self::assertTrue(matchAnyDevPath($manifest['rm'], 'docs/mcp/crud-mcp-guide.md'));
+        self::assertTrue(matchAnyDevPath($manifest['rm'], 'docs/mcp/selfhost-findings.md'));
+        self::assertFalse(matchAnyDevPath($manifest['rm'], 'docs/deploy-production.md'));
+        self::assertFalse(matchAnyDevPath($manifest['rm'], 'docs/install.md'));
+    }
 }
