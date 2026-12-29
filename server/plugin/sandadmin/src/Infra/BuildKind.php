@@ -18,14 +18,28 @@ final class BuildKind
     {
     }
 
-    public static function compiled(): bool
+    public static function compiled(?KernelPaths $paths = null): bool
     {
-        return self::compiledForFile(dirname(__DIR__, 4) . '/build-manifest.json');
+        $resolved = $paths ?? KernelPaths::detect();
+
+        return self::compiledForFile($resolved->hostRoot('build-manifest.json'));
     }
 
-    public static function isDevelopment(): bool
+    public static function isDevelopment(?KernelPaths $paths = null): bool
     {
-        return self::isDevelopmentForFile(dirname(__DIR__, 4) . '/build-manifest.json');
+        $resolved = $paths ?? KernelPaths::detect();
+
+        return self::isDevelopmentForFile($resolved->hostRoot('build-manifest.json'));
+    }
+
+    public static function compiledForHost(string $hostRoot): bool
+    {
+        return self::compiledForFile(rtrim(str_replace('\\', '/', $hostRoot), '/') . '/build-manifest.json');
+    }
+
+    public static function isDevelopmentForHost(string $hostRoot): bool
+    {
+        return !self::compiledForHost($hostRoot);
     }
 
     public static function isDevelopmentForFile(string $file): bool
