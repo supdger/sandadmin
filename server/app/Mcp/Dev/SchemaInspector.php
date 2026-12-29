@@ -320,7 +320,14 @@ final class SchemaInspector
     /** @return array<string, mixed> */
     private function schemaContractSummary(string $file): array
     {
-        $content = is_file($file) ? file_get_contents($file) : false;
+        if (!is_file($file)) {
+            return ['exists' => false];
+        }
+        $size = filesize($file);
+        if (is_int($size) && $size > 1_048_576) {
+            return $this->streamSchemaContractSummary($file);
+        }
+        $content = file_get_contents($file);
         $decoded = is_string($content) ? json_decode($content, true) : null;
         if (!is_array($decoded)) {
             return ['exists' => false];
@@ -332,6 +339,241 @@ final class SchemaInspector
             'exists' => true,
             'dialect' => is_string($decoded['dialect'] ?? null) ? $decoded['dialect'] : 'unknown',
             'format_version' => $decoded['format_version'] ?? null,
+            'namespaces' => $namespaces,
+        ];
+    }
+
+    /**
+     * 大文件 schema-contract.json 流式摘要：仅提取顶层 dialect/format_version 与 namespaces 一级键，
+     * 避免把数十 MB 的完整 JSON 树一次性解码进内存。
+     *
+     * @return array<string, mixed>
+     */
+    private function streamSchemaContractSummary(string $file): array
+    {
+        $handle = fopen($file, 'rb');
+        if ($handle === false) {
+            return ['exists' => false];
+        }
+
+        $dialect = 'unknown';
+        $formatVersion = null;
+        /** @var list<string> $namespaces */
+        $namespaces = [];
+        /** @var list<string> $stack */
+        $stack = [];
+        $started = false;
+        $inString = false;
+        $escaped = false;
+        $capturingString = false;
+        $stringBuf = '';
+        $expectKey = false;
+        $pendingKey = null;
+        $pendingNamespaceKey = null;
+        $topKey = null;
+        $readingTopValue = false;
+        $readingScalar = false;
+        $scalarBuf = '';
+        $inNamespacesObject = false;
+
+        try {
+            while (!feof($handle)) {
+                $chunk = fread($handle, 65536);
+                if (!is_string($chunk) || $chunk === '') {
+                    break;
+                }
+                $len = strlen($chunk);
+                $i = 0;
+                while ($i < $len) {
+                    if ($inString) {
+                        if ($escaped) {
+                            if ($capturingString) {
+                                $stringBuf .= $chunk[$i];
+                            }
+                            $escaped = false;
+                            $i++;
+                            continue;
+                        }
+                        $span = strcspn($chunk, '"\\', $i);
+                        if ($span > 0) {
+                            if ($capturingString) {
+                                $stringBuf .= substr($chunk, $i, $span);
+                            }
+                            $i += $span;
+                            if ($i >= $len) {
+                                break;
+                            }
+                        }
+                        $ch = $chunk[$i];
+                        $i++;
+                        if ($ch === '\\') {
+                            if ($capturingString) {
+                                $stringBuf .= $ch;
+                            }
+                            $escaped = true;
+                            continue;
+                        }
+                        $inString = false;
+                        if ($capturingString) {
+                            $decoded = json_decode('"' . $stringBuf . '"', true);
+                            $decodedStr = is_string($decoded) ? $decoded : '';
+                            $depth = count($stack);
+                            if ($depth === 1 && $expectKey) {
+                                $pendingKey = $decodedStr;
+                            } elseif ($depth === 1 && $readingTopValue) {
+                                if ($topKey === 'dialect') {
+                                    $dialect = $decodedStr;
+                                } elseif ($topKey === 'format_version') {
+                                    $formatVersion = $decodedStr;
+                                }
+                                $readingTopValue = false;
+                            } elseif ($depth === 2 && $inNamespacesObject && $expectKey) {
+                                $pendingNamespaceKey = $decodedStr;
+                            }
+                            $stringBuf = '';
+                            $capturingString = false;
+                        }
+                        continue;
+                    }
+
+                    $depth = count($stack);
+                    if ($depth >= 3) {
+                        $span = strcspn($chunk, '"{}[]', $i);
+                        $i += $span;
+                        if ($i >= $len) {
+                            break;
+                        }
+                    }
+
+                    $ch = $chunk[$i];
+                    if ($readingScalar) {
+                        if ($ch === ',' || $ch === '}' || $ch === ']' || $ch === ' ' || $ch === "\t" || $ch === "\r" || $ch === "\n") {
+                            $formatVersion = json_decode($scalarBuf, true);
+                            $scalarBuf = '';
+                            $readingScalar = false;
+                        } else {
+                            $scalarBuf .= $ch;
+                            $i++;
+                            continue;
+                        }
+                    }
+
+                    $i++;
+                    if ($ch === ' ' || $ch === "\t" || $ch === "\r" || $ch === "\n") {
+                        continue;
+                    }
+
+                    if (!$started) {
+                        if ($ch !== '{') {
+                            return ['exists' => false];
+                        }
+                        $started = true;
+                        $stack[] = '{';
+                        $expectKey = true;
+                        continue;
+                    }
+
+                    if ($depth === 0) {
+                        return ['exists' => false];
+                    }
+
+                    if ($ch === '"') {
+                        $inString = true;
+                        $escaped = false;
+                        $stringBuf = '';
+                        $capturingString = ($depth === 1 && ($expectKey || ($readingTopValue && ($topKey === 'dialect' || $topKey === 'format_version'))))
+                            || ($depth === 2 && $inNamespacesObject && $expectKey);
+                        continue;
+                    }
+
+                    if ($ch === ':') {
+                        if ($depth === 1 && $expectKey && $pendingKey !== null) {
+                            $topKey = $pendingKey;
+                            $pendingKey = null;
+                            $expectKey = false;
+                            $readingTopValue = true;
+                        } elseif ($depth === 2 && $inNamespacesObject && $expectKey && $pendingNamespaceKey !== null) {
+                            $namespaces[] = $pendingNamespaceKey;
+                            $pendingNamespaceKey = null;
+                            $expectKey = false;
+                        }
+                        continue;
+                    }
+
+                    if ($ch === '{') {
+                        if ($depth === 1 && $readingTopValue && $topKey === 'namespaces') {
+                            $inNamespacesObject = true;
+                            $readingTopValue = false;
+                        } elseif ($depth === 1) {
+                            $readingTopValue = false;
+                        }
+                        $stack[] = '{';
+                        if (count($stack) === 2 && $inNamespacesObject) {
+                            $expectKey = true;
+                        }
+                        continue;
+                    }
+
+                    if ($ch === '[') {
+                        if ($depth === 1) {
+                            $readingTopValue = false;
+                        }
+                        $stack[] = '[';
+                        continue;
+                    }
+
+                    if ($ch === '}') {
+                        if ($stack[$depth - 1] !== '{') {
+                            return ['exists' => false];
+                        }
+                        if ($depth === 2 && $inNamespacesObject) {
+                            $inNamespacesObject = false;
+                        }
+                        array_pop($stack);
+                        continue;
+                    }
+
+                    if ($ch === ']') {
+                        if ($stack[$depth - 1] !== '[') {
+                            return ['exists' => false];
+                        }
+                        array_pop($stack);
+                        continue;
+                    }
+
+                    if ($ch === ',') {
+                        if ($depth === 1) {
+                            $expectKey = true;
+                            $topKey = null;
+                            $readingTopValue = false;
+                        } elseif ($depth === 2 && $inNamespacesObject) {
+                            $expectKey = true;
+                        }
+                        continue;
+                    }
+
+                    if ($depth === 1 && $readingTopValue && $topKey === 'format_version') {
+                        $readingScalar = true;
+                        $scalarBuf = $ch;
+                        $readingTopValue = false;
+                    }
+                }
+            }
+        } finally {
+            fclose($handle);
+        }
+
+        if (!$started || $inString || $stack !== []) {
+            return ['exists' => false];
+        }
+
+        $namespaces = array_values(array_unique($namespaces));
+        sort($namespaces);
+
+        return [
+            'exists' => true,
+            'dialect' => $dialect,
+            'format_version' => $formatVersion,
             'namespaces' => $namespaces,
         ];
     }
