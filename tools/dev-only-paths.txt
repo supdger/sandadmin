@@ -73,6 +73,8 @@ rm tools/check-core-purity.php
 rm tools/check-release-artifact.php
 rm tools/error-i18n-baseline.json
 rm tools/plugin-templates/tests
+# 压测与故障演练只服务发版前验证，生产制品不携带
+rm tools/perf
 # 离线包生命周期 CLI 是开发构建专用入口，生产只有查看/启用/停用
 rm tools/package-ops
 rm tools/accept-graceful-drain.php

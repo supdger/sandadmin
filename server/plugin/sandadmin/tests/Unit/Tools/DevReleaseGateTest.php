@@ -199,6 +199,7 @@ final class DevReleaseGateTest extends TestCase
         self::assertNotSame([], $manifest['rm']);
         self::assertNotSame([], $manifest['strip']);
         self::assertContains('server/tests', $manifest['rm'], '宿主共享测试目录未登记剔除');
+        self::assertContains('tools/perf', $manifest['rm'], '压测与故障演练工具未登记剔除');
         self::assertNotContains('tools/check-production-routes.php', $manifest['rm'], '制品路由校验器必须随包发布，供部署前验证');
         foreach ($manifest['strip'] as $rel) {
             self::assertFileExists($root . '/' . $rel, "strip 登记的文件不存在：{$rel}");
