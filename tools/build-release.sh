@@ -113,16 +113,18 @@ if [ "$ASSEMBLY_MANAGED_EXPLICIT" = "1" ] && [ -z "$ASSEMBLY_MANAGED_PLUGINS" ];
     echo "FAIL --assembly-managed-plugins 缺少插件清单" >&2
     exit 2
 fi
-for package in "${ASSEMBLY_PLUGIN_PACKAGES[@]}"; do
-    if [ ! -f "$package" ]; then
-        echo "FAIL 受管插件包不存在：$package" >&2
-        exit 2
-    fi
-    if [ ! -f "$package.sig" ]; then
-        echo "FAIL 受管插件包缺少分离签名：$package.sig" >&2
-        exit 2
-    fi
-done
+if [ "${#ASSEMBLY_PLUGIN_PACKAGES[@]}" -gt 0 ]; then
+    for package in "${ASSEMBLY_PLUGIN_PACKAGES[@]}"; do
+        if [ ! -f "$package" ]; then
+            echo "FAIL 受管插件包不存在：$package" >&2
+            exit 2
+        fi
+        if [ ! -f "$package.sig" ]; then
+            echo "FAIL 受管插件包缺少分离签名：$package.sig" >&2
+            exit 2
+        fi
+    done
+fi
 if [ -n "$SIGNING_KEY$SIGNING_COMMAND" ] || [ -n "$SIGNING_KID" ] || [ "$SELF_CHECK" = "0" ]; then
     if { [ ! -f "$SIGNING_KEY" ] && [ -z "$SIGNING_COMMAND" ]; } || [ -z "$SIGNING_KID" ]; then
         echo "FAIL 出包需要装配外部签名接口：--assembly-signing-command <signtool> --assembly-signing-key-id <kid>（本地演练可用 --assembly-signing-key-file）" >&2
@@ -154,12 +156,14 @@ php "$ROOT/tools/strip-dev.php" "$SRC"
 printf '%s\n' '{"build_kind":"compiled"}' > "$SRC/server/build-manifest.json"
 
 echo "== 3/9 composer install --no-dev --optimize-autoloader"
-# webman/console 的安装骨架在部分环境会覆盖 server/webman；先保住仓内入口，
-# composer 结束后立即恢复，保证安装命令的预检分流不进包丢失。
+# 框架与 webman/console 的安装骨架会覆盖 server/start.php、server/webman；先保住仓内
+# 入口，composer 结束后立即恢复，否则制品会丢失启动前的装配校验与安装命令预检分流。
 cp -p "$SRC/server/webman" "$WORK/sand-webman"
+cp -p "$SRC/server/start.php" "$WORK/sand-start.php"
 ( cd "$SRC/server" && composer install --no-dev --optimize-autoloader --no-interaction )
 cp -p "$WORK/sand-webman" "$SRC/server/webman"
-rm -f "$WORK/sand-webman"
+cp -p "$WORK/sand-start.php" "$SRC/server/start.php"
+rm -f "$WORK/sand-webman" "$WORK/sand-start.php"
 
 # 骨架发布脚本会回填 windows.php、插件前端测试文件等，需按清单宽容复剔
 php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
@@ -258,7 +262,7 @@ elif [ -n "$ASSEMBLY_PACKAGE_PLUGINS" ]; then
     ASSEMBLY_PLUGIN_ARGS+=(--managed-plugins "$ASSEMBLY_EFFECTIVE_PLUGINS" --refresh-host-artifacts)
 fi
 php "$SRC/tools/contract-build" --assembly "$ASSEMBLY" --build-kind compiled \
-    --plugin-set-mode "$PLUGIN_SET_MODE" "${ASSEMBLY_PLUGIN_ARGS[@]}" \
+    --plugin-set-mode "$PLUGIN_SET_MODE" ${ASSEMBLY_PLUGIN_ARGS[@]+"${ASSEMBLY_PLUGIN_ARGS[@]}"} \
     "${ASSEMBLY_SIGN_ARGS[@]}" --activate
 # 发布租约只是出包临界区状态，不是运行配置；严禁随制品归档。
 rm -rf "$ASSEMBLY/.publish"

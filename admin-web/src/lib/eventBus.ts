@@ -15,8 +15,14 @@ export type AppEvents = {
   'request:end': { url: string; method: string };
   /** 401/会话失效类错误；路由层订阅后跳登录页（带回来地址）。 */
   'session:expired': { message: string };
-  /** 契约错误码 SUDO_REQUIRED；全局 sudo 弹窗的唯一挂点。 */
-  'sudo:required': { error: AdminApiError };
+  /** 契约错误码 SUDO_REQUIRED；全局 sudo 弹窗确认后自动重试原请求。 */
+  'sudo:required': {
+    error: AdminApiError;
+    /** 弹窗监听后同步认领；没人认领时原请求立即按原错误失败。 */
+    accept: () => void;
+    retry: () => Promise<unknown>;
+    cancel: () => void;
+  };
   /** 主题色、明暗、布局模式变化；图表等需要跟随外观的模块订阅。 */
   'appearance:changed': { kind: AppearanceKind };
 };

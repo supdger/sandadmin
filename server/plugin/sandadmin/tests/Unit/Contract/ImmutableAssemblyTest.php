@@ -886,12 +886,13 @@ YAML);
         mkdir($this->workRoot . '/tools', 0o755, true);
         copy(self::repoRoot() . '/tools/contract-build', $this->workRoot . '/tools/contract-build');
 
+        $falseBin = is_executable('/usr/bin/false') ? '/usr/bin/false' : '/bin/false';
         $command = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($this->workRoot . '/tools/contract-build')
             . ' --assembly ' . escapeshellarg($assemblyRoot)
             . ' --activate --build-kind compiled --plugin-set-mode instance'
             . ' --managed-plugins sand-hello --refresh-host-artifacts'
             . ' --release-id rel_failed_refresh'
-            . ' --signing-command /bin/false --signing-key-id unit-assembly-v1'
+            . ' --signing-command ' . escapeshellarg($falseBin) . ' --signing-key-id unit-assembly-v1'
             . ' --trust-root ' . escapeshellarg($trustFile) . ' 2>&1';
         $output = [];
         $exitCode = 0;

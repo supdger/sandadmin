@@ -61,13 +61,47 @@ require_once __DIR__ . '/gssencmode.php';
 defined('SAND_DEV_BUILD') || define('SAND_DEV_BUILD', is_file(base_path() . '/.sand-dev-build'));
 // SAND-DEV-END
 
+// 内核落位与双模互斥预检：在任何内核配置、中间件与路由加载之前执行（fail-closed）。
+if (!class_exists(\Sandadmin\Bootstrap\KernelLocationGuard::class)) {
+    throw new \RuntimeException('SandAdmin 内核缺失：未检测到可用内核源码或正式发包内核，拒绝启动。');
+}
+$kernelPaths = \Sandadmin\Bootstrap\KernelLocationGuard::assert(base_path());
+// 主进程首次验证后代次被冻结在进程启动上下文；Worker fork 继承这份快照，不再重读激活指针。
+$assemblySnapshot = \Sandadmin\Infra\AssemblyConfig::snapshot()
+    ?? \Sandadmin\Infra\AssemblyIntegrityGuard::verify($kernelPaths);
+
 Config::clear();
-support\App::loadAllConfig(['route']);
+if ($assemblySnapshot !== null) {
+    \Sandadmin\Infra\AssemblyConfig::mount($assemblySnapshot, ['route']);
+} else {
+    support\App::loadAllConfig(['route']);
+    // 正式发包模式（模式 V）下内核位于 vendor/，需显式挂载其 config/ 到 plugin.sandadmin 命名空间。
+    if ($kernelPaths->isVendor() && is_dir($kernelPaths->kernelConfigDir())) {
+        Config::load($kernelPaths->kernelConfigDir(), ['route'], 'plugin.sandadmin');
+    }
+    // 自定义 SAND_PLUGIN_DIR 指向非默认目录时，补充加载业务插件配置。
+    $defaultPluginDir = rtrim(str_replace('\\', '/', base_path() . '/plugin'), '/');
+    if ($kernelPaths->pluginDir() !== $defaultPluginDir && is_dir($kernelPaths->pluginDir())) {
+        foreach (Util::scanDir($kernelPaths->pluginDir(), false) as $pluginName) {
+            if ($pluginName === 'sandadmin') {
+                continue;
+            }
+            $pluginConfigDir = $kernelPaths->pluginDir($pluginName . '/config');
+            if (is_dir($pluginConfigDir)) {
+                Config::load($pluginConfigDir, ['route'], "plugin.$pluginName");
+            }
+        }
+    }
+}
 if ($timezone = config('app.default_timezone')) {
     date_default_timezone_set($timezone);
 }
 
 foreach (config('autoload.files', []) as $file) {
+    if ($assemblySnapshot !== null) {
+        require_once \Sandadmin\Infra\AssemblyFileStream::uriFor($file);
+        continue;
+    }
     include_once $file;
 }
 foreach (config('plugin', []) as $firm => $projects) {
@@ -76,10 +110,18 @@ foreach (config('plugin', []) as $firm => $projects) {
             continue;
         }
         foreach ($project['autoload']['files'] ?? [] as $file) {
+            if ($assemblySnapshot !== null) {
+                require_once \Sandadmin\Infra\AssemblyFileStream::uriFor($file);
+                continue;
+            }
             include_once $file;
         }
     }
     foreach ($projects['autoload']['files'] ?? [] as $file) {
+        if ($assemblySnapshot !== null) {
+            require_once \Sandadmin\Infra\AssemblyFileStream::uriFor($file);
+            continue;
+        }
         include_once $file;
     }
 }
@@ -126,6 +168,7 @@ foreach (config('plugin', []) as $firm => $projects) {
             $className::start($worker);
         }
     }
+
     foreach ($projects['bootstrap'] ?? [] as $className) {
         /** @var string $className */
         if (!class_exists($className)) {
@@ -139,12 +182,20 @@ foreach (config('plugin', []) as $firm => $projects) {
     }
 }
 
+if ($assemblySnapshot !== null) {
+    \Sandadmin\Infra\AssemblyRoute::load([]);
+
+    return;
+}
+
 // 装配模式下路由入口只取启动守卫已验证的同一个代次；绝不回退扫描插件目录。
 $paths = [config_path()];
 $assemblyRuntime = AssemblyRuntime::current();
 if ($assemblyRuntime !== null) {
     foreach ($assemblyRuntime->routeEntries() as $entry) {
-        $dir = base_path() . '/' . dirname($entry);
+        $dir = $entry === 'plugin/sandadmin/config/route.php'
+            ? $kernelPaths->kernelConfigDir()
+            : $kernelPaths->hostRoot(dirname($entry));
         if (!is_dir($dir)) {
             throw new RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 装配路由入口缺失：' . $entry);
         }
@@ -153,29 +204,39 @@ if ($assemblyRuntime !== null) {
         }
     }
 } else {
-    if (BuildKind::compiled()) {
-        throw new RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 生产装配未挂载，禁止扫描插件路由');
-    }
-    $pluginRouteManifest = base_path() . '/plugin/sandadmin/config/plugin-routes.generated.json';
+    // 插件路由入口走契约构建期 JSON 清单，不用 require 变量路径，避免触碰 TypePHP 动态加载禁令。
+    $pluginRouteManifest = $kernelPaths->kernelConfigDir('plugin-routes.generated.json');
     if (is_file($pluginRouteManifest)) {
         $manifestRaw = file_get_contents($pluginRouteManifest);
         $manifest = $manifestRaw === false ? null : json_decode($manifestRaw, true);
-        $pluginRoutes = is_array($manifest) && is_array($manifest['routes'] ?? null) ? $manifest['routes'] : [];
+        if (!is_array($manifest) || !is_array($manifest['routes'] ?? null)) {
+            throw new \RuntimeException('插件路由清单缺失、损坏或缺少 routes 登记，拒绝启动：' . $pluginRouteManifest);
+        }
+        $pluginRoutes = $manifest['routes'];
         foreach ($pluginRoutes as $entry) {
             if (!is_string($entry)) {
                 continue;
             }
-            $dir = base_path() . '/' . dirname($entry);
+            $dir = $entry === 'plugin/sandadmin/config/route.php'
+                ? $kernelPaths->kernelConfigDir()
+                : $kernelPaths->hostRoot(dirname($entry));
             if (is_dir($dir) && !in_array($dir, $paths, true)) {
                 $paths[] = $dir;
             }
         }
     } else {
-        // 仅开发构建升级途中允许旧扫描；生产在上面已经拒启。
-        $directory = base_path() . '/plugin';
-        foreach (Util::scanDir($directory) as $path) {
-            if (is_dir($path = "$path/config")) {
-                $paths[] = $path;
+        if (BuildKind::compiled($kernelPaths)) {
+            throw new \RuntimeException('生产构建缺少插件路由清单（plugin-routes.generated.json），拒绝回退扫描 plugin 目录。');
+        }
+        // 仅开发构建在清单缺失时回退扫描，避免升级途中的半成品状态起不来
+        if ($kernelPaths->isVendor() && is_dir($kernelPaths->kernelConfigDir())) {
+            $paths[] = $kernelPaths->kernelConfigDir();
+        }
+        if (is_dir($kernelPaths->pluginDir())) {
+            foreach (Util::scanDir($kernelPaths->pluginDir()) as $path) {
+                if (is_dir($path = "$path/config") && !in_array($path, $paths, true)) {
+                    $paths[] = $path;
+                }
             }
         }
     }
