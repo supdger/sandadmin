@@ -155,6 +155,7 @@ final class UserService
         $draft = $this->draft($body, true);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
+                $this->lockActiveSuperUsers();
                 $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids'], null, null, []);
                 $this->authorization->assertCreateWithinActor($draft['role_ids'], $draft['dept_id'], $actor);
                 $flags = $this->flagsForRoles($draft['role_ids']);

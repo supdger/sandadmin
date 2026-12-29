@@ -17,6 +17,7 @@ use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\UserService;
+use Sandadmin\Tests\Support\OrderProbeConnection;
 
 /** 用户写权限边界、超管保留和高危二次确认的服务级回归。 */
 final class UserWriteGuardTest extends TestCase
@@ -25,7 +26,7 @@ final class UserWriteGuardTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        $this->connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true, 'serverVersion' => '17', 'wrapperClass' => OrderProbeConnection::class]);
         $this->createSchema($this->connection);
         $this->connection->insert('sand_system_dept', ['id' => 1, 'name' => '总部', 'status' => 1]);
     }
@@ -167,6 +168,35 @@ final class UserWriteGuardTest extends TestCase
             self::assertSame('LAST_ADMIN', $error->errorCode);
         }
         self::assertSame(1, OrgSql::int($this->connection->fetchOne('SELECT is_super FROM sand_system_user WHERE id = ?', [$second])));
+    }
+
+    public function testCreateLocksActiveSupersBeforeRoles(): void
+    {
+        $roleId = $this->addRole('新建顺序角色', 'self', false);
+
+        $this->service()->create([
+            'nickname' => '新建顺序用户',
+            'phone' => '13800010008',
+            'password' => 'temp-pass-1',
+            'dept_id' => 1,
+            'role_ids' => [$roleId],
+        ], $this->superActor(), 'req-create-lock-order', '127.0.0.1', 'phpunit');
+
+        $connection = $this->connection;
+        self::assertInstanceOf(OrderProbeConnection::class, $connection);
+        $superPos = null;
+        $rolePos = null;
+        foreach ($connection->queries() as $index => $sql) {
+            if ($superPos === null && str_contains($sql, 'FROM sand_system_user WHERE is_super')) {
+                $superPos = $index;
+            }
+            if ($rolePos === null && str_contains($sql, 'FROM sand_system_role')) {
+                $rolePos = $index;
+            }
+        }
+        self::assertNotNull($superPos, '新建用户必须先锁活跃超管');
+        self::assertNotNull($rolePos, '新建用户必须再核角色');
+        self::assertLessThan($rolePos, $superPos);
     }
 
     private function service(): UserService

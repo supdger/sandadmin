@@ -21,6 +21,7 @@ use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\RoleService;
+use Sandadmin\Tests\Support\OrderProbeConnection;
 use support\Request;
 
 final class CompetingSaveConnection extends Connection
@@ -58,7 +59,7 @@ final class RoleServicePermissionTest extends TestCase
     /** @param class-string<Connection> $wrapperClass */
     private function newConnection(string $wrapperClass): Connection
     {
-        return DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true, 'wrapperClass' => $wrapperClass]);
+        return DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true, 'serverVersion' => '17', 'wrapperClass' => $wrapperClass]);
     }
 
     private function createSchema(Connection $connection): void
@@ -68,11 +69,14 @@ final class RoleServicePermissionTest extends TestCase
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
             . ' name VARCHAR(20) NOT NULL,'
             . ' remark VARCHAR(100) NULL,'
+            . ' code VARCHAR(64) NULL,'
             . ' is_system BOOLEAN NOT NULL DEFAULT 0,'
             . ' is_super BOOLEAN NOT NULL DEFAULT 0,'
             . ' status INTEGER NOT NULL DEFAULT 1,'
             . ' data_scope VARCHAR(32) NOT NULL DEFAULT \'self\','
             . ' authz_version INTEGER NOT NULL DEFAULT 1,'
+            . ' created_by INTEGER NULL,'
+            . ' updated_by INTEGER NULL,'
             . ' update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)',
         );
         $connection->executeStatement('CREATE TABLE sand_system_role_permission (role_id INTEGER NOT NULL, permission_code VARCHAR(128) NOT NULL)');
@@ -481,6 +485,32 @@ final class RoleServicePermissionTest extends TestCase
             $this->connection->fetchFirstColumn('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$roleId]),
         );
         self::assertEquals(2, $this->connection->fetchOne('SELECT authz_version FROM sand_system_role WHERE id = ?', [$roleId]));
+    }
+
+    public function testCopyLocksActiveSupersBeforeSourceRole(): void
+    {
+        $this->connection->close();
+        $connection = $this->newConnection(OrderProbeConnection::class);
+        self::assertInstanceOf(OrderProbeConnection::class, $connection);
+        $this->connection = $connection;
+        $this->createSchema($connection);
+        $sourceRoleId = $this->addRole('复制顺序源角色');
+
+        $this->service()->copy($sourceRoleId, ['name' => '复制顺序角色'], $this->actor(), 'req-copy-lock-order', '127.0.0.1', 'phpunit');
+
+        $superPos = null;
+        $rolePos = null;
+        foreach ($connection->queries() as $index => $sql) {
+            if ($superPos === null && str_contains($sql, 'FROM sand_system_user WHERE is_super')) {
+                $superPos = $index;
+            }
+            if ($rolePos === null && str_contains($sql, 'FROM sand_system_role') && str_contains($sql, 'FOR UPDATE')) {
+                $rolePos = $index;
+            }
+        }
+        self::assertNotNull($superPos, '复制角色必须先锁活跃超管');
+        self::assertNotNull($rolePos, '复制角色必须再锁源角色');
+        self::assertLessThan($rolePos, $superPos);
     }
 
     private function login(int $userId): OrgActor

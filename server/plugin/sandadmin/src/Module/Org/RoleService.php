@@ -316,6 +316,7 @@ final class RoleService
         }
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'role.copy.' . $id, $body, function () use ($id, $name, $actor, $requestId, $ip, $device): array {
+                $this->lockActiveSuperUsers();
                 $source = $this->connection->fetchAssociative(
                     'SELECT id, name, remark, data_scope, is_system, is_super, status FROM sand_system_role WHERE id = :id FOR UPDATE',
                     ['id' => $id],
