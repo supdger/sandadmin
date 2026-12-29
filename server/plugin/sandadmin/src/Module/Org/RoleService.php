@@ -259,7 +259,7 @@ final class RoleService
                     foreach ($userIds as $userId) {
                         $target = $holderRows[$userId] ?? null;
                         if ($target === null) {
-                            throw new RoleHolderSetChanged();
+                            throw new HolderSetChanged();
                         }
                         $nextRoleIds = [];
                         foreach ($this->userAuthorization->roleIdsForUser($userId) as $roleId) {
@@ -693,7 +693,7 @@ final class RoleService
                     $work->__invoke($this->lockHolderRows($roleId));
                 });
                 return;
-            } catch (RoleHolderSetChanged) {
+            } catch (HolderSetChanged) {
                 if ($attempt >= 3) {
                     throw OrgException::stale();
                 }
@@ -714,7 +714,7 @@ final class RoleService
         $userIds = $this->holderUserIds($roleId);
         foreach ($userIds as $userId) {
             if (!isset($holderRows[$userId])) {
-                throw new RoleHolderSetChanged();
+                throw new HolderSetChanged();
             }
         }
 
@@ -735,7 +735,7 @@ final class RoleService
                 $rows[$userId] = $this->userAuthorization->lockUser($userId);
             } catch (OrgException $error) {
                 if ($error->errorCode === ErrorCodeRegistry::USER_NOT_FOUND) {
-                    throw new RoleHolderSetChanged();
+                    throw new HolderSetChanged();
                 }
                 throw $error;
             }
