@@ -263,6 +263,31 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame([], $runner->status()['open_attempts']);
     }
 
+    /** 旧制品留下的已持久化意图，跨到追加了新迁移的新制品后仍须可复核结案。 */
+    public function testAttemptPersistedBeforeSchemaEvolutionRemainsVerifiable(): void
+    {
+        $this->resetSchema();
+        $runner = $this->runner();
+        $batchId = $runner->upgrade()['batch_id'];
+        $attemptId = $this->conn()->fetchOne(
+            "SELECT id FROM sand_system_migration_attempt WHERE batch_id = :batch AND version = '0041'",
+            ['batch' => $batchId],
+        );
+        self::assertIsString($attemptId);
+
+        [$catalog, $schema] = $this->extendedCatalog();
+        $evolvedRunner = new MigrationRunner(
+            $this->conn(),
+            $catalog,
+            new ManualRecoveryPoint('integration-test'),
+            'phpunit',
+            $schema,
+            $this->downPolicy(),
+        );
+        $evolvedRunner->reconcile($attemptId, 'finalize', 'integration-evolved-schema');
+        self::assertSame([], $evolvedRunner->status()['open_attempts']);
+    }
+
     /**
      * 真实宿主迁移加两份探针迁移（0042/0043），结构清单按本库实测探针补齐。
      *

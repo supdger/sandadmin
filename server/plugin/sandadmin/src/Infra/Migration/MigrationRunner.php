@@ -1271,12 +1271,11 @@ final class MigrationRunner
             throw new MigrationConsistencyException('迁移意图绑定的 up checksum 与当前目录不一致');
         }
         $schema = $this->requireVerifiedSchema();
-        if (!hash_equals($schema->manifestHash(), $attempt->manifestHash)) {
-            throw new MigrationConsistencyException('迁移意图绑定的 manifest hash 与当前结构清单不一致');
-        }
+        // 结构清单随制品向前追加版本；跨制品结案时用意图登记的原清单摘要复核原计划，
+        // 终态结构仍按当前审定清单核验。迁移文件本身不可改，逐份 checksum 已在上方比对。
         $target = $this->protectedTarget();
         foreach ($this->candidatePlansForAttempt($attempt) as $plan) {
-            if (hash_equals($this->planHash($attempt->direction, $plan, $schema, $target), $attempt->planHash)) {
+            if (hash_equals($this->planHash($attempt->direction, $plan, $schema, $target, $attempt->manifestHash), $attempt->planHash)) {
                 return;
             }
         }
@@ -1409,7 +1408,7 @@ final class MigrationRunner
      * @param list<MigrationFile> $files
      * @param array<string, mixed> $target
      */
-    private function planHash(string $direction, array $files, MigrationSchema $schema, array $target): string
+    private function planHash(string $direction, array $files, MigrationSchema $schema, array $target, ?string $manifestHash = null): string
     {
         $items = [];
         foreach ($files as $file) {
@@ -1425,7 +1424,7 @@ final class MigrationRunner
         return self::hashCanonical([
             'dialect' => $this->dialect()->value,
             'target' => $target,
-            'manifest' => $schema->manifestHash(),
+            'manifest' => $manifestHash ?? $schema->manifestHash(),
             'items' => $items,
         ]);
     }
