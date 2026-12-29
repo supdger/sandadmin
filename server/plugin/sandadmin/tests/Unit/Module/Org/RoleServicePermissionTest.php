@@ -76,6 +76,7 @@ final class RoleServicePermissionTest extends TestCase
         );
         $connection->executeStatement('CREATE TABLE sand_system_role_permission (role_id INTEGER NOT NULL, permission_code VARCHAR(128) NOT NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_role_dept (role_id INTEGER NOT NULL, dept_id INTEGER NOT NULL)');
+        $connection->executeStatement('CREATE TABLE sand_system_dept (id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_user_role (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, delete_time DATETIME NULL, authz_version INTEGER NOT NULL DEFAULT 1, update_time DATETIME NULL, nickname VARCHAR(20) NOT NULL DEFAULT \'\', dept_id INTEGER NULL, is_super BOOLEAN NOT NULL DEFAULT 0, is_admin BOOLEAN NOT NULL DEFAULT 0, must_change_password BOOLEAN NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 1)');
         $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, revoked_time DATETIME NULL, revoked_reason VARCHAR(32) NULL, sudo_until_time DATETIME NULL)');
@@ -320,6 +321,61 @@ final class RoleServicePermissionTest extends TestCase
                 'base_version' => 1,
             ], $limitedActor, 'req-save-current-scope-denied', '127.0.0.1', 'phpunit');
             self::fail('目标当前范围超出操作人边界时，即使收窄也不能改写');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+    }
+
+    public function testSavePermissionsChecksCustomScopeAgainstActorDepartmentTree(): void
+    {
+        $this->connection->insert('sand_system_dept', ['parent_id' => null]);
+        $rootDeptId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_dept', ['parent_id' => $rootDeptId]);
+        $childDeptId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_dept', ['parent_id' => null]);
+        $outsideDeptId = (int) $this->connection->lastInsertId();
+
+        $roleId = $this->addRole('部门树内角色');
+        $this->connection->insert('sand_system_role', [
+            'name' => '部门树管理员',
+            'data_scope' => 'dept_and_child',
+        ]);
+        $leadRoleId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_user', ['dept_id' => $rootDeptId]);
+        $leadId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_user_role', ['user_id' => $leadId, 'role_id' => $leadRoleId]);
+        $this->connection->insert('sand_system_session', [
+            'user_id' => $leadId,
+            'sudo_until_time' => gmdate('Y-m-d H:i:s', time() + 600),
+        ]);
+        $actor = new OrgActor(
+            $leadId,
+            '范围管理员',
+            $rootDeptId,
+            false,
+            [PermissionRegistry::ROLE_PERMISSION_UPDATE],
+            (int) $this->connection->lastInsertId(),
+        );
+
+        $saved = $this->service()->savePermissions($roleId, [
+            'data_scope' => 'custom',
+            'dept_ids' => [$childDeptId],
+            'permission_codes' => [],
+            'base_version' => 1,
+        ], $actor, 'req-save-scope-in-tree', '127.0.0.1', 'phpunit');
+        self::assertSame(0, $saved['affected_users']);
+
+        $this->connection->insert('sand_system_user', ['dept_id' => $outsideDeptId]);
+        $outsideUserId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_user_role', ['user_id' => $outsideUserId, 'role_id' => $roleId]);
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'dept_and_child',
+                'permission_codes' => [],
+                'base_version' => 2,
+            ], $actor, 'req-save-scope-outside-holder', '127.0.0.1', 'phpunit');
+            self::fail('角色已有范围外持有人时不能扩到部门树');
         } catch (OrgException $error) {
             self::assertSame(403, $error->status);
             self::assertSame('PERMISSION_DENIED', $error->errorCode);

@@ -33,10 +33,12 @@ final class OrgAuthority
             return;
         }
         $ids = array_values(array_unique(array_merge($currentRoleIds, $proposedRoleIds)));
+        $scopes = new OrgScope($this->connection);
         foreach ($ids as $roleId) {
             $definition = $this->roleDefinition($roleId);
             if ($definition !== null) {
                 $this->assertDefinitionWithinActor($actor, $definition);
+                $scopes->assertWritable($definition['data_scope'], $definition['dept_ids'], $roleId, $actor);
             }
         }
     }
@@ -61,14 +63,18 @@ final class OrgAuthority
         if ($current === null) {
             return;
         }
+        $scopes = new OrgScope($this->connection);
         $this->assertDefinitionWithinActor($actor, $current);
+        $scopes->assertWritable($current['data_scope'], $current['dept_ids'], $roleId, $actor);
         if ($proposedCodes !== null && $proposedScope !== null && $proposedDeptIds !== null) {
-            $this->assertDefinitionWithinActor($actor, [
+            $proposed = [
                 'is_super' => $current['is_super'],
                 'permission_codes' => $proposedCodes,
                 'data_scope' => $proposedScope,
                 'dept_ids' => $proposedDeptIds,
-            ]);
+            ];
+            $this->assertDefinitionWithinActor($actor, $proposed);
+            $scopes->assertWritable($proposedScope, $proposedDeptIds, $roleId, $actor);
         }
     }
 
@@ -175,61 +181,5 @@ final class OrgAuthority
                 throw OrgException::denied();
             }
         }
-        if (!$this->scopeCovered($actor, $definition['data_scope'], $definition['dept_ids'])) {
-            throw OrgException::denied();
-        }
-    }
-
-    /** @param list<int> $targetDeptIds */
-    private function scopeCovered(OrgActor $actor, string $targetScope, array $targetDeptIds): bool
-    {
-        $scopes = [];
-        $customDeptIds = [];
-        foreach ($this->connection->fetchAllAssociative(
-            'SELECT r.data_scope, rd.dept_id FROM sand_system_user_role ur'
-            . ' JOIN sand_system_role r ON r.id = ur.role_id AND r.status = 1'
-            . ' LEFT JOIN sand_system_role_dept rd ON rd.role_id = r.id'
-            . ' WHERE ur.user_id = ?',
-            [$actor->userId],
-        ) as $row) {
-            $scope = OrgSql::str($row['data_scope'] ?? 'self');
-            $scopes[$scope] = true;
-            if ($scope === 'custom' && is_numeric($row['dept_id'] ?? null)) {
-                $customDeptIds[(int) $row['dept_id']] = true;
-            }
-        }
-        if ($scopes === []) {
-            // 单测里的合成非超管没有组织行时按最窄 self 授权；生产会话必有用户角色。
-            $scopes = ['self' => true];
-        }
-        if (isset($scopes['all']) || $targetScope === 'self') {
-            return true;
-        }
-
-        return match ($targetScope) {
-            'dept_and_child' => isset($scopes['dept_and_child']),
-            'dept' => isset($scopes['dept']) || isset($scopes['dept_and_child']),
-            'custom' => isset($scopes['custom']) && $this->deptSubset($targetDeptIds, array_keys($customDeptIds)),
-            default => false,
-        };
-    }
-
-    /**
-     * @param list<int> $target
-     * @param list<int> $owned
-     */
-    private function deptSubset(array $target, array $owned): bool
-    {
-        $ownedMap = [];
-        foreach ($owned as $deptId) {
-            $ownedMap[$deptId] = true;
-        }
-        foreach ($target as $deptId) {
-            if (!isset($ownedMap[$deptId])) {
-                return false;
-            }
-        }
-
-        return true;
     }
 }
