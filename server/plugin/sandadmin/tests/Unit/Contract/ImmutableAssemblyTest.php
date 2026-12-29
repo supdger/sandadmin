@@ -1147,6 +1147,58 @@ PHP;
         $this->assertSame('755', decoct(fileperms($lockDir) & 0o777));
     }
 
+    #[\PHPUnit\Framework\Attributes\RunInSeparateProcess]
+    public function testLedgerRebuildUsesMaintenanceConfigChannel(): void
+    {
+        $server = $this->workRoot . '/ledger-server';
+        mkdir($server . '/config/plugin/sandadmin', 0o700, true);
+        mkdir($server . '/plugin/sandadmin/src', 0o700, true);
+        mkdir($server . '/plugin/sandadmin/config', 0o700, true);
+        file_put_contents($server . '/plugin/sandadmin/config/assembly.php', "<?php\nreturn ['enabled' => false];\n");
+        file_put_contents($server . '/config/plugin/sandadmin/assembly.php', "<?php\nreturn ['enabled' => true];\n");
+        file_put_contents(
+            $server . '/config/app.php',
+            "<?php\n\Sandadmin\Infra\AssemblyConfig::assertMounted(" . var_export($server, true) . ");\nreturn ['enable' => true];\n",
+        );
+        file_put_contents(
+            $server . '/config/database.php',
+            <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+return [
+    'default' => 'pgsql',
+    'connections' => [
+        'pgsql' => [
+            'driver' => 'pgsql',
+            'host' => '127.0.0.1',
+            'port' => 1,
+            'database' => 'sand_missing',
+            'username' => 'sand_missing',
+            'password' => '',
+            'charset' => 'utf8',
+            'connect_timeout' => 1,
+            'app_env' => 'test',
+            'connection_mode' => 'direct',
+            'allow_insecure_transport' => false,
+            'insecure_transport_ref' => '',
+            'tls' => ['mode' => 'disable', 'ca' => '', 'cert' => '', 'key' => ''],
+        ],
+    ],
+];
+PHP,
+        );
+
+        try {
+            AssemblyPluginSetProvider::installedPluginsForServer($server);
+            $this->fail('不存在的数据库不应读出插件账本');
+        } catch (\RuntimeException $error) {
+            $this->assertStringContainsString('权威插件安装状态不可读', $error->getMessage());
+            $this->assertStringNotContainsString('数据库运行配置不可读', $error->getMessage());
+        }
+    }
+
     public function testInstalledPluginLedgerIsAuthoritativeAndAcceptsEnabledAndLegacyInstalled(): void
     {
         $connection = \Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);

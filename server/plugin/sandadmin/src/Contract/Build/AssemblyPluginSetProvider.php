@@ -40,6 +40,11 @@ final class AssemblyPluginSetProvider
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 数据库运行配置不可读');
         }
         try {
+            // 账本重编本身就是装配维护：新插件可能已落位但还没登记进下一代，
+            // 这里只读数据库配置，必须在进程内豁免后直接装载，不能启动服务。
+            if (!defined('SAND_ASSEMBLY_MAINTENANCE_CONFIG')) {
+                define('SAND_ASSEMBLY_MAINTENANCE_CONFIG', true);
+            }
             \Webman\Config::clear();
             \Webman\Config::load($configDir, ['route', 'container']);
         } catch (\Throwable $error) {
