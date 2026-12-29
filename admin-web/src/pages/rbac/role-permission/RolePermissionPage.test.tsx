@@ -89,6 +89,29 @@ describe('RolePermissionPage', () => {
     expect(typeof putBody!.base_version).toBe('number');
   });
 
+  it('does not reopen a local confirmation after sudo is required', async () => {
+    renderPage('role-ops');
+    expect(await screen.findByText('运营专员')).toBeInTheDocument();
+
+    const userRow = screen.getByText('用户管理').closest('div')!.parentElement!;
+    await userEvent.click(userRow.querySelectorAll('input[type="checkbox"]')[0]);
+
+    let putCalls = 0;
+    server.use(
+      http.put(`${v1}/roles/role-ops/permissions`, () => {
+        putCalls += 1;
+        return HttpResponse.json(
+          { code: 'SUDO_REQUIRED', message: '这项高危操作需要先完成二次验证', request_id: 'test' },
+          { status: 403 },
+        );
+      }),
+    );
+    await userEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(putCalls).toBe(1));
+    expect(screen.queryByText('确认调整角色权限吗？')).not.toBeInTheDocument();
+  });
+
   it('lets a custom data scope include a disabled dept', async () => {
     renderPage('role-ops');
     expect(await screen.findByText('运营专员')).toBeInTheDocument();

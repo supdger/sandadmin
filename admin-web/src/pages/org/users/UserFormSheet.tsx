@@ -24,6 +24,7 @@ import {
 import type { UserStatus } from '@/api/v1/types';
 import { isAdminApiError, isAdminSystemError, type AdminApiError } from '@/lib/adminClient';
 import { adminErrorMessage } from '@/lib/adminError';
+import { confirmAction } from '@/lib/confirmAction';
 import { AdminCopyButton } from '@/components/AdminErrorNotice';
 import {
   FIELD_ACCOUNT_WIDTH,
@@ -35,7 +36,6 @@ import {
 import { useFormIdempotencyKey } from '@/hooks/useFormIdempotencyKey';
 import { useEnabledPostOptions, useRoleOptions, useUserDeptTree } from '../shared/useOrgOptions';
 import type { DeptTreeOption } from '../shared/deptTree';
-import { confirmAction } from '@/lib/confirmAction';
 
 interface FormValues {
   nickname?: string;
@@ -245,7 +245,7 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
     Toast.error(adminErrorMessage(error, t('common:errors.system.message')));
   };
 
-  const handleSubmit = async (values: FormValues, confirmed = false) => {
+  const handleSubmit = async (values: FormValues) => {
     if (!formApi || saving) {
       return;
     }
@@ -264,7 +264,6 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
         post_id: values.post_id || null,
         role_ids: values.role_ids ?? [],
         ...(status !== undefined ? { status } : {}),
-        ...(confirmed ? { confirm: true } : {}),
       };
       if (isEdit && user) {
         const body: UserUpdate = { ...payload };
@@ -285,15 +284,7 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
       onSaved();
       onClose();
     } catch (error) {
-      if (!confirmed && isAdminApiError(error) && error.code === 'SUDO_REQUIRED') {
-        confirmAction({
-          title: t('users.form.highRiskTitle'),
-          content: t('users.form.highRiskContent'),
-          okText: t('users.form.highRiskConfirm'),
-          cancelText: t('common.thinkAgain'),
-          onOk: () => void handleSubmit(values, true),
-        });
-      } else {
+      if (!(isAdminApiError(error) && error.code === 'SUDO_REQUIRED')) {
         handleSaveError(error);
       }
     } finally {

@@ -32,12 +32,12 @@ import { useMe } from '@/hooks/useMe';
 import { AdminErrorNotice } from '@/components/AdminErrorNotice';
 import { isAdminApiError } from '@/lib/adminClient';
 import { adminErrorMessage } from '@/lib/adminError';
+import { confirmAction } from '@/lib/confirmAction';
 import {
   toggleGroupCodes,
   togglePermissionCode,
 } from '@/pages/rbac/lib/permissionMatrix';
 import { PermissionMatrix } from './PermissionMatrix';
-import { confirmAction } from '@/lib/confirmAction';
 
 const SCOPE_ORDER: PermScope[] = [
   'all',
@@ -178,13 +178,12 @@ export function RolePermissionPage() {
   };
 
   const save = useMutation({
-    mutationFn: (confirmed: boolean) =>
+    mutationFn: () =>
       saveRolePermissions(roleId, {
         data_scope: permScope,
         dept_ids: permScope === 'custom' ? deptIds : [],
         permission_codes: Array.from(selected).filter((code) => treeCodes.has(code)),
         base_version: baseVersion,
-        ...(confirmed ? { confirm: true } : {}),
       }),
     onSuccess: (result) => {
       Toast.success(
@@ -197,15 +196,8 @@ export function RolePermissionPage() {
       );
       refreshPermissions();
     },
-    onError: (error, confirmed) => {
-      if (!confirmed && isAdminApiError(error) && error.code === 'SUDO_REQUIRED') {
-        confirmAction({
-          title: t('permission.highRiskTitle'),
-          content: t('permission.highRiskContent'),
-          okText: t('permission.highRiskConfirm'),
-          cancelText: t('common.thinkAgain'),
-          onOk: () => save.mutate(true),
-        });
+    onError: (error) => {
+      if (isAdminApiError(error) && error.code === 'SUDO_REQUIRED') {
         return;
       }
       if (isAdminApiError(error) && error.code === 'STALE_VERSION') {
@@ -382,7 +374,7 @@ export function RolePermissionPage() {
               theme="solid"
               disabled={readonly || customInvalid || !dirty}
               loading={save.isPending}
-              onClick={() => save.mutate(false)}
+              onClick={() => save.mutate()}
             >
               {save.isPending ? t('permission.saving') : t('permission.save')}
             </Button>

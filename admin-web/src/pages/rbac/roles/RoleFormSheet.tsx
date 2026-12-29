@@ -9,7 +9,6 @@ import { FIELD_NAME_WIDTH } from '@/components/fieldWidth';
 import { useFormIdempotencyKey } from '@/hooks/useFormIdempotencyKey';
 import { isAdminApiError } from '@/lib/adminClient';
 import { adminErrorMessage } from '@/lib/adminError';
-import { confirmAction } from '@/lib/confirmAction';
 
 export interface RoleFormSheetProps {
   /** null 表示新建；传角色表示编辑。仅在打开期间挂载。 */
@@ -59,7 +58,7 @@ export function RoleFormSheet({ role, onClose, onSaved }: RoleFormSheetProps) {
 
   const trimmedName = name.trim();
 
-  const submit = (goPermission: boolean, confirmed = false) => {
+  const submit = (goPermission: boolean) => {
     if (save.isPending) {
       return;
     }
@@ -76,19 +75,11 @@ export function RoleFormSheet({ role, onClose, onSaved }: RoleFormSheetProps) {
       name: trimmedName,
       remark: remark.trim() ? remark.trim() : null,
       status: enabled ? 'enabled' : 'disabled',
-      ...(confirmed ? { confirm: true } : {}),
     };
     save.mutate(body, {
       onSuccess: (saved) => onSaved(saved, { goPermission }),
       onError: (error) => {
-        if (!confirmed && isAdminApiError(error) && error.code === 'SUDO_REQUIRED') {
-          confirmAction({
-            title: t('roles.form.highRiskTitle'),
-            content: t('roles.form.highRiskContent'),
-            okText: t('roles.form.highRiskConfirm'),
-            cancelText: t('common.thinkAgain'),
-            onOk: () => submit(goPermission, true),
-          });
+        if (isAdminApiError(error) && error.code === 'SUDO_REQUIRED') {
           return;
         }
         showSaveError(error);

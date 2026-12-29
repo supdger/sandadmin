@@ -127,6 +127,30 @@ describe('RolesPage', () => {
     finishCreate();
   });
 
+  it('does not reopen a local confirmation after sudo is required', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    let createCalls = 0;
+    server.use(
+      http.post('/api/admin/v1/roles', () => {
+        createCalls += 1;
+        return HttpResponse.json(
+          { code: 'SUDO_REQUIRED', message: '这项高危操作需要先完成二次验证', request_id: 'test' },
+          { status: 403 },
+        );
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('系统管理员');
+    await user.click(screen.getByRole('button', { name: /添加角色/ }));
+    await user.type(await screen.findByPlaceholderText('例如“财务”“部门主管”'), '高权限角色');
+    await user.click(screen.getByRole('button', { name: '先保存，以后再设' }));
+
+    await waitFor(() => expect(createCalls).toBe(1));
+    expect(screen.queryByText('确认改写高权限角色吗？')).not.toBeInTheDocument();
+  });
+
   it('creates a role through the side sheet and lists it afterwards', async () => {
     setToken('mock-admin-token');
     renderPage();
