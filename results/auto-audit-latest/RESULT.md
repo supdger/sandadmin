@@ -1,31 +1,26 @@
 # 本机自动巡检审合最新快照
 
-- 更新时间：2026-12-29 11:07:52 EST
-- 本轮合入主干：#270(Neon) #277(Neon)
-- 本轮退回/未合：#269(Neon_reject->escalate_Sol) #251(Sol_reject) #280(Sol_reject) #258(Sol_reject)
+- 更新时间：2026-12-29 11:16:26 EST
+- 本轮合入主干：#250(Sol) #254(Sol)
+- 本轮退回/未合：#260(Sol_reject)
 
-### PR #269 (Neon · 597d8f6)
-VERDICT: REJECT
+## Sol 批次 (250 254 260)
+- 审定顺序：MERGE_ORDER: 250 254
 
-### PR #270 (Neon · 4396725)
-VERDICT: APPROVE
+MERGE_ORDER: 250 254
 
-### PR #277 (Neon · 1bbd163)
-VERDICT: APPROVE
+以本地 `origin/main` `32fd9a8` 为基线，逐步模拟了全部 6 种合并排列。`250 → 254` 和 `254 → 250` 均无冲突，最终 Git 树相同。加入 #260 后，没有能无冲突合入三个 PR 的顺序。审查未修改 `./repo`，未重跑双库、构建或部署测试。
 
-## Sol 批次 (251 280 258)
-- 审定顺序：MERGE_ORDER: NONE
+- **#250 `5981b97`｜通过。** 核对了 sudo 的会话绑定与限流、组织权限边界、MCP 高危操作门禁和双库迁移配对。未发现 P0/P1 阻断。有一项 P2 并发风险：角色删除与用户更新的加锁顺序相反，可能导致其中一个事务被数据库中止。修复验收以双库并发测试确认事务原子性且无未处理死锁。[RoleService.php:208](https://github.com/supdger/sandadmin/blob/5981b97/server/plugin/sandadmin/src/Module/Org/RoleService.php#L208) · [UserService.php:190](https://github.com/supdger/sandadmin/blob/5981b97/server/plugin/sandadmin/src/Module/Org/UserService.php#L190)
+- **#254 `9263c63`｜通过。** 核对了 `KernelApp` 启动入口、装配验签和路径限制、Worker 快照冻结，以及发布脚本保留启动入口的逻辑。变更涉及的 37 个 PHP/CLI 文件及发布脚本通过语法检查，未发现 P0/P1 阻断。
+- **#260 `a5e43af`｜不通过。** 有三项 P1 和一项累计合入阻断。
 
-MERGE_ORDER: NONE
+  1. **插件迁移被静默跳过。** 生产工厂传入空迁移端口，含迁移的安装或升级仍可报告成功。最低验收是通过生产工厂在 PostgreSQL 和 MySQL 验证真实迁移、对象所有权和失败恢复，缺少迁移实现时必须拒绝执行。[LifecycleExecutorFactory.php:72](https://github.com/supdger/sandadmin/blob/a5e43af/server/plugin/sandadmin/src/Module/Lifecycle/LifecycleExecutorFactory.php#L72) · [PackageExecutor.php:1358](https://github.com/supdger/sandadmin/blob/a5e43af/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php#L1358)
+  2. **失去租约的 Worker 仍可回滚共享状态。** 异常分支仍能恢复文件并覆盖插件账本。最低验收是用两个 Worker 验证租约接管，确认旧 Worker 失租后无法再修改文件、发布指针和账本。[PackageExecutor.php:1467](https://github.com/supdger/sandadmin/blob/a5e43af/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php#L1467) · [PackageExecutor.php:1588](https://github.com/supdger/sandadmin/blob/a5e43af/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php#L1588) · [PackageExecutor.php:1613](https://github.com/supdger/sandadmin/blob/a5e43af/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php#L1613)
+  3. **装配无法原子发布或回退。** 候选构建直接写当前生成物，激活和回退只更新进程内状态。最低验收是候选构建期间保持当前制品可用，发布时原子切换，失败或进程重启后可核验并恢复实际制品。[ContractBuild.php:236](https://github.com/supdger/sandadmin/blob/a5e43af/server/plugin/sandadmin/src/Contract/Build/ContractBuild.php#L236) · [ContractAssemblyPort.php:92](https://github.com/supdger/sandadmin/blob/a5e43af/server/plugin/sandadmin/src/Module/Package/ContractAssemblyPort.php#L92)
+  4. **累计合入有 13 个冲突文件，双方还占用了双库宿主迁移编号 `0041`。** 最低验收是在 #250、#254 合入后的基线上消除全部冲突，保留已合入的 `0041`，为后续迁移分配连续且唯一的编号，重生成两库结构契约，并通过双库升级、回退、再升级验证。[BuildKind.php:21](https://github.com/supdger/sandadmin/blob/a5e43af/server/plugin/sandadmin/src/Infra/BuildKind.php#L21) · [PluginsPage.tsx:282](https://github.com/supdger/sandadmin/blob/a5e43af/admin-web/src/pages/system/plugins/PluginsPage.tsx#L282) · [PostgreSQL 结构契约:2177](https://github.com/supdger/sandadmin/blob/a5e43af/server/plugin/sandadmin/database/migrations/schema-contract.json#L2177) · [MySQL 结构契约:1832](https://github.com/supdger/sandadmin/blob/a5e43af/server/plugin/sandadmin/database/migrations/mysql/schema-contract.json#L1832)
 
-- **#251 `87cf2b1` · P1，双库安装和升级内存回归。** `server/plugin/sandadmin/src/Infra/Migration/MigrationSchema.php:29–55` 整体读取并解析结构清单。只读复测中，主分支的 PostgreSQL 和 MySQL 清单均能在 128 MiB 下解析，PR 的两份清单均耗尽内存，退出码为 `255`。最低验收是在实际发行环境的内存配置下，两库均通过首装、已有库升级和迁移诊断。
-- **#280 `6f0bc32` · 合并冲突。** `.github/workflows/merge-gates.yml:136–149` 的 MCP 测试发现门禁，与 `origin/main` 同文件 `136–139` 行的压测门禁冲突。源码审查未发现其他 P0/P1。最低验收是保留两道门禁，在当前主分支上通过三方合并，并让两项检查均实际执行通过。
-- **#258 `f804b89` · P1，双库 Docker 镜像无法启动。** `deploy/docker/Dockerfile.server:36` 将镜像标记为 `compiled`，但构建未生成或携带 `assembly/current.json`，触发 `server/plugin/sandadmin/src/Bootstrap/ContractIntegrityGuard.php:64–65` 拒启。最低验收是让两套 Compose 镜像携带可验签的装配，并分别通过首装、重启和已有实例升级的就绪检查。
-
-基于本地 `origin/main` `32fd9a8` 的三方核验，#251 和 #258 各自可无文本冲突合入，但两者之间另有 26 个冲突文件，包括 `server/plugin/sandadmin/src/Contract/Build/ContractBuild.php:44` 和 `server/plugin/sandadmin/src/Contract/SourceHash.php:112`（#258 行号）。两项都修复后，仍须整合契约源码、重新生成产物并复验累集合入。
-
-三项 `git diff --check` 均通过。仓库保持只读，未执行合并或双库集成测试。GitHub 查询受限，远端提交与 CI 状态未独立复核。
-
-主 Agent 实际记录为 `gpt-6.2-sol / high / openai`。子 Agent 的请求与实际记录一致，`solhigh__pr251`、`solhigh__pr258`、`solhigh__mergegraph` 均为 `gpt-6.1-sol / high / openai`，`astramedium__pr280` 为 `gpt-6-astra / medium / openai`。
+模型记录（请求与实际一致）  
+主 Agent `gpt-6.2-sol / high / openai`。子任务 #250 审查、#254 审查和累计合并验证均为 `gpt-6.1-sol / high / openai`，#260 审查为 `gpt-6-astra / medium / openai`。
 
 === RUN COMPLETE ===
