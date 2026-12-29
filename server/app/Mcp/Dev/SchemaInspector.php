@@ -363,9 +363,9 @@ final class SchemaInspector
         /** @var list<string> $stack */
         $stack = [];
         $started = false;
-        $inString = false;
+        $insideQuotes = false;
         $escaped = false;
-        $capturingString = false;
+        $captureQuoted = false;
         $stringBuf = '';
         $expectKey = false;
         $pendingKey = null;
@@ -374,7 +374,7 @@ final class SchemaInspector
         $readingTopValue = false;
         $readingScalar = false;
         $scalarBuf = '';
-        $inNamespacesObject = false;
+        $insideNamespaces = false;
 
         try {
             while (!feof($handle)) {
@@ -385,9 +385,9 @@ final class SchemaInspector
                 $len = strlen($chunk);
                 $i = 0;
                 while ($i < $len) {
-                    if ($inString) {
+                    if ($insideQuotes) {
                         if ($escaped) {
-                            if ($capturingString) {
+                            if ($captureQuoted) {
                                 $stringBuf .= $chunk[$i];
                             }
                             $escaped = false;
@@ -396,7 +396,7 @@ final class SchemaInspector
                         }
                         $span = strcspn($chunk, '"\\', $i);
                         if ($span > 0) {
-                            if ($capturingString) {
+                            if ($captureQuoted) {
                                 $stringBuf .= substr($chunk, $i, $span);
                             }
                             $i += $span;
@@ -407,31 +407,31 @@ final class SchemaInspector
                         $ch = $chunk[$i];
                         $i++;
                         if ($ch === '\\') {
-                            if ($capturingString) {
+                            if ($captureQuoted) {
                                 $stringBuf .= $ch;
                             }
                             $escaped = true;
                             continue;
                         }
-                        $inString = false;
-                        if ($capturingString) {
+                        $insideQuotes = false;
+                        if ($captureQuoted) {
                             $decoded = json_decode('"' . $stringBuf . '"', true);
-                            $decodedStr = is_string($decoded) ? $decoded : '';
+                            $decodedValue = is_string($decoded) ? $decoded : '';
                             $depth = count($stack);
                             if ($depth === 1 && $expectKey) {
-                                $pendingKey = $decodedStr;
+                                $pendingKey = $decodedValue;
                             } elseif ($depth === 1 && $readingTopValue) {
                                 if ($topKey === 'dialect') {
-                                    $dialect = $decodedStr;
+                                    $dialect = $decodedValue;
                                 } elseif ($topKey === 'format_version') {
-                                    $formatVersion = $decodedStr;
+                                    $formatVersion = $decodedValue;
                                 }
                                 $readingTopValue = false;
-                            } elseif ($depth === 2 && $inNamespacesObject && $expectKey) {
-                                $pendingNamespaceKey = $decodedStr;
+                            } elseif ($depth === 2 && $insideNamespaces && $expectKey) {
+                                $pendingNamespaceKey = $decodedValue;
                             }
                             $stringBuf = '';
-                            $capturingString = false;
+                            $captureQuoted = false;
                         }
                         continue;
                     }
@@ -478,11 +478,11 @@ final class SchemaInspector
                     }
 
                     if ($ch === '"') {
-                        $inString = true;
+                        $insideQuotes = true;
                         $escaped = false;
                         $stringBuf = '';
-                        $capturingString = ($depth === 1 && ($expectKey || ($readingTopValue && ($topKey === 'dialect' || $topKey === 'format_version'))))
-                            || ($depth === 2 && $inNamespacesObject && $expectKey);
+                        $captureQuoted = ($depth === 1 && ($expectKey || ($readingTopValue && ($topKey === 'dialect' || $topKey === 'format_version'))))
+                            || ($depth === 2 && $insideNamespaces && $expectKey);
                         continue;
                     }
 
@@ -492,7 +492,7 @@ final class SchemaInspector
                             $pendingKey = null;
                             $expectKey = false;
                             $readingTopValue = true;
-                        } elseif ($depth === 2 && $inNamespacesObject && $expectKey && $pendingNamespaceKey !== null) {
+                        } elseif ($depth === 2 && $insideNamespaces && $expectKey && $pendingNamespaceKey !== null) {
                             $namespaces[] = $pendingNamespaceKey;
                             $pendingNamespaceKey = null;
                             $expectKey = false;
@@ -502,13 +502,13 @@ final class SchemaInspector
 
                     if ($ch === '{') {
                         if ($depth === 1 && $readingTopValue && $topKey === 'namespaces') {
-                            $inNamespacesObject = true;
+                            $insideNamespaces = true;
                             $readingTopValue = false;
                         } elseif ($depth === 1) {
                             $readingTopValue = false;
                         }
                         $stack[] = '{';
-                        if (count($stack) === 2 && $inNamespacesObject) {
+                        if (count($stack) === 2 && $insideNamespaces) {
                             $expectKey = true;
                         }
                         continue;
@@ -526,8 +526,8 @@ final class SchemaInspector
                         if ($stack[$depth - 1] !== '{') {
                             return ['exists' => false];
                         }
-                        if ($depth === 2 && $inNamespacesObject) {
-                            $inNamespacesObject = false;
+                        if ($depth === 2 && $insideNamespaces) {
+                            $insideNamespaces = false;
                         }
                         array_pop($stack);
                         continue;
@@ -546,7 +546,7 @@ final class SchemaInspector
                             $expectKey = true;
                             $topKey = null;
                             $readingTopValue = false;
-                        } elseif ($depth === 2 && $inNamespacesObject) {
+                        } elseif ($depth === 2 && $insideNamespaces) {
                             $expectKey = true;
                         }
                         continue;
@@ -563,7 +563,7 @@ final class SchemaInspector
             fclose($handle);
         }
 
-        if (!$started || $inString || $stack !== []) {
+        if (!$started || $insideQuotes || $stack !== []) {
             return ['exists' => false];
         }
 
