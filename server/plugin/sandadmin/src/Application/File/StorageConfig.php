@@ -84,6 +84,7 @@ final readonly class StorageConfig
             'image/svg+xml',
             'application/pdf',
             'text/plain',
+            'text/csv',
             'application/zip',
             'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
             'application/vnd.openxmlformats-officedocument.wordprocessingml.document',

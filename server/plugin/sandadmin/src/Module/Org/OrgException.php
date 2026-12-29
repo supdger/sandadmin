@@ -54,6 +54,11 @@ final class OrgException extends \RuntimeException
         return new self(403, ErrorCodeRegistry::PERMISSION_DENIED, ErrorText::detail('password_change_required'), []);
     }
 
+    public static function sudoRequired(): self
+    {
+        return new self(403, ErrorCodeRegistry::SUDO_REQUIRED, ErrorText::forCode(ErrorCodeRegistry::SUDO_REQUIRED), []);
+    }
+
     public static function userNotFound(): self
     {
         return new self(404, ErrorCodeRegistry::USER_NOT_FOUND, ErrorText::forCode(ErrorCodeRegistry::USER_NOT_FOUND), []);
@@ -137,16 +142,6 @@ final class OrgException extends \RuntimeException
     public static function scopeInvalid(): self
     {
         return new self(422, ErrorCodeRegistry::DATA_SCOPE_INVALID, ErrorText::forCode(ErrorCodeRegistry::DATA_SCOPE_INVALID), ['data_scope' => [ErrorText::forCode(ErrorCodeRegistry::DATA_SCOPE_INVALID)]]);
-    }
-
-    public static function sudoRequired(): self
-    {
-        return new self(
-            403,
-            ErrorCodeRegistry::SUDO_REQUIRED,
-            ErrorText::forCode(ErrorCodeRegistry::SUDO_REQUIRED),
-            ['confirm' => [ErrorText::forCode(ErrorCodeRegistry::SUDO_REQUIRED)]],
-        );
     }
 
     public static function idempotency(): self

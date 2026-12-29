@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:16dd60502b5677fa3e88446fdc32f48f36c875f9b9642624199e206ca3076f95
+// 源哈希: sha256:5cddf466167a4d673e0dc4db1fe4b958681480bb92753fe1990e29d610f8d335
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -524,6 +524,15 @@ export const OPERATIONS: readonly ContractOperation[] = [
     tags: ['auth'],
   },
   {
+    method: 'POST',
+    path: '/api/admin/v1/sudo/confirm',
+    operationId: 'sudoConfirm',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['CREDENTIAL_INVALID'],
+    tags: ['auth'],
+  },
+  {
     method: 'GET',
     path: '/api/admin/v1/auth/me',
     operationId: 'authMe',
@@ -781,7 +790,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersExport',
     permissionKind: 'single',
     permissionCodes: ['system:user:export'],
-    errorCodes: [],
+    errorCodes: ['SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -1159,7 +1168,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUpgradeAll',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE', 'PLUGIN_OPERATION_FORBIDDEN'],
+    errorCodes: ['PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
     tags: ['plugins'],
   },
   {
@@ -1168,7 +1177,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUpload',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_PACKAGE_INVALID', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'PLUGIN_ALREADY_INSTALLED'],
+    errorCodes: ['PLUGIN_PACKAGE_INVALID', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'PLUGIN_ALREADY_INSTALLED', 'SUDO_REQUIRED'],
     tags: ['plugins'],
   },
   {
@@ -1186,7 +1195,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsInstall',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_ALREADY_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN'],
+    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_ALREADY_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
     tags: ['plugins'],
   },
   {
@@ -1195,7 +1204,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUpgrade',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN'],
+    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
     tags: ['plugins'],
   },
   {
@@ -1204,7 +1213,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUninstall',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN'],
+    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
     tags: ['plugins'],
   },
   {
@@ -1240,7 +1249,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'systemUpdateStart',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['SYSTEM_UPDATE_OPERATION_FORBIDDEN', 'PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE'],
+    errorCodes: ['SYSTEM_UPDATE_OPERATION_FORBIDDEN', 'PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE', 'SUDO_REQUIRED'],
     tags: ['system'],
   },
   {

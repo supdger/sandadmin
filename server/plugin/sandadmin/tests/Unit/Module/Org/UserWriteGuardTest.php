@@ -113,9 +113,10 @@ final class UserWriteGuardTest extends TestCase
             'role_id' => $roleId,
             'permission_code' => PermissionRegistry::USER_CREATE,
         ]);
+        $unconfirmedSuper = new OrgActor(0, '未二次验证超管', null, true, ['*']);
 
         try {
-            $this->service()->assignRoles($userId, [$roleId], $this->superActor(), 'req-assign-needs-confirm', '127.0.0.1', 'phpunit');
+            $this->service()->assignRoles($userId, [$roleId], $unconfirmedSuper, 'req-assign-needs-confirm', '127.0.0.1', 'phpunit');
             self::fail('管理员角色分配缺少二次确认必须拒绝');
         } catch (OrgException $error) {
             self::assertSame(403, $error->status);
@@ -155,7 +156,12 @@ final class UserWriteGuardTest extends TestCase
 
     private function superActor(): OrgActor
     {
-        return new OrgActor(0, '测试超管', null, true, ['*']);
+        $this->connection->insert('sand_system_session', [
+            'user_id' => 99,
+            'sudo_until_time' => gmdate('Y-m-d H:i:s', time() + 600),
+        ]);
+
+        return new OrgActor(99, '测试超管', null, true, ['*'], (int) $this->connection->lastInsertId());
     }
 
     private function addUser(string $phone, bool $super = false): int
@@ -194,7 +200,7 @@ final class UserWriteGuardTest extends TestCase
         $connection->executeStatement('CREATE TABLE sand_system_role_dept (role_id INTEGER NOT NULL, dept_id INTEGER NOT NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_user_role (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, username VARCHAR(32) NULL, phone VARCHAR(20) NOT NULL, nickname VARCHAR(20) NOT NULL, email VARCHAR(64) NULL, avatar_file_id INTEGER NULL, dept_id INTEGER NULL, post_id INTEGER NULL, password_hash VARCHAR(255) NOT NULL, password_policy_tier VARCHAR(16) NULL, must_change_password BOOLEAN NOT NULL DEFAULT 0, must_change_reason VARCHAR(32) NULL, is_super BOOLEAN NOT NULL DEFAULT 0, is_admin BOOLEAN NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 1, authz_version INTEGER NOT NULL DEFAULT 1, delete_time DATETIME NULL, last_login_time DATETIME NULL, password_changed_time DATETIME NULL, create_time DATETIME NULL, update_time DATETIME NULL, created_by INTEGER NULL, updated_by INTEGER NULL)');
-        $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, revoked_time DATETIME NULL, revoked_reason VARCHAR(32) NULL)');
+        $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, revoked_time DATETIME NULL, revoked_reason VARCHAR(32) NULL, sudo_until_time DATETIME NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_audit_log (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_type VARCHAR(8) NOT NULL, actor_id INTEGER NULL, actor_name VARCHAR(20) NOT NULL, module VARCHAR(64) NOT NULL, action VARCHAR(96) NOT NULL, action_text VARCHAR(255) NOT NULL, target_type VARCHAR(64) NOT NULL, target_id VARCHAR(64) NOT NULL, target_label VARCHAR(128) NOT NULL, succeeded BOOLEAN NOT NULL, changes TEXT NULL, ip VARCHAR(64) NULL, location VARCHAR(64) NOT NULL, device_label VARCHAR(64) NOT NULL, request_id VARCHAR(64) NOT NULL, create_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)');
     }
 }

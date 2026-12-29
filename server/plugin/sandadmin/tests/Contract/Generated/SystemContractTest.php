@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:16dd60502b5677fa3e88446fdc32f48f36c875f9b9642624199e206ca3076f95
+// 源哈希: sha256:5cddf466167a4d673e0dc4db1fe4b958681480bb92753fe1990e29d610f8d335
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -56,6 +56,7 @@ final class SystemContractTest extends TestCase
             'UPDATE_NOT_AVAILABLE',
             'SYSTEM_UPDATE_OPERATION_FORBIDDEN',
             'PLUGIN_BUSY',
+            'SUDO_REQUIRED',
             'TASK_NOT_FOUND',
             'TASK_SCHEDULE_INVALID',
         ];

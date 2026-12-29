@@ -199,55 +199,8 @@ export interface LifecycleRequestRecord {
   update_time: string;
 }
 
-export type SudoOperation =
-  | 'plugin_install'
-  | 'plugin_upgrade'
-  | 'plugin_enable'
-  | 'plugin_disable'
-  | 'plugin_uninstall';
-
-export interface SudoChallengeRequest {
-  operation: SudoOperation;
-  plugin_code: string;
-  target_version?: string | null;
-  package_sha256?: string | null;
-  request_hash: string;
-}
-
-export interface SudoChallengeResponse {
-  challenge_id: string;
-  methods: Array<'password' | 'totp'>;
-  expires_at: string;
-}
-
-export interface SudoVerifyRequest {
-  challenge_id: string;
-  method: 'password' | 'totp';
-  credential: string;
-}
-
-export interface SudoApprovalToken {
-  approval_id: string;
-  sudo_token: string;
-  user_id: string;
-  session_id: string;
-  authz_version: number;
-  operation: SudoOperation;
-  plugin_code: string;
-  target_version?: string | null;
-  package_sha256?: string | null;
-  request_hash: string;
-  expires_at: string;
-  consumed_at?: string | null;
-}
-
 export interface PluginWriteOptions {
-  sudoToken?: string;
   idempotencyKey?: string;
-}
-
-function sudoHeaders(options?: PluginWriteOptions): Record<string, string> | undefined {
-  return options?.sudoToken ? { 'X-Sudo-Token': options.sudoToken } : undefined;
 }
 
 export function getPluginsOverview(): Promise<PluginsOverview> {
@@ -273,14 +226,12 @@ export function getPluginRuntimeManifest(): Promise<PluginRuntimeManifest> {
 
 export function installPlugin(pluginCode: string, options?: PluginWriteOptions): Promise<RequestAccepted> {
   return adminPost<RequestAccepted>(`/plugins/${encodeURIComponent(pluginCode)}/install`, {}, {
-    headers: sudoHeaders(options),
     idempotencyKey: options?.idempotencyKey,
   });
 }
 
 export function upgradePlugin(pluginCode: string, options?: PluginWriteOptions): Promise<RequestAccepted> {
   return adminPost<RequestAccepted>(`/plugins/${encodeURIComponent(pluginCode)}/upgrade`, {}, {
-    headers: sudoHeaders(options),
     idempotencyKey: options?.idempotencyKey,
   });
 }
@@ -290,7 +241,6 @@ export function uninstallPlugin(pluginCode: string, options?: PluginWriteOptions
   return adminPost<RequestAccepted>(`/plugins/${encodeURIComponent(pluginCode)}/uninstall`, {
     purge_data: false,
   }, {
-    headers: sudoHeaders(options),
     idempotencyKey: options?.idempotencyKey,
   });
 }
@@ -301,7 +251,6 @@ export function enablePlugin(
   options?: PluginWriteOptions,
 ): Promise<LifecycleRequestRecord> {
   return adminPost<LifecycleRequestRecord>(`/plugins/${encodeURIComponent(pluginCode)}/enable`, body, {
-    headers: sudoHeaders(options),
     idempotencyKey: options?.idempotencyKey,
   });
 }
@@ -312,14 +261,12 @@ export function disablePlugin(
   options?: PluginWriteOptions,
 ): Promise<LifecycleRequestRecord> {
   return adminPost<LifecycleRequestRecord>(`/plugins/${encodeURIComponent(pluginCode)}/disable`, body, {
-    headers: sudoHeaders(options),
     idempotencyKey: options?.idempotencyKey,
   });
 }
 
 export function upgradeAllPlugins(options?: PluginWriteOptions): Promise<RequestAccepted> {
   return adminPost<RequestAccepted>('/plugins/upgrade-all', {}, {
-    headers: sudoHeaders(options),
     idempotencyKey: options?.idempotencyKey,
   });
 }
@@ -335,49 +282,8 @@ export function uploadPluginPackage(
   form.append('package', file);
   form.append('mode', mode);
   return adminUpload<RequestAccepted>('/plugins/upload', form, {
-    headers: sudoHeaders(options),
     idempotencyKey: options?.idempotencyKey,
   });
-}
-
-export function createSudoChallenge(body: SudoChallengeRequest): Promise<SudoChallengeResponse> {
-  return adminPost<SudoChallengeResponse>('/security/sudo/challenges', body);
-}
-
-export function verifySudoChallenge(body: SudoVerifyRequest): Promise<SudoApprovalToken> {
-  return adminPost<SudoApprovalToken>('/security/sudo/verify', body);
-}
-
-/** 生成 sudo 挑战绑定用的规范化 JSON 摘要。对象键排序，避免同义请求体得到不同摘要。 */
-export function canonicalJson(value: unknown): string {
-  if (value === null || typeof value === 'number' || typeof value === 'string' || typeof value === 'boolean') {
-    return JSON.stringify(value);
-  }
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
-  }
-  if (typeof value === 'object' && value !== null) {
-    const entries = Object.entries(value as Record<string, unknown>)
-      .filter(([, item]) => item !== undefined)
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
-      .map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`);
-    return `{${entries.join(',')}}`;
-  }
-  return 'null';
-}
-
-export async function sha256HexText(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-export async function sha256HexBytes(bytes: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest('SHA-256', bytes);
-  return Array.from(new Uint8Array(digest)).map((byte) => byte.toString(16).padStart(2, '0')).join('');
-}
-
-export function requestHashOf(body: unknown): Promise<string> {
-  return sha256HexText(canonicalJson(body ?? {}));
 }
 
 export type PluginOperationKind =
