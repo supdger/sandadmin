@@ -11,6 +11,7 @@
       "server/plugin/sandadmin/src/Http/McpController.php",
       "server/plugin/sandadmin/config/mcp.php",
       "server/plugin/sandadmin/config/mcp-prod-strip.json",
+      "docs/mcp",
       "server/plugin/sandadmin/tests/Contract/McpBusinessToolsTest.php",
       "server/plugin/sandadmin/tests/Unit/Application/Mcp",
       "server/plugin/sandadmin/tests/Unit/Infra/Mcp"

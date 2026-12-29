@@ -129,6 +129,14 @@ jobs:
       - name: PHPUnit unit + contract
         run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite unit,contract
 
+      # MCP 契约测试已并入 unit 套件；这里用 testdox 单独点名执行，CI 日志可直接核对两个测试类。
+      - name: PHPUnit MCP contract tests（明示执行）
+        run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite unit --filter 'Mcp\\Contract\\' --testdox --colors=never
+
+      # 压测与故障演练套件门禁随 phpunit 必过 check 阻断：防误指目标、故障恢复和报告 fail-closed 回归。
+      - name: PHPUnit perf tools
+        working-directory: ${{ github.workspace }}
+        run: server/vendor/bin/phpunit tests/Perf --colors=never
   phpstan:
     name: phpstan
     runs-on: ubuntu-latest
@@ -206,6 +214,8 @@ jobs:
     env:
       APP_ENV: test
       SAND_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5432/sand_test
+      SAND_TEST_DB_ALLOW_RESET: "1"
+      SAND_TEST_DB_ALLOWED_NAMES: sand_test
       SAND_MIGRATION_TEST_DB_URL: pgsql://postgres:gate_test_pw@127.0.0.1:5434/sand_migration_test
       SAND_TLS_EXPECTED_PG_MAJOR: ${{ matrix.postgres_version }}
       SAND_TEST_REDIS_URL: redis://127.0.0.1:6379/0
@@ -331,6 +341,9 @@ jobs:
       - name: PHPUnit integration（PostgreSQL ${{ matrix.postgres_version }}）
         run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite integration --exclude-group mysql --do-not-cache-result
 
+      - name: PHPUnit security（PostgreSQL ${{ matrix.postgres_version }}）
+        run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite security --do-not-cache-result
+
   # MySQL 数据库集成测试：与 PostgreSQL 档同一链路——服务容器铺库、
   # 统一迁移执行器升级、基线表硬断言后跑同一套 integration。
   mysql-integration:
@@ -343,6 +356,8 @@ jobs:
     env:
       APP_ENV: test
       SAND_TEST_DB_URL: mysql://root:gate_test_pw@127.0.0.1:3306/sand_test
+      SAND_TEST_DB_ALLOW_RESET: "1"
+      SAND_TEST_DB_ALLOWED_NAMES: sand_test
       SAND_MIGRATION_TEST_DB_URL: mysql://root:gate_test_pw@127.0.0.1:3308/sand_migration_test
       SAND_TEST_REDIS_URL: redis://127.0.0.1:6379/0
     services:
@@ -470,3 +485,6 @@ jobs:
 
       - name: PHPUnit integration（MySQL ${{ matrix.mysql_version }}）
         run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite integration --exclude-group pgsql --do-not-cache-result
+
+      - name: PHPUnit security（MySQL ${{ matrix.mysql_version }}）
+        run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite security --do-not-cache-result

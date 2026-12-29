@@ -911,7 +911,7 @@ final class MigrationRunner
                     throw new MigrationConsistencyException('0004 down 预检失败：存在长度大于 8 的 announcement.level');
                 }
             }
-            if ($file->namespace === 'host' && $file->version === '0041') {
+            if ($file->namespace === 'host' && $file->version === '0042') {
                 $this->assertPluginStatesReversible($plan);
             }
             $protectedTable = $this->protectedDownTable($file, 'down');
@@ -923,8 +923,8 @@ final class MigrationRunner
     }
 
     /**
-     * 越过 0041 就回到旧两态结构：只有 installed、uninstalled 和期望启用的 enabled
-     * 能逆向表示。desired_state 列只在本批要撤销 0044 时一定存在。
+     * 越过 0042 就回到旧两态结构：只有 installed、uninstalled 和期望启用的 enabled
+     * 能逆向表示。desired_state 列只在本批要撤销 0045 时一定存在。
      *
      * @param list<MigrationFile> $plan
      */
@@ -932,7 +932,7 @@ final class MigrationRunner
     {
         $condition = "state NOT IN ('installed', 'enabled', 'uninstalled')";
         foreach ($plan as $file) {
-            if ($file->version === '0044') {
+            if ($file->version === '0045') {
                 $condition .= " OR (state = 'enabled' AND desired_state <> 'enabled')"
                     . " OR (state = 'uninstalled' AND desired_state <> 'disabled')";
             }
@@ -940,7 +940,7 @@ final class MigrationRunner
         $codes = $this->conn->fetchFirstColumn("SELECT code FROM sand_system_plugin WHERE {$condition} ORDER BY code");
         if ($codes !== []) {
             throw new MigrationConsistencyException(
-                '0041 down 预检失败：旧结构无法表示这些插件的状态（先启用或卸载）：'
+                '0042 down 预检失败：旧结构无法表示这些插件的状态（先启用或卸载）：'
                 . implode(',', array_filter($codes, 'is_string'))
             );
         }

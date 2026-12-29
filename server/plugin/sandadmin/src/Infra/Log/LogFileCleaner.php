@@ -11,8 +11,8 @@ use DateInterval;
 use DateTimeImmutable;
 
 /**
- * 文件日志清理：删除滚动日志里早于通道留存天数的 <name>-YYYY-MM-DD.<ext> 文件
- * （Monolog RotatingFileHandler 按天滚动命名）。边界只认各通道配置日志文件
+ * 文件日志清理：删除滚动日志里早于通道留存天数的 <name>-YYYY-MM-DD.<ext>
+ * 与容量安全阀产生的 <name>-YYYY-MM-DD.NNNNNN.<ext> 文件。边界只认各通道配置日志文件
  * 所在目录的 realpath：符号链接一律不删，realpath 解析失败或解析结果越出
  * 所在目录的条目也不删，清理动作绝不越出日志目录。活动日志（无日期段）与
  * 非本通道文件不受影响。
@@ -51,7 +51,7 @@ final class LogFileCleaner
         }
         $base = preg_quote(pathinfo($target['path'], PATHINFO_FILENAME), '/');
         $ext = preg_quote(pathinfo($target['path'], PATHINFO_EXTENSION), '/');
-        $pattern = '/^' . $base . '-(\d{4}-\d{2}-\d{2})\.' . $ext . '$/';
+        $pattern = '/^' . $base . '-(\d{4}-\d{2}-\d{2})(?:\.\d{6})?\.' . $ext . '$/';
         $cutoff = $today->sub(new DateInterval('P' . $target['days'] . 'D'));
         $entries = scandir($dir);
         if ($entries === false) {

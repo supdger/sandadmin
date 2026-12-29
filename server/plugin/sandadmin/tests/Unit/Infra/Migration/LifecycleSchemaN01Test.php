@@ -15,7 +15,7 @@ use Sandadmin\Infra\Migration\MigrationSchema;
 require_once dirname(__DIR__, 7) . '/tools/check-db-schema.php';
 
 /**
- * 施工包 N01 契约核验：D01 历史 AI 迁移编号冻结、0041–0104 双库结构扩展、
+ * 施工包 N01 契约核验：D01 历史 AI 迁移编号冻结、0042–0105 双库结构扩展、
  * 对象所有权登记表与两套 schema-contract.json 一致性。
  */
 final class LifecycleSchemaN01Test extends TestCase
@@ -103,12 +103,11 @@ final class LifecycleSchemaN01Test extends TestCase
 
     public function testPostgresSchemaContractCoversN01TablesAndColumns(): void
     {
-        ini_set('memory_limit', '512M');
         $catalog = MigrationCatalog::load(['host' => self::PG_DIR]);
         $schema = MigrationSchema::fromFile(self::PG_DIR . '/schema-contract.json', MigrationDialect::Postgres);
         self::assertSame([], $schema->catalogProblems($catalog));
 
-        $objects = $schema->expectedObjects('host', '0104');
+        $objects = $schema->expectedObjects('host', '0105');
         $this->assertPluginTableContract($objects['table:public.sand_system_plugin'] ?? null);
         $this->assertLifecycleRequestContract($objects['table:public.sand_system_lifecycle_request'] ?? null);
         $this->assertPluginObjectContract($objects['table:public.sand_system_plugin_object'] ?? null);
@@ -117,12 +116,11 @@ final class LifecycleSchemaN01Test extends TestCase
 
     public function testMysqlSchemaContractCoversN01TablesAndColumns(): void
     {
-        ini_set('memory_limit', '512M');
         $catalog = MigrationCatalog::load(['host' => self::MYSQL_DIR]);
         $schema = MigrationSchema::fromFile(self::MYSQL_DIR . '/schema-contract.json', MigrationDialect::Mysql);
         self::assertSame([], $schema->catalogProblems($catalog));
 
-        $objects = $schema->expectedObjects('host', '0104');
+        $objects = $schema->expectedObjects('host', '0105');
         $this->assertPluginTableContract($objects['table:mysql.sand_system_plugin'] ?? null);
         $this->assertLifecycleRequestContract($objects['table:mysql.sand_system_lifecycle_request'] ?? null);
         $this->assertPluginObjectContract($objects['table:mysql.sand_system_plugin_object'] ?? null);
@@ -131,13 +129,12 @@ final class LifecycleSchemaN01Test extends TestCase
 
     public function testEveryForeignKeyColumnHasLeadingSupportIndexInBothContracts(): void
     {
-        ini_set('memory_limit', '512M');
         foreach ([
             [MigrationDialect::Postgres, self::PG_DIR],
             [MigrationDialect::Mysql, self::MYSQL_DIR],
         ] as [$dialect, $dir]) {
             $schema = MigrationSchema::fromFile($dir . '/schema-contract.json', $dialect);
-            $objects = $schema->expectedObjects('host', '0104');
+            $objects = $schema->expectedObjects('host', '0105');
             $foreignKeys = 0;
             foreach ($objects as $objectKey => $table) {
                 if (!str_starts_with($objectKey, 'table:') || !is_array($table)) {

@@ -676,7 +676,12 @@ final class SetupEnvironment
      */
     public static function connectDbal(#[\SensitiveParameter] array $values): Connection
     {
-        return DriverManager::getConnection(DatabaseUrlParser::parse(self::databaseUrl($values)));
+        $params = DatabaseUrlParser::parse(self::databaseUrl($values));
+        // Doctrine 的 pdo_mysql DSN 只保留 host/port/dbname/charset；TLS 参数必须作为
+        // PDO driverOptions 传入，否则初始管理员链路会退成明文并被 require_secure_transport 拒绝。
+        $params['driverOptions'] = self::databaseTransport($values)->pdoOptions();
+
+        return DriverManager::getConnection($params);
     }
 
     /**
