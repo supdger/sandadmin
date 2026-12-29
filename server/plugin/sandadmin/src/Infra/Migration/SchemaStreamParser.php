@@ -10,12 +10,7 @@ namespace Sandadmin\Infra\Migration;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
 
 /**
- * 流式索引解析 schema-contract.json。
- *
- * 清单包含上百个版本的完整结构快照（数十 MiB），整文件 json_decode 会在
- * PHP 默认 128 MiB 内存上限下触发 OOM。本解析器以固定 64 KiB 缓冲顺序扫描，
- * 只把元数据（managed_objects / down_terminal / files / versions.*.complete）
- * 留在内存，对每个版本的 objects 只记录字节偏移与长度，待核验时按需读取单个版本。
+ * 流式索引解析 schema-contract.json，以固定 64 KiB 缓冲顺序扫描并按需读取单版本 objects。
  *
  * @phpstan-type VersionIndex array{
  *     complete: bool,
@@ -36,7 +31,7 @@ use Sandadmin\Infra\Migration\Exception\MigrationException;
  *     namespaces: array<string, NamespaceIndex|null>|null,
  * }
  */
-final class SchemaContractStreamParser
+final class SchemaStreamParser
 {
     private const CHUNK_SIZE = 65536;
 
@@ -482,12 +477,12 @@ final class SchemaContractStreamParser
     {
         $raw = '';
         $depth = 0;
-        $inString = false;
+        $quoted = false;
         while (true) {
             if (!$this->ensure(1)) {
                 throw new MigrationException("结构清单不是合法 JSON：{$this->path}");
             }
-            if ($inString) {
+            if ($quoted) {
                 $span = strcspn($this->buf, '"\\', $this->pos);
                 if ($span > 0) {
                     $raw .= substr($this->buf, $this->pos, $span);
@@ -500,7 +495,7 @@ final class SchemaContractStreamParser
                 if ($ch === '"') {
                     $raw .= '"';
                     $this->pos++;
-                    $inString = false;
+                    $quoted = false;
                 } else {
                     if (!$this->ensure(2)) {
                         throw new MigrationException("结构清单不是合法 JSON：{$this->path}");
@@ -522,7 +517,7 @@ final class SchemaContractStreamParser
             $raw .= $ch;
             $this->pos++;
             if ($ch === '"') {
-                $inString = true;
+                $quoted = true;
             } elseif ($ch === '{' || $ch === '[') {
                 $depth++;
             } elseif ($ch === '}' || $ch === ']') {
@@ -602,12 +597,12 @@ final class SchemaContractStreamParser
     private function skipContainer(): void
     {
         $depth = 0;
-        $inString = false;
+        $quoted = false;
         while (true) {
             if (!$this->ensure(1)) {
                 throw new MigrationException("结构清单不是合法 JSON：{$this->path}");
             }
-            if ($inString) {
+            if ($quoted) {
                 $span = strcspn($this->buf, '"\\', $this->pos);
                 $this->pos += $span;
                 if ($this->pos >= $this->len) {
@@ -616,7 +611,7 @@ final class SchemaContractStreamParser
                 $ch = $this->buf[$this->pos];
                 if ($ch === '"') {
                     $this->pos++;
-                    $inString = false;
+                    $quoted = false;
                 } else {
                     if (!$this->ensure(2)) {
                         throw new MigrationException("结构清单不是合法 JSON：{$this->path}");
@@ -633,7 +628,7 @@ final class SchemaContractStreamParser
             $ch = $this->buf[$this->pos];
             $this->pos++;
             if ($ch === '"') {
-                $inString = true;
+                $quoted = true;
             } elseif ($ch === '{' || $ch === '[') {
                 $depth++;
             } elseif ($ch === '}' || $ch === ']') {

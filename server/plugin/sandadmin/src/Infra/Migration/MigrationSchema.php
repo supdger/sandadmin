@@ -14,7 +14,7 @@ use Sandadmin\Infra\Migration\Exception\MigrationException;
  * 结构清单与差异核验。清单是随制品分发的只读期望，不在运行时从目标库学习；
  * 导出器和执行器共用同一套规范化探针，保证候选清单与线上核验口径一致。
  *
- * @phpstan-import-type NamespaceIndex from SchemaContractStreamParser
+ * @phpstan-import-type NamespaceIndex from SchemaStreamParser
  */
 final class MigrationSchema
 {
@@ -40,7 +40,7 @@ final class MigrationSchema
         if (!is_string($manifestHash)) {
             throw new MigrationException("结构清单不可读：{$path}");
         }
-        $parsed = SchemaContractStreamParser::parseFile($path);
+        $parsed = SchemaStreamParser::parseFile($path);
         $dialectValue = $parsed['dialect'];
         $fileDialect = is_string($dialectValue) ? MigrationDialect::tryFrom($dialectValue) : null;
         if ($parsed['format_version'] !== 1
@@ -243,7 +243,7 @@ final class MigrationSchema
                 || $this->sourcePath === null) {
                 throw new MigrationException("结构清单缺少已审定的 {$namespace}/{$version} 期望结构");
             }
-            $rawObjects = SchemaContractStreamParser::readObjectsSlice(
+            $rawObjects = SchemaStreamParser::readObjectsSlice(
                 $this->sourcePath,
                 $entry['objects_offset'],
                 $entry['objects_length'],
@@ -312,7 +312,7 @@ final class MigrationSchema
                         || $versionEntry['objects_length'] === null) {
                         continue;
                     }
-                    $rawObjects = SchemaContractStreamParser::readObjectsSlice(
+                    $rawObjects = SchemaStreamParser::readObjectsSlice(
                         $this->sourcePath,
                         $versionEntry['objects_offset'],
                         $versionEntry['objects_length'],
