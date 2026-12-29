@@ -12,7 +12,7 @@ import { loginUrl, PATH_LOGIN } from '@/routes/paths';
  *
  * - session:expired → 清会话缓存，跳登录页（带回来地址），
  *   提示用服务端 message，前端不自己编。
- * - sudo:required → 事件即挂点：全局 sudo 弹窗（后续包）订阅同名事件。
+ * - sudo:required → 全局 sudo 弹窗订阅后输入当前密码并自动重试原请求。
  */
 
 /** 便于测试的最小路由形状；生产传入 createAppRouter() 的产物。 */

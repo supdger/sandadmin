@@ -370,7 +370,7 @@ try {
             mkdir($base . '/payload', 0700, true);
             purityTestCopyTree($cleanArtifact, $base . '/payload/package');
             $archive = $base . '/artifact.tar.gz';
-            exec('tar -czf ' . escapeshellarg($archive) . ' -C ' . escapeshellarg($base . '/payload') . ' package 2>/dev/null', $lines, $code);
+            exec('COPYFILE_DISABLE=1 tar -czf ' . escapeshellarg($archive) . ' -C ' . escapeshellarg($base . '/payload') . ' package 2>/dev/null', $lines, $code);
             if ($code !== 0 || !is_file($archive)) {
                 throw new RuntimeException('测试 tar.gz 构造失败');
             }

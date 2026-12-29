@@ -72,6 +72,7 @@ final readonly class SessionPrincipalProvider implements PrincipalProvider
             ($row['dept_id'] ?? null) === null ? null : OrgSql::int($row['dept_id']),
             $isSuper,
             $isSuper ? ['*'] : $this->permissions($userId),
+            $user->sessionId,
         );
     }
 

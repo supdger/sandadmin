@@ -69,7 +69,10 @@ final class UploadService
             }
             $name = OriginalName::sanitize($originalName);
             $extension = OriginalName::extension($name);
-            if ($extension !== '' && !in_array($extension, $this->config->allowedExtensions, true)) {
+            if ($extension === '' || !in_array($extension, $this->config->allowedExtensions, true)) {
+                throw FileException::typeNotAllowed();
+            }
+            if (!self::matchesExtension($mime, $extension)) {
                 throw FileException::typeNotAllowed();
             }
             $kind = FileKind::fromMediaType($mime, $extension);
@@ -128,6 +131,27 @@ final class UploadService
         } finally {
             $pending->close();
         }
+    }
+
+    /** 扩展名必须落在内容嗅探 MIME 的兼容集里，挡住「改后缀伪装类型」。 */
+    private static function matchesExtension(string $mime, string $extension): bool
+    {
+        $map = [
+            'image/jpeg' => ['jpg', 'jpeg'],
+            'image/png' => ['png'],
+            'image/gif' => ['gif'],
+            'image/webp' => ['webp'],
+            'image/svg+xml' => ['svg'],
+            'application/pdf' => ['pdf'],
+            'text/plain' => ['txt', 'csv', 'md'],
+            'text/csv' => ['csv'],
+            // 部分 libmagic 版本把 OOXML 包只识别成 zip 容器，这里仍按 zip 家族放行。
+            'application/zip' => ['zip', 'xlsx', 'docx'],
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' => ['xlsx'],
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document' => ['docx'],
+        ];
+
+        return in_array($extension, $map[$mime] ?? [], true);
     }
 
     /**

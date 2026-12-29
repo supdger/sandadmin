@@ -119,20 +119,8 @@ final class LedgerConsistencyTest extends TestCase
 
     public function testRetiredVersionsMayBeSkippedOrKeptAsContinuousHistory(): void
     {
-        // 冻结目录尾部追加一份活跃版本，模拟退役区间之后的新迁移。
-        $dir = sys_get_temp_dir() . '/sand-ledger-' . bin2hex(random_bytes(6));
-        mkdir($dir);
-        try {
-            foreach (glob(dirname(__DIR__, 4) . '/database/migrations/*.sql') ?: [] as $path) {
-                copy($path, $dir . '/' . basename($path));
-            }
-            file_put_contents($dir . '/0041_add_probe.sql', "SELECT 1;\n");
-            file_put_contents($dir . '/0041_add_probe.down.sql', "SELECT 1;\n");
-            $files = MigrationCatalog::load(['host' => $dir])->forNamespace('host');
-        } finally {
-            array_map(unlink(...), glob($dir . '/*') ?: []);
-            rmdir($dir);
-        }
+        // 0015–0040 为 D01 退役区间，0041 为退役区间后的首个真实活跃迁移。
+        $files = MigrationCatalog::load(['host' => dirname(__DIR__, 4) . '/database/migrations'])->forNamespace('host');
         $checksums = array_column(
             array_map(static fn (MigrationFile $file): array => [$file->version, $file->checksum], $files),
             1,

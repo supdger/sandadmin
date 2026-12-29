@@ -37,7 +37,6 @@ final class BizDispatch
         'depts_delete',
         'roles_update',
         'roles_delete',
-        'roles_status',
         'posts_update',
         'posts_delete',
         'dicts_update',
@@ -88,7 +87,6 @@ final class BizDispatch
             'roles_update' => 'system:role:update',
             'roles_delete' => 'system:role:delete',
             'roles_copy' => 'system:role:create',
-            'roles_status' => 'system:role:update',
             'posts_create' => 'system:post:create',
             'posts_update' => 'system:post:update',
             'posts_delete' => 'system:post:delete',
@@ -154,9 +152,9 @@ final class BizDispatch
             'roles_show' => $kernel->roles->show(self::pathId($body, 'role_id')),
             'roles_permissions' => $kernel->roles->permissions(self::pathId($body, 'role_id')),
             'permission_tree' => $kernel->roles->permissionTree(),
-            'users_index' => $kernel->users->search($body),
-            'users_show' => $kernel->users->show(self::pathId($body, 'user_id')),
-            'users_disable_check' => $kernel->users->disableCheck(self::pathId($body, 'user_id')),
+            'users_index' => $kernel->users->search($body, $actor),
+            'users_show' => $kernel->users->show(self::pathId($body, 'user_id'), $actor),
+            'users_disable_check' => $kernel->users->disableCheck(self::pathId($body, 'user_id'), $actor),
             'posts_index' => $kernel->posts->search($body),
             'dicts_index' => $kernel->dicts->listTypes(self::text($body, 'keyword')),
             'dicts_show' => $kernel->dicts->showType(self::pathId($body, 'type_id')),
@@ -168,10 +166,9 @@ final class BizDispatch
             'depts_update' => $kernel->depts->update(self::pathId($body, 'dept_id'), $body, $actor, $requestId, $ip, $device),
             'depts_delete' => self::removedDept($kernel, $actor, $body, $requestId, $ip, $device),
             'roles_create' => $kernel->roles->create($body, $actor, $requestId, $ip, $device, $idempotencyKey),
-            'roles_update' => $kernel->roles->update(self::pathId($body, 'role_id'), $body, $actor, $requestId, $ip, $device),
+            'roles_update' => self::updatedRole($kernel, $actor, $body, $requestId, $ip, $device),
             'roles_delete' => self::removedRole($kernel, $actor, $body, $requestId, $ip, $device),
             'roles_copy' => $kernel->roles->copy(self::pathId($body, 'role_id'), $body, $actor, $requestId, $ip, $device, $idempotencyKey),
-            'roles_status' => self::changedRoleStatus($kernel, $actor, $body, $requestId, $ip, $device),
             'posts_create' => $kernel->posts->create($body, $actor, $requestId, $ip, $device, $idempotencyKey),
             'posts_update' => $kernel->posts->update(self::pathId($body, 'post_id'), $body, $actor, $requestId, $ip, $device),
             'posts_delete' => self::removedPost($kernel, $actor, $body, $requestId, $ip, $device),
@@ -432,6 +429,22 @@ final class BizDispatch
     }
 
     /**
+     * 机器调用只能改角色名称与说明；启停统一走高危待确认工具，不能借通用更新绕开。
+     *
+     * @param array<string, mixed> $body
+     *
+     * @return array<string, mixed>
+     */
+    private static function updatedRole(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): array
+    {
+        if (array_key_exists('status', $body)) {
+            throw OrgException::invalid(['status' => [ErrorText::detail('role_status_requires_confirmation')]]);
+        }
+
+        return $kernel->roles->update(self::pathId($body, 'role_id'), $body, $actor, $requestId, $ip, $device);
+    }
+
+    /**
      * @param array<string, mixed> $body
      *
      * @return array<string, mixed>
@@ -441,14 +454,6 @@ final class BizDispatch
         self::assertNoReplacement($body);
 
         return $kernel->roles->remove(self::pathId($body, 'role_id'), null, $actor, $requestId, $ip, $device);
-    }
-
-    /** @param array<string, mixed> $body */
-    private static function changedRoleStatus(BizKernel $kernel, OrgActor $actor, array $body, string $requestId, ?string $ip, string $device): \stdClass
-    {
-        $kernel->roles->setStatus(self::pathId($body, 'role_id'), self::requiredStatus($body), $actor, $requestId, $ip, $device);
-
-        return new \stdClass();
     }
 
     /** @param array<string, mixed> $body */
