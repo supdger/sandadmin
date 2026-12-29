@@ -308,7 +308,7 @@ final class MigrationRunnerTest extends TestCase
             ['hash' => $planHash, 'batch' => $batchId],
         );
         $attemptId = $this->conn()->fetchOne(
-            "SELECT id FROM sand_system_migration_attempt WHERE version = '0014'",
+            "SELECT id FROM sand_system_migration_attempt WHERE version = '0041'",
         );
         self::assertIsString($attemptId);
 
