@@ -7,8 +7,10 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Module\Org;
 
+use Doctrine\DBAL\Cache\QueryCacheProfile;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Result;
 use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\SqlDialect;
@@ -20,6 +22,45 @@ use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\RoleService;
 use Sandadmin\Module\Org\UserService;
 use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
+
+/** 记录持有人范围查询是否已经执行；查询先完成再等待，模拟未持锁时按过期名单通过。 */
+final class ProbeConnection extends Connection
+{
+    private ?string $hitFile = null;
+
+    private ?string $releaseFile = null;
+
+    private bool $probePending = true;
+
+    public function probeFiles(string $hitFile, string $releaseFile): void
+    {
+        $this->hitFile = $hitFile;
+        $this->releaseFile = $releaseFile;
+    }
+
+    /** @param array<string, mixed> $params */
+    public function executeQuery(
+        string $sql,
+        array $params = [],
+        array $types = [],
+        ?QueryCacheProfile $qcp = null,
+    ): Result {
+        if (!$this->probePending || $this->hitFile === null || $this->releaseFile === null
+            || !str_contains($sql, 'SELECT DISTINCT u.dept_id FROM sand_system_user_role')) {
+            return parent::executeQuery($sql, $params, $types, $qcp);
+        }
+
+        $this->probePending = false;
+        $result = parent::executeQuery($sql, $params, $types, $qcp);
+        file_put_contents($this->hitFile, '1', LOCK_EX);
+        $deadline = microtime(true) + 5.0;
+        while (!is_file($this->releaseFile) && microtime(true) < $deadline) {
+            usleep(1000);
+        }
+
+        return $result;
+    }
+}
 
 /** 角色授权变化会踢掉受影响会话，避免旧空闲分档继续放行。 */
 final class RoleSessionRevocationTest extends OrgCase
@@ -76,6 +117,103 @@ final class RoleSessionRevocationTest extends OrgCase
             }
             $other->close();
         }
+    }
+
+    public function testSavePermissionsRechecksHoldersAfterRoleLock(): void
+    {
+        if (!function_exists('pcntl_fork')) {
+            throw new \RuntimeException('并发集成测试必须有 pcntl');
+        }
+        $rootDeptId = $this->addDept('角色锁范围总部');
+        $outsideDeptId = $this->addDept('角色锁范围外部');
+        $leadRoleId = $this->addRole('角色锁范围管理员', 'dept_and_child');
+        $leadId = $this->addUser($rootDeptId, '13800018031', '角色锁范围管理员');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $leadId, 'role_id' => $leadRoleId]);
+        $sessionId = $this->addSudoSession($leadId);
+        $roleId = $this->addRole('角色锁目标', 'self');
+        $outsideUserId = $this->addUser($outsideDeptId, '13800018032', '角色锁外部持有人');
+
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $suffix = bin2hex(random_bytes(6));
+        $startFile = sys_get_temp_dir() . '/sand-role-lock-start-' . $suffix;
+        $hitFile = sys_get_temp_dir() . '/sand-role-lock-hit-' . $suffix;
+        $releaseFile = sys_get_temp_dir() . '/sand-role-lock-release-' . $suffix;
+        $this->conn->beginTransaction();
+        $this->conn->fetchAssociative('SELECT id FROM sand_system_role WHERE id = ? FOR UPDATE', [$roleId]);
+        $this->conn->insert('sand_system_user_role', ['user_id' => $outsideUserId, 'role_id' => $roleId]);
+
+        $pid = pcntl_fork();
+        if ($pid === -1) {
+            throw new \RuntimeException('角色锁并发测试 fork 失败');
+        }
+        if ($pid === 0) {
+            $code = 1;
+            try {
+                $params = DatabaseUrlParser::parse($url);
+                $params['wrapperClass'] = ProbeConnection::class;
+                $child = DriverManager::getConnection($params);
+                $child->probeFiles($hitFile, $releaseFile);
+                $roles = new RoleService($child, new OrgAudit($child), new OrgIdempotency(null));
+                $actor = new OrgActor(
+                    $leadId,
+                    '角色锁范围管理员',
+                    $rootDeptId,
+                    false,
+                    [PermissionRegistry::ROLE_PERMISSION_UPDATE],
+                    $sessionId,
+                );
+                file_put_contents($startFile, '1', LOCK_EX);
+                $roles->savePermissions($roleId, [
+                    'data_scope' => 'dept_and_child',
+                    'permission_codes' => [],
+                    'base_version' => 1,
+                ], $actor, 'req-role-lock-race', '127.0.0.1', 'phpunit');
+                $code = 0;
+            } catch (OrgException $error) {
+                $code = $error->status === 403 ? 2 : 1;
+            } catch (\Throwable) {
+                $code = 1;
+            }
+            exit($code);
+        }
+
+        $started = false;
+        $exitCode = null;
+        try {
+            $deadline = microtime(true) + 3.0;
+            while (!is_file($startFile) && microtime(true) < $deadline) {
+                usleep(1000);
+            }
+            $started = is_file($startFile);
+            if ($started) {
+                $deadline = microtime(true) + 1.0;
+                while (!is_file($hitFile) && microtime(true) < $deadline) {
+                    usleep(1000);
+                }
+            }
+            if ($this->conn->isTransactionActive()) {
+                $this->conn->commit();
+            }
+            file_put_contents($releaseFile, '1', LOCK_EX);
+            $status = 0;
+            pcntl_waitpid($pid, $status);
+            if (is_int($status) && pcntl_wifexited($status)) {
+                $exitCode = pcntl_wexitstatus($status);
+            }
+        } finally {
+            if ($this->conn->isTransactionActive()) {
+                $this->conn->rollBack();
+            }
+            foreach ([$startFile, $hitFile, $releaseFile] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
+        }
+
+        self::assertTrue($started, '子进程必须已进入角色权限保存');
+        self::assertSame(2, $exitCode, '持锁后必须按最新持有人重新拒绝越界数据范围');
     }
 
     /** @return list<array<string, mixed>> */

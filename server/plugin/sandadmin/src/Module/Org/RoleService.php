@@ -215,11 +215,13 @@ final class RoleService
         $replacementName = null;
         try {
             $this->connection->transactional(function () use ($id, $replacementRoleId, $actor, $name, $requestId, $ip, $device, &$moved, &$replacementName): void {
-                $lockedRole = $this->connection->fetchAssociative(
-                    'SELECT id, name, is_system, is_super, status FROM sand_system_role WHERE id = :id' . $this->forUpdateClause(),
-                    ['id' => $id],
-                );
-                if (!is_array($lockedRole)) {
+                $lockIds = [$id];
+                if ($replacementRoleId !== null && $replacementRoleId > 0 && $replacementRoleId !== $id) {
+                    $lockIds[] = $replacementRoleId;
+                }
+                $lockedRoles = $this->lockRoleRows($lockIds);
+                $lockedRole = $lockedRoles[$id] ?? null;
+                if ($lockedRole === null) {
                     throw OrgException::roleNotFound();
                 }
                 $this->assertWritable($lockedRole);
@@ -249,7 +251,10 @@ final class RoleService
                             '不能换成正在删除的这个角色',
                         );
                     }
-                    $replacement = $this->requireRow($replacementRoleId);
+                    $replacement = $lockedRoles[$replacementRoleId] ?? null;
+                    if ($replacement === null) {
+                        throw OrgException::roleNotFound();
+                    }
                     if (OrgSql::int($replacement['status'] ?? 1) !== 1) {
                         throw OrgException::invalid(
                             ['replacement_role_id' => [ErrorText::detail('role_replacement_disabled')]],
@@ -449,27 +454,6 @@ final class RoleService
         if (($scope === 'custom' || $scope === 'dept') && $deptIds === [] && $scope === 'custom') {
             throw OrgException::deptRequired();
         }
-        try {
-            $this->scopes->assertWritable($scope, $deptIds, $id, $actor);
-        } catch (OrgException $error) {
-            if ($error->status === 403) {
-                $this->audit->record(
-                    $actor,
-                    'role',
-                    'update',
-                    '拒绝了角色' . $name . '的越界数据范围保存',
-                    'role',
-                    (string) $id,
-                    $name,
-                    $requestId,
-                    $ip,
-                    $device,
-                    null,
-                    false,
-                );
-            }
-            throw $error;
-        }
         if (!array_key_exists('base_version', $body)) {
             throw OrgException::invalid(['base_version' => ['缺少版本号']]);
         }
@@ -481,8 +465,12 @@ final class RoleService
         $affected = 0;
         $overreach = false;
         try {
-            $this->connection->transactional(function () use ($id, $scope, $deptIds, $effectiveDeptIds, $submittedCodes, $knownCodes, $baseVersion, $actor, $requestId, $ip, $device, &$affected, &$overreach): void {
-                $row = $this->requireRow($id);
+            $this->connection->transactional(function () use ($id, $scope, $effectiveDeptIds, $submittedCodes, $knownCodes, $baseVersion, $actor, $requestId, $ip, $device, &$affected, &$overreach): void {
+                $lockedRoles = $this->lockRoleRows([$id]);
+                $row = $lockedRoles[$id] ?? null;
+                if ($row === null) {
+                    throw OrgException::roleNotFound();
+                }
                 $this->assertWritable($row);
                 $name = OrgSql::str($row['name'] ?? null);
                 $existingCodes = $this->assignedPermissionCodes($id);
@@ -499,7 +487,6 @@ final class RoleService
                 $authority = new OrgAuthority($this->connection);
                 $authority->assertRoleWriteWithin($actor, $id, $codes, $scope, $effectiveDeptIds);
                 $this->guardSelfLockout($id, $codes, $actor);
-                $this->scopes->assertWritable($scope, $deptIds, $id, $actor);
                 $this->sudo->assertActive($actor);
                 $updated = $this->connection->executeStatement(
                     'UPDATE sand_system_role SET data_scope = :scope, authz_version = authz_version + 1, update_time = CURRENT_TIMESTAMP'
@@ -689,6 +676,33 @@ final class RoleService
     private function truthy(mixed $value): bool
     {
         return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
+    }
+
+    /**
+     * 角色行是成员关系变化的串行点：用户写路径授权时已按编号锁同一批角色，
+     * 这里先持锁再查持有人，避免用过期名单批准数据范围。
+     *
+     * @param list<int> $roleIds
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function lockRoleRows(array $roleIds): array
+    {
+        $roleIds = array_values(array_unique($roleIds));
+        sort($roleIds);
+        $rows = [];
+        foreach ($roleIds as $roleId) {
+            $row = $this->connection->fetchAssociative(
+                'SELECT id, name, remark, is_system, is_super, status, data_scope, authz_version, update_time'
+                . ' FROM sand_system_role WHERE id = :id' . $this->forUpdateClause(),
+                ['id' => $roleId],
+            );
+            if (is_array($row)) {
+                $rows[$roleId] = $row;
+            }
+        }
+
+        return $rows;
     }
 
     private function forUpdateClause(): string
