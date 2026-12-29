@@ -105,6 +105,10 @@ PHP,
         foreach (AssemblyManifest::REQUIRED_MEMBERS as $member) {
             $this->assertFileExists($candidateDir . '/' . $member);
         }
+        $manifest = self::readJson($candidateDir . '/assembly-manifest.json');
+        $hostFiles = $manifest['host_file_sha256'] ?? [];
+        $this->assertIsArray($hostFiles);
+        $this->assertArrayHasKey('plugin/sand-hello/src/autoload.php', $hostFiles);
 
         $permissions = self::readJson($candidateDir . '/permissions.json');
         $permMap = $permissions['permissions'] ?? [];

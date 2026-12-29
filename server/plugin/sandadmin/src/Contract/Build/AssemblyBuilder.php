@@ -621,18 +621,23 @@ final class AssemblyBuilder
         return $items;
     }
 
-    /** 解释 base_path() 与字符串拼接；遇到变量或函数计算就拒绝继续构建。 */
+    /** 解释 base_path()、dirname(__DIR__) 与字符串拼接；遇到变量或函数计算就拒绝继续构建。 */
     private static function concatenatedPath(string $expression, string $rootReal, string $entry): string
     {
-        $term = '(?:base_path\s*\(\s*\)|\'(?:\\\\.|[^\'\\\\])*\'|"(?:\\\\.|[^"\\\\])*")';
-        if (preg_match('/^' . $term . '(?:\s*\.\s*' . $term . ')*$/', $expression) !== 1) {
-            throw new \RuntimeException('自动加载文件只支持 base_path() 与字符串拼接：' . $entry);
+        $configParent = dirname(dirname($rootReal . '/' . $entry));
+        $term = '(?:base_path\s*\(\s*\)|dirname\s*\(\s*__DIR__\s*\)|\'(?:\\\\.|[^\'\\\\])*\'|"(?:\\\\.|[^"\\\\])*")';
+        if (preg_match('/^' . $term . '(?:\s*\.\s*' . $term . ')*$/i', $expression) !== 1) {
+            throw new \RuntimeException('自动加载文件只支持 base_path()、dirname(__DIR__) 与字符串拼接：' . $entry);
         }
-        preg_match_all('/' . $term . '/', $expression, $matches);
+        preg_match_all('/' . $term . '/i', $expression, $matches);
         $path = '';
         foreach ($matches[0] as $part) {
-            if (preg_match('/^base_path\s*\(\s*\)$/', $part) === 1) {
+            if (preg_match('/^base_path\s*\(\s*\)$/i', $part) === 1) {
                 $path .= $rootReal;
+                continue;
+            }
+            if (preg_match('/^dirname\s*\(\s*__DIR__\s*\)$/i', $part) === 1) {
+                $path .= $configParent;
                 continue;
             }
             $path .= self::decodePhpString($part);
