@@ -1,22 +1,23 @@
 # 本机自动巡检审合最新快照
 
-- 更新时间：2026-12-29 12:53:28 EST
-- 本轮合入主干：无
-- 本轮退回/未合：#280(Sol_reject)
+- 更新时间：2026-12-29 13:29:55 EST
+- 本轮合入主干：#281(Sol)
+- 本轮退回/未合：#269(Sol_reject)
 
-## Sol 批次 (280)
-- 审定顺序：MERGE_ORDER: NONE
+## Sol 批次 (269 281)
+- 审定顺序：MERGE_ORDER: 281
 
-MERGE_ORDER: NONE
+MERGE_ORDER: 281
 
-**PR #280 — 代码审查通过，合入审批待核实。** 基于实际 diff 和提交 `799b3b04` 的源码，未发现 P0/P1 安全、权限、并发或双库阻断。PostgreSQL 和 MySQL 的迁移探针各解析出 54 张表，表名和列顺序一致。未连接数据库或执行 SQL。
+**#281 (`5ab19ef`) — 可先合入。** 本地 `origin/main`（`c50858c`）是该提交的祖先。实际差异仅涉及 `server/composer.lock`。Carbon 升至 `3.17.0`，Symfony Clock 和 Translation 的新版本符合项目的 PHP 8.4 基线。Composer 锁文件内容哈希一致，423 项版本约束检查通过。MySQL 和 PostgreSQL 的数据库依赖版本未变，未发现新增 P0/P1 阻断。
 
-- **合并无冲突。** 本地 `origin/main` 的 `c50858cb` 是 `799b3b04` 的祖先，`git diff --check` 通过。审批核实后，按这两个提交计算的合入顺序为 `280`。
-- **待核实的合入门禁。** `.github/workflows/merge-gates.yml:138` 改动了 CI。按 `.agents/skills/sandadmin1x-ai-loop/references/delivery-loop.md:101`，最低验收是最新提交后有至少两名人工审批人或安全岗的有效审批。GitHub 查询连接失败，提权重试收到平台返回 `approval request failed`，因此未能独立确认审批及远端状态。
-- **两项非阻断缺陷。** `server/app/Mcp/Dev/DevWriteGuard.php:262–278` 在账本写入失败时会留下已发布文件，正常重试无法恢复。同文件 `:740–777` 在同版本迁移并发时可能留下孤立回退文件，导致 `MigrationCatalog.php:62–65` 拒绝加载目录。当前提交没有接入实际写入入口。
+**#269 (`b44ec6e`) — 暂缓合入。**
 
-审查全程只读，未修改 `./repo`，未执行合并。
+- **P1 迁移恢复。** `server/plugin/sandadmin/src/Infra/Migration/MigrationRunner.php:1075–1081,1116–1126,1147–1152` 使用新版纯净清单核验旧迁移。MySQL `0015` 建表已隐式提交、回执尚未写入时中断，升级后即使 `sand_ai_usage` 仍存在也能 `abort` 结案。反过来，完整回执下即使终态表缺失也能 `finalize`。**最低验收：** 用旧意图对应的历史结构清单核验结案边界，证据不足时拒绝结案。用真实旧制品意图在双库回归，MySQL 至少覆盖上述两个拒绝场景。
+- **合并冲突。** 只读三方合并验证了两个顺序均冲突，位置为 #269 `server/composer.lock:2025–2026` 与 #281 `server/composer.lock:1999` 的 Carbon 元数据。**最低验收：** #269 基于合入 #281 后的 `origin/main` 更新锁文件，保留 Carbon `3.17.0`，重新通过无冲突检查和候选提交的 CI。
 
-模型记录：主 Agent `gpt-6.2-sol / high / openai`。`solhigh__pr280_write_guard`、`solhigh__pr280_environment`、`solhigh__pr280_db_merge` 请求及实际均为 `gpt-6.1-sol / high / openai`。`astramedium__pr280_ledger_review` 请求及实际均为 `gpt-6-astra / medium / openai`。
+本次完成本地只读核验，仓库未修改。双库测试未重跑，远端 CI 和安全公告未能在线复核。
+
+模型记录：主 Agent `gpt-6.2-sol / high / openai`。子任务 `solhigh__pr269`、`solhigh__pr281` 的请求与实际记录均为 `gpt-6.1-sol / high / openai`。
 
 === RUN COMPLETE ===
