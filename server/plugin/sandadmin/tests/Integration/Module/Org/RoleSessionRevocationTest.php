@@ -62,6 +62,35 @@ final class ProbeConnection extends Connection
     }
 }
 
+/** 在真正锁用户前先发出信号，让父进程确认删除流程还没碰角色行。 */
+final class UserLockProbeConnection extends Connection
+{
+    private ?string $hitFile = null;
+
+    private bool $probePending = true;
+
+    public function probeHitFile(string $hitFile): void
+    {
+        $this->hitFile = $hitFile;
+    }
+
+    /** @param array<string, mixed> $params */
+    public function executeQuery(
+        string $sql,
+        array $params = [],
+        array $types = [],
+        ?QueryCacheProfile $qcp = null,
+    ): Result {
+        if ($this->probePending && $this->hitFile !== null
+            && str_contains($sql, 'FROM sand_system_user WHERE id = :id AND delete_time IS NULL')) {
+            $this->probePending = false;
+            file_put_contents($this->hitFile, '1', LOCK_EX);
+        }
+
+        return parent::executeQuery($sql, $params, $types, $qcp);
+    }
+}
+
 /** 角色授权变化会踢掉受影响会话，避免旧空闲分档继续放行。 */
 final class RoleSessionRevocationTest extends OrgCase
 {
@@ -214,6 +243,100 @@ final class RoleSessionRevocationTest extends OrgCase
 
         self::assertTrue($started, '子进程必须已进入角色权限保存');
         self::assertSame(2, $exitCode, '持锁后必须按最新持有人重新拒绝越界数据范围');
+    }
+
+    public function testRemoveLocksHoldersBeforeRoleRows(): void
+    {
+        if (!function_exists('pcntl_fork')) {
+            throw new \RuntimeException('并发集成测试必须有 pcntl');
+        }
+        $deptId = $this->addDept('删角色锁序部门');
+        $userId = $this->addUser($deptId, '13800018033', '删角色锁序成员');
+        $roleId = $this->addRole('删角色锁序目标', 'self');
+        $replacementRoleId = $this->addRole('删角色锁序替班', 'self');
+        $this->conn->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $roleId]);
+        $actor = $this->actor();
+
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $suffix = bin2hex(random_bytes(6));
+        $startFile = sys_get_temp_dir() . '/sand-role-remove-start-' . $suffix;
+        $hitFile = sys_get_temp_dir() . '/sand-role-remove-hit-' . $suffix;
+        $errorFile = sys_get_temp_dir() . '/sand-role-remove-error-' . $suffix;
+        $this->conn->beginTransaction();
+        $this->conn->fetchAssociative('SELECT id FROM sand_system_user WHERE id = ? FOR UPDATE', [$userId]);
+
+        $pid = pcntl_fork();
+        if ($pid === -1) {
+            throw new \RuntimeException('删除角色锁序测试 fork 失败');
+        }
+        if ($pid === 0) {
+            $code = 1;
+            try {
+                $params = DatabaseUrlParser::parse($url);
+                $params['wrapperClass'] = UserLockProbeConnection::class;
+                $child = DriverManager::getConnection($params);
+                $child->probeHitFile($hitFile);
+                $roles = new RoleService($child, new OrgAudit($child), new OrgIdempotency(null));
+                file_put_contents($startFile, '1', LOCK_EX);
+                $roles->remove($roleId, $replacementRoleId, $actor, 'req-role-remove-lock-order', '127.0.0.1', 'phpunit');
+                $code = 0;
+            } catch (\Throwable $error) {
+                file_put_contents($errorFile, $error::class . ': ' . $error->getMessage(), LOCK_EX);
+            }
+            exit($code);
+        }
+
+        $started = false;
+        $userLockReached = false;
+        $roleLockAcquired = false;
+        $exitCode = null;
+        try {
+            $deadline = microtime(true) + 3.0;
+            while (!is_file($startFile) && microtime(true) < $deadline) {
+                usleep(1000);
+            }
+            $started = is_file($startFile);
+            if ($started) {
+                $deadline = microtime(true) + 3.0;
+                while (!is_file($hitFile) && microtime(true) < $deadline) {
+                    usleep(1000);
+                }
+                $userLockReached = is_file($hitFile);
+            }
+            if ($userLockReached) {
+                $this->shortLockTimeout($this->conn);
+                try {
+                    $this->conn->fetchAssociative('SELECT id FROM sand_system_role WHERE id = ? FOR UPDATE', [$roleId]);
+                    $roleLockAcquired = true;
+                } catch (\Throwable) {
+                    $roleLockAcquired = false;
+                }
+            }
+            if ($this->conn->isTransactionActive()) {
+                $this->conn->commit();
+            }
+            $status = 0;
+            pcntl_waitpid($pid, $status);
+            if (is_int($status) && pcntl_wifexited($status)) {
+                $exitCode = pcntl_wexitstatus($status);
+            }
+        } finally {
+            if ($this->conn->isTransactionActive()) {
+                $this->conn->rollBack();
+            }
+            foreach ([$startFile, $hitFile, $errorFile] as $file) {
+                if (is_file($file)) {
+                    unlink($file);
+                }
+            }
+        }
+
+        self::assertTrue($started, '子进程必须已进入角色删除');
+        self::assertTrue($userLockReached, '删除角色必须先尝试锁持有人用户行');
+        self::assertTrue($roleLockAcquired, '删除角色等待用户行时不能先占住角色行');
+        self::assertSame(0, $exitCode, '父连接释放后删除必须完成');
+        self::assertSame(0, OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_role WHERE id = ?', [$roleId])));
     }
 
     /** @return list<array<string, mixed>> */
