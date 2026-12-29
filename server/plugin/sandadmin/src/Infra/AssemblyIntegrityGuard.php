@@ -54,7 +54,6 @@ final class AssemblyIntegrityGuard
     private const REQUIRED_MANIFEST_SHA256 = [
         'host_contract_sha256',
         'plugin_set_sha256',
-        'plugin_manifest_sha256',
     ];
 
     private function __construct()
@@ -73,7 +72,7 @@ final class AssemblyIntegrityGuard
             throw KernelLocationException::invalidAssembly($paths->assemblyRoot(), '装配机制已启用但缺少激活指针或激活代次');
         }
         if (BuildKind::compiled($paths)) {
-            $requiredRoot = self::normalizePath($paths->hostRoot('config/plugin/sandadmin/assembly'));
+            $requiredRoot = self::normalizePath($paths->hostRoot('assembly'));
             if (self::realDirectory($paths->assemblyRoot()) !== $requiredRoot) {
                 throw KernelLocationException::invalidAssembly($active, '生产构建只允许使用随包只读装配根目录');
             }
@@ -118,6 +117,7 @@ final class AssemblyIntegrityGuard
         if (!is_array($manifest['plugin_versions'] ?? null)) {
             throw KernelLocationException::invalidAssembly($activeReal, 'assembly-manifest.json 缺少 plugin_versions');
         }
+        self::assertPluginManifestDigests($manifest, $activeReal);
         if ($strings['release_id'] !== basename($activeReal)) {
             throw KernelLocationException::invalidAssembly($activeReal, 'release_id 与激活代次目录不一致');
         }
@@ -132,6 +132,20 @@ final class AssemblyIntegrityGuard
         $contractHash = is_file($contract) ? hash_file('sha256', $contract) : false;
         if (!is_string($contractHash) || !hash_equals($digests['host_contract_sha256'], $contractHash)) {
             throw KernelLocationException::invalidAssembly($activeReal, '宿主契约摘要与装配清单不一致');
+        }
+    }
+
+    /** @param array<string, mixed> $manifest */
+    private static function assertPluginManifestDigests(array $manifest, string $activeReal): void
+    {
+        $digests = $manifest['plugin_manifest_sha256'] ?? null;
+        if (!is_array($digests)) {
+            throw KernelLocationException::invalidAssembly($activeReal, 'assembly-manifest.json 缺少 plugin_manifest_sha256');
+        }
+        foreach ($digests as $plugin => $digest) {
+            if (!is_string($plugin) || $plugin === '' || !is_string($digest) || preg_match('/^[a-f0-9]{64}$/', $digest) !== 1) {
+                throw KernelLocationException::invalidAssembly($activeReal, 'assembly-manifest.json plugin_manifest_sha256 登记格式非法');
+            }
         }
     }
 

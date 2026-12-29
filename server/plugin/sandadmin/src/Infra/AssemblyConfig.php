@@ -31,6 +31,11 @@ final class AssemblyConfig extends Config
      */
     public static function assertMounted(string $hostRoot): void
     {
+        // 装配升级器必须先登记新插件才能重建下一代；它在本进程定义这个常量后，
+        // 只读取容量配置，不启动服务。常量不能由 .env 或配置文件事后打开。
+        if (defined('SAND_ASSEMBLY_MAINTENANCE_CONFIG')) {
+            return;
+        }
         if (self::snapshot() === null && KernelPaths::fromHostRoot($hostRoot)->assemblyEnabled()) {
             throw KernelLocationException::invalidAssembly(
                 $hostRoot,
@@ -199,15 +204,23 @@ final class AssemblyConfig extends Config
         if (class_exists($class, false)) {
             $file = (new \ReflectionClass($class))->getFileName();
 
-            return is_string($file) ? $file : null;
+            return is_string($file) ? self::realFile($file) : null;
         }
         foreach (ClassLoader::getRegisteredLoaders() as $loader) {
             $file = $loader->findFile($class);
             if (is_string($file)) {
-                return $file;
+                return self::realFile($file);
             }
         }
 
         return null;
+    }
+
+    /** Composer optimized autoload 会保留 vendor/composer/../ 形式；快照键统一用真实路径。 */
+    private static function realFile(string $file): string
+    {
+        $real = realpath($file);
+
+        return str_replace('\\', '/', is_string($real) ? $real : $file);
     }
 }

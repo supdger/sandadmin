@@ -179,13 +179,13 @@ PHP);
     /** @return iterable<string, array{string, ?string, string}> */
     public static function brokenHosts(): iterable
     {
-        $active = 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID;
+        $active = 'assembly/releases/' . HostFixture::RELEASE_ID;
         yield '配置被改' => ['config/app.php', "<?php\ntrace('evil');\nreturn [];\n", '宿主文件摘要'];
         yield '回调类被改' => ['plugin/demo/src/Boot.php', "<?php\ntrace('evil');\n", '宿主文件摘要'];
         yield '路由被改' => ['plugin/demo/config/route.php', "<?php\ntrace('evil');\n", '宿主文件摘要'];
         yield '未登记嵌套路由' => ['plugin/demo/config/plugin/x/route.php', "<?php\ntrace('evil');\n", '未登记'];
         yield '路由清单消失' => [$active . '/plugin-routes.json', null, '登记文件缺失'];
-        yield '激活指针消失' => ['config/plugin/sandadmin/assembly/current.json', null, '缺少激活指针'];
+        yield '激活指针消失' => ['assembly/current.json', null, '缺少激活指针'];
     }
 
     /** 开发构建与编译制品都不得回退扫描。 */
@@ -308,7 +308,7 @@ PHP);
             return;
         }
         $manifest = [];
-        foreach ($this->host->readJson('config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID . '/assembly-manifest.json') as $key => $value) {
+        foreach ($this->host->readJson('assembly/releases/' . HostFixture::RELEASE_ID . '/assembly-manifest.json') as $key => $value) {
             $manifest[(string) $key] = $value;
         }
         $this->host->writeManifest(['build_kind' => $buildKind] + $manifest);

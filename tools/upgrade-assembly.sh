@@ -86,7 +86,20 @@ if (class_exists(Dotenv\Dotenv::class) && is_file(getcwd() . '/.env')) {
         Dotenv\Dotenv::createMutable(getcwd())->load();
     }
 }
-Webman\Config::load(getcwd() . '/config', ['route', 'container']);
+// 升级本身会把新插件登记进下一代；旧代次尚未登记这些文件时，不能把维护入口饿死。
+// 先尝试走已验证快照；只有升级过渡期校验不通过，才在进程内豁免后直接读取容量配置。
+$mounted = false;
+try {
+    $mounted = \Sandadmin\Bootstrap\KernelApp::mount(getcwd(), ['route', 'container']);
+} catch (\Sandadmin\Infra\KernelLocationException) {
+    $mounted = false;
+}
+if (!$mounted) {
+    if (!defined('SAND_ASSEMBLY_MAINTENANCE_CONFIG')) {
+        define('SAND_ASSEMBLY_MAINTENANCE_CONFIG', true);
+    }
+    Webman\Config::load(getcwd() . '/config', ['route', 'container']);
+}
 $workers = config('process.webman.count', 1);
 $max = getenv('SAND_DB_TOTAL_CONNECTIONS');
 echo json_encode([
@@ -153,6 +166,28 @@ fi
 if [ -n "$RELEASE_ID" ]; then
     ARGS+=(--release-id "$RELEASE_ID")
 fi
+
+# 随包装配根对运行账户只读；受控升级进程先临时恢复属主写权限，退出无论成败都立即还原。
+# 权限切换本身也要互斥：不能让一个没拿到发布租约的并发脚本把正在升级的一方重新 chmod 成只读。
+command -v flock >/dev/null 2>&1 || {
+    echo "FAIL 受控装配升级需要 flock 做权限切换互斥" >&2
+    exit 2
+}
+mkdir -p "$SERVER/runtime"
+exec 9>"$SERVER/runtime/assembly-upgrade.lock"
+if ! flock -n 9; then
+    echo "FAIL 已有装配升级进程正在切换只读装配权限" >&2
+    exit 1
+fi
+restore_readonly() {
+    if [ -d "$ASSEMBLY" ]; then
+        chmod -R a-w "$ASSEMBLY" 2>/dev/null || true
+    fi
+}
+if [ -d "$ASSEMBLY" ]; then
+    chmod -R u+w "$ASSEMBLY"
+fi
+trap restore_readonly EXIT
 
 php "$ROOT/tools/contract-build" "${ARGS[@]}"
 echo "OK 实例插件装配已重编、验签并激活；现在可以启动或重载服务"

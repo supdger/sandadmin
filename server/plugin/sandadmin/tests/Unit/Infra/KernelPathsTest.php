@@ -127,13 +127,13 @@ final class KernelPathsTest extends TestCase
         $hostRoot = $this->createScratchDir('sand-paths-ro-');
         $writableRuntime = $this->createScratchDir('sand-paths-runtime-');
         $this->createLocalKernel($hostRoot, '1.0.0');
-        $this->mkdir($hostRoot . '/config/plugin/sandadmin/assembly/releases/rel-20261221');
+        $this->mkdir($hostRoot . '/assembly/releases/rel-20261221');
         $this->writeFile(
-            $hostRoot . '/config/plugin/sandadmin/assembly/current.json',
+            $hostRoot . '/assembly/current.json',
             '{"release_id":"rel-20261221"}',
         );
 
-        chmod($hostRoot . '/config/plugin/sandadmin/assembly', 0555);
+        chmod($hostRoot . '/assembly', 0555);
         chmod($hostRoot, 0555);
         try {
             $paths = KernelPaths::fromHostRoot(
@@ -146,18 +146,18 @@ final class KernelPathsTest extends TestCase
             );
 
             self::assertSame($writableRuntime, $paths->runtimeRoot());
-            self::assertSame($hostRoot . '/config/plugin/sandadmin/assembly', $paths->assemblyRoot());
+            self::assertSame($hostRoot . '/assembly', $paths->assemblyRoot());
             self::assertSame(
-                $hostRoot . '/config/plugin/sandadmin/assembly/releases/rel-20261221',
+                $hostRoot . '/assembly/releases/rel-20261221',
                 $paths->activeAssembly(),
             );
             self::assertSame(
-                $hostRoot . '/config/plugin/sandadmin/assembly/releases/rel-20261221/plugin-routes.json',
+                $hostRoot . '/assembly/releases/rel-20261221/plugin-routes.json',
                 $paths->activeAssembly('plugin-routes.json'),
             );
         } finally {
             chmod($hostRoot, 0755);
-            chmod($hostRoot . '/config/plugin/sandadmin/assembly', 0755);
+            chmod($hostRoot . '/assembly', 0755);
         }
     }
 

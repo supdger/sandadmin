@@ -136,8 +136,16 @@ PKG="sandadmin-$VERSION"
 WORK="$DIST/build-$PKG"
 OUT="$DIST/$PKG.tar.gz"
 
+remove_worktree() {
+    # 失败的上一轮可能已把随包装配固化成只读；清理构建临时树前先恢复属主写权限。
+    if [ -d "$WORK/$PKG/server/assembly" ]; then
+        chmod -R u+w "$WORK/$PKG/server/assembly" 2>/dev/null || true
+    fi
+    rm -rf "$WORK"
+}
+
 echo "== 1/9 导出 HEAD 到 $WORK"
-rm -rf "$WORK"
+remove_worktree
 mkdir -p "$WORK"
 git -C "$ROOT" archive --format=tar "--prefix=$PKG/" HEAD | tar -x -C "$WORK"
 SRC="$WORK/$PKG"
@@ -208,7 +216,18 @@ cp -R "$SRC/admin-web/dist/." "$SRC/server/public/"
 rm -rf "$SRC/admin-web/node_modules" "$SRC/admin-web/dist" "$SRC/admin-web/public/mockServiceWorker.js"
 
 echo "== 6/9 生成已签名的不可变装配并原子激活"
-# 装配绑定宿主文件摘要：必须排在全部剔除、依赖安装与配置落位之后
+# 装配绑定宿主文件摘要：必须排在全部剔除、依赖安装与配置落位之后。
+# 编译制品的装配开关也必须随包签名登记；否则启动门禁会把后补开关当未登记 PHP 拒启。
+mkdir -p "$SRC/server/config/plugin/sandadmin"
+cat > "$SRC/server/config/plugin/sandadmin/assembly.php" <<'PHP'
+<?php
+
+declare(strict_types=1);
+
+return [
+    'enabled' => true,
+];
+PHP
 if [ -z "$SIGNING_KEY" ] && [ -z "$SIGNING_COMMAND" ]; then
     SIGNING_KEY="$WORK/selfcheck.key"
     SIGNING_KID="selfcheck-ephemeral"
@@ -266,6 +285,8 @@ php "$SRC/tools/contract-build" --assembly "$ASSEMBLY" --build-kind compiled \
     "${ASSEMBLY_SIGN_ARGS[@]}" --activate
 # 发布租约只是出包临界区状态，不是运行配置；严禁随制品归档。
 rm -rf "$ASSEMBLY/.publish"
+# 编译制品的装配根是不可变随包制品；打包前固化为只读，启动门禁按同口径复核。
+chmod -R a-w "$ASSEMBLY"
 
 echo "== 7/9 自检：清单路径不存在、compiled 构建清单、无开发构建标记、无 .env/密钥残留"
 php "$ROOT/tools/strip-dev.php" "$SRC" --verify
@@ -417,13 +438,22 @@ $manifest = Sandadmin\Contract\GeneratedIntegrity::assertAssembly(
     ),
 );
 echo "PASS 激活装配验签与摘要复核通过（" . $manifest["release_id"] . "）\n";
+// 生产启动入口实际使用的是 Infra 快照门禁；这里按同一入口完整复核，
+// 防止契约装配能验签、但启用 assembly.php 后配置/启动回调登记不足而拒启。
+$kernelPaths = Sandadmin\Bootstrap\KernelLocationGuard::assert($server);
+$snapshot = Sandadmin\Infra\AssemblyIntegrityGuard::verify($kernelPaths);
+if (!$snapshot instanceof Sandadmin\Infra\AssemblySnapshot || $snapshot->releaseId !== $manifest["release_id"]) {
+    fwrite(STDERR, "FAIL 生产启动装配快照门禁未落到同一激活代次\n");
+    exit(1);
+}
+echo "PASS 生产启动装配快照门禁通过（" . $snapshot->releaseId . "）\n";
 ' "$SRC"
 
 if [ "$SELF_CHECK" = "1" ]; then
     # --self-check 也产出 SBOM 与 provenance（subjects 只含 sbom），
     # 供 dependency-audit job 上传 artifact 验证元数据链可用
     php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION"
-    rm -rf "$WORK"
+    remove_worktree
     # $ 变量名后紧跟全角字符时必须加大括号，否则 bash 把多字节首字节并进变量名
     echo "OK 自检通过（${PKG}，未产出制品）"
     exit 0
@@ -434,7 +464,7 @@ COPYFILE_DISABLE=1 tar --exclude='*/.publish' -czf "$OUT" -C "$WORK" "$PKG"
 # subjects 含 tar.gz 与 sbom 的 sha256，须在 $WORK 清理前生成
 # （SBOM 读剥离副本内的 lockfile，口径与制品内容一致）
 php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION" --artifact "$OUT"
-rm -rf "$WORK"
+remove_worktree
 
 # 制品登记：追加不覆盖；previous 写本版之前的最后一版，回退脚本据此取目标
 PKG_SHA256="$(shasum -a 256 "$OUT" | awk '{print $1}')"

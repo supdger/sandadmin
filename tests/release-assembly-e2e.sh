@@ -17,7 +17,14 @@ stop_server() {
     wait "$PID" 2>/dev/null || true
     PID=""
 }
-trap 'stop_server; rm -rf "$TMP"' EXIT
+cleanup_tmp() {
+    # 制品装配根按生产口径只读；删除临时部署前先恢复属主写权限。
+    if [ -d "$TMP/deploy" ]; then
+        find "$TMP/deploy" -type d -path '*/server/assembly' -exec chmod -R u+w {} + 2>/dev/null || true
+    fi
+    rm -rf "$TMP"
+}
+trap 'stop_server; cleanup_tmp' EXIT
 
 fail() {
     echo "FAIL $1" >&2
@@ -173,9 +180,9 @@ upgraded_set_mode="$(php -r '$d = json_decode((string) file_get_contents($argv[1
 upgraded_max_connections="$(php -r '$d = json_decode((string) file_get_contents($argv[1]), true); echo is_array($d) && is_int($d["max_connections"] ?? null) ? $d["max_connections"] : "";' \
     "$SERVER/assembly/releases/rel_instance_upgrade_e2e/assembly-manifest.json")"
 [ "$upgraded_max_connections" = "32" ] || fail "实例升级没有按 .env 的运行期优先级读取连接容量"
-[ "$(stat -c '%a' "$SERVER/assembly/.publish")" = "755" ] \
-    || fail "实例升级后的 .publish 租约目录不是 0755"
-echo "PASS 实例插件装配升级：外部签名、验签、原子激活与租约权限通过"
+[ "$(stat -c '%a' "$SERVER/assembly/.publish")" = "555" ] \
+    || fail "实例升级后的 .publish 租约目录没有随装配根恢复只读"
+echo "PASS 实例插件装配升级：外部签名、验签、原子激活与租约只读收口通过"
 
 # 实例装配也必须能在还没有安装账本的首装形态启动；升级计算容量用的 .env
 # 只是构建期输入，启动前移除，防止把测试误跑成“已有配置但数据库缺失”的另一场景。

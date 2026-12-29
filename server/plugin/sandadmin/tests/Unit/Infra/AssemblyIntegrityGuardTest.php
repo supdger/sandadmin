@@ -68,7 +68,7 @@ final class AssemblyIntegrityGuardTest extends TestCase
 
     public function testMissingPointerFailsClosed(): void
     {
-        $this->host->remove('config/plugin/sandadmin/assembly/current.json');
+        $this->host->remove('assembly/current.json');
 
         $this->assertRejected('缺少激活指针');
     }
@@ -76,7 +76,7 @@ final class AssemblyIntegrityGuardTest extends TestCase
     /** @return iterable<string, array{string, ?string, string}> */
     public static function changedMembers(): iterable
     {
-        $active = 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID;
+        $active = 'assembly/releases/' . HostFixture::RELEASE_ID;
         yield '缺少路由清单' => [$active . '/plugin-routes.json', null, '登记文件缺失'];
         yield '路由清单损坏' => [$active . '/plugin-routes.json', '{broken', '摘要'];
         yield '成员被改' => [$active . '/permissions.json', '{"tampered":true}', '摘要'];
@@ -105,7 +105,7 @@ final class AssemblyIntegrityGuardTest extends TestCase
 
     public function testInvalidSignatureFailsBeforeAnyMemberIsTrusted(): void
     {
-        $path = 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID . '/assembly-manifest.json';
+        $path = 'assembly/releases/' . HostFixture::RELEASE_ID . '/assembly-manifest.json';
         $manifest = $this->host->readJson($path);
         self::assertIsArray($manifest['host_file_sha256']);
         $this->host->write('config/app.php', "<?php\n// evil\n");
@@ -117,7 +117,7 @@ final class AssemblyIntegrityGuardTest extends TestCase
 
     public function testManifestWithoutHostFilesFailsClosed(): void
     {
-        $path = 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID . '/assembly-manifest.json';
+        $path = 'assembly/releases/' . HostFixture::RELEASE_ID . '/assembly-manifest.json';
         $manifest = [];
         foreach ($this->host->readJson($path) as $key => $value) {
             $manifest[(string) $key] = $value;
@@ -158,7 +158,7 @@ final class AssemblyIntegrityGuardTest extends TestCase
     {
         $outside = $this->outside();
         $outside->write('escape.json', '{}');
-        $this->host->link($outside->root . '/escape.json', 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID . '/translations/escape.json');
+        $this->host->link($outside->root . '/escape.json', 'assembly/releases/' . HostFixture::RELEASE_ID . '/translations/escape.json');
 
         $this->assertRejected('符号链接');
     }
@@ -176,8 +176,8 @@ final class AssemblyIntegrityGuardTest extends TestCase
     {
         $outside = $this->outside();
         $outside->writeJson('current.json', ['release_id' => HostFixture::RELEASE_ID]);
-        $this->host->remove('config/plugin/sandadmin/assembly/current.json');
-        $this->host->link($outside->root . '/current.json', 'config/plugin/sandadmin/assembly/current.json');
+        $this->host->remove('assembly/current.json');
+        $this->host->link($outside->root . '/current.json', 'assembly/current.json');
 
         $this->assertRejected('越出装配根目录');
     }
@@ -185,8 +185,8 @@ final class AssemblyIntegrityGuardTest extends TestCase
     public function testReleaseSymlinkEscapeFailsClosed(): void
     {
         $outside = $this->outside();
-        $this->host->remove('config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID);
-        $this->host->link($outside->root, 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID);
+        $this->host->remove('assembly/releases/' . HostFixture::RELEASE_ID);
+        $this->host->link($outside->root, 'assembly/releases/' . HostFixture::RELEASE_ID);
 
         $this->assertRejected('越出装配根目录');
     }
@@ -213,7 +213,7 @@ final class AssemblyIntegrityGuardTest extends TestCase
     public function testDevelopmentBuildAllowsWritableAssemblyRoot(): void
     {
         $this->host->writeJson('build-manifest.json', ['build_kind' => 'development']);
-        $manifestPath = 'config/plugin/sandadmin/assembly/releases/' . HostFixture::RELEASE_ID . '/assembly-manifest.json';
+        $manifestPath = 'assembly/releases/' . HostFixture::RELEASE_ID . '/assembly-manifest.json';
         $manifest = [];
         foreach ($this->host->readJson($manifestPath) as $key => $value) {
             $manifest[(string) $key] = $value;

@@ -10,7 +10,7 @@ return [
     // 两个文件都只按字面量解析，写函数调用或 env() 会拒绝启动。
     // 只有 enabled 决定是否启用；开启后任何校验失败都拒绝启动，不回落旧路由清单。
     'enabled' => false,
-    // 生产构建固定使用 server/config/plugin/sandadmin/assembly/ 只读随包根。
+    // 生产构建固定使用 server/assembly/ 只读随包根；该目录位于 Webman 配置扫描树之外。
     'root' => null,
     'active_release' => null,
     'active_path' => null,

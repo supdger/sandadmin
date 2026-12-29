@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Contract\Build;
 
+use Composer\Autoload\ClassLoader;
 use Sandadmin\Contract\SourceHash;
 use Sandadmin\Infra\BuildKind;
 use Sandadmin\Module\Package\PluginPackageManifest;
@@ -361,9 +362,334 @@ final class AssemblyBuilder
                 $files[$explicit] = SourceHash::hashFile($file);
             }
         }
+        foreach (self::bootEntryHashes($rootReal, $managedPlugins) as $path => $hash) {
+            $files[$path] = $hash;
+        }
         ksort($files, SORT_STRING);
 
         return $files;
+    }
+
+    /**
+     * 登记启动前要执行的自动加载文件与启动回调类文件。
+     * 装配启动守卫只按这份清单冻结字节；缺一个真实入口都会拒启，所以构建期必须同口径收齐。
+     *
+     * @param list<string> $managedPlugins
+     * @return array<string, string> server 相对路径 => sha256
+     */
+    private static function bootEntryHashes(string $rootReal, array $managedPlugins): array
+    {
+        $configFiles = [];
+        foreach (['config/autoload.php', 'config/bootstrap.php'] as $entry) {
+            if (is_file($rootReal . '/' . $entry)) {
+                $configFiles[] = $entry;
+            }
+        }
+        $hostPluginConfig = $rootReal . '/config/plugin';
+        if (is_dir($hostPluginConfig)) {
+            $iterator = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($hostPluginConfig, \FilesystemIterator::SKIP_DOTS));
+            foreach ($iterator as $file) {
+                if (!$file instanceof \SplFileInfo || !$file->isFile()) {
+                    continue;
+                }
+                if (in_array($file->getBasename(), ['autoload.php', 'bootstrap.php'], true)) {
+                    $configFiles[] = substr(str_replace('\\', '/', $file->getPathname()), strlen($rootReal) + 1);
+                }
+            }
+        }
+        foreach (array_unique(['sandadmin', ...$managedPlugins]) as $app) {
+            foreach (['autoload.php', 'bootstrap.php'] as $name) {
+                $entry = 'plugin/' . $app . '/config/' . $name;
+                if (is_file($rootReal . '/' . $entry)) {
+                    $configFiles[] = $entry;
+                }
+            }
+        }
+
+        $autoloadFiles = [];
+        $bootstrapClasses = [];
+        foreach (array_unique($configFiles) as $entry) {
+            $file = $rootReal . '/' . $entry;
+            $source = file_get_contents($file);
+            if (!is_string($source)) {
+                throw new \RuntimeException('启动配置文件不可读：' . $entry);
+            }
+            if (basename($entry) === 'autoload.php') {
+                foreach (self::autoloadFilesIn($source, $rootReal, $entry) as $autoloadFile) {
+                    $autoloadFiles[$autoloadFile] = true;
+                }
+                continue;
+            }
+            foreach (self::bootstrapClassesIn($source, $entry) as $class) {
+                $bootstrapClasses[$class] = true;
+            }
+        }
+
+        $files = [];
+        foreach (array_keys($autoloadFiles) as $path) {
+            $relative = self::relativeHostFile($rootReal, $path, '自动加载文件');
+            $files[$relative] = SourceHash::hashFile($rootReal . '/' . $relative);
+        }
+        foreach (array_keys($bootstrapClasses) as $class) {
+            $classFile = self::findClassFile($class);
+            if ($classFile === null) {
+                throw new \RuntimeException('启动回调类无法由 Composer 定位：' . $class);
+            }
+            $relative = self::relativeHostFile($rootReal, $classFile, '启动回调类文件');
+            $files[$relative] = SourceHash::hashFile($rootReal . '/' . $relative);
+        }
+
+        return $files;
+    }
+
+    /**
+     * 构建期只解释 Webman 标准 autoload 写法，不执行配置 PHP。
+     *
+     * @return list<string>
+     */
+    private static function autoloadFilesIn(string $source, string $rootReal, string $entry): array
+    {
+        $body = self::returnedArrayBody($source, $entry);
+        if (preg_match('/[\'\"]files[\'\"]\s*=>\s*/', $body, $match, PREG_OFFSET_CAPTURE) !== 1) {
+            return [];
+        }
+        $open = strpos($body, '[', (int) $match[0][1] + strlen($match[0][0]));
+        if (!is_int($open)) {
+            throw new \RuntimeException('自动加载 files 必须是数组：' . $entry);
+        }
+        $close = self::arrayEnd($body, $open, $entry);
+        $files = [];
+        foreach (self::splitTopLevel(substr($body, $open + 1, $close - $open - 1)) as $expression) {
+            $path = self::concatenatedPath($expression, $rootReal, $entry);
+            if ($path === '') {
+                throw new \RuntimeException('自动加载文件必须是字符串：' . $entry);
+            }
+            $files[$path] = true;
+        }
+
+        return array_keys($files);
+    }
+
+    /**
+     * 构建期只解释 Webman 标准 bootstrap 写法，不执行配置 PHP。
+     *
+     * @return list<string>
+     */
+    private static function bootstrapClassesIn(string $source, string $entry): array
+    {
+        $body = self::returnedArrayBody($source, $entry);
+        $classPattern = '/[\\\\A-Za-z_][\\\\A-Za-z0-9_]*::class/i';
+        $rest = preg_replace($classPattern, '', $body);
+        $rest = preg_replace('/[\s,\[\]]/', '', is_string($rest) ? $rest : '');
+        if ($rest !== '') {
+            throw new \RuntimeException('启动回调配置只支持类名::class 数组：' . $entry);
+        }
+        preg_match_all($classPattern, $body, $matches);
+        $classes = [];
+        foreach ($matches[0] as $classExpression) {
+            $class = ltrim(substr($classExpression, 0, -7), '\\');
+            if ($class === '') {
+                throw new \RuntimeException('启动回调类必须是字符串：' . $entry);
+            }
+            $classes[$class] = true;
+        }
+
+        return array_keys($classes);
+    }
+
+    /** 取 return 后的短数组文本；注释先剥离，字符串内容保持原样。 */
+    private static function returnedArrayBody(string $source, string $entry): string
+    {
+        $code = self::withoutPhpComments($source);
+        if (preg_match('/\breturn\b/', $code, $match, PREG_OFFSET_CAPTURE) !== 1) {
+            throw new \RuntimeException('启动配置文件必须 return 数组：' . $entry);
+        }
+        $open = strpos($code, '[', (int) $match[0][1] + strlen($match[0][0]));
+        if (!is_int($open)) {
+            throw new \RuntimeException('启动配置文件必须 return 短数组：' . $entry);
+        }
+        $close = self::arrayEnd($code, $open, $entry);
+
+        return substr($code, $open, $close - $open + 1);
+    }
+
+    /** 扫描短数组配对括号；字符串里的括号不参与计数。 */
+    private static function arrayEnd(string $text, int $open, string $entry): int
+    {
+        $depth = 0;
+        $quote = '';
+        $escaped = false;
+        $length = strlen($text);
+        for ($i = $open; $i < $length; $i++) {
+            $char = $text[$i];
+            if ($quote !== '') {
+                if ($escaped) {
+                    $escaped = false;
+                } elseif ($char === '\\') {
+                    $escaped = true;
+                } elseif ($char === $quote) {
+                    $quote = '';
+                }
+                continue;
+            }
+            if ($char === '\'' || $char === '"') {
+                $quote = $char;
+                continue;
+            }
+            if ($char === '[') {
+                $depth++;
+            } elseif ($char === ']') {
+                $depth--;
+                if ($depth === 0) {
+                    return $i;
+                }
+            }
+        }
+
+        throw new \RuntimeException('启动配置数组括号不配对：' . $entry);
+    }
+
+    /** 去掉 PHP 注释，保留字符串字面量不被误当代码解析。 */
+    private static function withoutPhpComments(string $source): string
+    {
+        $code = '';
+        foreach (token_get_all($source) as $token) {
+            if (is_array($token)) {
+                if (in_array($token[0], [T_COMMENT, T_DOC_COMMENT], true)) {
+                    continue;
+                }
+                $code .= $token[1];
+                continue;
+            }
+            $code .= $token;
+        }
+
+        return $code;
+    }
+
+    /**
+     * 按顶层逗号拆开数组元素；字符串与嵌套括号里的逗号不拆。
+     *
+     * @return list<string>
+     */
+    private static function splitTopLevel(string $list): array
+    {
+        $items = [];
+        $buffer = '';
+        $quote = '';
+        $escaped = false;
+        $depth = 0;
+        $length = strlen($list);
+        for ($i = 0; $i < $length; $i++) {
+            $char = $list[$i];
+            if ($quote !== '') {
+                $buffer .= $char;
+                if ($escaped) {
+                    $escaped = false;
+                } elseif ($char === '\\') {
+                    $escaped = true;
+                } elseif ($char === $quote) {
+                    $quote = '';
+                }
+                continue;
+            }
+            if ($char === '\'' || $char === '"') {
+                $quote = $char;
+                $buffer .= $char;
+                continue;
+            }
+            if ($char === '[') {
+                $depth++;
+            } elseif ($char === ']') {
+                $depth--;
+            }
+            if ($char === ',' && $depth === 0) {
+                $item = trim($buffer);
+                if ($item !== '') {
+                    $items[] = $item;
+                }
+                $buffer = '';
+                continue;
+            }
+            $buffer .= $char;
+        }
+        $item = trim($buffer);
+        if ($item !== '') {
+            $items[] = $item;
+        }
+
+        return $items;
+    }
+
+    /** 解释 base_path() 与字符串拼接；遇到变量或函数计算就拒绝继续构建。 */
+    private static function concatenatedPath(string $expression, string $rootReal, string $entry): string
+    {
+        $term = '(?:base_path\s*\(\s*\)|\'(?:\\\\.|[^\'\\\\])*\'|"(?:\\\\.|[^"\\\\])*")';
+        if (preg_match('/^' . $term . '(?:\s*\.\s*' . $term . ')*$/', $expression) !== 1) {
+            throw new \RuntimeException('自动加载文件只支持 base_path() 与字符串拼接：' . $entry);
+        }
+        preg_match_all('/' . $term . '/', $expression, $matches);
+        $path = '';
+        foreach ($matches[0] as $part) {
+            if (preg_match('/^base_path\s*\(\s*\)$/', $part) === 1) {
+                $path .= $rootReal;
+                continue;
+            }
+            $path .= self::decodePhpString($part);
+        }
+
+        return $path;
+    }
+
+    /** 还原单双引号 PHP 字符串里的真实路径文本。 */
+    private static function decodePhpString(string $text): string
+    {
+        $inner = substr($text, 1, -1);
+        if (str_starts_with($text, '\'')) {
+            return strtr($inner, ["\\'" => "'", '\\\\' => '\\']);
+        }
+
+        return stripcslashes($inner);
+    }
+
+    /** 把绝对或 server 相对路径归一成 server 相对路径；越界、缺失与符号链接都拒绝。 */
+    private static function relativeHostFile(string $rootReal, string $path, string $label): string
+    {
+        $path = str_replace('\\', '/', $path);
+        if (!str_starts_with($path, '/') && preg_match('/^[A-Za-z]:\//', $path) !== 1) {
+            $path = $rootReal . '/' . $path;
+        }
+        if (!is_file($path) || is_link($path)) {
+            throw new \RuntimeException($label . '缺失或为符号链接：' . $path);
+        }
+        $real = realpath($path);
+        if (!is_string($real)) {
+            throw new \RuntimeException($label . '真实路径不可解析：' . $path);
+        }
+        $normalized = str_replace('\\', '/', $real);
+        if (!str_starts_with($normalized, $rootReal . '/')) {
+            throw new \RuntimeException($label . '越出 server 根目录：' . $normalized);
+        }
+
+        return substr($normalized, strlen($rootReal) + 1);
+    }
+
+    private static function findClassFile(string $class): ?string
+    {
+        if (class_exists($class, false)) {
+            $file = (new \ReflectionClass($class))->getFileName();
+            if (is_string($file)) {
+                return $file;
+            }
+        }
+        foreach (ClassLoader::getRegisteredLoaders() as $loader) {
+            $file = $loader->findFile($class);
+            if (is_string($file)) {
+                return $file;
+            }
+        }
+
+        return null;
     }
 
     /**

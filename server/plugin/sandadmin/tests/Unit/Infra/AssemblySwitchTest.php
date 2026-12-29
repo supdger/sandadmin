@@ -30,8 +30,8 @@ final class AssemblySwitchTest extends TestCase
         $this->host = new HostFixture('sand-switch-');
         $this->host->write('plugin/sandadmin/src/.keep', '');
         $this->host->write('plugin/sandadmin/config/app.php', "<?php\n");
-        $this->host->write('config/plugin/sandadmin/assembly/releases/rel-1/.keep', '');
-        $this->host->write('config/plugin/sandadmin/assembly/current.json', '{"release_id":"rel-1"}');
+        $this->host->write('assembly/releases/rel-1/.keep', '');
+        $this->host->write('assembly/current.json', '{"release_id":"rel-1"}');
     }
 
     protected function tearDown(): void
@@ -59,7 +59,7 @@ final class AssemblySwitchTest extends TestCase
         $this->host->write(self::KERNEL_SWITCH, "<?php\nreturn ['enabled' => true];\n");
         $this->host->write(
             self::HOST_SWITCH,
-            "<?php\nreturn ['enabled' => false, 'active_release' => 'rel-1', 'active_path' => 'config/plugin/sandadmin/assembly/releases/rel-1'];\n",
+            "<?php\nreturn ['enabled' => false, 'active_release' => 'rel-1', 'active_path' => 'assembly/releases/rel-1'];\n",
         );
         putenv('SAND_ASSEMBLY_ROOT=' . $this->host->assemblyDir());
 

@@ -432,7 +432,7 @@ final readonly class KernelPaths
         }
 
         // 只读部署/构建期固化装配目录优先于运行期可写装配目录
-        $readonlyAssembly = $hostRoot . '/config/plugin/sandadmin/assembly';
+        $readonlyAssembly = $hostRoot . '/assembly';
         if (is_dir($readonlyAssembly)) {
             return $readonlyAssembly;
         }

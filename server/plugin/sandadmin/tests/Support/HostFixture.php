@@ -91,7 +91,7 @@ final class HostFixture
 
     public function assemblyDir(): string
     {
-        return $this->root . '/config/plugin/sandadmin/assembly';
+        return $this->root . '/assembly';
     }
 
     public function activeDir(): string
@@ -126,7 +126,7 @@ final class HostFixture
      */
     public function signAssembly(array $routes, array $extraFiles = [], array $omit = [], string $releaseId = self::RELEASE_ID): void
     {
-        $active = 'config/plugin/sandadmin/assembly/releases/' . $releaseId;
+        $active = 'assembly/releases/' . $releaseId;
         $members = [
             'PluginHttpInvoker.php' => "<?php\n",
             'connection-budget.json' => '{}',
@@ -156,13 +156,13 @@ final class HostFixture
             'host_contract_sha256' => (string) hash_file('sha256', $this->root . '/plugin/sandadmin/contract/openapi.yaml'),
             'plugin_set_sha256' => hash('sha256', 'plugin-set'),
             'plugin_versions' => [],
-            'plugin_manifest_sha256' => hash('sha256', 'plugin-manifest'),
+            'plugin_manifest_sha256' => [],
             'artifact_paths' => array_keys($members),
             'artifact_sha256' => $memberDigests,
             'host_file_sha256' => $hostDigests,
             'build_kind' => 'compiled',
         ], $releaseId);
-        $this->writeJson('config/plugin/sandadmin/assembly/current.json', ['release_id' => $releaseId]);
+        $this->writeJson('assembly/current.json', ['release_id' => $releaseId]);
         $this->makeAssemblyReadOnly();
     }
 
@@ -176,7 +176,7 @@ final class HostFixture
             'kid' => 'assembly-test',
             'sig' => base64_encode(sodium_crypto_sign_detached($payload, $this->secretKey)),
         ];
-        $this->writeJson('config/plugin/sandadmin/assembly/releases/' . $releaseId . '/assembly-manifest.json', $manifest);
+        $this->writeJson('assembly/releases/' . $releaseId . '/assembly-manifest.json', $manifest);
     }
 
     public function remove(string $path = ''): void
@@ -193,7 +193,7 @@ final class HostFixture
 
     private function insideAssembly(string $path): bool
     {
-        return str_starts_with(str_replace('\\', '/', $path), 'config/plugin/sandadmin/assembly/');
+        return str_starts_with(str_replace('\\', '/', $path), 'assembly/');
     }
 
     private function chmodAssembly(int $dirMode, int $fileMode): void
