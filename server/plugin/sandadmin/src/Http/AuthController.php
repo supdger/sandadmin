@@ -10,13 +10,20 @@ namespace Sandadmin\Http;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Domain\Auth\RequestContext;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Domain\Auth\SessionPolicy;
+use Sandadmin\Domain\Exception\SessionExpiredException;
+use Sandadmin\Domain\Exception\UnauthenticatedException;
+use Sandadmin\Infra\Auth\SessionAuthenticator;
 use Sandadmin\Infra\Db\DatabaseFailure;
 use Sandadmin\Infra\Id\SnowflakeConfigException;
 use Sandadmin\Infra\Id\SnowflakeUnavailableException;
 use Sandadmin\Module\Auth\AuthLoginException;
 use Sandadmin\Module\Auth\LoginService;
+use Sandadmin\Module\Auth\SudoService;
+use Sandadmin\Module\Org\OrgAudit;
+use Sandadmin\Module\Org\OrgException;
 use support\Request;
 use support\Response;
 use Throwable;
@@ -120,7 +127,20 @@ final class AuthController
             unset($result['session_token']);
             $userId = $result['user_id'];
             unset($result['user_id']);
-            $result['user'] = $kernel->users->show($userId);
+            $authenticated = (new SessionAuthenticator($kernel->connection))->authenticate($token);
+            $context = $this->contexts->ensure($request);
+            $this->contexts->set(new RequestContext(
+                $authenticated,
+                $context->requestId,
+                $context->traceId,
+                $context->traceState,
+                $context->traceFlags,
+            ));
+            $actor = $kernel->principal->resolve($request);
+            if ($actor === null) {
+                throw new \LogicException('login principal resolution failed');
+            }
+            $result['user'] = $kernel->users->show($userId, $actor);
             $result['first_setup'] = false;
             $response = $this->send(ApiOutcome::ok($result, $requestId));
             $response->withHeader('Set-Cookie', $this->sessionCookie($token));
@@ -160,6 +180,53 @@ final class AuthController
         }
     }
 
+    public function sudoConfirm(Request $request): Response
+    {
+        $requestId = $this->contexts->ensure($request)->requestId;
+        try {
+            $kernel = BizKernel::fromWebman();
+            if (!$kernel instanceof BizKernel) {
+                return $this->send($this->dependency($requestId));
+            }
+            $token = $request->cookie(SessionCookie::NAME);
+            if (!is_string($token)) {
+                return $this->send($this->unauthenticated($requestId));
+            }
+            $body = $this->body($request);
+            $password = is_string($body['password'] ?? null) ? $body['password'] : '';
+            $agent = $request->header('user-agent');
+            $agent = is_string($agent) ? $agent : null;
+            $result = (new SudoService($kernel->connection, new OrgAudit($kernel->connection)))->confirm(
+                $token,
+                $password,
+                $requestId,
+                ClientIpResolver::clientIp($request),
+                $agent !== null ? mb_substr($agent, 0, 64) : null,
+            );
+
+            return $this->send(ApiOutcome::ok($result, $requestId));
+        } catch (SessionExpiredException|UnauthenticatedException $error) {
+            $message = $error->getMessage() === $error->errorCode()
+                ? ErrorText::forCode($error->errorCode())
+                : $error->getMessage();
+
+            return $this->send(ApiOutcome::fail($error->httpStatus(), $error->errorCode(), $message, [], $requestId));
+        } catch (AuthLoginException $error) {
+            $response = $this->send(ApiOutcome::fail($error->httpStatus, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+            if ($error->retryAfterSeconds !== null) {
+                return $response->withHeader('Retry-After', (string) max(1, $error->retryAfterSeconds));
+            }
+
+            return $response;
+        } catch (OrgException $error) {
+            return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
+        } catch (Throwable $error) {
+            error_log('AuthController::sudoConfirm 异常 ' . $error::class . ': ' . $error->getMessage());
+
+            return $this->send($this->unexpected($error, $requestId));
+        }
+    }
+
     public function me(Request $request): Response
     {
         $requestId = $this->contexts->ensure($request)->requestId;
@@ -173,7 +240,7 @@ final class AuthController
                 return $this->send($this->unauthenticated($requestId));
             }
 
-            return $this->send(ApiOutcome::ok($kernel->users->show($actor->userId), $requestId));
+            return $this->send(ApiOutcome::ok($kernel->users->show($actor->userId, $actor), $requestId));
         } catch (Throwable $error) {
             error_log('AuthController::me 异常 ' . $error::class . ': ' . $error->getMessage());
 

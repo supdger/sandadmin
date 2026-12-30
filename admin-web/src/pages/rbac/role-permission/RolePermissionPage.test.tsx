@@ -141,7 +141,7 @@ describe('RolePermissionPage', () => {
     boxes.forEach((box) => expect(box).toBeDisabled());
   });
 
-  it('drops hidden grants that are no longer in the permission tree', async () => {
+  it('submits only editable grants so hidden legacy grants stay server-side', async () => {
     server.use(
       http.get(`${v1}/roles/role-ops/permissions`, () =>
         HttpResponse.json({

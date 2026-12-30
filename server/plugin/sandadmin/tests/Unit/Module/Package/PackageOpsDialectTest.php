@@ -229,6 +229,16 @@ final class PackageOpsDialectTest extends TestCase
             . ' recovery_required INTEGER NOT NULL DEFAULT 0, requested_by INTEGER,'
             . ' start_time DATETIME, heartbeat_time DATETIME, finish_time DATETIME)');
 
+        $connection->executeStatement('CREATE TABLE sand_system_session ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,'
+            . ' revoked_time DATETIME NULL, sudo_until_time DATETIME NULL)');
+        $connection->insert('sand_system_session', [
+            'id' => 99,
+            'user_id' => 7,
+            'revoked_time' => null,
+            'sudo_until_time' => '2099-01-01 00:00:00',
+        ]);
+
         return $connection;
     }
 
@@ -239,12 +249,22 @@ final class PackageOpsDialectTest extends TestCase
         $connection->method('getDriver')->willReturn($mysql ? new MysqlDriver() : new PostgresqlDriver());
         $connection->method('getParams')->willReturn(['serverVersion' => $mysql ? '8.4.0' : '15.0']);
 
+        $connection->executeStatement('CREATE TABLE sand_system_session ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,'
+            . ' revoked_time DATETIME NULL, sudo_until_time DATETIME NULL)');
+        $connection->insert('sand_system_session', [
+            'id' => 99,
+            'user_id' => 7,
+            'revoked_time' => null,
+            'sudo_until_time' => '2099-01-01 00:00:00',
+        ]);
+
         return $connection;
     }
 
     private function actor(): OrgActor
     {
-        return new OrgActor(7, '超管', null, true, ['*']);
+        return new OrgActor(7, '超管', null, true, ['*'], 99);
     }
 
     private function storeInTemporaryRoot(Connection $connection): int

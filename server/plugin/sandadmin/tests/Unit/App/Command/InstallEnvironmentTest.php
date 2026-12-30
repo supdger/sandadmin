@@ -285,6 +285,38 @@ final class InstallEnvironmentTest extends TestCase
         }
     }
 
+    public function testDbalConnectionCarriesMysqlTlsPdoOptions(): void
+    {
+        if (!class_exists(\Pdo\Mysql::class)) {
+            self::markTestSkipped('需要 PHP 8.4 pdo_mysql 驱动类');
+        }
+        $ca = tempnam(sys_get_temp_dir(), 'sand-mysql-ca-');
+        if (!is_string($ca)) {
+            self::fail('无法创建临时 CA 文件');
+        }
+        file_put_contents($ca, 'test-ca');
+        try {
+            $connection = InstallEnvironment::connectDbal([
+                'APP_ENV' => 'production',
+                'DB_TYPE' => 'mysql',
+                'DB_HOST' => 'db.example.com',
+                'DB_PORT' => '3306',
+                'DB_NAME' => 'sandadmin',
+                'DB_USER' => 'sandadmin',
+                'DB_PASSWORD' => 'secret',
+                'DB_TLS_MODE' => 'verify-full',
+                'DB_TLS_CA' => $ca,
+            ]);
+            $driverOptions = $connection->getParams()['driverOptions'] ?? null;
+
+            self::assertIsArray($driverOptions);
+            self::assertSame($ca, $driverOptions[\Pdo\Mysql::ATTR_SSL_CA] ?? null);
+            self::assertTrue($driverOptions[\Pdo\Mysql::ATTR_SSL_VERIFY_SERVER_CERT] ?? false);
+        } finally {
+            unlink($ca);
+        }
+    }
+
     public function testRenderEnvKeepsLiteralDotenvSubstitutionText(): void
     {
         $rendered = InstallEnvironment::renderEnv(['DB_PASSWORD' => 'pre${APP_ENV}-x']);

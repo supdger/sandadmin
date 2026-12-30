@@ -171,16 +171,16 @@ x-connections:
 本节至第 15 节对应施工包 N00 冻结的 1.x 插件全生命周期与核心剥离全局契约
 （依据 D01–D05 拍板）。
 
-- **现有运行态**：`contract/openapi.yaml` 的 `paths` 段当前仍保留既有 129 条运行
-  路由（含内置 SandAI 路由），以确保在独立插件候选与历史接管工具就绪前不中断主干
-  运行与门禁；最终摘除内置 AI 契约并切换至纯核心由集成阶段 `N10/N11` 统一完成。
+- **现有运行态**：`contract/openapi.yaml` 的 `paths` 段已切换为纯核心宿主路由，
+  不再保留内置 SandAI 管理或对话端点；历史 AI 数据、权限映射与接管路径仍由
+  `x-migration-bridge-contract` 冻结，独立 sand-ai 插件声明自己的契约片段。
 - **目标冻结态**：新增端点（`/api/admin/v1/plugins/runtime`、`/{plugin_code}/enable`、
   `/{plugin_code}/disable`、`/api/admin/v1/security/sudo/challenges`、`verify`）
   已在 `contract/openapi.yaml` 的 `x-target-paths`、`x-plugin-lifecycle`、
   `x-plugin-manifest-contract`、`x-plugin-naming-rules`、`x-assembly-contract`、
   `x-migration-bridge-contract` 与 `components.schemas` 冻结；对应错误码已进入
   `x-error-catalog`。`N08/N09` 落地控制器方法后，由 `N11` 正式将 `x-target-paths`
-  迁入 `paths` 并删除内置 AI 路由。
+  迁入 `paths`。
 
 ## 9. 插件全生命周期状态机、锁顺序与错误码
 
@@ -313,6 +313,11 @@ x-connections:
   `permissions.json`、`permission-tree.json`、`errors.json`、`mcp-tools.json`、
   `connection-budget.json`、`frontend-manifest.json`、`translations/` 与静态
   `PluginHttpInvoker.php`。
+- **宿主文件登记**：清单字段 `host_file_sha256`（宿主相对路径 → SHA-256，纳入签名）必须
+  登记 `config/` 与各 `plugin/*/config/` 下全部 PHP 文件、自动加载文件和启动回调类文件；
+  启用装配后只按该集合逐个加载配置与路由，不扫描目录，注解路由不生效。
+- **启用开关**：仅由 `assembly.php` 的字面量 `enabled` 决定；激活指针、激活路径、环境变量与
+  目录存在性均不能启用装配，宿主写明 `false` 时一律关闭。
 - **fail-closed 完整性门禁**：缺失清单、任一成员哈希不匹配、存在未登记路由入口或连接
   预算超限时拒绝激活与启动；生产环境取消回退扫描 `server/plugin/*/config/route.php`。
 - **reload 与整实例替换边界**：已发布插件启停原则上无需 reload；纯 Worker 内路由/业务

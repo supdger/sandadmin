@@ -203,7 +203,7 @@ export function RolePermissionPage() {
         void permissions.refetch();
         return;
       }
-      Toast.error(adminErrorMessage(error, t('permission.loadFailed')));
+      Toast.error(adminErrorMessage(error, t('common:errors.system.message')));
     },
   });
 

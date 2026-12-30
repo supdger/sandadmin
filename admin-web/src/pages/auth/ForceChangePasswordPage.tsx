@@ -98,7 +98,7 @@ export default function ForceChangePasswordPage() {
   }
 
   const handleSubmit = async (values: PasswordValues) => {
-    if (!schema) return;
+    if (!schema || submitting) return;
     const parsed = schema.safeParse(values);
     if (!parsed.success) {
       const shown = new Set<string>();

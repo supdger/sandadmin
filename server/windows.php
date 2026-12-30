@@ -6,7 +6,7 @@ chdir(__DIR__);
 require_once __DIR__ . '/vendor/autoload.php';
 
 use Dotenv\Dotenv;
-use support\App;
+use Sandadmin\Bootstrap\KernelApp as App;
 use Workerman\Worker;
 
 ini_set('display_errors', 'on');
@@ -77,7 +77,7 @@ require_once __DIR__ . '/../../vendor/autoload.php';
 use Workerman\Worker;
 use Workerman\Connection\TcpConnection;
 use Webman\Config;
-use support\App;
+use Sandadmin\Bootstrap\KernelApp as App;
 
 ini_set('display_errors', 'on');
 error_reporting(E_ALL);
@@ -86,15 +86,17 @@ if (is_callable('opcache_reset')) {
     opcache_reset();
 }
 
+App::loadAllConfig(['route']);
+
 if (!\$appConfigFile = config_path('app.php')) {
     throw new RuntimeException('Config file not found: app.php');
 }
-\$appConfig = require \$appConfigFile;
+\$appConfig = \\Sandadmin\\Infra\\AssemblyConfig::snapshot() !== null
+    ? \\Sandadmin\\Infra\\AssemblyConfig::readFile(\$appConfigFile)
+    : require \$appConfigFile;
 if (\$timezone = \$appConfig['default_timezone'] ?? '') {
     date_default_timezone_set(\$timezone);
 }
-
-App::loadAllConfig(['route']);
 
 worker_start('$processParam', $configParam);
 

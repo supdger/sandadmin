@@ -17,15 +17,42 @@ declare(strict_types=1);
 
 use support\Log;
 use support\Request;
+use Sandadmin\Bootstrap\KernelLocationGuard;
 use Sandadmin\Process\Http;
 
 global $argv;
+
+if (!class_exists(KernelLocationGuard::class)) {
+    throw new RuntimeException('SandAdmin 内核缺失：未检测到可用内核源码或正式发包内核，拒绝启动。');
+}
+// 主进程加载配置阶段提前执行双模与双份内核预检（fail-closed）
+$kernelPaths = KernelLocationGuard::assert(base_path());
+
+$monitorDirs = [
+    app_path(),
+    config_path(),
+    $kernelPaths->hostRoot('process'),
+    $kernelPaths->hostRoot('support'),
+    $kernelPaths->hostRoot('.env'),
+];
+if ($kernelPaths->isLocal()) {
+    $monitorDirs[] = $kernelPaths->kernelResourceDir();
+    $monitorDirs[] = $kernelPaths->kernelSrcDir();
+}
+foreach (['/*/app', '/*/config', '/*/api'] as $pluginGlob) {
+    $matched = glob($kernelPaths->pluginDir() . $pluginGlob);
+    if (is_array($matched)) {
+        foreach ($matched as $dir) {
+            $monitorDirs[] = $dir;
+        }
+    }
+}
 
 return [
     'webman' => [
         'handler' => Http::class,
         // 空串按未配置回落默认拼装（listen 串没有 '0' 这类合法 falsy 值）
-        'listen' => env('SANDADMIN_SERVER_LISTEN') ?: 'http://0.0.0.0:' . (env('SANDADMIN_SERVER_PORT') ?: 8791),
+        'listen' => env('SANDADMIN_SERVER_LISTEN') ?: 'http://127.0.0.1:' . (env('SANDADMIN_SERVER_PORT') ?: 8791),
         // 压测/开发可经 SANDADMIN_WEB_WORKERS 固定为 1，验证「每进程挂路数」口径
         'count' => max(1, (int) env('SANDADMIN_WEB_WORKERS', cpu_count() * 4)),
         'user' => '',
@@ -46,15 +73,7 @@ return [
         'reloadable' => false,
         'constructor' => [
             // Monitor these directories
-            'monitorDir' => array_merge([
-                app_path(),
-                config_path(),
-                base_path() . '/process',
-                base_path() . '/support',
-                base_path() . '/plugin/sandadmin/resource',
-                base_path() . '/plugin/sandadmin/src',
-                base_path() . '/.env',
-            ], glob(base_path() . '/plugin/*/app'), glob(base_path() . '/plugin/*/config'), glob(base_path() . '/plugin/*/api')),
+            'monitorDir' => $monitorDirs,
             // Files with these suffixes will be monitored
             'monitorExtensions' => [
                 'php', 'html', 'htm', 'env'

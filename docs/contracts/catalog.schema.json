@@ -1,0 +1,514 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sandadmin.local/contracts/catalog.schema.json",
+  "title": "SandAdmin 1.x Plugin Market Catalog",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "contract",
+    "distribution",
+    "database_policy",
+    "retirement_policy",
+    "plugins"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "contract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "catalog_format",
+        "kernel_api_version",
+        "manifest_contract_version",
+        "updated_time",
+        "revision"
+      ],
+      "properties": {
+        "status": {
+          "const": "frozen_n00"
+        },
+        "catalog_format": {
+          "const": "sandadmin.plugin-catalog/1"
+        },
+        "kernel_api_version": {
+          "type": "string",
+          "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+        },
+        "manifest_contract_version": {
+          "const": "1.0.0"
+        },
+        "updated_time": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "revision": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "distribution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trusted_sources",
+        "signature"
+      ],
+      "properties": {
+        "trusted_sources": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "id",
+              "type",
+              "host",
+              "download_url_template"
+            ],
+            "properties": {
+              "id": {
+                "const": "github-release"
+              },
+              "type": {
+                "const": "github_release"
+              },
+              "host": {
+                "const": "github.com"
+              },
+              "download_url_template": {
+                "const": "https://github.com/{repository}/releases/download/{release_tag}/{file_name}"
+              }
+            }
+          }
+        },
+        "signature": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "required",
+            "algorithm",
+            "detached",
+            "key_source",
+            "trusted_key_ids"
+          ],
+          "properties": {
+            "required": {
+              "const": true
+            },
+            "algorithm": {
+              "const": "ed25519"
+            },
+            "detached": {
+              "const": true
+            },
+            "key_source": {
+              "const": "kernel_compiled_keyring"
+            },
+            "trusted_key_ids": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._~-]{2,127}$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "database_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "supported_drivers",
+        "minimum_versions"
+      ],
+      "properties": {
+        "supported_drivers": {
+          "type": "array",
+          "minItems": 2,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "pgsql",
+              "mysql"
+            ]
+          }
+        },
+        "minimum_versions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "pgsql",
+            "mysql"
+          ],
+          "properties": {
+            "pgsql": {
+              "const": "15.0"
+            },
+            "mysql": {
+              "const": "8.4"
+            }
+          }
+        }
+      }
+    },
+    "retirement_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "deprecated_marker",
+        "retired_marker",
+        "installed_data_rule",
+        "notice_required"
+      ],
+      "properties": {
+        "deprecated_marker": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 500
+        },
+        "retired_marker": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 500
+        },
+        "installed_data_rule": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 500
+        },
+        "notice_required": {
+          "type": "string",
+          "minLength": 20,
+          "maxLength": 500
+        }
+      }
+    },
+    "plugins": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "slug",
+          "display_name",
+          "summary",
+          "license",
+          "publisher",
+          "lifecycle",
+          "versions"
+        ],
+        "properties": {
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 240
+          },
+          "license": {
+            "const": "MIT"
+          },
+          "publisher": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "repository"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "repository": {
+                "type": "string",
+                "pattern": "^(?!\\.{1,2}/)[A-Za-z0-9_.-]+/(?!\\.{1,2}$)[A-Za-z0-9_.-]+$"
+              },
+              "homepage": {
+                "type": "string",
+                "pattern": "^https://[^\\s]+$",
+                "maxLength": 500
+              }
+            }
+          },
+          "lifecycle": {
+            "enum": [
+              "active",
+              "deprecated",
+              "retired"
+            ]
+          },
+          "retirement": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "since",
+              "reason",
+              "installed_user_notice"
+            ],
+            "properties": {
+              "since": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 1000
+              },
+              "replacement": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$"
+              },
+              "installed_user_notice": {
+                "type": "string",
+                "minLength": 20,
+                "maxLength": 1000
+              },
+              "migration_path": {
+                "type": "string",
+                "minLength": 10,
+                "maxLength": 1000
+              }
+            }
+          },
+          "versions": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "version",
+                "release_tag",
+                "release_time",
+                "artifact",
+                "kernel_api",
+                "database_requirements",
+                "unsupported_database_notices",
+                "notes"
+              ],
+              "properties": {
+                "version": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+                },
+                "release_tag": {
+                  "type": "string",
+                  "pattern": "^(?!\\.{1,2}$)[A-Za-z0-9._~-]{1,128}$"
+                },
+                "release_time": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "artifact": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "file_name",
+                    "download_url",
+                    "sha256",
+                    "size_bytes",
+                    "signature"
+                  ],
+                  "properties": {
+                    "file_name": {
+                      "type": "string",
+                      "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}\\.zip$"
+                    },
+                    "download_url": {
+                      "type": "string",
+                      "pattern": "^(?!.*%)(?!.*/(?:\\.|\\.\\.)(?:/|$))https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/(?!\\.{1,2}/)[A-Za-z0-9._~-]{1,128}/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}\\.zip$",
+                      "maxLength": 1000
+                    },
+                    "sha256": {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    "size_bytes": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "signature": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "algorithm",
+                        "key_id",
+                        "signature_url",
+                        "signature_sha256"
+                      ],
+                      "properties": {
+                        "algorithm": {
+                          "const": "ed25519"
+                        },
+                        "key_id": {
+                          "type": "string",
+                          "pattern": "^[a-z0-9][a-z0-9._~-]{2,127}$"
+                        },
+                        "signature_url": {
+                          "type": "string",
+                          "pattern": "^(?!.*%)(?!.*/(?:\\.|\\.\\.)(?:/|$))https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/(?!\\.{1,2}/)[A-Za-z0-9._~-]{1,128}/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}\\.(sig|asc)$",
+                          "maxLength": 1000
+                        },
+                        "signature_sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        }
+                      }
+                    },
+                    "sbom": {
+                      "type": "object",
+                      "additionalProperties": false,
+                      "required": [
+                        "file_name",
+                        "download_url",
+                        "sha256"
+                      ],
+                      "properties": {
+                        "file_name": {
+                          "type": "string",
+                          "pattern": "^[A-Za-z0-9][A-Za-z0-9._~-]{0,127}\\.cdx\\.json$"
+                        },
+                        "download_url": {
+                          "type": "string",
+                          "pattern": "^(?!.*%)(?!.*/(?:\\.|\\.\\.)(?:/|$))https://github\\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/(?!\\.{1,2}/)[A-Za-z0-9._~-]{1,128}/[A-Za-z0-9][A-Za-z0-9._~-]{0,127}\\.cdx\\.json$",
+                          "maxLength": 1000
+                        },
+                        "sha256": {
+                          "type": "string",
+                          "pattern": "^[0-9a-f]{64}$"
+                        }
+                      }
+                    }
+                  }
+                },
+                "kernel_api": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "min",
+                    "max"
+                  ],
+                  "properties": {
+                    "min": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+                    },
+                    "max": {
+                      "type": "string",
+                      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$"
+                    }
+                  }
+                },
+                "database_requirements": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "propertyNames": {
+                    "enum": [
+                      "pgsql",
+                      "mysql"
+                    ]
+                  },
+                  "additionalProperties": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "min_version",
+                      "extensions"
+                    ],
+                    "properties": {
+                      "min_version": {
+                        "type": "string",
+                        "pattern": "^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?$"
+                      },
+                      "extensions": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "required": [
+                          "required",
+                          "optional"
+                        ],
+                        "properties": {
+                          "required": {
+                            "type": "array",
+                            "uniqueItems": true,
+                            "items": {
+                              "type": "string",
+                              "pattern": "^[a-z0-9_]{1,64}$"
+                            }
+                          },
+                          "optional": {
+                            "type": "array",
+                            "uniqueItems": true,
+                            "items": {
+                              "type": "string",
+                              "pattern": "^[a-z0-9_]{1,64}$"
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                "unsupported_database_notices": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "pgsql": {
+                      "type": "string",
+                      "minLength": 20,
+                      "maxLength": 1000
+                    },
+                    "mysql": {
+                      "type": "string",
+                      "minLength": 20,
+                      "maxLength": 1000
+                    }
+                  }
+                },
+                "requires": {
+                  "type": "object",
+                  "minProperties": 1,
+                  "additionalProperties": {
+                    "type": "string",
+                    "pattern": "^\\s*(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\s*,\\s*(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\s*$"
+                  }
+                },
+                "notes": {
+                  "type": "string",
+                  "minLength": 10,
+                  "maxLength": 2000
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

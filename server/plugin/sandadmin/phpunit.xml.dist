@@ -9,12 +9,17 @@
     <testsuites>
         <testsuite name="unit">
             <directory>tests/Unit</directory>
+            <directory>../../tests/Unit/Mcp/Contract</directory>
+            <directory>../../tests/Unit/Mcp/Dev</directory>
         </testsuite>
         <testsuite name="integration">
             <directory>tests/Integration</directory>
         </testsuite>
         <testsuite name="contract">
             <directory>tests/Contract</directory>
+        </testsuite>
+        <testsuite name="security">
+            <directory>tests/Security</directory>
         </testsuite>
     </testsuites>
     <source>

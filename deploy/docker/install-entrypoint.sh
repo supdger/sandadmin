@@ -1,0 +1,78 @@
+#!/bin/sh
+# Docker 首装入口：把 Compose 注入的部署差异项落成安装器可复用的 .env，
+# 再调用仓库统一 sand:install。密码只经环境变量传递，不写进命令行。
+set -eu
+
+cd /var/www/html
+umask 077
+
+if [ -f runtime/install.lock ]; then
+  echo "发现已有安装锁：先检查是否有待执行迁移；迁移未完成前 server 不会启动。"
+  set +e
+  migration_status=$(php plugin/sandadmin/bin/migrate.php status 2>&1)
+  status_code=$?
+  set -e
+  if [ "$status_code" -ne 0 ]; then
+    printf '%s
+' "$migration_status" >&2
+    echo "FAIL 迁移状态检查未完成（退出码 $status_code）；已阻断新版后端启动。修好数据库或按迁移诊断结案后重跑 Compose 升级。" >&2
+    exit "$status_code"
+  fi
+  if ! printf '%s
+' "$migration_status" | grep -q '^待执行：'; then
+    echo "PASS 无待执行迁移，允许 server 启动并等待 /health/ready。"
+    exit 0
+  fi
+  if [ -z "${SAND_UPGRADE_RECOVERY_POINT:-}" ]; then
+    echo "FAIL 存量升级必须先做数据库备份，并用 SAND_UPGRADE_RECOVERY_POINT=<备份或快照编号> 重跑 Compose 升级；不会虚构恢复点。" >&2
+    exit 2
+  fi
+  recovery_point=$SAND_UPGRADE_RECOVERY_POINT
+  set +e
+  php plugin/sandadmin/bin/migrate.php up --recovery-point="$recovery_point"
+  migration_code=$?
+  set -e
+  if [ "$migration_code" -ne 0 ]; then
+    echo "FAIL 升级迁移未完成（退出码 $migration_code）；已阻断新版后端启动。修好数据库或按迁移诊断结案后重跑 Compose 升级，不要跳过迁移。" >&2
+    exit "$migration_code"
+  fi
+  echo "PASS 升级增量迁移完成，允许 server 启动并等待 /health/ready。"
+  exit 0
+fi
+
+: "${DB_TYPE:?missing DB_TYPE}"
+: "${DB_HOST:?missing DB_HOST}"
+: "${DB_PORT:?missing DB_PORT}"
+: "${DB_NAME:?missing DB_NAME}"
+: "${DB_USER:?missing DB_USER}"
+: "${DB_PASSWORD:?missing DB_PASSWORD}"
+: "${SAND_SITE_ORIGIN:?missing SAND_SITE_ORIGIN}"
+: "${DB_CURSOR_HMAC_KEY:?missing DB_CURSOR_HMAC_KEY}"
+: "${SAND_CRYPTO_KEY:?missing SAND_CRYPTO_KEY}"
+: "${SAND_INSTALL_DB_PASSWORD:?missing SAND_INSTALL_DB_PASSWORD}"
+: "${SAND_INSTALL_ADMIN_PASSWORD:?missing SAND_INSTALL_ADMIN_PASSWORD}"
+
+cat > .env <<EOF
+APP_ENV=${APP_ENV:-local}
+APP_DEBUG=${APP_DEBUG:-false}
+DB_TYPE=${DB_TYPE}
+DB_HOST=${DB_HOST}
+DB_PORT=${DB_PORT}
+DB_NAME=${DB_NAME}
+DB_USER=${DB_USER}
+DB_PASSWORD=${DB_PASSWORD}
+DB_TLS_MODE=${DB_TLS_MODE:-disable}
+DB_ALLOW_INSECURE_TRANSPORT=${DB_ALLOW_INSECURE_TRANSPORT:-true}
+DB_INSECURE_TRANSPORT_REF=${DB_INSECURE_TRANSPORT_REF:-docker-compose-private-network}
+SANDADMIN_SERVER_PORT=8791
+SANDADMIN_INSTANCES=${SANDADMIN_INSTANCES:-1}
+SAND_IDGEN_ALLOCATION_MODE=${SAND_IDGEN_ALLOCATION_MODE:-standalone}
+SAND_SITE_ORIGIN=${SAND_SITE_ORIGIN}
+DB_CURSOR_HMAC_KEY=${DB_CURSOR_HMAC_KEY}
+SAND_CRYPTO_KEY=${SAND_CRYPTO_KEY}
+EOF
+
+exec php webman sand:install \
+  --admin-username="${SANDADMIN_ADMIN_USERNAME:-admin}" \
+  --admin-phone="${SANDADMIN_ADMIN_PHONE:-13900001111}" \
+  --admin-nickname="${SANDADMIN_ADMIN_NICKNAME:-系统管理员}"

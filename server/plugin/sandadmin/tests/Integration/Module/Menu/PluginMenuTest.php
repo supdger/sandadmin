@@ -164,24 +164,19 @@ final class PluginMenuTest extends TestCase
         rmdir($dir);
     }
 
-    public function testSandAiHasFormalGroupAndThreePages(): void
+    public function testZeroPluginHostHasNoBuiltinAiEntries(): void
     {
         $items = $this->service()->sidebarItems($this->super);
-        $group = $this->node($items, 'ai');
-
-        self::assertSame('group', $group['type']);
-        self::assertSame('SandAI', $group['title']);
-        $children = $group['children'] ?? null;
-        self::assertIsArray($children);
         $keys = [];
-        $titles = [];
-        foreach ($children as $child) {
-            self::assertIsArray($child);
-            $keys[] = $child['key'] ?? null;
-            $titles[] = $child['title'] ?? null;
+        foreach ($items as $item) {
+            $keys[] = $item['key'] ?? null;
         }
-        self::assertSame(['ai:conversation', 'ai:provider', 'ai:knowledge'], $keys);
-        self::assertSame(['AI 对话工作台', '模型供应商', '知识库管理'], $titles);
+        self::assertSame(['home', 'system'], $keys);
+
+        $tree = $this->service()->loadTree(null, null);
+        self::assertCount(2, $tree['items']);
+        self::assertSame('home', $tree['items'][0]['key'] ?? null);
+        self::assertSame('system', $tree['items'][1]['key'] ?? null);
     }
 
     public function testDeclaredMenusProduceGroupAndPages(): void

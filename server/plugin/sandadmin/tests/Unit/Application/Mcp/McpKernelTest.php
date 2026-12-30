@@ -72,6 +72,21 @@ final class McpKernelTest extends TestCase
         self::assertSame(0, $runner->runs);
         self::assertIsArray($outcome->payload);
         self::assertTrue($outcome->payload['dry_run']);
+        self::assertSame('write_tool', $outcome->payload['tool']);
+        self::assertIsArray($outcome->payload['plan']);
+        self::assertSame('write', $outcome->payload['plan']['tier']);
+        self::assertSame(['x' => 3], $outcome->payload['arguments']);
+    }
+
+    public function testHighRiskRequiresIdempotencyKey(): void
+    {
+        $runner = new EchoRunner();
+        $kernel = $this->kernel(new AllowLimiter(), new CollectSink());
+        $outcome = $kernel->call($this->spec(ToolTier::HighRisk, 'danger_tool', $runner), []);
+
+        self::assertFalse($outcome->succeeded);
+        self::assertSame('MCP_IDEMPOTENCY_REQUIRED', $outcome->errorCode);
+        self::assertSame(0, $runner->runs);
     }
 
     public function testHighRiskNeverExecutes(): void
@@ -108,6 +123,33 @@ final class McpKernelTest extends TestCase
 
         self::assertFalse($outcome->succeeded);
         self::assertSame('MCP_FORBIDDEN', $outcome->errorCode);
+    }
+
+    public function testAnyPermissionOptionAllowsCall(): void
+    {
+        $kernel = new McpKernel(
+            new McpIdentity('admin', 'dev-token', ['mcp:dev'], ['system:user:delete']),
+            new AllowLimiter(),
+            new CollectSink(),
+            'req-1',
+            '127.0.0.1',
+            30,
+            60,
+        );
+        $spec = new ToolSpec(
+            'disable_check',
+            '',
+            '',
+            ToolTier::Read,
+            'system:user:update',
+            '',
+            ['type' => 'object'],
+            new EchoRunner(),
+            ['system:user:update', 'system:user:delete'],
+        );
+        $outcome = $kernel->call($spec, []);
+
+        self::assertTrue($outcome->succeeded);
     }
 
     public function testToolRateLimit(): void

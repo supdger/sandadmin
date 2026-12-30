@@ -111,7 +111,7 @@ final class PhpEmit
      * 会被 TypePHP 门禁判动态加载，纯数据文件不需要任何豁免。
      * _comment 逐行嵌入与其他产物相同的头行，parseHeader 的正则照样命中。
      * @param list<string> $entries
-     * @param list<array{plugin: string, method: string, path: string, handler: string}> $bindings
+     * @param list<array{plugin: string, method: string, path: string, handler: string, permission_kind: string, permission_codes: list<string>}> $bindings
      * @param list<string> $sourceLabels
      */
     public static function emitPluginRoutes(array $entries, array $bindings, array $sourceLabels, string $sourceHash): string
@@ -132,7 +132,7 @@ final class PhpEmit
     /**
      * 插件 HTTP 静态执行器。每个登记处理器在生成代码里显式 new、显式调用，
      * 宿主运行期不存在动态类实例化或动态方法调用。
-     * @param list<array{plugin: string, method: string, path: string, handler: string}> $bindings
+     * @param list<array{plugin: string, method: string, path: string, handler: string, permission_kind: string, permission_codes: list<string>}> $bindings
      * @param list<string> $sourceLabels
      */
     public static function emitPluginHttpInvoker(array $bindings, array $sourceLabels, string $sourceHash): string
@@ -610,7 +610,7 @@ final class PhpEmit
 
     /**
      * 权限码 → 常量名：去掉 system: 前缀（全仓主域），
-     * 其余段大写蛇形拼接；mcp:dev:routes → MCP_DEV_ROUTES。
+     * 其余段大写蛇形拼接；plugin:example:routes → PLUGIN_EXAMPLE_ROUTES。
      */
     public static function permissionConst(string $code): string
     {

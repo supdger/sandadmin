@@ -1,297 +1,45 @@
 {
- "schema": 1,
- "plugins": [
-  {
-   "app": "sand-iam",
-   "repository": "supdger/sand-iam",
-   "title": "SandIAM 身份与访问控制",
-   "about": "统一管理组织、应用、身份与访问权限。",
-   "author": "supdger",
-   "versions": [
-    {
-     "version": "0.9.5",
-     "tag": "v0.9.5",
-     "asset": "sand-iam-0.9.5.zip",
-     "sha256": "4088c451dff38c7553dac26047163b5555d65f1ed01e8a6dd9e2c16bbf633176",
-     "host_min": "0.1.0",
-     "notes": "修复管理端英文原始报错透传到界面提示（ux_p2b P11 严重项 S-2 SandIAM 侧）：访问矩阵/资源列表/目标向导/任务路径/应用业务动作页的读取与授权调用补 showErrorMessage:false，宿主 toast 不再直出英文原文；list/disable/post/read SandIamResource 增加可选 showErrorMessage 参数（默认 true 向后兼容），被压制错误统一走 describeSandIamError 全中文描述并渲染内联错误面。无新增数据库迁移，install/update/uninstall SQL 与 0.9.4 逐字节一致；构建 1055 文件/条目一致、独立双阶段构建位一致；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.9.4",
-     "tag": "v0.9.4",
-     "asset": "sand-iam-0.9.4.zip",
-     "sha256": "bfa6e9e1d4686f0b8020602e1ef1d927ef6fa836df5a78fea73a9ceeb93b3ea9",
-     "host_min": "0.1.0",
-     "notes": "修复试用签发与一键授权懒供给链实体分裂及数据分级不匹配：试用链收敛到 AccessMatrixInput 规范默认链路（收养既有 system 应用、admin_trial client 归并 prod 环境并锚定），访问矩阵优先解析 sand-ai 业务 client，upsertGrant 新建 grant data_class 置 NULL、存量 internal 试用 grant 就地归一（停用/撤销不复活）。无新增数据库迁移，install/update/uninstall SQL 与 0.9.3 逐字节一致；构建 1055 文件/条目一致、重复构建位一致；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.9.3",
-     "tag": "v0.9.3",
-     "asset": "sand-iam-0.9.3.zip",
-     "sha256": "6e6d2faac2038e3212364e5685b25e2551ffccaf742feea4b1759cfa0aa124f7",
-     "host_min": "0.1.0",
-     "notes": "修复试用签发首调失败：ContextSigningKeyProvisioner 原子写 .env 后调用本交付线不存在的 Webman\\Config::set()，Error 被吞致当次 503/400、daemon 形态永久闩死；现 method_exists 守卫 + 进程内 resolved 缓存，供给当次即返回密钥。无新增数据库迁移，install/update/uninstall SQL 与 0.9.2 逐字节一致；构建 1055 文件/条目一致、重复构建位一致；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.9.2",
-     "tag": "v0.9.2",
-     "asset": "sand-iam-0.9.2.zip",
-     "sha256": "c54d14982115cbfeeb468755645ba0a80b0250883acea0746b9dd19c69b2e837",
-     "host_min": "0.1.0",
-     "notes": "全新安装零步化：SAND_IAM_CONTEXT_SIGNING_KEY 懒供给（ContextSigningKeyProvisioner 私有锁生成+备份+原子写 .env+进程内刷新）修复试用签发 503；新增幂等 ensure-defaults 端点自动创建默认客户主体/律序应用/prod 环境/client，SandIAM 与 SandAI 首页实体为空时自动调用。无新增数据库迁移，install/update/uninstall SQL 与 0.9.1 逐字节一致；构建 1055 文件/条目一致、重复构建位一致；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.9.1",
-     "tag": "v0.9.1",
-     "asset": "sand-iam-0.9.1.zip",
-     "sha256": "619f56a6d0558a64da31ae644b94f0b2a6ec0b6110bd566f5daf2fdb5f1ca6e2",
-     "host_min": "0.1.0",
-     "notes": "修复访问矩阵一键授权 503：多 action 授权时 service_grant 审计行共用父 request_id 撞 uk(request_id,action,event_key) 唯一约束，23505 被误读为幂等抢占、回滚后返回 REPLAY_UNAVAILABLE；现按 action code 派生 childRequestId 并在重放无果时回传链上原因。无新增数据库迁移，install/update/uninstall SQL 与 0.9.0 逐字节一致；构建 1054 文件/条目一致、重复构建位一致；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.9.0",
-     "tag": "v0.9.0",
-     "asset": "sand-iam-0.9.0.zip",
-     "sha256": "f7046aa0a1e4e07d0b7929f0c5e8a094d0e215c3258061dfdac029f4644e7ee3",
-     "host_min": "0.1.0",
-     "notes": "UX Phase 2：新首页应用×服务授权网格（已有应用一键允许默认能力，新应用管理员命名接入并可选一键发证，密钥明文仅展示一次，生成密钥不再触碰既有授权）；菜单与术语通俗化（身份与权限/首页/SCIM/RADIUS/OAuth/CAS 通俗标签），新装与升级经生命周期幂等收敛；载荷行业中性化，无新增数据库迁移；构建 1054 文件/条目一致、重复构建位一致；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.8.6",
-     "tag": "v0.8.6",
-     "asset": "sand-iam-0.8.6.zip",
-     "sha256": "21ab8aaed74f52382b654d1a7abb18e83021c7b99e16fb7ef72f9c52d7e82710",
-     "host_min": "0.1.0",
-     "notes": "修复 0.8.5 发行包布局回归：门户 SPA 源码顶层目录由 app/ 回退为 portal/（app/ 为 SandPackage 受控宿主载荷保留前缀，0.8.5 资产无法安装）；生命周期 SQL 与载荷行为不变，构建 1050 文件/条目一致、重复构建位一致；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.8.5",
-     "tag": "v0.8.5",
-     "asset": "sand-iam-0.8.5.zip",
-     "sha256": "9679ede3987788b847993b764a2258820bbd97ccc5324510b68458283a63be54",
-     "host_min": "0.1.0",
-     "notes": "UX Phase 1：管理菜单归组（33 可见顶层项收拢为 4 个一级分组），type=2 分组 + 子页绝对路径保证有效 URL 不变；install.sql/update.sql 重建并 PG 两遍验证幂等，无新增结构迁移。候选构建 1050 文件/条目一致、重复构建位一致；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.8.4",
-     "tag": "v0.8.4",
-     "asset": "sand-iam-0.8.4.zip",
-     "sha256": "f062fc43720d01e979dd2da76a4e3def4696dfa47a917f3a794344ae2ad0bd09",
-     "host_min": "0.1.0",
-     "notes": "修复包内宿主声明为>=0.1.0，与目录开放上限一致，允许0.2.0等更高宿主进入准入。业务代码、依赖锁和SQL同0.8.3，无新增迁移；仍严格核对43/44账本与结构。实际ZIP在公开SandPackage准入0.1.0/0.2.0通过、0.0.9在SQL前拒绝；本次未重新执行SQL或验收0.2.0业务。详细指南迁往Wiki，管理端需宿主构建激活。（已含 container.php 修复）"
-    },
-    {
-     "version": "0.8.3",
-     "tag": "v0.8.3",
-     "asset": "sand-iam-0.8.3.zip",
-     "sha256": "ead163aceb2aa04bcbe8ba52a0820bf711716de88899bf68dedf3a0b1b164746",
-     "host_min": "0.1.0",
-     "notes": "PHP-Casbin 4.5.0 授权裁决、目标引导与空条件编辑修复；完整账本及结构核验后兼容 43→44 迁移或 44 载荷升级，不按版本名盲迁移。Windows 标准升级、保存/发布/允许拒绝/撤销与审计通过；Mac 仅事务回滚验证，尚未持久升级/界面复验。管理端需宿主构建激活，详见 Release。"
-    },
-    {
-     "version": "0.7.3",
-     "tag": "sand-iam-v0.7.3-preview-21cd4d6",
-     "asset": "sand-iam-0.7.3-v10-20260921T045559Z-release-unsigned.zip",
-     "sha256": "a3648de10a47c1de263a24c5db5885c0199ab76efd28a1f41fcb7a99e92954ed",
-     "host_min": "0.1.0",
-     "notes": "预发布：包含权限菜单归属和名称修复（迁移 042），包重建摘要一致；未完成空白库新装、升级与完整业务链验收。"
-    },
-    {
-     "version": "0.7.6",
-     "tag": "v0.7.6-preview",
-     "asset": "sand-iam-0.7.6.zip",
-     "sha256": "7a04aff8a3fa6c9cd3ea537f459f40fc739cb7266c204f9aa46e37a6026814c5",
-     "host_min": "0.1.0",
-     "notes": "预发布：首次使用与错误恢复改进；仅支持具备已发布 0.7.3 完整 43 条迁移账本的 0.7.3/0.7.5 升级；升级只读核验；管理端需宿主构建激活。普通升级验收通过，完整业务链及生产部署未完成，详见 Release。"
-    }
-   ]
+  "schema_version": "1.0.0",
+  "contract": {
+    "status": "frozen_n00",
+    "catalog_format": "sandadmin.plugin-catalog/1",
+    "kernel_api_version": "1.0.0",
+    "manifest_contract_version": "1.0.0",
+    "updated_time": "2026-12-21T00:00:00Z",
+    "revision": 1
   },
-  {
-   "app": "sandworkflow",
-   "repository": "supdger/sand-workflow",
-   "title": "SandWorkflow 工作流",
-   "about": "设计审批流程，处理待办、已办和抄送任务。",
-   "author": "supdger",
-   "versions": [
-    {
-     "version": "1.0.8",
-     "tag": "sandworkflow-v1.0.8",
-     "asset": "sandworkflow-1.0.8.zip",
-     "sha256": "7f386770c21a9bda2ec6011dab64fe0d5e4ff73b0eba074aeb27900c0dc99f21",
-     "host_min": "0.1.0",
-     "notes": "修正 info.ini support 为 >=0.1.0 与宿主匹配；回流已发布卸载修复"
-    },
-    {
-     "version": "1.0.7",
-     "tag": "sandworkflow-v1.0.7-preview-ddea7b6",
-     "asset": "sandworkflow-1.0.7.zip",
-     "sha256": "229d74a6ce801a75538554fa46e16f92b0a754f00edd4dabf48ccfe4d0f60806",
-     "host_min": "0.1.0",
-     "notes": "预发布：已在独立 PostgreSQL 验证安装、7表51菜单、缺失文件清理、重装和正常卸载；尚未验证升级与完整业务链。包含 AGPL-3.0 设计器，详见 LICENSE 与 NOTICE。"
+  "distribution": {
+    "trusted_sources": [
+      {
+        "id": "github-release",
+        "type": "github_release",
+        "host": "github.com",
+        "download_url_template": "https://github.com/{repository}/releases/download/{release_tag}/{file_name}"
+      }
+    ],
+    "signature": {
+      "required": true,
+      "algorithm": "ed25519",
+      "detached": true,
+      "key_source": "kernel_compiled_keyring",
+      "trusted_key_ids": []
     }
-   ]
   },
-  {
-   "app": "sand-license",
-   "repository": "supdger/sand-license",
-   "title": "SandLicense 商业许可",
-   "about": "软件许可、设备席位、可信履约和会员周期权益（PostgreSQL；依赖 SandIAM 正式服务授权）",
-   "author": "supdger",
-   "versions": [
-    {
-     "version": "0.1.2",
-     "tag": "v0.1.2",
-     "asset": "sand-license-0.1.2.zip",
-     "sha256": "b2005276fb366a4f04dfd75cba47fca4894a495392e531c7d2ea0009b05d15ae",
-     "host_min": "0.1.0",
-     "notes": "修复混合及双列布局下商业授权侧边菜单不显示，根目录路由调整为/sand-license；保留菜单编号、停用状态与角色权限。旧/plugin/sand-license/*书签需从菜单重新进入。静态、包及独立浏览器菜单验收通过，本轮未执行数据库升级或宿主部署。依赖及业务载荷沿用0.1.1，详见Release。"
-    },
-    {
-     "version": "0.1.1",
-     "tag": "v0.1.1",
-     "asset": "sand-license-0.1.1.zip",
-     "sha256": "59ba8ee89ed884960dcbcc0f9a7feba38f3718895ba425ea00b93a0a939cc2dc",
-     "host_min": "0.1.0",
-     "notes": "修复九个商业模块为宿主左侧独立菜单和路由，保留原31项API权限及角色范围；0.1.0升级只调整菜单，不改业务表。依赖SandIAM0.8.4及已有PostgreSQL/Redis/HTTPS。源码、包与模拟后端桌面导航验收通过，本发布批次未执行真实PostgreSQL升级或生产部署；Windows服务端密钥ACL仍未实现。详见包内README和Release。"
-    },
-    {
-     "version": "0.1.0",
-     "tag": "v0.1.0",
-     "asset": "sand-license-0.1.0.zip",
-     "sha256": "27ef49df888030f430a4bd6871361af447e3bd29eeee0a34c2fb7108434adb7e",
-     "host_min": "0.1.0",
-     "notes": "首版商业许可：多产品许可、设备席位、可信履约和会员周期权益。固定依赖 SandIAM 0.8.4；运行需已有 PostgreSQL、Redis 和可信 HTTPS 配置，安装器不建库。隔离验收使用 Core 0.2.0 / SandPackage 0.2.1；目录与公开 ZIP 校验不代表生产部署或客户应用接入。Windows 服务端密钥 ACL 尚未实现，详见包内 README 和 Release。"
+  "database_policy": {
+    "supported_drivers": [
+      "pgsql",
+      "mysql"
+    ],
+    "minimum_versions": {
+      "pgsql": "15.0",
+      "mysql": "8.4"
     }
-   ]
   },
-  {
-   "app": "sand-ai",
-   "repository": "supdger/sand-ai",
-   "title": "SandAI AI 能力底座",
-   "about": "PostgreSQL 版：模型、私有文件解析、检索和受控 AI 任务插件；依赖宿主 SandIAM 身份与服务授权。",
-   "author": "supdger",
-   "versions": [
-    {
-     "version": "0.4.8",
-     "tag": "v0.4.8",
-     "asset": "sand-ai-0.4.8.zip",
-     "sha256": "a9a1058447aa5492930f2a01621fea72bda713b1af9bcdfedf2e97a21f351f4a",
-     "host_min": "0.2.3",
-     "notes": "P11 验收阻断 B-1 修复：新增 FileParsedTextDrawer「解析出的文字」抽屉，经既有 /v1/files/{id}/source-blocks 逐块渲染 preview 中文定位并分页读取，文件列表、找回流程与只读按号查询均直达，任务页空态说明按调用身份隔离（凭证隔离不放宽）；G-10 运行时错误中文化，标题「请求未完成」，error_code/request_id 只进 console，/_FORBIDDEN$/ 通用兜底；G-9 费用页顶部新增「近 30 天合计」卡片。内嵌 SandIAM 保持 0.9.5，发行 ZIP 内嵌 sand-iam-0.9.5.zip 摘要与独立发布包一致；资产 1424 成员；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.4.7",
-     "tag": "v0.4.7",
-     "asset": "sand-ai-0.4.7.zip",
-     "sha256": "890a174ff270297c7030d40e71bdf5feda88af0cddea417ede1c20b1df948652",
-     "host_min": "0.2.3",
-     "notes": "P11 验收三严重修复：S-1 首页环境列表读取失败与确认为空分离（读取失败+重试，瞬时失败不再降级为误导性向导态，ensure 后重读失败传播 loadError）；S-2 新增 api/errorText.ts 统一中文错误入口并给 onboarding/iam/budget/capability/usage 调用补 showErrorMessage:false 压制宿主英文 toast，被压制路径均有内联中文错误面；S-3 bind-default-chat 默认能力档补 document_parse（native_document_parse local_only）与 SandIAM 默认授权一致，旧档回放不静默改档，CAPABILITY_UNSUPPORTED 指路能力配置页并附直达链接。内嵌 SandIAM 升至 0.9.5（sha256 4088c451）携带同款 toast 抑制修复，发行 ZIP 内嵌 sand-iam-0.9.5.zip 摘要与独立发布包一致；资产 1423 成员；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.4.6",
-     "tag": "v0.4.6",
-     "asset": "sand-ai-0.4.6.zip",
-     "sha256": "aeeb0b2ba85bc7381095d3b4a3962a0185446379a9b790748f7ee287bbd4fed3",
-     "host_min": "0.2.3",
-     "notes": "开通向导 ambiguous 找回死锁修复：新增 intentContinuable（仅 saved/tested/published 三确认态放行）渲染独立「继续开通」区段并复用原 activate() 管线（不新增端点、不重发已确认请求）；canActivate 放行可续办 intent，busy/存储错误/ambiguous/conflict 仍阻断；save_unknown 找回遇 SAND_AI_RESOURCE_NOT_FOUND 解除 intent 锁；*_unknown 与 ambiguous/conflict 保持 fail-closed。内嵌 SandIAM 保持 0.9.4，发行 ZIP 内嵌 sand-iam-0.9.4.zip 摘要与独立发布包一致；资产 1422 成员；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.4.5",
-     "tag": "v0.4.5",
-     "asset": "sand-ai-0.4.5.zip",
-     "sha256": "236575ad31b7a1ba8316682b11dc63f43e63727d733ff100bccaefc4fdf57bfb",
-     "host_min": "0.2.3",
-     "notes": "aiTask 提交补齐必需 Idempotency-Key 头（与 X-Request-Id 同值，对齐 agent.ts），修复任务页提交必现 SAND_AI_IDEMPOTENCY_KEY_REQUIRED；契约文档同步更正头名。内嵌 SandIAM 保持 0.9.4，发行 ZIP 内嵌 sand-iam-0.9.4.zip 摘要与独立发布包一致；资产 1422 成员；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.4.4",
-     "tag": "v0.4.4",
-     "asset": "sand-ai-0.4.4.zip",
-     "sha256": "74bed9096244cc190562ffc1f2741efffd6fbb4980b047fa8f735e4e4753bc4c",
-     "host_min": "0.2.3",
-     "notes": "试用签发实体链收敛到规范默认链路（SandIamAdminTrialEntityStore 经 AccessMatrixInput::DEFAULT_* 解析、admin_trial client 归并 prod、试用 grant data_class 就地归一 NULL）；内嵌 SandIAM 0.9.4（矩阵 client 解析修正 + upsertGrant data_class=NULL）。发行 ZIP 内嵌 sand-iam-0.9.4.zip，摘要与独立发布包一致；资产 1422 成员；本次未执行安装/升级 SQL 或重跑业务验收。"
-    },
-    {
-     "version": "0.4.3",
-     "tag": "v0.4.3",
-     "asset": "sand-ai-0.4.3.zip",
-     "sha256": "3d62a44a09ad690f02d3fbe58f0a0ee1f115b2f2fb135c7756f64eebae03f464",
-     "host_min": "0.2.3",
-     "notes": "仅重打包：内嵌 SandIAM 0.9.3（sha256 6e6d2faa…，签名密钥首调修复），SandAI 业务载荷与 0.4.2 逐字节一致。"
-    },
-    {
-     "version": "0.4.2",
-     "tag": "v0.4.2",
-     "asset": "sand-ai-0.4.2.zip",
-     "sha256": "f24c5cc4ff6ff5b362b48b26a9a1f11ae3f8f26e281aaf48169fecb45156455d",
-     "host_min": "0.2.3",
-     "notes": "Neuron 运行时兜底自愈（宿主 reload 继承陈旧 ClassLoader 致 deployment verify 必现 Neuron material runtime unavailable）+ 首页实体为空自动 ensure-defaults；内嵌 SandIAM 0.9.2（sha256 c54d1498…，签名密钥懒供给+ensure-defaults）。"
-    },
-    {
-     "version": "0.4.1",
-     "tag": "v0.4.1",
-     "asset": "sand-ai-0.4.1.zip",
-     "sha256": "1218fd162f7f904c7cab89c8f554e3a52e292696673ff6b4e73094265c31316e",
-     "host_min": "0.2.3",
-     "notes": "仅重打包：内嵌 SandIAM 0.9.1（sha256 619f56a6…，访问矩阵一键授权 503 修复）；SandAI 业务载荷与 0.4.0 一致。"
-    },
-    {
-     "version": "0.4.0",
-     "tag": "v0.4.0",
-     "asset": "sand-ai-0.4.0.zip",
-     "sha256": "63206016d02d8fbbe7ca06aa99284a7f7ce7a1f1e498e65504afab9eb66ef422",
-     "host_min": "0.2.3",
-     "notes": "UX-P2：服务商预设卡片与测试连接（P6）、首页开通向导合并与一键默认编排（P7）、管理员试用通道（后台会话代签 SandIAM 短期运行身份，一次性 330 秒凭证零持久化，P8）；内嵌 SandIAM 0.9.0（sha256 f7046aa0…，首页授权网格+术语通俗化）。"
-    },
-    {
-     "version": "0.3.5",
-     "tag": "v0.3.5",
-     "asset": "sand-ai-0.3.5.zip",
-     "sha256": "da31c29035694095cdeb17cb36e38b33fd445c9111db881b9703bdfa6d436871",
-     "host_min": "0.2.3",
-     "notes": "UX-P1d 零步化与文案中文化：写路径按需惰性初始化内部安全材料、材料就绪后解析幂等 key id，新装实例首写不再需要单独设置步骤；.env 刷新定向材料自有键（非材料键不载入、已声明进程值不覆盖）；审计中文展示字典 + 服务商类型显示标签清零残余英文/内部标识；内嵌 SandIAM 0.8.6（sha256 21ab8aae…）。"
-    },
-    {
-     "version": "0.3.4",
-     "tag": "v0.3.4",
-     "asset": "sand-ai-0.3.4.zip",
-     "sha256": "0711287c5329f9f4b13e45f4ef90587ebcb903e4a80e0bbfa671e206ff7857b7",
-     "host_min": "0.2.3",
-     "notes": "B1/S1 修复：setup/bootstrap 自动补齐内部安全材料（幂等 .env 重载+protect-config+首次 initialize），写操作不再报 SAND_AI_IDEMPOTENCY_KEY_UNAVAILABLE，失败给中文可重试 security_init_failed；管理端英文/内部标识清零；内嵌 SandIAM 0.8.6（sha256 21ab8aae…）。"
-    },
-    {
-     "version": "0.3.3",
-     "tag": "v0.3.3",
-     "asset": "sand-ai-0.3.3.zip",
-     "sha256": "d6fb18907b3aa251b0f42807444d94db5f5f16ebaeedf9a8fa4037274a65a997",
-     "host_min": "0.2.3",
-     "notes": "仅打包修复：内嵌 SandIAM 0.8.6（sha256 21ab8aae…），修复 0.8.5 顶层 app/ 布局缺陷导致的安装 400；无载荷变更。"
-    },
-    {
-     "version": "0.3.2",
-     "tag": "v0.3.2",
-     "asset": "sand-ai-0.3.2.zip",
-     "sha256": "5c904b8c164c1622e3397e18be4e93f15bc5cbac2413ba39c400b918539ec36c",
-     "host_min": "0.2.3",
-     "notes": "UX Phase 1 改版 + 评审修复：滚动/卡片布局、文案标识清理、折叠机器步骤、幂等 setup/bootstrap（401/403 静默）、菜单归组 URL 不变、编码可见稳定；内嵌 SandIAM 0.8.5（sha256 9679ede3…）"
-    },
-    {
-     "version": "0.3.1",
-     "tag": "v0.3.1",
-     "asset": "sand-ai-0.3.1.zip",
-     "sha256": "730102306d3c3e71aed6524423c8ed276a251f0287d4550c5dbe00dd6db8f238",
-     "host_min": "0.2.3",
-     "notes": "修复 0.3.0 未捆绑依赖工件导致的安装 400；内嵌 SandIAM 0.8.4（sha256 f062fc43…）"
-    },
-    {
-     "version": "0.3.0",
-     "tag": "v0.3.0",
-     "asset": "sand-ai-0.3.0.zip",
-     "sha256": "735b539c01e4ea8b6859ec7354b801377339fe326dd4224d6bd22b2e0e03de48",
-     "host_min": "0.2.3",
-     "notes": "统一产品验收 32/32 里程碑；计费/IAM 归因、渠道验签+隔离+api_base、知识向量、Skill 生命周期、会议复核→SandWorkflow 审批；迁移 0161/0162；捆绑 SandIAM 0.8.4。 兼容旧版 SandPackage 5M 下载限：未捆绑依赖 zip（SandIAM 0.8.4 由仓库依赖声明自动安装）。"
-    }
-   ]
-  }
- ]
+  "retirement_policy": {
+    "deprecated_marker": "deprecated 表示仍在目录中提供但不再推荐新装；已安装实例可继续使用并收到升级或替换建议。",
+    "retired_marker": "retired 表示停止对新安装开放，仅保留历史元数据用于已安装实例识别、升级决策和迁移指引。",
+    "installed_data_rule": "退役或下线不删除任何业务数据、迁移账本、权限授权历史或审计记录；清理只能走独立离线维护流程。",
+    "notice_required": "凡标记 deprecated 或 retired 的条目必须提供普通管理员可直接阅读的原因、影响和下一步建议，不得只给错误码。"
+  },
+  "plugins": []
 }

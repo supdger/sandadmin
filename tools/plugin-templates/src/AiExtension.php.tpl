@@ -37,7 +37,7 @@ final class AiExtension
         return [
             [
                 'code' => '{{PLUGIN_CODE}}-assistant',
-                'name' => '{{PLUGIN_TITLE}}助手',
+                'name' => '{{PLUGIN_TITLE_PHP}}助手',
                 'model' => '',
                 'instructions' => '只回答本插件授权范围内的数据问题；引用知识库时给出来源。',
                 'tools' => ['sand_{{PLUGIN_STEM}}_record_search'],
@@ -55,7 +55,7 @@ final class AiExtension
         return [
             [
                 'code' => '{{PLUGIN_CODE}}-docs',
-                'name' => '{{PLUGIN_TITLE}}知识库',
+                'name' => '{{PLUGIN_TITLE_PHP}}知识库',
                 'scope' => 'private',
                 'permission' => '{{PERMISSION}}',
                 'data_class' => 'internal',

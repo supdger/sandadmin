@@ -3,14 +3,14 @@
 
 declare(strict_types=1);
 
-// 脚手架端到端自测：生成、逐文件 php -l、合规体检、负例检查，最后清理 /tmp。
+// S08 脚手架、发行 ZIP、合规校验器与探针插件端到端自测；结束后清理全部临时物。
 
-function removeTree(string $path): void
+function sstRemoveTree(string $path): void
 {
     if (!file_exists($path)) {
         return;
     }
-    if (!is_dir($path)) {
+    if (!is_dir($path) || is_link($path)) {
         unlink($path);
         return;
     }
@@ -22,7 +22,7 @@ function removeTree(string $path): void
         if (!$item instanceof SplFileInfo) {
             continue;
         }
-        if ($item->isDir()) {
+        if ($item->isDir() && !$item->isLink()) {
             rmdir($item->getPathname());
         } else {
             unlink($item->getPathname());
@@ -31,25 +31,8 @@ function removeTree(string $path): void
     rmdir($path);
 }
 
-/** @return list<string> */
-function phpFiles(string $root): array
-{
-    $files = [];
-    $iterator = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS),
-    );
-    foreach ($iterator as $item) {
-        if ($item instanceof SplFileInfo && $item->isFile() && $item->getExtension() === 'php') {
-            $files[] = $item->getPathname();
-        }
-    }
-    sort($files);
-
-    return $files;
-}
-
 /** @param list<string> $lines */
-function runCommand(string $command, array &$lines): int
+function sstRun(string $command, array &$lines): int
 {
     $status = 0;
     exec($command . ' 2>&1', $lines, $status);
@@ -57,110 +40,354 @@ function runCommand(string $command, array &$lines): int
     return $status;
 }
 
-function mustPass(string $command, string $label): void
+function sstPass(string $label, int &$pass): void
 {
-    $lines = [];
-    $status = runCommand($command, $lines);
-    if ($status !== 0) {
-        throw new RuntimeException($label . " 失败\n" . implode("\n", $lines));
+    $pass++;
+    echo "PASS {$label}\n";
+}
+
+function sstFail(string $label, string $detail, int &$fail): void
+{
+    $fail++;
+    fwrite(STDERR, "FAIL {$label}：{$detail}\n");
+}
+
+function sstAssert(bool $condition, string $label, string $detail, int &$pass, int &$fail): void
+{
+    if ($condition) {
+        sstPass($label, $pass);
+    } else {
+        sstFail($label, $detail, $fail);
     }
 }
 
-$root = sys_get_temp_dir() . '/sand-plugin-scaffold-' . getmypid() . '-' . bin2hex(random_bytes(4));
-$pluginDir = $root . '/sand-demo';
-$init = dirname(__FILE__) . '/sand-plugin-init.php';
-$check = dirname(__FILE__) . '/sand-plugin-check.php';
+function sstMustRun(string $command, string $label, int &$pass, int &$fail): bool
+{
+    $lines = [];
+    $status = sstRun($command, $lines);
+    if ($status === 0) {
+        sstPass($label, $pass);
+        return true;
+    }
+    sstFail($label, implode("\n", $lines), $fail);
+
+    return false;
+}
+
+/** @return array<string,mixed>|null */
+function sstJsonFile(string $file): ?array
+{
+    $raw = is_file($file) ? file_get_contents($file) : false;
+    $decoded = is_string($raw) ? json_decode($raw, true) : null;
+
+    return is_array($decoded) ? $decoded : null;
+}
+
+/** @return array<string,mixed>|null */
+function sstJsonOutput(array $lines): ?array
+{
+    $decoded = json_decode(implode("\n", $lines), true);
+
+    return is_array($decoded) ? $decoded : null;
+}
+
+/** @param list<string> $files */
+function sstZipNames(string $zipPath): array
+{
+    $zip = new ZipArchive();
+    if ($zip->open($zipPath, ZipArchive::RDONLY) !== true) {
+        return [];
+    }
+    $names = [];
+    for ($i = 0; $i < $zip->numFiles; $i++) {
+        $name = $zip->getNameIndex($i);
+        if (is_string($name)) {
+            $names[] = $name;
+        }
+    }
+    $zip->close();
+
+    return $names;
+}
+
+$repoRoot = dirname(__DIR__);
+$init = $repoRoot . '/tools/sand-plugin-init.php';
+$check = $repoRoot . '/tools/sand-plugin-check.php';
+$probeRoot = $repoRoot . '/tests/fixtures/probe-plugins';
+$workDir = sys_get_temp_dir() . '/sand-plugin-scaffold-' . getmypid() . '-' . bin2hex(random_bytes(4));
+$pass = 0;
+$fail = 0;
+$php = escapeshellarg(PHP_BINARY);
 
 try {
-    if (!mkdir($root, 0755, true) && !is_dir($root)) {
-        throw new RuntimeException('无法创建临时目录：' . $root);
+    if (!mkdir($workDir, 0755, true) && !is_dir($workDir)) {
+        throw new RuntimeException('无法创建临时目录');
     }
 
-    $php = escapeshellarg(PHP_BINARY);
-    mustPass(
-        $php . ' ' . escapeshellarg($init) . ' sand-demo --with-ai --dir=' . escapeshellarg($pluginDir),
-        '插件骨架生成',
+    $demoDir = $workDir . '/generated/sand-demo';
+    $demoZip = $workDir . '/sand-demo-0.1.0.zip';
+    sstMustRun(
+        $php . ' ' . escapeshellarg($init)
+        . ' --app=sand-demo --name=' . escapeshellarg('演示插件')
+        . ' --db=dual --with-frontend --with-ai --out=' . escapeshellarg($workDir . '/generated')
+        . ' --zip=' . escapeshellarg($demoZip),
+        '生成双库 + 前端 + 可选 AI 插件骨架',
+        $pass,
+        $fail,
     );
-    foreach (['manifest.json', 'src/AiExtension.php', 'config/route.php', 'database/migrations/0001_create_record.sql', 'tests/ExampleTest.php'] as $relative) {
-        if (!is_file($pluginDir . '/' . $relative)) {
-            throw new RuntimeException('生成结果缺少：' . $relative);
+    foreach ([
+        'manifest.json', 'src/AiExtension.php', 'app/PermissionCatalog.php', 'plugin-web/sand-demo/index.tsx', 'plugin-web/sand-demo/routes.ts',
+        'database/migrations/pgsql/0001_create_record.sql', 'database/migrations/pgsql/schema-contract.json',
+        'database/migrations/mysql/0001_create_record.sql', 'database/migrations/mysql/schema-contract.json',
+        'composer.lock', 'sbom.cdx.json', 'tests/ExampleTest.php',
+    ] as $relative) {
+        sstAssert(is_file($demoDir . '/' . $relative), '生成文件存在 ' . $relative, $demoDir . '/' . $relative . ' 不存在', $pass, $fail);
+    }
+    $manifest = sstJsonFile($demoDir . '/manifest.json');
+    sstAssert(
+        is_array($manifest)
+        && ($manifest['databases'] ?? null) === ['pgsql', 'mysql']
+        && ($manifest['supported_databases'] ?? null) === ['pgsql', 'mysql']
+        && ($manifest['uninstall']['data_policy'] ?? null) === 'retain'
+        && ($manifest['kernel_api_max'] ?? null) === '1.9.9'
+        && !isset($manifest['migrations'])
+        && ($manifest['x_n00_migration_fixture']['release_payload'] ?? null) === false
+        && ($manifest['ai']['optional'] ?? null) === true
+        && !isset($manifest['requires']['sand-ai']),
+        '双库、保留数据与可选 AI 声明正确',
+        is_array($manifest) ? json_encode($manifest, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES) : 'manifest 无法解析',
+        $pass,
+        $fail,
+    );
+    $aiSource = is_file($demoDir . '/src/AiExtension.php') ? file_get_contents($demoDir . '/src/AiExtension.php') : false;
+    sstAssert(
+        is_string($aiSource) && preg_match('/^\s*(use|require|include)[^\n]*(sandai|sand-ai|AiToolRegistry|AiAgentRegistry|AiKnowledgeService)/mi', $aiSource) !== 1,
+        '--with-ai 无 sand-ai 运行期硬依赖',
+        'AiExtension 出现 sand-ai 硬引用',
+        $pass,
+        $fail,
+    );
+    sstMustRun($php . ' ' . escapeshellarg($demoDir . '/tests/ExampleTest.php'), '生成插件最小自测', $pass, $fail);
+    $pgSchema = sstJsonFile($demoDir . '/database/migrations/pgsql/schema-contract.json');
+    $mysqlSchema = sstJsonFile($demoDir . '/database/migrations/mysql/schema-contract.json');
+    sstAssert(
+        is_array($pgSchema) && ($pgSchema['format_version'] ?? null) === 1 && ($pgSchema['dialect'] ?? null) === 'postgres' && isset($pgSchema['namespaces']['sand-demo'])
+        && is_array($mysqlSchema) && ($mysqlSchema['format_version'] ?? null) === 1 && ($mysqlSchema['dialect'] ?? null) === 'mysql' && isset($mysqlSchema['namespaces']['sand-demo'])
+        && ($pgSchema['namespaces']['sand-demo']['managed_objects'] ?? []) !== []
+        && ($pgSchema['namespaces']['sand-demo']['files']['0001']['up']['sha256'] ?? '') !== ''
+        && ($mysqlSchema['namespaces']['sand-demo']['managed_objects'] ?? []) !== []
+        && ($mysqlSchema['namespaces']['sand-demo']['files']['0001']['down']['sha256'] ?? '') !== '',
+        '迁移结构清单根格式正确',
+        'schema-contract 缺少 format_version/dialect/namespaces',
+        $pass,
+        $fail,
+    );
+
+    $quoteDir = $workDir . '/quoted/sand-quote';
+    sstMustRun(
+        $php . ' ' . escapeshellarg($init)
+        . ' --app=sand-quote --name=' . escapeshellarg('引用"测试')
+        . ' --db=pgsql --with-frontend --with-ai --out=' . escapeshellarg($workDir . '/quoted'),
+        '带引号显示名生成骨架',
+        $pass,
+        $fail,
+    );
+    $quoteManifest = sstJsonFile($quoteDir . '/manifest.json');
+    $quoteAi = is_file($quoteDir . '/src/AiExtension.php') ? file_get_contents($quoteDir . '/src/AiExtension.php') : false;
+    sstAssert(
+        is_array($quoteManifest) && ($quoteManifest['name'] ?? null) === '引用"测试' && ($quoteManifest['menus'][0]['title'] ?? null) === '引用"测试'
+        && is_string($quoteAi) && str_contains($quoteAi, '引用"测试助手'),
+        '带引号显示名 JSON 与 PHP 转义正确',
+        '显示名转义不符',
+        $pass,
+        $fail,
+    );
+
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($demoDir), $lines);
+    $checkJson = sstJsonOutput($lines);
+    sstAssert($status === 0 && is_array($checkJson) && ($checkJson['ok'] ?? false) === true, '校验器 JSON 对生成源码 PASS', implode("\n", $lines), $pass, $fail);
+
+    $pgDir = $workDir . '/pgonly/sand-pg-demo';
+    sstMustRun(
+        $php . ' ' . escapeshellarg($init) . ' --app=sand-pg-demo --db=pgsql --out=' . escapeshellarg($workDir . '/pgonly'),
+        '生成仅 PostgreSQL 插件骨架',
+        $pass,
+        $fail,
+    );
+    sstAssert(is_dir($pgDir . '/database/migrations/pgsql') && !file_exists($pgDir . '/database/migrations/mysql/0001_create_record.sql'), '仅 PG 骨架不含 MySQL 迁移', 'MySQL 迁移未被裁剪', $pass, $fail);
+    sstMustRun($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pgDir), '仅 PG 骨架校验 PASS', $pass, $fail);
+
+    $mysqlDir = $workDir . '/mysqlonly/sand-mysql-demo';
+    sstMustRun(
+        $php . ' ' . escapeshellarg($init) . ' --app=sand-mysql-demo --db=mysql --out=' . escapeshellarg($workDir . '/mysqlonly'),
+        '生成仅 MySQL 插件骨架',
+        $pass,
+        $fail,
+    );
+    sstAssert(is_dir($mysqlDir . '/database/migrations/mysql') && !file_exists($mysqlDir . '/database/migrations/pgsql/0001_create_record.sql'), '仅 MySQL 骨架不含 PG 迁移', 'PG 迁移未被裁剪', $pass, $fail);
+
+    $zipNames = sstZipNames($demoZip);
+    sstAssert(
+        in_array('manifest.json', $zipNames, true)
+        && in_array('composer.lock', $zipNames, true)
+        && in_array('sbom.cdx.json', $zipNames, true)
+        && in_array('LICENSE', $zipNames, true)
+        && in_array('checksums.json', $zipNames, true)
+        && in_array('plugin/sand-demo/src/Service/ExampleService.php', $zipNames, true)
+        && in_array('plugin/sand-demo/plugin-web/sand-demo/routes.ts', $zipNames, true),
+        '发行 ZIP 根文件、摘要与 plugin/<app>/ 载荷齐全',
+        implode(',', array_slice($zipNames, 0, 30)),
+        $pass,
+        $fail,
+    );
+    sstAssert(
+        count(array_filter($zipNames, static fn(string $name): bool => str_contains($name, '../') || str_contains($name, '/vendor/') || str_contains($name, '/node_modules/'))) === 0,
+        '发行 ZIP 无路径穿越、vendor 或 node_modules',
+        '发现非法 ZIP 条目',
+        $pass,
+        $fail,
+    );
+    sstAssert(
+        count(array_filter($zipNames, static fn(string $name): bool => in_array('migrations', explode('/', strtolower($name)), true))) === 0,
+        '发行 ZIP 不携带 N00 迁移载荷',
+        '发现 migrations ZIP 条目',
+        $pass,
+        $fail,
+    );
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($demoZip), $lines);
+    $zipCheck = sstJsonOutput($lines);
+    sstAssert($status === 0 && is_array($zipCheck) && ($zipCheck['ok'] ?? false) === true, '校验器对合法发行 ZIP PASS', implode("\n", $lines), $pass, $fail);
+
+    $checkoutDir = $workDir . '/checkout';
+    mkdir($checkoutDir, 0755, true);
+    sstMustRun('cp -a ' . escapeshellarg($demoDir) . '/. ' . escapeshellarg($checkoutDir) . '/', '准备含 .git 的插件检出', $pass, $fail);
+    mkdir($checkoutDir . '/.git', 0755, true);
+    file_put_contents($checkoutDir . '/.git/config', "gitmeta\n");
+    $checkoutZip = $workDir . '/checkout.zip';
+    sstMustRun($php . ' ' . escapeshellarg($init) . ' --package=' . escapeshellarg($checkoutDir) . ' --zip=' . escapeshellarg($checkoutZip), '干净 Git 检出可打包', $pass, $fail);
+    $checkoutNames = sstZipNames($checkoutZip);
+    sstAssert(count(array_filter($checkoutNames, static fn(string $name): bool => str_contains($name, '/.git/') || str_starts_with($name, '.git/'))) === 0, '发行 ZIP 排除 .git 元数据', implode(',', $checkoutNames), $pass, $fail);
+    $checkoutDigest = is_file($checkoutZip) ? hash_file('sha256', $checkoutZip) : false;
+    file_put_contents($checkoutDir . '/.env', "SECRET=local\n");
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($init) . ' --package=' . escapeshellarg($checkoutDir) . ' --zip=' . escapeshellarg($checkoutZip), $lines);
+    sstAssert(
+        $status !== 0 && is_string($checkoutDigest) && hash_file('sha256', $checkoutZip) === $checkoutDigest,
+        '.env 拒绝入包且保留已有 ZIP',
+        implode("\n", $lines),
+        $pass,
+        $fail,
+    );
+
+    $badChecksumZip = $workDir . '/bad-checksum.zip';
+    copy($demoZip, $badChecksumZip);
+    $zip = new ZipArchive();
+    if ($zip->open($badChecksumZip) === true) {
+        $checksumRaw = $zip->getFromName('checksums.json');
+        $checksums = is_string($checksumRaw) ? json_decode($checksumRaw, true) : null;
+        if (is_array($checksums) && is_array($checksums['files'] ?? null)) {
+            $checksums['files']['../../../../etc/passwd'] = str_repeat('0', 64);
+            $zip->deleteName('checksums.json');
+            $zip->addFromString('checksums.json', json_encode($checksums, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+        }
+        $zip->close();
+    }
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($badChecksumZip), $lines);
+    sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_CHECKSUM'), '校验清单越界路径被拦截', implode("\n", $lines), $pass, $fail);
+
+    foreach (['sand-probe', 'sand-probe-pg', 'sand-probe-dependent'] as $probe) {
+        $lines = [];
+        $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($probeRoot . '/' . $probe), $lines);
+        $probeCheck = sstJsonOutput($lines);
+        sstAssert($status === 0 && is_array($probeCheck) && ($probeCheck['ok'] ?? false) === true, '探针插件 PASS ' . $probe, implode("\n", $lines), $pass, $fail);
+    }
+    $probeManifest = sstJsonFile($probeRoot . '/sand-probe/manifest.json');
+    $pgManifest = sstJsonFile($probeRoot . '/sand-probe-pg/manifest.json');
+    $dependentManifest = sstJsonFile($probeRoot . '/sand-probe-dependent/manifest.json');
+    sstAssert(is_array($probeManifest) && isset($probeManifest['frontend'], $probeManifest['menus']) && is_file($probeRoot . '/sand-probe/plugin-web/sand-probe/index.tsx') && is_file($probeRoot . '/sand-probe/plugin-web/sand-probe/routes.ts'), 'sand-probe 含最小前端、菜单与路由', 'sand-probe 前端声明缺失', $pass, $fail);
+    sstAssert(is_array($pgManifest) && ($pgManifest['databases'] ?? null) === ['pgsql'], 'sand-probe-pg 仅声明 PostgreSQL', 'databases 声明不符', $pass, $fail);
+    sstAssert(is_array($dependentManifest) && is_string($dependentManifest['requires']['sand-probe'] ?? null), 'sand-probe-dependent 显式依赖 sand-probe', 'requires.sand-probe 缺失', $pass, $fail);
+
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($probeRoot . '/sand-probe-conflict'), $lines);
+    $conflictCheck = sstJsonOutput($lines);
+    $codes = [];
+    if (is_array($conflictCheck)) {
+        foreach (($conflictCheck['errors'] ?? []) as $error) {
+            if (is_array($error) && is_string($error['code'] ?? null)) {
+                $codes[$error['code']] = true;
+            }
         }
     }
-    $controller = file_get_contents($pluginDir . '/src/Controller/ExampleController.php');
-    if (!is_string($controller) || !str_contains($controller, "'code' => 'OK'") || !str_contains($controller, "'request_id' => \$requestId")) {
-        throw new RuntimeException('示例接口成功信封不符合 1.x 契约');
-    }
+    sstAssert(
+        $status !== 0 && isset($codes['E_NAME_RESERVED'], $codes['E_PERMISSION_DOMAIN'], $codes['E_ROUTE_DECL']),
+        '冲突探针被精准 FAIL',
+        '退出码=' . $status . ' 错误码=' . implode(',', array_keys($codes)),
+        $pass,
+        $fail,
+    );
 
-    foreach (phpFiles($pluginDir) as $file) {
-        mustPass($php . ' -l ' . escapeshellarg($file), 'php -l ' . basename($file));
+    $badDependency = $workDir . '/bad-dependency';
+    sstRemoveTree($badDependency);
+    mkdir($badDependency, 0755, true);
+    $copyCommand = 'cp -a ' . escapeshellarg($demoDir) . '/. ' . escapeshellarg($badDependency) . '/';
+    sstMustRun($copyCommand, '准备非法依赖负例', $pass, $fail);
+    $badManifest = sstJsonFile($badDependency . '/manifest.json');
+    if (is_array($badManifest)) {
+        $badManifest['requires'] = ['sand-other' => '^0.1.0'];
+        file_put_contents($badDependency . '/manifest.json', json_encode($badManifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
     }
-    mustPass($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), '插件合规体检');
-    mustPass($php . ' ' . escapeshellarg($pluginDir . '/tests/ExampleTest.php'), '生成插件自测');
-
-    $manifestFile = $pluginDir . '/manifest.json';
-    $manifestRaw = file_get_contents($manifestFile);
-    $manifest = is_string($manifestRaw) ? json_decode($manifestRaw, true) : null;
-    if (!is_array($manifest)) {
-        throw new RuntimeException('生成的 manifest.json 无法解析');
-    }
-    $manifest['requires'] = ['sand-other' => '1.0'];
-    file_put_contents($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
     $lines = [];
-    $status = runCommand($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), $lines);
-    if ($status === 0) {
-        throw new RuntimeException('非法依赖区间未被体检拦截');
-    }
-    file_put_contents($manifestFile, $manifestRaw);
-    $manifest = json_decode((string) $manifestRaw, true);
-    $manifest['migrations']['directories']['pgsql'] = '';
-    file_put_contents($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
-    $lines = [];
-    $status = runCommand($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), $lines);
-    if ($status === 0) {
-        throw new RuntimeException('空迁移目录未被体检拦截');
-    }
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($badDependency), $lines);
+    sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_DEPENDENCY_SYNTAX'), '非法依赖区间被拦截', implode("\n", $lines), $pass, $fail);
 
-    $migrationRoot = $pluginDir . '/database/migrations';
-    foreach (['pgsql', 'mysql'] as $database) {
-        if (!mkdir($migrationRoot . '/' . $database, 0755, true) && !is_dir($migrationRoot . '/' . $database)) {
-            throw new RuntimeException('无法创建分库迁移测试目录');
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($init) . ' --app=sand-system --out=' . escapeshellarg($workDir . '/reserved'), $lines);
+    sstAssert($status !== 0, '宿主保留词 slug 被脚手架拒绝', implode("\n", $lines), $pass, $fail);
+
+    $badZip = $workDir . '/bad-traversal.zip';
+    copy($demoZip, $badZip);
+    $zip = new ZipArchive();
+    if ($zip->open($badZip) === true) {
+        $zip->addFromString('plugin/sand-demo/../evil.txt', "bad\n");
+        $zip->close();
+    }
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($badZip), $lines);
+    sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_ZIP_UNSAFE'), 'ZIP 路径穿越被拦截', implode("\n", $lines), $pass, $fail);
+
+    $symlinkZip = $workDir . '/bad-symlink.zip';
+    copy($demoZip, $symlinkZip);
+    $zip = new ZipArchive();
+    if ($zip->open($symlinkZip) === true) {
+        $zip->addFromString('evil-link', "bad\n");
+        $index = $zip->statName('evil-link')['index'] ?? null;
+        if (is_int($index)) {
+            $zip->setExternalAttributesIndex($index, ZipArchive::OPSYS_UNIX, 0120777 << 16);
         }
-        foreach (['0001_create_record.sql', '0001_create_record.down.sql'] as $migrationFile) {
-            copy($migrationRoot . '/' . $migrationFile, $migrationRoot . '/' . $database . '/' . $migrationFile);
-        }
+        $zip->close();
     }
-    unlink($migrationRoot . '/0001_create_record.sql');
-    unlink($migrationRoot . '/0001_create_record.down.sql');
-    $manifest = json_decode((string) $manifestRaw, true);
-    $manifest['migrations']['directories'] = [
-        'pgsql' => 'database/migrations/pgsql',
-        'mysql' => 'database/migrations/mysql',
-    ];
-    file_put_contents($manifestFile, json_encode($manifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
-    mustPass($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), '分库迁移合规体检');
-    unlink($migrationRoot . '/mysql/0001_create_record.down.sql');
     $lines = [];
-    $status = runCommand($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), $lines);
-    if ($status === 0) {
-        throw new RuntimeException('分库迁移缺少回退文件未被体检拦截');
-    }
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($symlinkZip), $lines);
+    sstAssert($status !== 0 && str_contains(implode("\n", $lines), 'E_ZIP_UNSAFE'), 'ZIP 软链接被拦截', implode("\n", $lines), $pass, $fail);
 
-    $rogue = $pluginDir . '/vendor/rogue/package';
-    if (!mkdir($rogue, 0755, true) && !is_dir($rogue)) {
-        throw new RuntimeException('无法制造 vendor 负例');
-    }
-    file_put_contents($rogue . '/Rogue.php', "<?php\n");
     $lines = [];
-    $status = runCommand($php . ' ' . escapeshellarg($check) . ' ' . escapeshellarg($pluginDir), $lines);
-    if ($status === 0) {
-        throw new RuntimeException('vendor 负例未被体检拦截');
-    }
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($workDir . '/not-exists'), $lines);
+    sstAssert($status !== 0, '非法输入返回非零退出码', '不存在的输入意外通过', $pass, $fail);
 
-    echo "PASS 插件脚手架端到端自测通过，临时目录已清理\n";
+    sstAssert($fail === 0, '自测汇总 0 FAIL', '仍有 ' . $fail . ' 项失败', $pass, $fail);
 } catch (Throwable $error) {
-    fwrite(STDERR, 'FAIL ' . $error->getMessage() . "\n");
-    removeTree($root);
+    sstFail('自测执行', $error->getMessage(), $fail);
+} finally {
+    sstRemoveTree($workDir);
+}
+
+if ($fail > 0) {
+    fwrite(STDERR, "FAIL 插件脚手架自测未通过（{$fail} 项失败，{$pass} 项通过）\n");
     exit(1);
 }
 
-removeTree($root);
+echo "PASS 插件脚手架端到端自测通过（{$pass} 项，0 FAIL），临时目录已清理\n";

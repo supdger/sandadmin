@@ -3,11 +3,13 @@ import '@douyinfe/semi-ui/react19-adapter';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
 import { clearToken, setToken } from '@/lib/authToken';
+import { server } from '@/mocks/server';
 import { RolesPage } from './RolesPage';
 
 // jsdom 没有 ResizeObserver；Semi 的观察者组件需要一个空实现桩。
@@ -67,6 +69,62 @@ describe('RolesPage', () => {
     // 所以显示筛选空态而不是任何角色行。
     expect(await screen.findByText('没有找到符合条件的角色')).toBeInTheDocument();
     expect(screen.queryByText('运营专员')).not.toBeInTheDocument();
+  });
+
+  it('重置筛选会清空输入并回到第一页', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    renderPage('/system/role?keyword=%E6%8A%80%E6%9C%AF&page=2');
+
+    expect(await screen.findByText('没有找到符合条件的角色')).toBeInTheDocument();
+    await user.click(screen.getAllByRole('button', { name: '清空筛选条件' })[0]);
+
+    expect(await screen.findByText('技术负责人')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('搜角色名称')).toHaveValue('');
+    expect(screen.queryByRole('button', { name: '清空筛选条件' })).not.toBeInTheDocument();
+  });
+
+  it('提交角色表单时重复点击只发一次请求', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    let createCalls = 0;
+    let finishCreate!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      finishCreate = resolve;
+    });
+    server.use(
+      http.post('/api/admin/v1/roles', async () => {
+        createCalls += 1;
+        await blocked;
+        return HttpResponse.json(
+          {
+            code: 'OK',
+            request_id: 'x',
+            data: {
+              id: 'role-created-once',
+              name: '防重复角色',
+              remark: null,
+              is_system: false,
+              is_super: false,
+              status: 'enabled',
+              data_scope: 'self',
+              user_count: 0,
+              update_time: '2026-06-10T10:00:00+08:00',
+            },
+          },
+          { status: 201 },
+        );
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('系统管理员');
+    await user.click(screen.getByRole('button', { name: /添加角色/ }));
+    await user.type(await screen.findByPlaceholderText('例如“财务”“部门主管”'), '防重复角色');
+    await user.dblClick(screen.getByRole('button', { name: '先保存，以后再设' }));
+
+    await waitFor(() => expect(createCalls).toBe(1));
+    finishCreate();
   });
 
   it('creates a role through the side sheet and lists it afterwards', async () => {

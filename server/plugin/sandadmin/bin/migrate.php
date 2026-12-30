@@ -14,4 +14,9 @@ declare(strict_types=1);
 
 require dirname(__DIR__, 3) . '/vendor/autoload.php';
 
-exit(\Sandadmin\Infra\Migration\MigrationCommand::main($argv, dirname(__DIR__, 3)));
+$serverRoot = dirname(__DIR__, 3);
+if (class_exists(\Dotenv\Dotenv::class) && is_file($serverRoot . '/.env')) {
+    \Dotenv\Dotenv::createUnsafeImmutable($serverRoot)->load();
+}
+
+exit(\Sandadmin\Infra\Migration\MigrationCommand::main($argv, $serverRoot));

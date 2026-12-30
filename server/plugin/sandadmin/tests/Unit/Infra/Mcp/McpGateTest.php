@@ -46,4 +46,17 @@ final class McpGateTest extends TestCase
         self::assertFalse(McpGate::originAllowed('not a url'));
         self::assertFalse(McpGate::originAllowed('file:///etc/passwd'));
     }
+
+    public function testProductionEnvHardClosed(): void
+    {
+        self::assertFalse(McpGate::envAllowed('prod'));
+        self::assertFalse(McpGate::envAllowed('production'));
+        self::assertFalse(McpGate::envAllowed(' PROD '));
+        self::assertTrue(McpGate::envAllowed('dev'));
+        self::assertTrue(McpGate::envAllowed('local'));
+        self::assertTrue(McpGate::envAllowed(null));
+        self::assertFalse(McpGate::envAllowed('staging', ['prod', 'production', 'staging']));
+        self::assertFalse(McpGate::envAllowed('prod', []), '空配置也不能重新放开生产');
+        self::assertFalse(McpGate::envAllowed('production', ['staging']), '自定义配置不能覆盖生产拒绝');
+    }
 }

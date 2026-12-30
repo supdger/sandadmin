@@ -51,13 +51,16 @@ export function RoleFormSheet({ role, onClose, onSaved }: RoleFormSheetProps) {
           return;
         }
       }
-      Toast.error(adminErrorMessage(error, t('roles.loadFailed')));
+      Toast.error(adminErrorMessage(error, t('common:errors.system.message')));
     },
   });
 
   const trimmedName = name.trim();
 
   const submit = (goPermission: boolean) => {
+    if (save.isPending) {
+      return;
+    }
     if (!trimmedName) {
       setNameError(t('roles.form.nameRequired'));
       return;

@@ -1,7 +1,7 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -22,6 +22,12 @@ function renderPage() {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 /** 找到包含指定文本的表格行。 */
@@ -75,6 +81,24 @@ describe('DictPage', () => {
     expect(screen.getByRole('button', { name: '添加选项' })).toBeInTheDocument();
     // 系统组带「系统自带」标记。
     expect(screen.getAllByText('系统自带').length).toBeGreaterThan(0);
+  });
+
+  it('清空搜索后旧关键词不会过一会儿又回来', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    const input = await screen.findByPlaceholderText('搜索选项组');
+    await userEvent.type(input, '不存在');
+    expect(await screen.findByText('没有找到这个选项组')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '清空搜索' }));
+    await act(async () => {
+      await sleep(450);
+    });
+
+    expect(input).toHaveValue('');
+    expect(screen.queryByText('没有找到这个选项组')).not.toBeInTheDocument();
+    expect(await screen.findByText('客户来源')).toBeInTheDocument();
   });
 
   it('creates a new option group', async () => {
