@@ -1,0 +1,9 @@
+Total obsolete LaunchAgents retired: 0
+backoff-wrap.sh already upgraded or hook not matched
+=== Remaining com.assistant.* LaunchAgents ===
+/Users/supdger/Library/LaunchAgents/com.assistant.agyfix.plist
+/Users/supdger/Library/LaunchAgents/com.assistant.autoaudit.plist
+/Users/supdger/Library/LaunchAgents/com.assistant.autofix.plist
+/Users/supdger/Library/LaunchAgents/com.assistant.livemonitor.plist
+/Users/supdger/Library/LaunchAgents/com.assistant.oafree.plist
+/Users/supdger/Library/LaunchAgents/com.assistant.queue.plist
