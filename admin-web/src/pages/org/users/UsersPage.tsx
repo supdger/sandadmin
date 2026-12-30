@@ -316,11 +316,12 @@ export function UsersPage() {
     await updateUserStatus(user.id, {
       status: next,
       ...(transferTo ? { transfer_to_user_id: transferTo } : {}),
+      confirm: true,
     });
   };
 
   const runDelete = async (user: User, transferTo?: string) => {
-    await deleteUser(user.id, transferTo ? { transferToUserId: transferTo } : undefined);
+    await deleteUser(user.id, { transferToUserId: transferTo, confirm: true });
   };
 
   /** 停用/删除前先拉 disable-check；空清单直接确认，非空走转交弹窗。 */

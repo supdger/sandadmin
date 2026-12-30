@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:e6f5d3f07556da5f8be3bb400f84fefd107cc8ea17c05c360a86daa87f953591
+// 源哈希: sha256:da03c22526f44e641ef7d60c1b9f01b3f346ff27dbe6f62209342189a2814826
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -139,6 +139,7 @@ export type PermissionCode =
   | 'system:announcement:publish'
   | 'system:announcement:revoke'
   | 'system:announcement:update'
+  | 'system:audit-log:index'
   | 'system:dept:create'
   | 'system:dept:delete'
   | 'system:dept:index'
@@ -150,6 +151,7 @@ export type PermissionCode =
   | 'system:file:cleanup'
   | 'system:file:delete'
   | 'system:file:index'
+  | 'system:login-log:index'
   | 'system:menu:create'
   | 'system:menu:delete'
   | 'system:menu:index'
@@ -522,6 +524,15 @@ export const OPERATIONS: readonly ContractOperation[] = [
     tags: ['auth'],
   },
   {
+    method: 'POST',
+    path: '/api/admin/v1/sudo/confirm',
+    operationId: 'sudoConfirm',
+    permissionKind: 'authenticated',
+    permissionCodes: [],
+    errorCodes: ['CREDENTIAL_INVALID'],
+    tags: ['auth'],
+  },
+  {
     method: 'GET',
     path: '/api/admin/v1/auth/me',
     operationId: 'authMe',
@@ -583,6 +594,33 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: [],
     errorCodes: [],
     tags: ['me'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/login-logs',
+    operationId: 'loginLogsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:login-log:index'],
+    errorCodes: [],
+    tags: ['logs'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/audit-logs',
+    operationId: 'auditLogsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:audit-log:index'],
+    errorCodes: [],
+    tags: ['logs'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/audit-logs/module-options',
+    operationId: 'auditLogsModuleOptions',
+    permissionKind: 'single',
+    permissionCodes: ['system:audit-log:index'],
+    errorCodes: [],
+    tags: ['logs'],
   },
   {
     method: 'GET',
@@ -743,7 +781,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersStore',
     permissionKind: 'single',
     permissionCodes: ['system:user:create'],
-    errorCodes: ['USERNAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED'],
+    errorCodes: ['USERNAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -752,7 +790,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersExport',
     permissionKind: 'single',
     permissionCodes: ['system:user:export'],
-    errorCodes: [],
+    errorCodes: ['SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -770,7 +808,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersUpdate',
     permissionKind: 'single',
     permissionCodes: ['system:user:update'],
-    errorCodes: ['USER_NOT_FOUND', 'USERNAME_TAKEN', 'STALE_VERSION'],
+    errorCodes: ['USER_NOT_FOUND', 'USERNAME_TAKEN', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -779,7 +817,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersDestroy',
     permissionKind: 'single',
     permissionCodes: ['system:user:delete'],
-    errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN', 'STALE_VERSION'],
+    errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -788,7 +826,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersStatus',
     permissionKind: 'single',
     permissionCodes: ['system:user:update'],
-    errorCodes: ['USER_NOT_FOUND', 'USER_DISABLE_BLOCKED', 'LAST_ADMIN', 'STALE_VERSION'],
+    errorCodes: ['USER_NOT_FOUND', 'USER_DISABLE_BLOCKED', 'LAST_ADMIN', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -806,7 +844,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersResetPassword',
     permissionKind: 'single',
     permissionCodes: ['system:user:reset-password'],
-    errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN'],
+    errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -815,7 +853,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersRoles',
     permissionKind: 'single',
     permissionCodes: ['system:user:assign-role'],
-    errorCodes: ['USER_NOT_FOUND', 'NOT_FOUND'],
+    errorCodes: ['USER_NOT_FOUND', 'NOT_FOUND', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -914,7 +952,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'rolesUpdate',
     permissionKind: 'single',
     permissionCodes: ['system:role:update'],
-    errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION', 'DEPT_REQUIRED', 'DATA_SCOPE_INVALID'],
+    errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION', 'DEPT_REQUIRED', 'DATA_SCOPE_INVALID', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -923,7 +961,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'rolesDestroy',
     permissionKind: 'single',
     permissionCodes: ['system:role:delete'],
-    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION'],
+    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -932,7 +970,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'rolesCopy',
     permissionKind: 'single',
     permissionCodes: ['system:role:create'],
-    errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED'],
+    errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -941,7 +979,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'rolesStatus',
     permissionKind: 'single',
     permissionCodes: ['system:role:update'],
-    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION'],
+    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -959,7 +997,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'rolesSavePermissions',
     permissionKind: 'single',
     permissionCodes: ['system:role:permission:update'],
-    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'SELF_LOCKOUT', 'STALE_VERSION'],
+    errorCodes: ['NOT_FOUND', 'SYSTEM_ROLE_READONLY', 'SELF_LOCKOUT', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -1130,7 +1168,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUpgradeAll',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE', 'PLUGIN_OPERATION_FORBIDDEN'],
+    errorCodes: ['PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
     tags: ['plugins'],
   },
   {
@@ -1139,7 +1177,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUpload',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_PACKAGE_INVALID', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'PLUGIN_ALREADY_INSTALLED'],
+    errorCodes: ['PLUGIN_PACKAGE_INVALID', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'PLUGIN_ALREADY_INSTALLED', 'SUDO_REQUIRED'],
     tags: ['plugins'],
   },
   {
@@ -1157,7 +1195,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsInstall',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_ALREADY_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN'],
+    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_ALREADY_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
     tags: ['plugins'],
   },
   {
@@ -1166,7 +1204,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUpgrade',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN'],
+    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
     tags: ['plugins'],
   },
   {
@@ -1175,7 +1213,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUninstall',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN'],
+    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
     tags: ['plugins'],
   },
   {
@@ -1211,7 +1249,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'systemUpdateStart',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['SYSTEM_UPDATE_OPERATION_FORBIDDEN', 'PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE'],
+    errorCodes: ['SYSTEM_UPDATE_OPERATION_FORBIDDEN', 'PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE', 'SUDO_REQUIRED'],
     tags: ['system'],
   },
   {

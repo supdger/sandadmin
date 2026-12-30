@@ -34,9 +34,7 @@ final class OrgController
     public function usersIndex(Request $request): Response
     {
         return $this->run($request, PermissionRegistry::USER_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
-            unset($actor);
-
-            return ApiOutcome::ok($kernel->users->search($this->query($request)), $requestId);
+            return ApiOutcome::ok($kernel->users->search($this->query($request), $actor), $requestId);
         });
     }
 
@@ -47,7 +45,16 @@ final class OrgController
 
     public function usersShow(Request $request, string $user_id): Response
     {
-        return $this->run($request, PermissionRegistry::USER_INDEX, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->users->show(OrgInput::pathId($user_id, 'user_id')), $requestId));
+        return $this->run($request, PermissionRegistry::USER_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($user_id): array {
+            try {
+                return ApiOutcome::ok($kernel->users->show(OrgInput::pathId($user_id, 'user_id'), $actor), $requestId);
+            } catch (OrgException $error) {
+                if ($error->errorCode === ErrorCodeRegistry::PERMISSION_DENIED) {
+                    PermissionDenialAudit::record($kernel, $actor, PermissionRegistry::USER_INDEX, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+                }
+                throw $error;
+            }
+        });
     }
 
     public function usersUpdate(Request $request, string $user_id): Response
@@ -58,7 +65,7 @@ final class OrgController
     public function usersDestroy(Request $request, string $user_id): Response
     {
         return $this->run($request, PermissionRegistry::USER_DELETE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($user_id): array {
-            $kernel->users->remove(OrgInput::pathId($user_id, 'user_id'), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+            $kernel->users->remove(OrgInput::pathId($user_id, 'user_id'), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), $this->confirmed($request));
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -68,7 +75,7 @@ final class OrgController
     {
         return $this->run($request, PermissionRegistry::USER_UPDATE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($user_id): array {
             $body = $this->body($request);
-            $kernel->users->setStatus(OrgInput::pathId($user_id, 'user_id'), OrgInput::status($body), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+            $kernel->users->setStatus(OrgInput::pathId($user_id, 'user_id'), OrgInput::status($body), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), ($body['confirm'] ?? null) === true);
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -82,10 +89,18 @@ final class OrgController
                 throw OrgException::unauthenticated();
             }
             if (!$actor->isSuper && !DisableCheckAccess::allowed($actor->permissions)) {
+                PermissionDenialAudit::record($kernel, $actor, PermissionRegistry::USER_UPDATE, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
                 throw OrgException::denied();
             }
 
-            return ApiOutcome::ok($kernel->users->disableCheck(OrgInput::pathId($user_id, 'user_id')), $requestId);
+            try {
+                return ApiOutcome::ok($kernel->users->disableCheck(OrgInput::pathId($user_id, 'user_id'), $actor), $requestId);
+            } catch (OrgException $error) {
+                if ($error->errorCode === ErrorCodeRegistry::PERMISSION_DENIED) {
+                    PermissionDenialAudit::record($kernel, $actor, PermissionRegistry::USER_UPDATE, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+                }
+                throw $error;
+            }
         });
     }
 
@@ -96,7 +111,7 @@ final class OrgController
             if (!is_string($password)) {
                 throw OrgException::invalid(['password' => ['请填写临时密码']]);
             }
-            $kernel->users->resetPassword(OrgInput::pathId($user_id, 'user_id'), $password, $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+            $kernel->users->resetPassword(OrgInput::pathId($user_id, 'user_id'), $password, $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), ($this->body($request)['confirm'] ?? null) === true);
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -105,7 +120,8 @@ final class OrgController
     public function usersRoles(Request $request, string $user_id): Response
     {
         return $this->run($request, PermissionRegistry::USER_ASSIGN_ROLE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($user_id): array {
-            $kernel->users->assignRoles(OrgInput::pathId($user_id, 'user_id'), OrgInput::idList($this->body($request), 'role_ids', true), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+            $body = $this->body($request);
+            $kernel->users->assignRoles(OrgInput::pathId($user_id, 'user_id'), OrgInput::idList($body, 'role_ids', true), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), ($body['confirm'] ?? null) === true);
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -119,13 +135,12 @@ final class OrgController
     public function userOptions(Request $request): Response
     {
         return $this->runAuth($request, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
-            unset($actor);
             $query = $this->query($request);
             $keyword = is_string($query['keyword'] ?? null) ? $query['keyword'] : null;
             $rawDept = $query['dept_id'] ?? null;
             $dept = is_scalar($rawDept) && (string) $rawDept !== '' ? OrgInput::pathId(OrgSql::str($rawDept), 'dept_id') : null;
 
-            return ApiOutcome::ok($kernel->users->options($keyword, $dept), $requestId);
+            return ApiOutcome::ok($kernel->users->options($keyword, $dept, $actor), $requestId);
         });
     }
 
@@ -139,7 +154,14 @@ final class OrgController
         return $this->run($request, PermissionRegistry::DEPT_INDEX, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array {
             unset($actor);
             $query = $this->query($request);
-            $keyword = is_string($query['keyword'] ?? null) ? $query['keyword'] : null;
+            $rawKeyword = $query['keyword'] ?? null;
+            if ($rawKeyword !== null && !is_string($rawKeyword)) {
+                throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_invalid')]]);
+            }
+            $keyword = is_string($rawKeyword) ? trim($rawKeyword) : null;
+            if (is_string($keyword) && mb_strlen($keyword) > 64) {
+                throw OrgException::invalid(['keyword' => [ErrorText::detail('query_keyword_max_64')]]);
+            }
             $status = match ($query['status'] ?? null) {
                 'enabled' => 1,
                 'disabled' => 2,
@@ -197,7 +219,7 @@ final class OrgController
 
     public function rolesDestroy(Request $request, string $role_id): Response
     {
-        return $this->run($request, PermissionRegistry::ROLE_DELETE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->roles->remove(OrgInput::pathId($role_id, 'role_id'), $this->replacementRoleId($request), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request)), $requestId));
+        return $this->run($request, PermissionRegistry::ROLE_DELETE, fn (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array => ApiOutcome::ok($kernel->roles->remove(OrgInput::pathId($role_id, 'role_id'), $this->replacementRoleId($request), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), $this->confirmed($request)), $requestId));
     }
 
     public function rolesCopy(Request $request, string $role_id): Response
@@ -208,7 +230,7 @@ final class OrgController
     public function rolesStatus(Request $request, string $role_id): Response
     {
         return $this->run($request, PermissionRegistry::ROLE_UPDATE, function (BizKernel $kernel, OrgActor $actor, Request $request, string $requestId) use ($role_id): array {
-            $kernel->roles->setStatus(OrgInput::pathId($role_id, 'role_id'), OrgInput::status($this->body($request)), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
+            $kernel->roles->setStatus(OrgInput::pathId($role_id, 'role_id'), OrgInput::status($this->body($request)), $actor, $requestId, ClientIpResolver::clientIp($request), $this->device($request), ($this->body($request)['confirm'] ?? null) === true);
 
             return ApiOutcome::ok(new \stdClass(), $requestId);
         });
@@ -259,7 +281,7 @@ final class OrgController
     private function run(Request $request, string $permission, callable $work): Response
     {
         return $this->execute($request, function (BizKernel $kernel, Request $request, string $requestId) use ($permission, $work): array {
-            $actor = $this->permit($kernel, $request, $permission);
+            $actor = $this->permit($kernel, $request, $permission, $requestId);
 
             return $work($kernel, $actor, $request, $requestId);
         });
@@ -304,17 +326,26 @@ final class OrgController
         }
     }
 
-    private function permit(BizKernel $kernel, Request $request, string $permission): OrgActor
+    private function permit(BizKernel $kernel, Request $request, string $permission, string $requestId): OrgActor
     {
         $actor = $kernel->principal->resolve($request);
         if ($actor === null) {
             throw OrgException::unauthenticated();
         }
         if (!$actor->can($permission)) {
+            PermissionDenialAudit::record($kernel, $actor, $permission, $requestId, ClientIpResolver::clientIp($request), $this->device($request));
             throw OrgException::denied();
         }
 
         return $actor;
+    }
+
+    private function confirmed(Request $request): bool
+    {
+        $body = $this->body($request)['confirm'] ?? null;
+        $query = $this->query($request)['confirm'] ?? null;
+
+        return $body === true || $query === true || $query === 'true' || $query === '1';
     }
 
     /** @return array<string, mixed> */

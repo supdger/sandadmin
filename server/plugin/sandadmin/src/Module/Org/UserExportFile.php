@@ -33,6 +33,17 @@ final class UserExportFile
 
     public static function write(Connection $connection, string $csv, ?int $uploaderId): int
     {
+        return self::writeDetailed($connection, $csv, $uploaderId)['file_id'];
+    }
+
+    /**
+     * 写物理文件并登记文件元数据。调用方负责把元数据、任务和审计放进同一事务，
+     * 并在事务失败时用 storage_key 补偿删除物理文件。
+     *
+     * @return array{file_id: int, storage_key: string}
+     */
+    public static function writeDetailed(Connection $connection, string $csv, ?int $uploaderId): array
+    {
         $stream = fopen('php://temp', 'w+b');
         if ($stream === false) {
             throw new \RuntimeException('无法准备导出文件');
@@ -69,20 +80,32 @@ final class UserExportFile
             $idValue = ':id, ';
         }
         // usage_tracked 恒为 false 内联字面量，两库都是合法布尔写法
-        $inserted = $dialect->insertAndReturn(
-            $connection,
-            'INSERT INTO sand_system_file ('
-            . ' ' . $idColumn . 'original_name, kind, media_type, extension, size_bytes, sha256,'
-            . ' storage_key, visibility, purpose, usage_tracked, uploader_id'
-            . ' ) VALUES ('
-            . ' ' . $idValue . ':original_name, :kind, :media_type, :extension, :size_bytes, :sha256,'
-            . ' :storage_key, :visibility, :purpose, false, :uploader_id'
-            . ' )',
-            $params,
-            'sand_system_file',
-            ['id'],
-        );
+        try {
+            $inserted = $dialect->insertAndReturn(
+                $connection,
+                'INSERT INTO sand_system_file ('
+                . ' ' . $idColumn . 'original_name, kind, media_type, extension, size_bytes, sha256,'
+                . ' storage_key, visibility, purpose, usage_tracked, uploader_id'
+                . ' ) VALUES ('
+                . ' ' . $idValue . ':original_name, :kind, :media_type, :extension, :size_bytes, :sha256,'
+                . ' :storage_key, :visibility, :purpose, false, :uploader_id'
+                . ' )',
+                $params,
+                'sand_system_file',
+                ['id'],
+            );
+        } catch (\Throwable $error) {
+            try {
+                $storage->delete($key);
+            } catch (\Throwable $cleanupError) {
+                error_log('导出文件元数据失败补偿清理失败 ' . $cleanupError::class . ': ' . $cleanupError->getMessage());
+            }
+            throw $error;
+        }
 
-        return OrgSql::int($inserted['id'] ?? null);
+        return [
+            'file_id' => OrgSql::int($inserted['id'] ?? null),
+            'storage_key' => $key,
+        ];
     }
 }

@@ -131,7 +131,7 @@ export function RolesPage() {
 
   const statusMutation = useMutation({
     mutationFn: ({ role, next }: { role: Role; next: UserStatus }) =>
-      updateRoleStatus(role.id, { status: next }),
+      updateRoleStatus(role.id, { status: next, confirm: true }),
     onSuccess: (_result, { role, next }) => {
       void invalidateRoles();
       Toast.success(
@@ -147,13 +147,13 @@ export function RolesPage() {
 
   const replacementRoles = useQuery({
     queryKey: ['rbac', 'roles', 'replacement'],
-    queryFn: () => listRoles({ page: 1, page_size: 100 }),
+    queryFn: () => listRoles({ page: 1, page_size: 100, status: 'enabled' }),
     enabled: reassignRole !== null,
   });
 
   const deleteMutation = useMutation({
     mutationFn: ({ role, nextRoleId }: { role: Role; nextRoleId?: string }) =>
-      deleteRole(role.id, nextRoleId),
+      deleteRole(role.id, nextRoleId, true),
     onSuccess: (result, { role }) => {
       void invalidateRoles();
       setReassignRole(null);

@@ -13,6 +13,9 @@ import {
 import { FIELD_NAME_WIDTH } from '@/components/fieldWidth';
 import { useFormIdempotencyKey } from '@/hooks/useFormIdempotencyKey';
 import { adminErrorMessage } from '@/lib/adminError';
+import { isAdminApiError } from '@/lib/adminClient';
+
+const ITEM_VALUE_PATTERN = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$/;
 
 /** 8 个预设色；null 表示「默认」色。 */
 const DICT_COLORS = [
@@ -29,8 +32,6 @@ const DICT_COLORS = [
 export interface DictItemModalProps {
   visible: boolean;
   typeId: string;
-  /** 同组全部选项：开启「默认选中」时把其他默认项一并取消。 */
-  items: DictItem[];
   /** null 表示新建；否则编辑该选项。 */
   item: DictItem | null;
   onClose: () => void;
@@ -39,12 +40,14 @@ export interface DictItemModalProps {
 
 function toWrite(
   label: string,
+  value: string | undefined,
   color: string | null,
   isDefault: boolean,
   available: boolean,
 ): DictItemWrite {
   return {
     label,
+    value,
     color,
     is_default: isDefault,
     status: available ? 'enabled' : 'disabled',
@@ -55,7 +58,6 @@ function toWrite(
 export function DictItemModal({
   visible,
   typeId,
-  items,
   item,
   onClose,
   onSaved,
@@ -63,30 +65,29 @@ export function DictItemModal({
   const { t } = useTranslation('dict');
   const queryClient = useQueryClient();
   const [label, setLabel] = useState(item?.label ?? '');
+  const [value, setValue] = useState(item?.value ?? '');
   const [color, setColor] = useState<string | null>(item?.color ?? null);
   const [isDefault, setIsDefault] = useState(item?.is_default ?? false);
   const [available, setAvailable] = useState(item?.status !== 'disabled');
   const [labelError, setLabelError] = useState<string | null>(null);
+  const [valueError, setValueError] = useState<string | null>(null);
 
   const editing = item !== null;
   const submitKey = useFormIdempotencyKey(visible && !editing);
 
   const save = useMutation({
     mutationFn: async () => {
-      const body = toWrite(label.trim(), color, isDefault, available);
+      const trimmedValue = value.trim();
+      const body = toWrite(
+        label.trim(),
+        editing || !trimmedValue ? undefined : trimmedValue,
+        color,
+        isDefault,
+        available,
+      );
       const saved = editing
         ? await updateDictItem(item.id, body)
         : await createDictItem(typeId, body, submitKey);
-      // 「默认选中」一组只能有一个：保存成功后把同组其他默认项取消。
-      if (isDefault) {
-        const others = items.filter((i) => i.is_default && i.id !== saved.id);
-        for (const other of others) {
-          await updateDictItem(
-            other.id,
-            toWrite(other.label, other.color, false, other.status === 'enabled'),
-          );
-        }
-      }
       return saved;
     },
     onSuccess: async (saved) => {
@@ -98,6 +99,10 @@ export function DictItemModal({
       onClose();
     },
     onError: (error) => {
+      if (isAdminApiError(error)) {
+        setLabelError(error.fields?.label?.[0] ?? null);
+        setValueError(error.fields?.value?.[0] ?? null);
+      }
       Toast.error(adminErrorMessage(error, t('itemModal.saveFailed')));
     },
   });
@@ -111,7 +116,13 @@ export function DictItemModal({
       setLabelError(t('itemModal.labelRequired'));
       return;
     }
+    const trimmedValue = value.trim();
+    if (!editing && trimmedValue && !ITEM_VALUE_PATTERN.test(trimmedValue)) {
+      setValueError(t('itemModal.valueInvalid'));
+      return;
+    }
     setLabelError(null);
+    setValueError(null);
     save.mutate();
   };
 
@@ -149,6 +160,31 @@ export function DictItemModal({
               {labelError}
             </Typography.Text>
           ) : null}
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <Typography.Text strong>{t('itemModal.value')}</Typography.Text>
+          <Input
+            style={{ width: FIELD_NAME_WIDTH }}
+            value={value}
+            maxLength={64}
+            showClear={!editing}
+            disabled={editing}
+            placeholder={t(editing ? 'itemModal.valueLockedPlaceholder' : 'itemModal.valuePlaceholder')}
+            onChange={(v) => {
+              setValue(v);
+              if (valueError) setValueError(null);
+            }}
+          />
+          {valueError ? (
+            <Typography.Text type="danger" size="small">
+              {valueError}
+            </Typography.Text>
+          ) : (
+            <Typography.Text type="tertiary" size="small">
+              {t(editing ? 'itemModal.valueLockedHint' : 'itemModal.valueHint')}
+            </Typography.Text>
+          )}
         </div>
 
         <div className="flex flex-col gap-1">

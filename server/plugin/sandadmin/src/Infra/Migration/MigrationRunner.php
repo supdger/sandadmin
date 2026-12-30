@@ -554,19 +554,20 @@ final class MigrationRunner
     {
         $checks = [];
         if ($attempt instanceof MigrationAttempt && $attempt->isOpen()) {
-            $checks['开放意图原边界'] = [$attempt->namespace, $this->resolveOriginalBoundary($attempt)];
-            $checks['开放意图终态'] = [$attempt->namespace, $this->resolveTerminalBoundary($attempt)];
+            $historical = MigrationRetirement::isRetiredHostVersion($attempt->namespace, $attempt->version);
+            $checks['开放意图原边界'] = [$attempt->namespace, $this->resolveOriginalBoundary($attempt), $historical];
+            $checks['开放意图终态'] = [$attempt->namespace, $this->resolveTerminalBoundary($attempt), $historical];
         } elseif ($shape === MigrationLedger::SHAPE_MISSING) {
             foreach ($this->resolveAppliedBoundaries([]) as $namespace => $version) {
-                $checks["账本应用边界 {$namespace}"] = [$namespace, $version];
+                $checks["账本应用边界 {$namespace}"] = [$namespace, $version, false];
             }
         } elseif ($shape === MigrationLedger::SHAPE_LEGACY) {
             if ($this->catalog->forNamespace('host') !== []) {
-                $checks['旧账本接管边界 host'] = ['host', '0001'];
+                $checks['旧账本接管边界 host'] = ['host', '0001', false];
             }
         } elseif (in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
             foreach ($this->resolveAppliedBoundaries($rows) as $namespace => $version) {
-                $checks["账本应用边界 {$namespace}"] = [$namespace, $version];
+                $checks["账本应用边界 {$namespace}"] = [$namespace, $version, false];
             }
         }
 
@@ -576,8 +577,8 @@ final class MigrationRunner
         } elseif ($shape === MigrationLedger::SHAPE_LEGACY && $this->ledger->rowCount() !== 0) {
             $problems[] = '旧形账本非空，不能作为空基线接管候选';
         }
-        foreach ($checks as $label => [$namespace, $version]) {
-            foreach ($this->collectStructureProblems($namespace, $version) as $problem) {
+        foreach ($checks as $label => [$namespace, $version, $historical]) {
+            foreach ($this->collectStructureProblems($namespace, $version, $historical) as $problem) {
                 $problems[] = "{$label} {$namespace}/{$version}：{$problem}";
             }
         }
@@ -586,10 +587,10 @@ final class MigrationRunner
     }
 
     /** @return list<string> */
-    private function collectStructureProblems(string $namespace, string $version): array
+    private function collectStructureProblems(string $namespace, string $version, bool $historical = false): array
     {
         try {
-            $this->assertStructureAt($namespace, $version);
+            $this->assertStructureAt($namespace, $version, $historical);
 
             return [];
         } catch (MigrationException $error) {
@@ -1069,15 +1070,20 @@ final class MigrationRunner
         return $this->schema;
     }
 
-    private function assertStructureAt(string $namespace, string $version): void
+    private function assertStructureAt(string $namespace, string $version, bool $historical = false): void
     {
         $schema = $this->requireVerifiedSchema();
-        $expected = $schema->expectedObjects($namespace, $version);
+        $expected = $historical
+            ? $schema->historicalExpectedObjects($namespace, $version)
+            : $schema->expectedObjects($namespace, $version);
         $actualAll = MigrationSchema::probeObjects($this->conn, $this->dialect());
         if ($version === '0000') {
             $this->assertBoundaryObjects($actualAll, []);
         }
-        $actual = MigrationSchema::filterRelevantObjects($actualAll, $schema->managedObjectKeys($namespace));
+        $managedKeys = $historical
+            ? $schema->historicalManagedObjectKeys($namespace)
+            : $schema->managedObjectKeys($namespace);
+        $actual = MigrationSchema::filterRelevantObjects($actualAll, $managedKeys);
         $differences = MigrationSchema::diff($expected, $actual);
         if ($differences !== []) {
             $paths = array_map(
@@ -1114,8 +1120,9 @@ final class MigrationRunner
             throw new MigrationConsistencyException("迁移意图状态 {$attempt->state} 不允许 abort");
         }
         $beforeVersion = $this->resolveOriginalBoundary($attempt);
+        $historical = MigrationRetirement::isRetiredHostVersion($attempt->namespace, $attempt->version);
         $this->assertOriginalLedgerBoundary($attempt);
-        $this->assertStructureAt($attempt->namespace, $beforeVersion);
+        $this->assertStructureAt($attempt->namespace, $beforeVersion, $historical);
         $this->assertProtectedSession();
         $this->conn->beginTransaction();
         try {
@@ -1143,9 +1150,11 @@ final class MigrationRunner
         if (!in_array($attempt->state, [MigrationAttempt::STATE_EXECUTING, MigrationAttempt::STATE_SQL_DONE], true)) {
             throw new MigrationConsistencyException("迁移意图状态 {$attempt->state} 不允许 finalize");
         }
+        $file = $this->fileForAttempt($attempt);
+        $historical = MigrationRetirement::isRetired($file);
         $terminalVersion = $this->resolveTerminalBoundary($attempt);
         $this->assertOriginalLedgerBoundary($attempt);
-        $this->assertStructureAt($attempt->namespace, $terminalVersion);
+        $this->assertStructureAt($attempt->namespace, $terminalVersion, $historical);
         if ($attempt->version === '0007' && $attempt->completedSteps < $attempt->stepCount) {
             throw new MigrationConsistencyException('0007 缺少 DML 回执，完整结构不能代替缺失的提交证据');
         }
@@ -1154,7 +1163,6 @@ final class MigrationRunner
         if ($this->dialect() === MigrationDialect::Postgres && !$isBaseline) {
             throw new MigrationConsistencyException('PostgreSQL 开放意图没有可单独补记账的终态事务证据，禁止 finalize');
         }
-        $file = $this->fileForAttempt($attempt);
         $this->assertProtectedSession();
         if ($this->dialect() === MigrationDialect::Mysql) {
             // MySQL DDL 会隐式提交。finalize 先把单条原子建表/ALTER 做完并复核形状，
@@ -1217,7 +1225,8 @@ final class MigrationRunner
         $terminalVersion = $resolve === 'finalize'
             ? $this->resolveTerminalBoundary($attempt)
             : $this->resolveOriginalBoundary($attempt);
-        $this->assertStructureAt($attempt->namespace, $terminalVersion);
+        $historical = MigrationRetirement::isRetiredHostVersion($attempt->namespace, $attempt->version);
+        $this->assertStructureAt($attempt->namespace, $terminalVersion, $historical);
         if ($resolve === 'abort' && $attempt->operation === 'adopt_baseline') {
             $this->assertOriginalLedgerBoundary($attempt);
         }
@@ -1271,12 +1280,11 @@ final class MigrationRunner
             throw new MigrationConsistencyException('迁移意图绑定的 up checksum 与当前目录不一致');
         }
         $schema = $this->requireVerifiedSchema();
-        if (!hash_equals($schema->manifestHash(), $attempt->manifestHash)) {
-            throw new MigrationConsistencyException('迁移意图绑定的 manifest hash 与当前结构清单不一致');
-        }
+        // 结构清单随制品向前追加版本；跨制品结案时用意图登记的原清单摘要复核原计划，
+        // 终态结构仍按当前审定清单核验。迁移文件本身不可改，逐份 checksum 已在上方比对。
         $target = $this->protectedTarget();
         foreach ($this->candidatePlansForAttempt($attempt) as $plan) {
-            if (hash_equals($this->planHash($attempt->direction, $plan, $schema, $target), $attempt->planHash)) {
+            if (hash_equals($this->planHash($attempt->direction, $plan, $schema, $target, $attempt->manifestHash), $attempt->planHash)) {
                 return;
             }
         }
@@ -1409,7 +1417,7 @@ final class MigrationRunner
      * @param list<MigrationFile> $files
      * @param array<string, mixed> $target
      */
-    private function planHash(string $direction, array $files, MigrationSchema $schema, array $target): string
+    private function planHash(string $direction, array $files, MigrationSchema $schema, array $target, ?string $manifestHash = null): string
     {
         $items = [];
         foreach ($files as $file) {
@@ -1425,7 +1433,7 @@ final class MigrationRunner
         return self::hashCanonical([
             'dialect' => $this->dialect()->value,
             'target' => $target,
-            'manifest' => $schema->manifestHash(),
+            'manifest' => $manifestHash ?? $schema->manifestHash(),
             'items' => $items,
         ]);
     }
