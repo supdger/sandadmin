@@ -20,7 +20,7 @@ declare(strict_types=1);
 //       development 测试钥与本地白名单按 kid 选择，不再接受逐次传入公钥。
 //       缺签名默认拒绝，仅本地演练可显式 --allow-unsigned（无值旗标；
 //       编译版闸在前，此口子进不了生产）。
-// 可选项：--db pgsql|mysql（默认按 SAND_DB_URL 协议推断，缺省 pgsql）
+// 可选项：--db pgsql|mysql（真实账本以实际连接为准，指定不一致即拒绝；仅内存账本按本项取值，缺省 pgsql）
 //         --repo-root/--plugin-dir/--work-dir/--trust-dir 覆盖默认路径
 // 账本：install/upgrade/enable/uninstall/recover 默认要连库，从 SAND_DB_URL 建 DBAL 连接；
 //       未配置如实报错退出，不假造内存账本——除非显式 --registry memory
@@ -31,6 +31,7 @@ require __DIR__ . '/../server/vendor/autoload.php';
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Dotenv\Dotenv;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Module\Package\DbalPluginRegistry;
@@ -173,7 +174,15 @@ $serverRoot = $repoRoot . '/server';
 if (class_exists(\Dotenv\Dotenv::class) && is_file($serverRoot . '/.env')) {
     \Dotenv\Dotenv::createUnsafeImmutable($serverRoot)->load();
 }
-$pluginDir = is_string($options['plugin-dir']) ? $options['plugin-dir'] : $repoRoot . '/server/plugin';
+// 缺省与宿主启动同一插件根：SAND_PLUGIN_DIR（进程环境优先，其次宿主 .env）
+$hostRoot = $repoRoot . '/server';
+$hostEnv = is_file($hostRoot . '/.env') ? Dotenv::parse((string) file_get_contents($hostRoot . '/.env')) : [];
+$envPluginDir = getenv('SAND_PLUGIN_DIR');
+$envPluginDir = is_string($envPluginDir) && $envPluginDir !== '' ? $envPluginDir : (string) ($hostEnv['SAND_PLUGIN_DIR'] ?? '');
+if ($envPluginDir !== '' && preg_match('/^([\/\\\\]|[A-Za-z]:)/', $envPluginDir) !== 1) {
+    $envPluginDir = $hostRoot . '/' . $envPluginDir;
+}
+$pluginDir = is_string($options['plugin-dir']) ? $options['plugin-dir'] : ($envPluginDir !== '' ? $envPluginDir : $hostRoot . '/plugin');
 $workDir = is_string($options['work-dir']) ? $options['work-dir'] : $repoRoot . '/server/runtime/package-ops';
 $trustDir = is_string($options['trust-dir']) ? $options['trust-dir'] : $repoRoot . '/server/runtime/package-trust';
 $buildManifest = $repoRoot . '/server/build-manifest.json';
@@ -272,11 +281,18 @@ if ($command === 'check') {
     exit(0);
 }
 
+$requestedDriver = is_string($options['db']) ? $options['db'] : null;
+if ($requestedDriver !== null && !in_array($requestedDriver, ['pgsql', 'mysql'], true)) {
+    fwrite(STDERR, PackageText::message('cli_db_invalid') . "\n");
+    exit(2);
+}
+
 // recover 也要按 journal 快照校准账本；显式 memory 只供本地无库演练
 if ($options['registry'] === 'memory') {
     // 仅供本地无库演练：账本落 work-dir 下 registry.state（刻意不叫
     // .json，免得被 recoverPending 当成 journal 扫描），跨命令进程的
     // 装/升/卸/恢复读到同一状态；不产生真实登记
+    $dbDriver = $requestedDriver ?? 'pgsql';
     try {
         $registry = new MemoryPluginRegistry($workDir . '/registry.state');
     } catch (\RuntimeException $error) {
@@ -285,13 +301,17 @@ if ($options['registry'] === 'memory') {
         exit(1);
     }
 } else {
-    $registry = new DbalPluginRegistry(openPackageDb(true));
-}
-
-$dbDriver = is_string($options['db']) ? $options['db'] : 'pgsql';
-if (!in_array($dbDriver, ['pgsql', 'mysql'], true)) {
-    fwrite(STDERR, PackageText::message('cli_db_invalid') . "\n");
-    exit(2);
+    $connection = openPackageDb(true);
+    $dbDriver = PackageExecutor::databaseDriver($connection);
+    if ($dbDriver === null) {
+        fwrite(STDERR, PackageText::message('cli_db_platform_unsupported') . "\n");
+        exit(2);
+    }
+    if ($requestedDriver !== null && $requestedDriver !== $dbDriver) {
+        fwrite(STDERR, PackageText::message('cli_db_mismatch', ['requested' => $requestedDriver, 'actual' => $dbDriver]) . "\n");
+        exit(2);
+    }
+    $registry = new DbalPluginRegistry($connection);
 }
 
 // 构建清单是生命周期闸：发布制品把它改写为 compiled；就算有人把本工具
@@ -357,6 +377,9 @@ if ($result['result'] === 'ok') {
         . $signatureNote . "\n";
     if ($command === 'install') {
         echo '插件已安装并保持停用；运行 php tools/package-ops enable ' . (string) $result['app'] . ' 启用（沿用本次账本和路径选项）' . "\n";
+    }
+    if ($command === 'enable') {
+        echo PackageText::message('cli_enable_reload') . "\n";
     }
     exit(0);
 }

@@ -9,14 +9,14 @@ namespace Sandadmin\Module\Package;
 
 /**
  * 插件登记账本：sand_system_plugin 表的读写口。安装闸查已装版本
- * 与依赖，生命周期收尾写状态；持久状态使用七态模型，禁止再写旧 installed 值。
+ * 与依赖，生命周期收尾写状态；持久状态使用七态模型；Expand 版本内启用态仍写 installed 以兼容上一版制品。
  */
 interface PluginRegistry
 {
     /** 插件实体仍存在（含停用、升级中、损坏）返回版本号，未装或已卸载返回 null。 */
     public function installedVersion(string $app): ?string;
 
-    /** 仅 enabled 状态返回版本号；执行准入与依赖运行面使用。 */
+    /** 仅启用态（enabled，或 Expand 版本写入的 installed）返回版本号；执行准入与依赖运行面使用。 */
     public function enabledVersion(string $app): ?string;
 
     /** 是否允许插件 HTTP、文件、任务等执行入口继续运行。 */

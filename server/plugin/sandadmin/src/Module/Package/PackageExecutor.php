@@ -7,6 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package;
 
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\BuildKind;
@@ -36,6 +39,17 @@ final class PackageExecutor
         ?PackageTrustStore $trustStore = null,
     ) {
         $this->trustStore = $trustStore ?? PackageTrustStore::forRepo($repoRoot, $buildManifest);
+    }
+
+    /** 插件兼容性按账本实际连接的数据库判断；不是 PostgreSQL 或 MySQL 返回 null。 */
+    public static function databaseDriver(Connection $connection): ?string
+    {
+        $platform = $connection->getDatabasePlatform();
+        if ($platform instanceof AbstractMySQLPlatform) {
+            return 'mysql';
+        }
+
+        return $platform instanceof PostgreSQLPlatform ? 'pgsql' : null;
     }
 
     /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
@@ -273,7 +287,11 @@ final class PackageExecutor
     /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, notes: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
     private function recoverLocked(): array
     {
-        $notes = $this->journal()->recoverPending();
+        // 有宿主契约时，安装/升级日志要等契约也回到同一代才结案
+        $collect = is_file($this->repoRoot . '/contract/openapi.yaml')
+            ? fn (): bool => ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir)['result'] === 'ok'
+            : null;
+        $notes = (new PackageJournal($this->workDir, $this->pluginDir, $this->registry, $collect))->recoverPending();
         $leftovers = glob($this->workDir . '/staged-*');
         if ($leftovers !== false) {
             foreach ($leftovers as $dir) {
@@ -492,14 +510,13 @@ final class PackageExecutor
 
         $journal = $this->journal();
         try {
-            $id = $journal->begin($kind, $app, 'keep', $pluginPath);
+            $id = $journal->begin($kind, $app, 'keep', $pluginPath, $this->registry->snapshot($app));
         } catch (\Throwable $error) {
             return $this->fail($app, $manifest->version, 'journal', ['操作中断：' . $error->getMessage()], $shaOk);
         }
         $staged = $this->workDir . '/staged-' . $id;
         $backup = $this->workDir . '/backup-' . $app . '-' . $id;
-        $snapshot = null;
-        $registered = false;
+        $collected = false;
         $stage = 'extract';
         $pending = [];
         try {
@@ -518,9 +535,7 @@ final class PackageExecutor
             $journal->mark($id, 'placed');
             $stage = 'register';
             $digest = hash_file('sha256', $pluginPath . '/manifest.json');
-            $snapshot = $this->registry->snapshot($app);
             $this->registry->recordInstall($app, $app, $manifest->version, is_string($digest) ? $digest : '');
-            $registered = true;
             $journal->mark($id, 'registered');
             $stage = 'collect';
             $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
@@ -528,18 +543,32 @@ final class PackageExecutor
                 $pending = array_merge($report['problems'], $report['conflicts']);
                 throw new \RuntimeException('插件契约收集未通过');
             }
+            $collected = true;
+            // 提交决定落盘后只向前清备份，中断恢复不得再回滚
+            $journal->mark($id, 'committed');
+        } catch (\Throwable $error) {
+            $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
+            $this->undoPlace($id, $pluginPath, $problems);
+            if ($collected) {
+                $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
+                $problems = array_merge($problems, $report['problems'], $report['conflicts']);
+            }
+
+            return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
+        }
+        try {
             if (is_dir($backup)) {
                 SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             }
             $journal->finish($id);
-
-            return $this->report('ok', $app, $manifest->version, 'done', [], $shaOk, $signature['verified'], false);
         } catch (\Throwable $error) {
-            $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
-            $this->undoPlace($id, $app, $pluginPath, $registered, $snapshot, $problems);
-
-            return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
+            return $this->fail($app, $manifest->version, 'cleanup', [
+                PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()]),
+                PackageText::message('journal_retained', ['id' => $id]),
+            ], $shaOk);
         }
+
+        return $this->report('ok', $app, $manifest->version, 'done', [], $shaOk, $signature['verified'], false);
     }
 
     private function ensurePluginDir(): void
@@ -603,57 +632,18 @@ final class PackageExecutor
     }
 
     /**
-     * 安装/升级失败后的原地回滚：文件按 journal 恢复，账本按操作前快照写回，启停不变。
+     * 安装/升级失败后的原地回滚，与中断恢复走同一条 journal 路径。
      * @param list<string> $problems
      */
-    private function undoPlace(string $id, string $app, string $pluginPath, bool $registered, ?PluginSnapshot $snapshot, array &$problems): void
+    private function undoPlace(string $id, string $pluginPath, array &$problems): void
     {
-        if ($this->journal()->rollback($id) === null) {
+        $journal = $this->journal();
+        $note = $journal->rollback($id);
+        if ($note === null) {
             $problems[] = 'journal 缺失，文件回滚未完成，需人工核查 ' . $pluginPath;
+        } elseif ($journal->isPending($id)) {
+            $problems[] = $note;
         }
-        if (!$registered) {
-            return;
-        }
-        if ($snapshot === null) {
-            try {
-                // 从未登记过的安装回滚记成 uninstalled，行保留与 keep 口径一致
-                $this->registry->recordUninstall($app, false);
-            } catch (\Throwable $error) {
-                $problems[] = '账本回写失败：' . $error->getMessage();
-            }
-
-            return;
-        }
-        $this->revertRegistry($app, $snapshot, $problems);
-    }
-
-    /** @param list<string> $problems */
-    private function revertRegistry(string $app, PluginSnapshot $snapshot, array &$problems): bool
-    {
-        try {
-            $this->registry->restore($app, $snapshot);
-            $restored = $this->registry->snapshot($app);
-            if ($restored !== null && self::sameSnapshot($restored, $snapshot)) {
-                return true;
-            }
-            $problems[] = PackageText::message('executor_registry_restore_verify_failed', ['app' => $app]);
-
-            return false;
-        } catch (\Throwable $error) {
-            $problems[] = '账本回写失败：' . $error->getMessage();
-
-            return false;
-        }
-    }
-
-    private static function sameSnapshot(PluginSnapshot $left, PluginSnapshot $right): bool
-    {
-        return $left->name === $right->name
-            && $left->version === $right->version
-            && $left->manifestSha256 === $right->manifestSha256
-            && $left->state === $right->state
-            && $left->desiredState === $right->desiredState
-            && $left->uninstallTime === $right->uninstallTime;
     }
 
     /** 生命周期闸只看构建清单：development 之外的缺失、坏 JSON 与取值都按编译制品拒绝。 */

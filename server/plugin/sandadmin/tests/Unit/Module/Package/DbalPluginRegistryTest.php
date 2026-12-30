@@ -109,6 +109,24 @@ final class DbalPluginRegistryTest extends TestCase
         self::assertSame(0, $this->suspendedResidueRows());
     }
 
+    public function testPreviousReleaseQuerySeesEnabledPluginsOnly(): void
+    {
+        // 免 down 切回上一版制品时，它只用 state = 'installed' 判定可执行
+        $previousRelease = fn (): array => $this->conn->fetchFirstColumn(
+            "SELECT code FROM sand_system_plugin WHERE state = 'installed' ORDER BY code",
+        );
+        $this->registry->recordInstall('sand-on', 'On', '0.1.0', str_repeat('a', 64));
+        $this->registry->recordInstall('sand-off', 'Off', '0.1.0', str_repeat('b', 64));
+        $this->registry->recordEnable('sand-on');
+        $this->registry->recordEnable('sand-off');
+        $this->registry->recordDisable('sand-off');
+
+        self::assertSame(['sand-on'], $previousRelease());
+
+        $this->registry->recordInstall('sand-on', 'On', '0.2.0', str_repeat('c', 64));
+        self::assertSame(['sand-on'], $previousRelease(), '升级不得让启用插件对上一版下线');
+    }
+
     public function testRecordUninstallSuspendsResidue(): void
     {
         $this->registry->recordInstall(self::APP, 'Hello', '0.1.0', 'x');
@@ -140,7 +158,7 @@ final class DbalPluginRegistryTest extends TestCase
 
         $this->registry->recordEnable(self::APP);
 
-        self::assertSame(['enabled', 'enabled'], $this->states());
+        self::assertSame(['installed', 'enabled'], $this->states());
         self::assertSame(0, $this->suspendedResidueRows());
     }
 
@@ -211,7 +229,8 @@ final class DbalPluginRegistryTest extends TestCase
         $this->registry->recordInstall(self::APP, 'Hello', '0.2.0', 'y');
 
         self::assertSame('0.2.0', $this->registry->installedVersion(self::APP));
-        self::assertSame([$state, $state], $this->states());
+        // 启用态按上一版制品可识别的 installed 落库
+        self::assertSame([$state === 'enabled' ? 'installed' : $state, $state], $this->states());
         self::assertSame($state === 'enabled', $this->registry->isExecutable(self::APP));
         self::assertSame($before + 1, $this->stateVersion());
         self::assertSame(1, $this->suspendedResidueRows(), '升级不得顺手恢复已停用的任务');
@@ -239,7 +258,8 @@ final class DbalPluginRegistryTest extends TestCase
 
         $this->registry->restore(self::APP, $snapshot);
 
-        self::assertSame([$state, $state], $this->states());
+        // 启用态按上一版制品可识别的 installed 落库
+        self::assertSame([$state === 'enabled' ? 'installed' : $state, $state], $this->states());
         self::assertSame(
             ['name' => 'Hello', 'version' => '0.1.0', 'manifest_sha256' => 'x'],
             $this->conn->fetchAssociative('SELECT name, version, manifest_sha256 FROM sand_system_plugin'),
@@ -257,7 +277,8 @@ final class DbalPluginRegistryTest extends TestCase
 
         $this->registry->restore(self::APP, $snapshot);
 
-        self::assertSame([$state, $state], $this->states());
+        // 启用态按上一版制品可识别的 installed 落库
+        self::assertSame([$state === 'enabled' ? 'installed' : $state, $state], $this->states());
         self::assertSame($state === 'enabled' ? 0 : 2, $this->suspendedResidueRows());
         self::assertNull($this->conn->fetchOne('SELECT uninstall_time FROM sand_system_plugin'));
     }
@@ -334,7 +355,7 @@ final class DbalPluginRegistryTest extends TestCase
             $this->applyWeb($kind, $kind === 'plugin_upgrade' ? 'flow' : '*', '1.1.0');
 
             self::assertSame('1.1.0', $this->registry->installedVersion('flow'), $kind);
-            self::assertSame([$state, $state], $this->states('flow'), $kind);
+            self::assertSame([$state === 'enabled' ? 'installed' : $state, $state], $this->states('flow'), $kind);
         }
     }
 
@@ -357,7 +378,7 @@ final class DbalPluginRegistryTest extends TestCase
 
         $this->registry->recordEnable(self::APP);
 
-        self::assertSame(['enabled', 'enabled'], $this->states());
+        self::assertSame(['installed', 'enabled'], $this->states());
         self::assertSame($before + 1, $this->stateVersion());
         self::assertSame(0, $this->suspendedResidueRows());
     }
@@ -409,7 +430,8 @@ final class DbalPluginRegistryTest extends TestCase
         if ($state === 'enabled') {
             $this->registry->recordEnable(self::APP);
         }
-        self::assertSame([$state, $state], $this->states());
+        // 启用态按上一版制品可识别的 installed 落库
+        self::assertSame([$state === 'enabled' ? 'installed' : $state, $state], $this->states());
     }
 
     /** @return array{mixed, mixed} */

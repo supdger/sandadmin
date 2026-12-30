@@ -13,7 +13,9 @@ use Sandadmin\Infra\Plugin\PluginResidue;
 
 /**
  * sand_system_plugin 的 DBAL 账本，网页通道与离线包执行器共用。
- * state 使用七态模型且执行面只认 enabled；首装与卸载后重装在受控安装闭环
+ * state 使用七态模型；Expand 版本内“已启用”仍落旧值 installed（desired_state=enabled），
+ * 免 down 切回只认 installed 的上一版制品时插件不下线；执行面同时认 enabled 与 installed。
+ * 首装与卸载后重装在受控安装闭环
  * 完成后保持 disabled，经独立启用入口放行；升级保持动作前启停状态。
  * host_constraint 记安装时宿主的 kernel_api 版本。
  * 不删数据的卸载同步 suspend 定时任务与扩展位覆盖，独立启用
@@ -94,7 +96,8 @@ final class DbalPluginRegistry implements PluginRegistry
     {
         $this->connection->transactional(function (Connection $connection) use ($app, $expectedStateVersion): void {
             $changed = $connection->executeStatement(
-                'UPDATE sand_system_plugin SET state = \'enabled\', desired_state = \'enabled\','
+                // 旧制品只认 installed；改写 enabled 要等 Contract 版本执行独立回填脚本
+                'UPDATE sand_system_plugin SET state = \'installed\', desired_state = \'enabled\','
                 . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = ? AND state = \'disabled\''
                 . ($expectedStateVersion !== null ? ' AND state_version = ?' : ''),
                 $expectedStateVersion !== null ? [$app, $expectedStateVersion] : [$app],

@@ -139,7 +139,7 @@ final class PackageContractLifecycleTest extends TestCase
                 self::$conn->executeStatement("UPDATE sand_system_plugin SET version = '1.0.0' WHERE code = 'flow'");
                 $registry->recordEnable('flow');
                 $this->finishUpgrade($ops, $owner, 'plugin_upgrade_batch');
-                $this->assertSame(['1.1.0', 'enabled', 'enabled'], $this->flowRow(), '升级不得停掉已启用插件');
+                $this->assertSame(['1.1.0', 'installed', 'enabled'], $this->flowRow(), '升级不得停掉已启用插件');
                 $list = file_get_contents($repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
                 $this->assertIsString($list);
                 $this->assertStringContainsString('plugin/sand-hello/config/route.php', $list);
@@ -181,7 +181,7 @@ final class PackageContractLifecycleTest extends TestCase
                 $this->assertTrue($registry->isExecutable('flow'));
                 $row = self::$conn->fetchNumeric("SELECT state, desired_state FROM sand_system_plugin WHERE code = 'flow'");
                 $this->assertIsArray($row);
-                $this->assertSame(['enabled', 'enabled'], $row);
+                $this->assertSame(['installed', 'enabled'], $row);
             });
         } finally {
             self::removeTree($repo);

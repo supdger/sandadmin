@@ -188,6 +188,25 @@ final class PackageExecutorTest extends TestCase
         self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
     }
 
+    /** @return array<string, array{'pdo_pgsql'|'pdo_mysql'|'pdo_sqlite', string, ?string}> */
+    public static function connectionPlatforms(): array
+    {
+        return [
+            'PostgreSQL' => ['pdo_pgsql', '15.0', 'pgsql'],
+            'MySQL' => ['pdo_mysql', '8.4.0', 'mysql'],
+            'SQLite 不受支持' => ['pdo_sqlite', '3.45.0', null],
+        ];
+    }
+
+    /** @param 'pdo_pgsql'|'pdo_mysql'|'pdo_sqlite' $driver */
+    #[DataProvider('connectionPlatforms')]
+    public function testDatabaseDriverFollowsTheConnection(string $driver, string $version, ?string $expected): void
+    {
+        $connection = DriverManager::getConnection(['driver' => $driver, 'serverVersion' => $version]);
+
+        self::assertSame($expected, PackageExecutor::databaseDriver($connection));
+    }
+
     public function testInstallRejectsUnsupportedDatabase(): void
     {
         $zip = $this->zip('db', ['databases' => ['mysql']]);
@@ -767,7 +786,7 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
         self::assertFileExists($plugin . '/manifest.json');
         self::assertDirectoryDoesNotExist($backup);
-        self::assertSame('enabled', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
+        self::assertSame('installed', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
         self::assertSame('enabled', $conn->fetchOne('SELECT desired_state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
         self::assertTrue($registry->isExecutable('sand-hello'));
         self::assertSame(0, $conn->fetchOne('SELECT COUNT(*) FROM sand_system_schedule WHERE suspend_time IS NOT NULL'));
@@ -775,7 +794,7 @@ final class PackageExecutorTest extends TestCase
         self::assertStringContainsString('恢复插件账本动作前状态', implode("\n", $result['notes']));
 
         $again = $executor->recover();
-        self::assertSame('enabled', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
+        self::assertSame('installed', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
         self::assertSame('ok', $again['result'], implode("\n", $again['problems']));
         $conn->close();
     }
@@ -821,7 +840,7 @@ final class PackageExecutorTest extends TestCase
         if (!is_array($retainedSnapshot)) {
             self::fail('保留的 journal 缺少账本快照');
         }
-        self::assertSame('enabled', $retainedSnapshot['state'] ?? null);
+        self::assertSame('installed', $retainedSnapshot['state'] ?? null);
         self::assertSame('enabled', $retainedSnapshot['desired_state'] ?? null);
         $firstNotes = implode("\n", $first['notes']);
         self::assertStringContainsString('插件目录已属于其他安装代次', $firstNotes);
@@ -834,7 +853,7 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('ok', $second['result'], implode("\n", $second['problems']));
         self::assertFileExists($plugin . '/manifest.json');
         self::assertDirectoryDoesNotExist($backup);
-        self::assertSame('enabled', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
+        self::assertSame('installed', $conn->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
         self::assertSame('enabled', $conn->fetchOne('SELECT desired_state FROM sand_system_plugin WHERE code = ?', ['sand-hello']));
         self::assertTrue($registry->isExecutable('sand-hello'));
         self::assertSame(0, $conn->fetchOne('SELECT COUNT(*) FROM sand_system_schedule WHERE suspend_time IS NOT NULL'));
@@ -861,7 +880,7 @@ final class PackageExecutorTest extends TestCase
         self::assertFileDoesNotExist($work . '/' . $id . '.json');
         $row = $conn->fetchAssociative($columns);
         self::assertIsArray($row);
-        self::assertSame(['enabled', 'enabled'], [$row['state'], $row['desired_state']]);
+        self::assertSame(['installed', 'enabled'], [$row['state'], $row['desired_state']]);
 
         $again = $executor->recover();
 

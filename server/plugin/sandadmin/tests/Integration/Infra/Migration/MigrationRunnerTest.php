@@ -1155,10 +1155,17 @@ final class MigrationRunnerTest extends TestCase
         $this->assertPluginIdentityAccess($expandedRegistry, 'running', true);
         $this->assertPluginIdentityAccess($expandedRegistry, 'removed', false);
 
+        // 新版首装（停用）与首装后启用，都要在切回上一版时保持同样的执行结论
+        $expandedRegistry->recordInstall('new-on', 'New On', '1.0.0', str_repeat('a', 64));
+        $expandedRegistry->recordEnable('new-on');
+        $expandedRegistry->recordInstall('new-off', 'New Off', '1.0.0', str_repeat('b', 64));
+
         // 切回上一版制品（0041 口径：只查询 state = 'installed'，写入 state = 'installed' / 'uninstalled'）
         $legacyRegistry = $this->previousReleaseRegistry($this->conn());
         self::assertSame('1.0.0', $legacyRegistry->installedVersion('running'));
-        self::assertSame(['running' => '1.0.0'], $legacyRegistry->installedVersions());
+        self::assertSame(['new-on' => '1.0.0', 'running' => '1.0.0'], $legacyRegistry->installedVersions());
+        $this->assertPluginIdentityAccess($legacyRegistry, 'new-on', true);
+        $this->assertPluginIdentityAccess($legacyRegistry, 'new-off', false);
         self::assertNull($legacyRegistry->installedVersion('removed'));
         $this->assertPluginIdentityAccess($legacyRegistry, 'running', true);
         $this->assertPluginIdentityAccess($legacyRegistry, 'removed', false);
@@ -1192,7 +1199,7 @@ final class MigrationRunnerTest extends TestCase
         $plugins = new DbalPluginRegistry($this->conn());
         $plugins->recordInstall('fresh', 'Fresh', '1.0.0', str_repeat('b', 64));
         $plugins->recordEnable('fresh');
-        $this->assertPluginRow('fresh', 'enabled', 'enabled', 2, 'fresh');
+        $this->assertPluginRow('fresh', 'installed', 'enabled', 2, 'fresh');
 
         $runner->downgrade('host', '0041');
         self::assertSame(

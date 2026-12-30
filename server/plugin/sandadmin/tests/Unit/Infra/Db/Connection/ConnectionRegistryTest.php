@@ -151,6 +151,37 @@ final class ConnectionRegistryTest extends TestCase
         self::assertFalse(InventoryOrderController::$entered);
     }
 
+    public function testDisabledPluginHttpRouteReturnsPluginDisabled(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $plugins = new MemoryPluginRegistry();
+        // 首装后仍是停用态：账本有实体但不得进入执行上下文，也不得以 500 收场
+        $plugins->recordInstall('inventory', 'inventory', '1.0.0', str_repeat('a', 64));
+        $catalog = new PluginExecutionCatalog([[
+            'method' => 'GET',
+            'path' => '/inventory/ping',
+            'handler' => self::INVENTORY_HANDLER,
+            'plugin' => 'inventory',
+            'permission_kind' => 'single',
+            'permission_codes' => ['sand_inventory:ping:read'],
+            'invoker' => InventoryHttpInvoker::instance(),
+        ]]);
+        $kernel = BizKernel::fromRegistry(
+            $registry,
+            $plugins,
+            $catalog,
+            new FixedPrincipalProvider(new OrgActor(1, 'tester', null, false, ['sand_inventory:ping:read'])),
+        );
+
+        $response = $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request(), 'req-plugin-disabled');
+
+        self::assertSame(403, $response->getStatusCode());
+        $body = json_decode($response->rawBody(), true);
+        self::assertIsArray($body);
+        self::assertSame('PLUGIN_DISABLED', $body['code'] ?? null);
+        self::assertFalse(InventoryOrderController::$entered);
+    }
+
     public function testFrozenPluginStateReturnsDeniedResponse(): void
     {
         $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());

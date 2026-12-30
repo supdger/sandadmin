@@ -91,6 +91,8 @@ if ($assemblySnapshot !== null) {
         }
     }
 }
+// 停用插件不得执行任何启动代码：下面各装载段跳过账本未启用的插件包。
+$blockedPlugins = \Sandadmin\Bootstrap\PluginActivation::boot($kernelPaths);
 if ($timezone = config('app.default_timezone')) {
     date_default_timezone_set($timezone);
 }
@@ -103,6 +105,9 @@ foreach (config('autoload.files', []) as $file) {
     include_once $file;
 }
 foreach (config('plugin', []) as $firm => $projects) {
+    if (isset($blockedPlugins[$firm])) {
+        continue;
+    }
     foreach ($projects as $name => $project) {
         if (!is_array($project)) {
             continue;
@@ -126,6 +131,9 @@ foreach (config('plugin', []) as $firm => $projects) {
 
 Middleware::load(config('middleware', []));
 foreach (config('plugin', []) as $firm => $projects) {
+    if (isset($blockedPlugins[$firm])) {
+        continue;
+    }
     foreach ($projects as $name => $project) {
         if (!is_array($project) || $name === 'static') {
             continue;
@@ -151,6 +159,9 @@ foreach (config('bootstrap', []) as $className) {
 }
 
 foreach (config('plugin', []) as $firm => $projects) {
+    if (isset($blockedPlugins[$firm])) {
+        continue;
+    }
     foreach ($projects as $name => $project) {
         if (!is_array($project)) {
             continue;
@@ -223,4 +234,7 @@ if (is_file($pluginRouteManifest)) {
         }
     }
 }
-Route::load($paths);
+Route::load(array_values(array_filter(
+    $paths,
+    static fn (string $path): bool => !\Sandadmin\Bootstrap\PluginActivation::skipsRouteFile($path . '/route.php'),
+)));

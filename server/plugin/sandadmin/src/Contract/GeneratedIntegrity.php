@@ -17,9 +17,10 @@ final class GeneratedIntegrity
 {
     /**
      * @param list<string>|null $artifactFiles 覆盖校验清单（测试用）；默认六份产物
+     * @param string|null $pluginRoot 插件根，须与契约生成时一致；缺省 <serverRoot>/plugin
      * @throws \RuntimeException 不一致即抛，调用方负责拒启
      */
-    public static function assert(string $serverRoot, ?array $artifactFiles = null): void
+    public static function assert(string $serverRoot, ?array $artifactFiles = null, ?string $pluginRoot = null): void
     {
         $repoRoot = dirname($serverRoot);
         $repoContractFile = $repoRoot . '/contract/openapi.yaml';
@@ -43,7 +44,7 @@ final class GeneratedIntegrity
         // 精确副本，仍按同一份源哈希校验；副本也缺席时只校验产物完整性，跳过源码一致性。
         $expected = null;
         if ($hasContract) {
-            $sources = SourceHash::sourcesOf($repoRoot, $serverRoot);
+            $sources = SourceHash::sourcesOf($repoRoot, $serverRoot, $pluginRoot);
             $sources['contract/openapi.yaml'] = $contractFile;
             $expected = SourceHash::compute($sources);
         }

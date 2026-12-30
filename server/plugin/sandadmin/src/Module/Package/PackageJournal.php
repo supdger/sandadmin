@@ -18,6 +18,8 @@ use Sandadmin\Infra\File\SafeFs;
  * 启停状态。卸载方向只认落盘的步骤：committed（契约收集已通过）且没有
  * rollback 才把遗留 backup 向前删完；其余一律先持久化 rollback 再恢复，
  * 不留「已装但文件没了」或「文件恢复但账本仍卸载」的中间态。
+ * 安装与升级同一口径：committed 之后只清备份；之前按目录、账本、契约一起
+ * 回到动作前代次，任一步无法确认就保留 journal。
  */
 final class PackageJournal
 {
@@ -25,6 +27,7 @@ final class PackageJournal
         private readonly string $workDir,
         private readonly ?string $pluginDir = null,
         private readonly ?PluginRegistry $registry = null,
+        private readonly ?\Closure $collectContracts = null,
     ) {
     }
 
@@ -226,15 +229,11 @@ final class PackageJournal
                 }
             }
         } else {
-            if (in_array('placed', $data['steps'], true) && is_string($plugin) && is_dir($plugin)) {
-                $this->removeGuarded($plugin, $this->pluginRoots($plugin), $notes, '删除未完成的插件目录 ' . $plugin);
-            }
-            if (is_string($backup) && is_dir($backup) && is_string($plugin) && !is_dir($plugin)) {
-                if (self::ensureParent($plugin) && $this->moveGuarded($backup, $plugin, $notes)) {
-                    $notes[] = '恢复旧版插件目录 ' . $plugin;
-                } else {
-                    $notes[] = '无法恢复旧版插件目录 ' . $plugin;
-                }
+            $canFinish = $this->settlePackage($id, $data, $notes);
+            // 文件与账本已回到同一代后重新收集契约；收集失败留日志，下次恢复重试
+            if ($canFinish && $this->collectContracts instanceof \Closure && $this->collectContracts->__invoke() !== true) {
+                $notes[] = PackageText::message('journal_contract_collect_failed', ['app' => $data['app']]);
+                $canFinish = false;
             }
         }
         if ($canFinish) {
@@ -244,6 +243,135 @@ final class PackageJournal
         }
 
         return $notes === [] ? 'journal ' . $id . ' 无文件遗留' : implode('；', $notes);
+    }
+
+    /**
+     * 安装/升级恢复。staged 已清；返回 false 表示现场无法确认，journal 保留。
+     *
+     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} $data
+     * @param list<string> $notes
+     */
+    private function settlePackage(string $id, array $data, array &$notes): bool
+    {
+        $steps = $data['steps'];
+        $backup = $data['backup'];
+        $plugin = $data['plugin'];
+        if (!is_string($plugin)) {
+            return true;
+        }
+        $hasBackup = is_string($backup) && is_dir($backup);
+        if (in_array('committed', $steps, true) && !in_array('rollback', $steps, true)) {
+            if (!is_dir($plugin)) {
+                $notes[] = PackageText::message('journal_package_dir_unverified', ['path' => $plugin]);
+
+                return false;
+            }
+
+            return !$hasBackup || $this->removeGuarded($backup, [$this->workDir], $notes, PackageText::message('journal_committed_backup_purged', ['path' => $backup]));
+        }
+        if (!in_array('rollback', $steps, true)) {
+            try {
+                $this->mark($id, 'rollback');
+            } catch (\Throwable $error) {
+                $notes[] = PackageText::message('journal_rollback_mark_failed', ['message' => $error->getMessage()]);
+
+                return false;
+            }
+        }
+        $snapshot = self::decodeSnapshot($data['registry_snapshot']);
+        if ($data['kind'] === 'install') {
+            // 落位改名与步骤落盘之间中断：暂存已消失即目录是本次放入的
+            $staged = $data['staged'];
+            $placed = in_array('placed', $steps, true)
+                || (in_array('staged', $steps, true) && is_string($staged) && !is_dir($staged));
+            if ($placed && is_dir($plugin)
+                && !$this->removeGuarded($plugin, $this->pluginRoots($plugin), $notes, PackageText::message('journal_unfinished_dir_removed', ['path' => $plugin]))) {
+                return false;
+            }
+        } elseif ($hasBackup) {
+            // 备份还在，目标目录只可能是新代
+            if (is_dir($plugin) && !$this->removeGuarded($plugin, $this->pluginRoots($plugin), $notes, PackageText::message('journal_unfinished_dir_removed', ['path' => $plugin]))) {
+                return false;
+            }
+            if (!self::ensureParent($plugin) || !$this->moveGuarded($backup, $plugin, $notes)) {
+                $notes[] = '无法恢复旧版插件目录 ' . $plugin;
+
+                return false;
+            }
+            $notes[] = '恢复旧版插件目录 ' . $plugin;
+        } else {
+            // 没有备份时只有目录仍是动作前代次才可继续，绝不删除唯一可运行的目录
+            $manifest = self::directoryFingerprint($plugin)['manifest_sha256'] ?? null;
+            $untouched = !in_array('backup', $steps, true) && !in_array('placed', $steps, true) && is_dir($plugin);
+            if (!$untouched && ($snapshot === null || $manifest !== $snapshot->manifestSha256)) {
+                $notes[] = PackageText::message('journal_package_dir_unverified', ['path' => $plugin]);
+
+                return false;
+            }
+        }
+
+        return $this->revertPackageLedger($data, $snapshot, $notes);
+    }
+
+    /**
+     * 账本可能已写而步骤尚未落盘，一律以账本现态对照动作前快照。
+     *
+     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} $data
+     * @param list<string> $notes
+     */
+    private function revertPackageLedger(array $data, ?PluginSnapshot $snapshot, array &$notes): bool
+    {
+        $app = $data['app'];
+        $registered = in_array('registered', $data['steps'], true);
+        if ($this->registry === null) {
+            if ($registered) {
+                $notes[] = PackageText::message('journal_registry_restore_missing', ['app' => $app]);
+            }
+
+            return !$registered;
+        }
+        try {
+            $current = $this->registry->snapshot($app);
+            if ($snapshot === null) {
+                if ($data['kind'] !== 'install') {
+                    if ($registered) {
+                        $notes[] = PackageText::message('journal_registry_snapshot_missing');
+                    }
+
+                    return !$registered;
+                }
+                if ($current !== null && $current->state !== 'uninstalled') {
+                    // 从未登记过的安装回滚记成 uninstalled，行保留与 keep 口径一致
+                    $this->registry->recordUninstall($app, false);
+                }
+
+                return true;
+            }
+            if ($current !== null && self::sameSnapshot($current, $snapshot)) {
+                return true;
+            }
+            if ($current === null || $snapshot->stateVersion === null
+                || $current->stateVersion !== $snapshot->stateVersion + 1) {
+                $notes[] = PackageText::message('journal_registry_generation_mismatch');
+
+                return false;
+            }
+            $this->registry->restore($app, $snapshot, $current->stateVersion);
+            $restored = $this->registry->snapshot($app);
+            if ($restored !== null && self::sameSnapshot($restored, $snapshot)) {
+                $notes[] = PackageText::message('journal_registry_restored', ['app' => $app]);
+
+                return true;
+            }
+            $notes[] = PackageText::message('journal_registry_restore_failed', [
+                'app' => $app,
+                'message' => PackageText::message('journal_registry_restore_mismatch'),
+            ]);
+        } catch (\Throwable $error) {
+            $notes[] = PackageText::message('journal_registry_restore_failed', ['app' => $app, 'message' => $error->getMessage()]);
+        }
+
+        return false;
     }
 
     /**

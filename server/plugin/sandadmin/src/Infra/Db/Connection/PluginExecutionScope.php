@@ -212,9 +212,9 @@ final class PluginExecutionScope
         return $this->plugins === $registry;
     }
 
-    public function installedVersion(string $pluginCode): ?string
+    public function enabledVersion(string $pluginCode): ?string
     {
-        return $this->plugins->installedVersion($pluginCode);
+        return $this->plugins->enabledVersion($pluginCode);
     }
 
     private function assertExecutable(string $pluginCode): void

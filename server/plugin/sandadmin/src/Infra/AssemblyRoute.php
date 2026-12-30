@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra;
 
+use Sandadmin\Bootstrap\PluginActivation;
 use Webman\Route;
 
 /**
@@ -25,7 +26,9 @@ final class AssemblyRoute extends Route
             throw KernelLocationException::invalidAssembly('routes', '装配快照未就位，拒绝加载路由');
         }
         foreach ($snapshot->routeFiles as $file) {
-            AssemblyConfig::readFile($file);
+            if (!PluginActivation::skipsRouteFile($file)) {
+                AssemblyConfig::readFile($file);
+            }
         }
     }
 }
