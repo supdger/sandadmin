@@ -10,12 +10,15 @@ namespace Sandadmin\Tests\Unit\Bootstrap;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\GeneratedIntegrity;
+use Sandadmin\Http\Middleware\PluginStateMiddleware;
 use Sandadmin\Tests\Support\FileKit;
+use Sandadmin\Tests\Support\HostFixture;
 use Sandadmin\Tests\Support\PackageKit;
 
 /**
  * SAND_PLUGIN_DIR 指向默认目录之外时的整机启动：启停状态决定插件启动项与
- * 旧式路由是否装载，契约式路由停用时回 403，启停与启动守卫用同一插件根。
+ * 旧式路由是否装载，契约式路由停用时回 403，启停与启动守卫用同一插件根；
+ * 同一 Worker 不重启时，停用与目录/清单移走均立即拦住旧式闭包与控制器路由，宿主路由不受影响。
  */
 final class PluginHostBootTest extends TestCase
 {
@@ -38,6 +41,14 @@ final class PluginHostBootTest extends TestCase
             . 'new \Sandadmin\Module\Package\MemoryPluginRegistry(' . var_export($this->dir . '/ledger.state', true) . ")]);\nreturn \$container;",
             (string) file_get_contents($container),
         ));
+        $this->write('server/config/route.php', <<<'PHP'
+<?php
+declare(strict_types=1);
+\Webman\Route::get('/host/ping', static function (): \support\Response {
+    file_put_contents(dirname(BASE_PATH) . '/hits-host', '1', FILE_APPEND);
+    return new \support\Response(200, [], 'host-ok');
+});
+PHP);
         $this->write('server/build-manifest.json', '{"build_kind":"development"}');
         $this->write('contract/openapi.yaml', (string) file_get_contents(PackageKit::repoRoot() . '/contract/openapi.yaml'));
         $this->writeLegacyPlugin();
@@ -65,11 +76,12 @@ final class PluginHostBootTest extends TestCase
 
         self::assertSame([
             'legacy_status' => 404,
+            'closure_status' => 404,
             'legacy_boot' => false,
             'contract_registered' => true,
             'contract_status' => 403,
             'contract_body' => 'PLUGIN_DISABLED',
-        ], array_diff_key($this->boot(), ['legacy_body' => true]));
+        ], array_diff_key($this->boot(), ['legacy_body' => true, 'closure_body' => true]));
     }
 
     public function testEnabledPluginsServeAfterRestartAndStopOnDisable(): void
@@ -79,6 +91,8 @@ final class PluginHostBootTest extends TestCase
         self::assertSame([
             'legacy_status' => 200,
             'legacy_body' => 'legacy-ok',
+            'closure_status' => 200,
+            'closure_body' => 'closure-ok',
             'legacy_boot' => true,
             'contract_registered' => true,
             'contract_status' => 200,
@@ -87,7 +101,179 @@ final class PluginHostBootTest extends TestCase
 
         $stopped = $this->boot('disable-after-boot');
         self::assertSame(403, $stopped['legacy_status']);
+        self::assertSame(403, $stopped['closure_status']);
         self::assertStringContainsString('PLUGIN_DISABLED', json_encode($stopped['legacy_body'], JSON_THROW_ON_ERROR));
+        self::assertStringContainsString('PLUGIN_DISABLED', json_encode($stopped['closure_body'], JSON_THROW_ON_ERROR));
+    }
+
+    public function testSameWorkerBlocksLegacyClosureAndControllerAfterDisableAndRemoval(): void
+    {
+        $this->writeLedger('installed');
+
+        $lifecycle = $this->boot('same-worker-lifecycle');
+
+        // 1. 启用态：旧式控制器、旧式闭包、非 plugin\ 命名空间控制器与宿主路由全部正常执行
+        $active = $lifecycle['active'] ?? null;
+        self::assertIsArray($active);
+        self::assertSame(['status' => 200, 'code' => '', 'body' => 'legacy-ok'], $active['controller']);
+        self::assertSame(['status' => 200, 'code' => '', 'body' => 'closure-ok'], $active['closure']);
+        self::assertSame(['status' => 200, 'code' => '', 'body' => 'custom-ok'], $active['custom']);
+        self::assertSame(['status' => 200, 'code' => '', 'body' => 'host-ok'], $active['host']);
+        self::assertSame(
+            ['controller' => 1, 'closure' => 1, 'custom' => 1, 'cold' => 0, 'host' => 1],
+            $active['hits'],
+        );
+
+        // 2. 同一 Worker 不重启，插件停用提交后：热缓存与冷路径旧式路由全部返回 403 PLUGIN_DISABLED，处理器零新增执行
+        $disabled = $lifecycle['disabled'] ?? null;
+        self::assertIsArray($disabled);
+        foreach (['controller', 'closure', 'custom', 'cold_controller', 'cold_closure'] as $routeKind) {
+            self::assertIsArray($disabled[$routeKind]);
+            self::assertSame(403, $disabled[$routeKind]['status'], "停用后 {$routeKind} 必须返回 403");
+            self::assertSame('PLUGIN_DISABLED', $disabled[$routeKind]['code'], "停用后 {$routeKind} 必须返回 PLUGIN_DISABLED");
+        }
+        self::assertSame(['status' => 200, 'code' => '', 'body' => 'host-ok'], $disabled['host']);
+        self::assertSame(
+            ['controller' => 1, 'closure' => 1, 'custom' => 1, 'cold' => 0, 'host' => 2],
+            $disabled['hits'],
+            '停用后插件处理器不得执行，宿主路由正常递增',
+        );
+
+        // 3. 同一 Worker 不重启，单独移走清单 manifest.json 后：即使账本为启用态，驻留路由仍返回 403 PLUGIN_DISABLED
+        $manifestMoved = $lifecycle['manifest_moved'] ?? null;
+        self::assertIsArray($manifestMoved);
+        foreach (['controller', 'closure', 'custom'] as $routeKind) {
+            self::assertIsArray($manifestMoved[$routeKind]);
+            self::assertSame(403, $manifestMoved[$routeKind]['status'], "清单移走后 {$routeKind} 必须返回 403");
+            self::assertSame('PLUGIN_DISABLED', $manifestMoved[$routeKind]['code']);
+        }
+        self::assertSame(['status' => 200, 'code' => '', 'body' => 'host-ok'], $manifestMoved['host']);
+        self::assertSame(
+            ['controller' => 1, 'closure' => 1, 'custom' => 1, 'cold' => 0, 'host' => 3],
+            $manifestMoved['hits'],
+        );
+
+        // 4. 同一 Worker 不重启，整个插件目录移走后（无论账本是否仍留行或已 purge 删行）：驻留路由继续拒绝，宿主正常
+        foreach (['dir_removed_enabled_ledger', 'dir_removed_purged_ledger'] as $stageKey) {
+            $stage = $lifecycle[$stageKey] ?? null;
+            self::assertIsArray($stage);
+            foreach (['controller', 'closure', 'custom', 'cold_controller', 'cold_closure'] as $routeKind) {
+                self::assertIsArray($stage[$routeKind]);
+                self::assertSame(403, $stage[$routeKind]['status'], "{$stageKey} 下 {$routeKind} 必须返回 403");
+                self::assertSame('PLUGIN_DISABLED', $stage[$routeKind]['code']);
+            }
+            self::assertSame(['status' => 200, 'code' => '', 'body' => 'host-ok'], $stage['host']);
+        }
+        $purged = $lifecycle['dir_removed_purged_ledger'];
+        self::assertIsArray($purged);
+        self::assertSame(
+            ['controller' => 1, 'closure' => 1, 'custom' => 1, 'cold' => 0, 'host' => 5],
+            $purged['hits'],
+            '目录移走后任何驻留插件路由处理器均不得执行，宿主路由正常响应',
+        );
+    }
+
+    public function testAssemblyModeBlocksLegacyClosureAndControllerAfterDisableAndRemoval(): void
+    {
+        $assemblyHost = new HostFixture('sand-asm-route-gate-');
+        try {
+            $assemblyHost->createAssemblyHost();
+            $serverRoot = PackageKit::repoRoot() . '/server';
+            $assemblyHost->write('support/bootstrap.php', "<?php\nrequire " . var_export($serverRoot . '/support/bootstrap.php', true) . ";\n");
+            $assemblyHost->write('config/plugin/sandadmin/assembly.php', "<?php\nreturn ['enabled' => true];\n");
+            $assemblyHost->write(
+                'config/middleware.php',
+                "<?php\nreturn ['@' => [" . var_export(PluginStateMiddleware::class, true) . "]];\n",
+            );
+            $assemblyHost->write(
+                'config/container.php',
+                "<?php\n\$container = new Webman\\Container();\n"
+                . "\$container->addDefinitions([\\Sandadmin\\Module\\Package\\PluginRegistry::class => static fn () => "
+                . 'new \Sandadmin\Module\Package\MemoryPluginRegistry(' . var_export($assemblyHost->root . '/ledger.state', true) . ")]);\n"
+                . "return \$container;\n",
+            );
+            $assemblyHost->write('config/log.php', <<<'PHP'
+<?php
+return ['default' => ['handlers' => [['class' => Monolog\Handler\NullHandler::class, 'constructor' => []]]]];
+PHP);
+            $assemblyHost->write('plugin/sandadmin/config/route.php', <<<'PHP'
+<?php
+declare(strict_types=1);
+\Webman\Route::get('/asm-host/ping', static function (): \support\Response {
+    file_put_contents(BASE_PATH . '/hits-host', '1', FILE_APPEND);
+    return new \support\Response(200, [], 'asm-host-ok');
+});
+PHP);
+            $assemblyHost->write('plugin/sand-legacy/manifest.json', '{}');
+            $assemblyHost->write('plugin/sand-legacy/config/app.php', "<?php\nreturn ['enable' => true];\n");
+            $assemblyHost->write('plugin/sand-legacy/config/autoload.php', "<?php\nreturn ['files' => [BASE_PATH . '/plugin/sand-legacy/classes.php']];\n");
+            $assemblyHost->write('plugin/sand-legacy/classes.php', <<<'PHP'
+<?php
+namespace plugin\sandlegacy\controller;
+final class AsmPingController
+{
+    public function index(\Webman\Http\Request $request): \support\Response
+    {
+        file_put_contents(BASE_PATH . '/hits-controller', '1', FILE_APPEND);
+        return new \support\Response(200, [], 'asm-legacy-ok');
+    }
+}
+PHP);
+            $assemblyHost->write('plugin/sand-legacy/config/route.php', <<<'PHP'
+<?php
+\Webman\Route::get('/asm-legacy/ping', [\plugin\sandlegacy\controller\AsmPingController::class, 'index']);
+\Webman\Route::get('/asm-legacy/closure', static function (): \support\Response {
+    file_put_contents(BASE_PATH . '/hits-closure', '1', FILE_APPEND);
+    return new \support\Response(200, [], 'asm-closure-ok');
+});
+PHP);
+            $assemblyHost->writeJson('ledger.state', [
+                'sand-legacy' => ['version' => '0.1.0', 'state' => 'installed', 'state_version' => 1],
+            ]);
+            $assemblyHost->signAssembly(
+                ['plugin/sand-legacy/config/route.php', 'plugin/sandadmin/config/route.php'],
+                ['plugin/sand-legacy/classes.php'],
+            );
+
+            $command = 'env APP_ENV=test '
+                . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__, 2) . '/Support/plugin-assembly-route-child.php')
+                . ' ' . escapeshellarg($assemblyHost->root) . ' ' . escapeshellarg($serverRoot) . ' 2>&1';
+            exec($command, $output, $code);
+            $result = json_decode((string) end($output), true);
+            self::assertSame(0, $code, implode("\n", $output));
+            self::assertIsArray($result, implode("\n", $output));
+
+            $active = $result['active'] ?? null;
+            self::assertIsArray($active);
+            self::assertSame(['status' => 200, 'code' => '', 'body' => 'asm-legacy-ok'], $active['controller']);
+            self::assertSame(['status' => 200, 'code' => '', 'body' => 'asm-closure-ok'], $active['closure']);
+            self::assertSame(['status' => 200, 'code' => '', 'body' => 'asm-host-ok'], $active['host']);
+            self::assertSame(['controller' => 1, 'closure' => 1, 'host' => 1], $active['hits']);
+
+            $disabled = $result['disabled'] ?? null;
+            self::assertIsArray($disabled);
+            self::assertIsArray($disabled['controller']);
+            self::assertIsArray($disabled['closure']);
+            self::assertSame(403, $disabled['controller']['status']);
+            self::assertSame('PLUGIN_DISABLED', $disabled['controller']['code']);
+            self::assertSame(403, $disabled['closure']['status']);
+            self::assertSame('PLUGIN_DISABLED', $disabled['closure']['code']);
+            self::assertSame(['status' => 200, 'code' => '', 'body' => 'asm-host-ok'], $disabled['host']);
+            self::assertSame(['controller' => 1, 'closure' => 1, 'host' => 2], $disabled['hits']);
+
+            $removed = $result['removed'] ?? null;
+            self::assertIsArray($removed);
+            self::assertIsArray($removed['controller']);
+            self::assertIsArray($removed['closure']);
+            self::assertSame(403, $removed['controller']['status']);
+            self::assertSame('PLUGIN_DISABLED', $removed['controller']['code']);
+            self::assertSame(403, $removed['closure']['status']);
+            self::assertSame('PLUGIN_DISABLED', $removed['closure']['code']);
+            self::assertSame(['status' => 200, 'code' => '', 'body' => 'asm-host-ok'], $removed['host']);
+            self::assertSame(['controller' => 1, 'closure' => 1, 'host' => 3], $removed['hits']);
+        } finally {
+            $assemblyHost->remove();
+        }
     }
 
     /** 按演练账本的落盘格式写状态；账本锁由子进程持有到退出，父进程不实例化账本。 */
@@ -117,14 +303,58 @@ final class PluginHostBootTest extends TestCase
         $this->write('custom-plugins/sand-legacy/config/app.php', "<?php\nreturn ['enable' => true];\n");
         $this->write('custom-plugins/sand-legacy/config/autoload.php', "<?php\nreturn ['files' => [dirname(__DIR__) . '/classes.php']];\n");
         $this->write('custom-plugins/sand-legacy/config/bootstrap.php', "<?php\nreturn [\\plugin\\sandlegacy\\Boot::class];\n");
-        $this->write('custom-plugins/sand-legacy/classes.php', "<?php\nnamespace plugin\\sandlegacy {\n"
-            . "    final class Boot implements \\Webman\\Bootstrap {\n"
-            . "        public static function start(mixed \$worker): void { file_put_contents(dirname(BASE_PATH) . '/legacy-booted', '1'); }\n    }\n}\n"
-            . "namespace plugin\\sandlegacy\\controller {\n"
-            . "    final class PingController {\n"
-            . "        public function index(\$request) { return new \\support\\Response(200, [], 'legacy-ok'); }\n    }\n}\n");
-        $this->write('custom-plugins/sand-legacy/config/route.php', "<?php\n"
-            . "\\Webman\\Route::get('/legacy/ping', [\\plugin\\sandlegacy\\controller\\PingController::class, 'index']);\n");
+        $this->write('custom-plugins/sand-legacy/classes.php', <<<'PHP'
+<?php
+namespace plugin\sandlegacy {
+    final class Boot implements \Webman\Bootstrap
+    {
+        public static function start(mixed $worker): void
+        {
+            file_put_contents(dirname(BASE_PATH) . '/legacy-booted', '1');
+        }
+    }
+}
+namespace plugin\sandlegacy\controller {
+    final class PingController
+    {
+        public function index(\Webman\Http\Request $request): \support\Response
+        {
+            file_put_contents(dirname(BASE_PATH) . '/hits-controller', '1', FILE_APPEND);
+            return new \support\Response(200, [], 'legacy-ok');
+        }
+
+        public function cold(\Webman\Http\Request $request): \support\Response
+        {
+            file_put_contents(dirname(BASE_PATH) . '/hits-cold', '1', FILE_APPEND);
+            return new \support\Response(200, [], 'cold-controller-ok');
+        }
+    }
+}
+namespace SandLegacyCustom\Http {
+    final class CustomController
+    {
+        public function index(\Webman\Http\Request $request): \support\Response
+        {
+            file_put_contents(dirname(BASE_PATH) . '/hits-custom', '1', FILE_APPEND);
+            return new \support\Response(200, [], 'custom-ok');
+        }
+    }
+}
+PHP);
+        $this->write('custom-plugins/sand-legacy/config/route.php', <<<'PHP'
+<?php
+\Webman\Route::get('/legacy/ping', [\plugin\sandlegacy\controller\PingController::class, 'index']);
+\Webman\Route::get('/legacy/cold-controller', [\plugin\sandlegacy\controller\PingController::class, 'cold']);
+\Webman\Route::get('/legacy/custom', [\SandLegacyCustom\Http\CustomController::class, 'index']);
+\Webman\Route::get('/legacy/closure', static function (): \support\Response {
+    file_put_contents(dirname(BASE_PATH) . '/hits-closure', '1', FILE_APPEND);
+    return new \support\Response(200, [], 'closure-ok');
+});
+\Webman\Route::get('/legacy/cold-closure', static function (): \support\Response {
+    file_put_contents(dirname(BASE_PATH) . '/hits-cold', '1', FILE_APPEND);
+    return new \support\Response(200, [], 'cold-closure-ok');
+});
+PHP);
     }
 
     private function writeContractPlugin(): void

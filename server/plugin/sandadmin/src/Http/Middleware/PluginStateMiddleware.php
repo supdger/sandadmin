@@ -25,14 +25,17 @@ final class PluginStateMiddleware implements MiddlewareInterface
 {
     public function process(Request $request, callable $handler): Response
     {
-        $app = get_object_vars($request)['plugin'] ?? '';
-        if (is_string($app) && !PluginActivation::allowsRequest($app)) {
+        if (!PluginActivation::allowsHttpRequest($request)) {
+            $contexts = new RequestContextStore();
+            $requestId = $contexts->ensure($request)->requestId;
+            $contexts->clear();
+
             return (new JsonErrorResponse())->fromBody(new ErrorBody(
                 403,
                 ErrorCodeRegistry::PLUGIN_DISABLED,
                 ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DISABLED),
                 [],
-                (new RequestContextStore())->ensure($request)->requestId,
+                $requestId,
             ));
         }
         $response = ($handler)($request);

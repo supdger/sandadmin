@@ -26,11 +26,16 @@ final class AssemblyRoute extends Route
         if ($snapshot === null) {
             throw KernelLocationException::invalidAssembly('routes', '装配快照未就位，拒绝加载路由');
         }
-        $blocked = PluginActivation::blocked(KernelLocationGuard::assert(base_path()));
+        $paths = KernelLocationGuard::assert(base_path());
+        $blocked = PluginActivation::blocked($paths);
+        $loaded = [];
         foreach ($snapshot->routeFiles as $file) {
             if (!PluginActivation::skipsRouteFile($file, $blocked)) {
+                $before = count(self::getRoutes());
                 AssemblyConfig::readFile($file);
+                $loaded += PluginActivation::collectFileRoutes($paths, $file, array_slice(self::getRoutes(), $before));
             }
         }
+        PluginActivation::mountRoutes($paths, $loaded);
     }
 }

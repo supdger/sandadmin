@@ -9,12 +9,15 @@ use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Tests\Support\FileKit;
+use Webman\Http\Response;
 use Webman\Route;
 use Workerman\Connection\TcpConnection;
 
-// 在临时宿主上真实执行 support/bootstrap.php（等价一次重启），再发请求。
-// 账本由临时宿主 config/container.php 登记。参数：<宿主 server 目录> [disable-after-boot]
+// 在临时宿主上真实执行 support/bootstrap.php，再经同一 Webman\App 实例发 HTTP 请求。
+// 账本由临时宿主 config/container.php 登记。参数：<宿主 server 目录> [mode]
 $host = $argv[1];
+$mode = $argv[2] ?? '';
 define('BASE_PATH', $host);
 require dirname(__DIR__, 4) . '/vendor/autoload.php';
 // 生成类须取临时宿主按自定义插件根生成的那一份
@@ -25,9 +28,6 @@ $ledger = \support\Container::get(PluginRegistry::class);
 if (!$ledger instanceof PluginRegistry) {
     fwrite(STDERR, "临时宿主没有登记插件账本\n");
     exit(1);
-}
-if (($argv[2] ?? '') === 'disable-after-boot') {
-    $ledger->recordDisable('sand-legacy');
 }
 
 $connection = new class extends TcpConnection {
@@ -57,14 +57,149 @@ $connection = new class extends TcpConnection {
     {
         return '127.0.0.1';
     }
+
+    public function takeSent(): mixed
+    {
+        $sent = $this->sent;
+        $this->sent = null;
+
+        return $sent;
+    }
 };
 $app = new \Webman\App(\support\Request::class, \support\Log::channel('default'), app_path(), public_path());
-$app->onMessage($connection, new \support\Request("GET /legacy/ping HTTP/1.1\r\nHost: example.test\r\n\r\n"));
-$legacy = $connection->sent;
-if (!$legacy instanceof \Webman\Http\Response) {
-    fwrite(STDERR, "旧式路由没有返回响应\n");
-    exit(1);
+
+/**
+ * @return array{status: int, code: string, body: string}
+ */
+$requestOnce = static function (string $uri) use ($app, $connection): array {
+    $app->onMessage($connection, new \support\Request("GET {$uri} HTTP/1.1\r\nHost: example.test\r\n\r\n"));
+    $response = $connection->takeSent();
+    if (!$response instanceof Response) {
+        fwrite(STDERR, "路由 {$uri} 没有返回响应\n");
+        exit(1);
+    }
+    $raw = $response->rawBody();
+    $decoded = json_decode($raw, true);
+
+    return [
+        'status' => $response->getStatusCode(),
+        'code' => is_array($decoded) && is_string($decoded['code'] ?? null) ? $decoded['code'] : '',
+        'body' => $raw,
+    ];
+};
+
+$root = dirname($host);
+$hitCount = static function (string $name) use ($root): int {
+    $file = $root . '/hits-' . $name;
+    if (!is_file($file)) {
+        return 0;
+    }
+    $content = (string) file_get_contents($file);
+
+    return strlen($content);
+};
+
+if ($mode === 'same-worker-lifecycle') {
+    $pluginRoot = getenv('SAND_PLUGIN_DIR');
+    $legacyDir = (is_string($pluginRoot) && $pluginRoot !== '' ? $pluginRoot : $host . '/plugin') . '/sand-legacy';
+
+    $active = [
+        'controller' => $requestOnce('/legacy/ping'),
+        'closure' => $requestOnce('/legacy/closure'),
+        'custom' => $requestOnce('/legacy/custom'),
+        'host' => $requestOnce('/host/ping'),
+        'hits' => [
+            'controller' => $hitCount('controller'),
+            'closure' => $hitCount('closure'),
+            'custom' => $hitCount('custom'),
+            'cold' => $hitCount('cold'),
+            'host' => $hitCount('host'),
+        ],
+    ];
+
+    // 同一 Worker 不重启：提交停用后，热缓存路由与冷路由均立即返回 403 PLUGIN_DISABLED，处理器不执行
+    $ledger->recordDisable('sand-legacy');
+    $disabled = [
+        'controller' => $requestOnce('/legacy/ping'),
+        'closure' => $requestOnce('/legacy/closure'),
+        'custom' => $requestOnce('/legacy/custom'),
+        'cold_controller' => $requestOnce('/legacy/cold-controller'),
+        'cold_closure' => $requestOnce('/legacy/cold-closure'),
+        'host' => $requestOnce('/host/ping'),
+        'hits' => [
+            'controller' => $hitCount('controller'),
+            'closure' => $hitCount('closure'),
+            'custom' => $hitCount('custom'),
+            'cold' => $hitCount('cold'),
+            'host' => $hitCount('host'),
+        ],
+    ];
+
+    // 同一 Worker 不重启：恢复账本为启用态但移走清单 manifest.json，验证清单移走后驻留路由立即拒绝
+    $ledger->recordEnable('sand-legacy');
+    $manifest = $legacyDir . '/manifest.json';
+    $manifestBackup = $root . '/manifest.json.moved';
+    if (!rename($manifest, $manifestBackup)) {
+        fwrite(STDERR, "无法移走插件清单\n");
+        exit(1);
+    }
+    $manifestMoved = [
+        'controller' => $requestOnce('/legacy/ping'),
+        'closure' => $requestOnce('/legacy/closure'),
+        'custom' => $requestOnce('/legacy/custom'),
+        'host' => $requestOnce('/host/ping'),
+        'hits' => [
+            'controller' => $hitCount('controller'),
+            'closure' => $hitCount('closure'),
+            'custom' => $hitCount('custom'),
+            'cold' => $hitCount('cold'),
+            'host' => $hitCount('host'),
+        ],
+    ];
+
+    // 同一 Worker 不重启：把整个插件目录移走（先保留账本启用行，再 purge 删掉账本行），驻留路由均继续拒绝
+    FileKit::removeTree($legacyDir);
+    $removedEnabled = [
+        'controller' => $requestOnce('/legacy/ping'),
+        'closure' => $requestOnce('/legacy/closure'),
+        'custom' => $requestOnce('/legacy/custom'),
+        'cold_controller' => $requestOnce('/legacy/cold-controller'),
+        'cold_closure' => $requestOnce('/legacy/cold-closure'),
+        'host' => $requestOnce('/host/ping'),
+    ];
+    $ledger->recordUninstall('sand-legacy', true);
+    $removedPurged = [
+        'controller' => $requestOnce('/legacy/ping'),
+        'closure' => $requestOnce('/legacy/closure'),
+        'custom' => $requestOnce('/legacy/custom'),
+        'cold_controller' => $requestOnce('/legacy/cold-controller'),
+        'cold_closure' => $requestOnce('/legacy/cold-closure'),
+        'host' => $requestOnce('/host/ping'),
+        'hits' => [
+            'controller' => $hitCount('controller'),
+            'closure' => $hitCount('closure'),
+            'custom' => $hitCount('custom'),
+            'cold' => $hitCount('cold'),
+            'host' => $hitCount('host'),
+        ],
+    ];
+
+    echo "\n" . json_encode([
+        'active' => $active,
+        'disabled' => $disabled,
+        'manifest_moved' => $manifestMoved,
+        'dir_removed_enabled_ledger' => $removedEnabled,
+        'dir_removed_purged_ledger' => $removedPurged,
+    ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    exit(0);
 }
+
+if ($mode === 'disable-after-boot') {
+    $ledger->recordDisable('sand-legacy');
+}
+
+$legacy = $requestOnce('/legacy/ping');
+$closure = $requestOnce('/legacy/closure');
 
 $path = '/api/admin/v1/plugin/sand-contract/notes';
 $handler = 'plugin\\sandcontract\\controller\\NoteController::index';
@@ -89,9 +224,11 @@ $contract = $kernel->dispatchPluginHttp('GET', $path, $handler, new \support\Req
 $body = json_decode($contract->rawBody(), true);
 
 echo "\n" . json_encode([
-    'legacy_status' => $legacy->getStatusCode(),
-    'legacy_body' => $legacy->rawBody(),
-    'legacy_boot' => is_file(dirname($host) . '/legacy-booted'),
+    'legacy_status' => $legacy['status'],
+    'legacy_body' => $legacy['body'],
+    'closure_status' => $closure['status'],
+    'closure_body' => $closure['body'],
+    'legacy_boot' => is_file($root . '/legacy-booted'),
     'contract_registered' => Route::dispatch('GET', $path)[0] === 1,
     'contract_status' => $contract->getStatusCode(),
     'contract_body' => is_array($body) ? ($body['code'] ?? '') : $contract->rawBody(),

@@ -238,3 +238,4 @@ Route::load(array_values(array_filter(
     $paths,
     static fn (string $path): bool => !\Sandadmin\Bootstrap\PluginActivation::skipsRouteFile($path . '/route.php', $blockedPlugins),
 )));
+\Sandadmin\Bootstrap\PluginActivation::mountRoutes($kernelPaths);
