@@ -14,7 +14,7 @@ use Workerman\Connection\TcpConnection;
 // 参数：<临时宿主目录> <本仓 server 目录>
 $host = $argv[1];
 $serverRoot = $argv[2];
-define('BASE_PATH', $host);
+define('BASE_PATH', realpath($host) ?: $host);
 require $serverRoot . '/vendor/autoload.php';
 require $host . '/support/bootstrap.php';
 

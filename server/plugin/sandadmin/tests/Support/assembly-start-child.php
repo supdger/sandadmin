@@ -17,7 +17,7 @@ use Sandadmin\Infra\AssemblyRoute;
 use Webman\Route;
 
 [, $hostRoot, $serverRoot, $entry] = $argv;
-define('BASE_PATH', $hostRoot);
+define('BASE_PATH', realpath($hostRoot) ?: $hostRoot);
 define('TRACE_FILE', $hostRoot . '/trace.log');
 require $serverRoot . '/vendor/autoload.php';
 ClassLoader::getRegisteredLoaders()[$serverRoot . '/vendor']->addPsr4('Demo\\', $hostRoot . '/plugin/demo/src');

@@ -14,7 +14,7 @@ use Sandadmin\Contract\HostGeneration;
 use Webman\Route;
 
 [, $hostRoot, $serverRoot] = $argv;
-define('BASE_PATH', $hostRoot);
+define('BASE_PATH', realpath($hostRoot) ?: $hostRoot);
 require $serverRoot . '/vendor/autoload.php';
 // 内核类改从临时宿主加载，读到的才是本次发布进去的生成物
 spl_autoload_register(static function (string $class) use ($hostRoot): void {
