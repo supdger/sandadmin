@@ -946,6 +946,7 @@ final class MigrationRunner
         }
 
         // 数据库会话关闭在活动列表里消散有毫秒级延迟；真实存活消费者重试后仍会被拒绝。
+        // PostgreSQL 自动清理进程不是消费者；类型不可见（NULL）的会话仍按消费者拒绝。
         for ($attempt = 0; $attempt < 10; $attempt++) {
             if ($this->dialect() === MigrationDialect::Mysql) {
                 $count = $this->conn->fetchOne(
@@ -955,7 +956,8 @@ final class MigrationRunner
             } else {
                 $count = $this->conn->fetchOne(
                     'SELECT COUNT(*) FROM pg_stat_activity'
-                    . ' WHERE pid <> pg_backend_pid() AND datname = current_database()',
+                    . ' WHERE pid <> pg_backend_pid() AND datname = current_database()'
+                    . " AND backend_type IS DISTINCT FROM 'autovacuum worker'",
                 );
             }
             if (!is_int($count) && !(is_string($count) && ctype_digit($count))) {

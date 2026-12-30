@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Infra\Runtime;
 
+use Sandadmin\Module\Setup\SetupLayout;
+
 /**
  * 本机发布摘流旗标。旗标只表达发布门，不是依赖就绪状态；
  * 文件不可读或形状非法时按摘流处理，避免探针在发布窗口误报可接流。
@@ -30,7 +32,7 @@ final class ReleaseDrain
         if (!is_string($file) || $file === '') {
             $file = function_exists('runtime_path')
                 ? runtime_path() . '/release/drain.json'
-                : getcwd() . '/runtime/release/drain.json';
+                : SetupLayout::fromServerRoot((string) getcwd())->runtimePath('release/drain.json');
         }
 
         return new self($file);

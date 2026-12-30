@@ -8,7 +8,6 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Db;
 
 use Doctrine\DBAL\Driver\PDO\Exception;
-use Doctrine\DBAL\Driver\PDO\Result;
 use Doctrine\DBAL\Driver\Result as ResultInterface;
 use Doctrine\DBAL\Driver\Statement as StatementInterface;
 use Doctrine\DBAL\ParameterType;
@@ -16,23 +15,25 @@ use PDO;
 use PDOException;
 use PDOStatement;
 
+/** 进程连接的预编译语句：经租约访问裸语句，物理会话更替后执行明确失败。 */
 final class ProcessPdoStatement implements StatementInterface
 {
     public function __construct(
-        private readonly PDOStatement $statement,
+        private readonly PdoStatementLease $lease,
         private readonly ProcessDatabase $database,
         private readonly int $generation,
     ) {
-        if ($this->statement instanceof SlowPdoStatement) {
-            $this->statement->useEntry('dbal_prepared_execute');
+        $statement = $this->lease->statement();
+        if ($statement instanceof SlowPdoStatement) {
+            $statement->useEntry('dbal_prepared_execute');
         }
     }
 
     public function bindValue(int|string $param, mixed $value, ParameterType $type): void
     {
-        $this->assertCurrentGeneration();
+        $statement = $this->statement();
         try {
-            $this->statement->bindValue($param, $value, $this->convertParamType($type));
+            $statement->bindValue($param, $value, $this->convertParamType($type));
         } catch (PDOException $exception) {
             throw PdoError::note($this->database, $exception);
         }
@@ -40,17 +41,28 @@ final class ProcessPdoStatement implements StatementInterface
 
     public function execute(): ResultInterface
     {
-        $this->assertCurrentGeneration();
+        $statement = $this->statement();
         $started = microtime(true);
         try {
-            $this->statement->execute();
+            $statement->execute();
         } catch (PDOException $exception) {
             throw PdoError::note($this->database, $exception);
         } finally {
             $this->database->noteQuery(microtime(true) - $started);
         }
 
-        return new Result($this->statement);
+        return new ProcessPdoResult($this->lease);
+    }
+
+    /** @throws Exception */
+    private function statement(): PDOStatement
+    {
+        $this->assertCurrentGeneration();
+        try {
+            return $this->lease->statement();
+        } catch (PDOException $exception) {
+            throw Exception::new($exception);
+        }
     }
 
     private function assertCurrentGeneration(): void

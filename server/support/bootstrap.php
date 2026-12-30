@@ -42,11 +42,14 @@ if ($worker) {
     }, time());
 }
 
-if (class_exists('Dotenv\Dotenv') && file_exists(base_path(false) . '/.env')) {
+$setupLayout = \Sandadmin\Module\Setup\SetupLayout::fromServerRoot(base_path(false));
+if (class_exists('Dotenv\Dotenv') && file_exists($setupLayout->envFile)) {
+    $envDirectory = dirname($setupLayout->envFile);
+    $envName = basename($setupLayout->envFile);
     if (method_exists('Dotenv\Dotenv', 'createUnsafeMutable')) {
-        Dotenv::createUnsafeMutable(base_path(false))->load();
+        Dotenv::createUnsafeMutable($envDirectory, $envName)->load();
     } else {
-        Dotenv::createMutable(base_path(false))->load();
+        Dotenv::createMutable($envDirectory, $envName)->load();
     }
 }
 

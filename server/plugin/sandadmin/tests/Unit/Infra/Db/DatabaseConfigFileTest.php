@@ -8,7 +8,10 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Db;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\ConnectionUsage;
 use Sandadmin\Infra\Db\Connection\NamedMigrationConnectionProvider;
+use Sandadmin\Infra\Db\DatabaseConfig;
 
 final class DatabaseConfigFileTest extends TestCase
 {
@@ -36,6 +39,10 @@ final class DatabaseConfigFileTest extends TestCase
         'DB_MIGRATION_PASSWORD',
         'DB_MIGRATION_SERVER_ID',
         'DB_SCHEMA',
+        'DB_URL',
+        'DB_TLS_MODE',
+        'DB_ALLOW_INSECURE_TRANSPORT',
+        'DB_INSECURE_TRANSPORT_REF',
     ];
 
     /** @var array<string, array{server: string|null, env: string|null}> */
@@ -246,6 +253,39 @@ final class DatabaseConfigFileTest extends TestCase
 
         $this->expectException(\RuntimeException::class);
         self::loadDatabaseFile();
+    }
+
+    public function testReplicaAndMigrationAccountDoNotInheritPrimaryUrl(): void
+    {
+        self::writeEnv('DB_URL', 'pgsql://appuser:pass@127.0.0.1:6543/app?sslmode=disable');
+        self::writeEnv('DB_ALLOW_INSECURE_TRANSPORT', 'true');
+        self::writeEnv('DB_INSECURE_TRANSPORT_REF', 'test-exception');
+        foreach (['READ' => 'reader', 'MIGRATION' => 'migrator'] as $role => $user) {
+            self::writeEnv('DB_' . $role . '_HOST', 'db.internal');
+            self::writeEnv('DB_' . $role . '_NAME', 'app_' . $user);
+            self::writeEnv('DB_' . $role . '_USER', $user);
+        }
+        $config = self::loadDatabaseFile();
+        $registry = ConnectionRegistry::fromDatabaseConfig($config);
+
+        foreach ([ConnectionUsage::RuntimeWrite, ConnectionUsage::RuntimeRead] as $usage) {
+            $registry->hostDatabase('default', $usage);
+        }
+        $connections = $config['connections'] ?? null;
+        self::assertIsArray($connections);
+        self::assertIsArray($connections['default']);
+        $migrations = $config['migration_connections'] ?? null;
+        self::assertIsArray($migrations);
+        foreach ([$connections['default']['read'] ?? null, $migrations['default'] ?? null] as $split) {
+            self::assertIsArray($split);
+            self::assertSame('', $split['url']);
+            $normalized = DatabaseConfig::normalize($split);
+            self::assertSame('db.internal', $normalized['host']);
+            self::assertSame(6543, $normalized['port'], '端口分项缺省时沿用主库 URL');
+            self::assertSame('', $normalized['password'], '副本与迁移账号不得借用主库口令');
+            self::assertIsArray($split['tls']);
+            self::assertSame('disable', $split['tls']['mode'], '主库 URL 里的 TLS 模式不得丢失');
+        }
     }
 
     /**

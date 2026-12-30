@@ -25,7 +25,7 @@ final class SetupRateLimiter
 
     public static function forServerRoot(string $serverRoot, int $limit = self::DEFAULT_LIMIT, int $windowSeconds = self::DEFAULT_WINDOW_SECONDS): self
     {
-        return new self(rtrim($serverRoot, '/\\') . '/runtime/setup-ratelimit.json', $limit, $windowSeconds);
+        return new self(SetupLayout::fromServerRoot($serverRoot)->rateLimitPath(), $limit, $windowSeconds);
     }
 
     /**
