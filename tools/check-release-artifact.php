@@ -148,7 +148,10 @@ function releaseReadScannableFile(string $root, string $rel, array &$violations,
     return $content;
 }
 
-/** 解包 tar/zip；目录原样返回。返回数组第二项是需要清理的临时目录。 */
+/**
+ * 解包 tar/zip；目录原样返回。返回数组第二项是需要清理的临时目录。
+ * @return array{0:string,1:?string}
+ */
 function releaseOpenArtifact(string $artifact): array
 {
     if (is_dir($artifact)) {
