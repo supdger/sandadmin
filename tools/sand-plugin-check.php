@@ -486,10 +486,14 @@ function spcCheckStructure(string $pluginDir, array $manifest, array &$errors, b
     }
 
     $tablePrefix = (string) ($manifest['table_prefix'] ?? '');
+    // 迁移目录内容检查只在清单声明受控 migrations 时进行：databases 只是兼容宣告，
+    // 没有数据库变更的插件（纯前端/纯接口）不该被逼着带空迁移目录。
     $directories = [];
-    foreach (is_array($manifest['databases'] ?? null) ? $manifest['databases'] : [] as $database) {
-        if (is_string($database) && in_array($database, ['pgsql', 'mysql'], true)) {
-            $directories[$database] = 'database/migrations/' . $database;
+    if (is_array($manifest['migrations'] ?? null)) {
+        foreach (is_array($manifest['databases'] ?? null) ? $manifest['databases'] : [] as $database) {
+            if (is_string($database) && in_array($database, ['pgsql', 'mysql'], true)) {
+                $directories[$database] = 'database/migrations/' . $database;
+            }
         }
     }
     foreach ($directories as $database => $relativeDir) {

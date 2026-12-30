@@ -397,6 +397,20 @@ PHP);
     $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($missingDialect), $lines);
     sstAssert($status !== 0 && str_contains(implode("\n", $lines), '方言目录缺失'), '缺失方言迁移目录被拦截', implode("\n", $lines), $pass, $fail);
 
+    $noMigration = $workDir . '/no-migration';
+    mkdir($noMigration, 0755, true);
+    sstMustRun('cp -a ' . escapeshellarg($demoDir) . '/. ' . escapeshellarg($noMigration) . '/', '准备无迁移正例', $pass, $fail);
+    sstRemoveTree($noMigration . '/database');
+    $noMigrationManifest = sstJsonFile($noMigration . '/manifest.json');
+    if (is_array($noMigrationManifest)) {
+        unset($noMigrationManifest['migrations']);
+        file_put_contents($noMigration . '/manifest.json', json_encode($noMigrationManifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "
+");
+    }
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($noMigration), $lines);
+    sstAssert($status === 0, '无 migrations 声明的插件不被逼出迁移目录', implode("\n", $lines), $pass, $fail);
+
     $lines = [];
     $status = sstRun($php . ' ' . escapeshellarg($init) . ' --app=sand-system --out=' . escapeshellarg($workDir . '/reserved'), $lines);
     sstAssert($status !== 0, '宿主保留词 slug 被脚手架拒绝', implode("\n", $lines), $pass, $fail);
