@@ -264,6 +264,7 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
         post_id: values.post_id || null,
         role_ids: values.role_ids ?? [],
         ...(status !== undefined ? { status } : {}),
+        ...(isEdit ? {} : { confirm: true }),
       };
       if (isEdit && user) {
         const body: UserUpdate = { ...payload };

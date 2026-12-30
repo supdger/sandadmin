@@ -91,6 +91,33 @@ describe('UsersPage', () => {
     expect(screen.queryByText('确认调整高权限角色吗？')).not.toBeInTheDocument();
   });
 
+  it('新建用户时携带高危授权确认标记', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    let body: Record<string, unknown> | undefined;
+    server.use(
+      http.post('/api/admin/v1/users', async ({ request }) => {
+        body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(
+          { code: 'SUDO_REQUIRED', message: '这项高危操作需要先完成二次验证', request_id: 'test' },
+          { status: 403 },
+        );
+      }),
+    );
+    renderPage('/system/user?dept_id=dept-2');
+
+    await user.click(await screen.findByRole('button', { name: /添加用户/ }));
+    const sheet = await screen.findByRole('dialog');
+    await user.type(within(sheet).getByRole('textbox', { name: /姓名/ }), '新同事');
+    await user.type(within(sheet).getByRole('textbox', { name: /手机号/ }), '13900000001');
+    await user.type(sheet.querySelector('input[type="password"]') as HTMLInputElement, 'temp-pass-1');
+    await user.click(within(sheet).getByText('角色', { selector: 'label *, label' }).closest('.semi-form-field')!.querySelector('.semi-select')!);
+    await user.click((await screen.findAllByText('超级管理员')).at(-1)!);
+    await user.click(within(sheet).getByRole('button', { name: /创\s?建/ }));
+
+    await waitFor(() => expect(body?.confirm).toBe(true));
+  });
+
   it('当前登录的超管不能被勾选批量操作', async () => {
     setToken('mock-admin-token');
     renderPage();

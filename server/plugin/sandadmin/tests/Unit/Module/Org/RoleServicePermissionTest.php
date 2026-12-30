@@ -429,6 +429,34 @@ final class RoleServicePermissionTest extends TestCase
         )));
     }
 
+    public function testRemoveWithAdminTierReplacementRequiresActiveSudo(): void
+    {
+        $oldRoleId = $this->addRole('待删普通角色');
+        $replacementRoleId = $this->addRole('高危替换角色');
+        $this->connection->insert('sand_system_role_permission', [
+            'role_id' => $replacementRoleId,
+            'permission_code' => PermissionRegistry::USER_CREATE,
+        ]);
+        $this->connection->insert('sand_system_user', ['nickname' => '待移成员']);
+        $userId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $oldRoleId]);
+
+        try {
+            $this->service()->remove($oldRoleId, $replacementRoleId, new OrgActor(0, '未二次验证超管', null, true, ['*']), 'req-replace-admin', '127.0.0.1', 'phpunit');
+            self::fail('换成高危角色必须先完成二次验证');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('SUDO_REQUIRED', $error->errorCode);
+        }
+        self::assertSame($oldRoleId, OrgSql::int($this->connection->fetchOne('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$userId])));
+
+        $this->service()->remove($oldRoleId, $replacementRoleId, $this->actor(), 'req-replace-admin-ok', '127.0.0.1', 'phpunit');
+        self::assertSame(1, OrgSql::int($this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user_role WHERE user_id = ? AND role_id = ?',
+            [$userId, $replacementRoleId],
+        )));
+    }
+
     public function testSavePermissionsRequiresActiveSudo(): void
     {
         $roleId = $this->addRole('高危授权角色');

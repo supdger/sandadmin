@@ -170,6 +170,45 @@ final class UserWriteGuardTest extends TestCase
         self::assertSame(1, OrgSql::int($this->connection->fetchOne('SELECT is_super FROM sand_system_user WHERE id = ?', [$second])));
     }
 
+    public function testCreatingAdminTierUserRequiresActiveSudoAndConfirm(): void
+    {
+        $superRoleId = $this->addRole('新建超管角色', 'all', true);
+        $adminRoleId = $this->addRole('新建高危角色', 'self', false);
+        $this->connection->insert('sand_system_role_permission', [
+            'role_id' => $adminRoleId,
+            'permission_code' => PermissionRegistry::USER_CREATE,
+        ]);
+        $this->connection->insert('sand_system_session', [
+            'user_id' => 99,
+            'sudo_until_time' => gmdate('Y-m-d H:i:s', time() - 60),
+        ]);
+        $expired = new OrgActor(99, '过期超管', null, true, ['*'], (int) $this->connection->lastInsertId());
+        $active = $this->superActor();
+        $attempts = [
+            '没有会话' => [new OrgActor(99, '无会话超管', null, true, ['*']), ['confirm' => true]],
+            '二次验证过期' => [$expired, ['confirm' => true]],
+            '缺少确认' => [$active, []],
+        ];
+
+        foreach ([$superRoleId, $adminRoleId] as $roleId) {
+            $body = ['nickname' => '新管理员', 'phone' => '1380001002' . $roleId, 'password' => 'temp-pass-1', 'dept_id' => 1, 'role_ids' => [$roleId]];
+            foreach ($attempts as $label => [$actor, $extra]) {
+                try {
+                    $this->service()->create($body + $extra, $actor, 'req-create-admin', '127.0.0.1', 'phpunit');
+                    self::fail($label . '时不能新建管理员账号');
+                } catch (OrgException $error) {
+                    self::assertSame(403, $error->status, $label);
+                    self::assertSame('SUDO_REQUIRED', $error->errorCode, $label);
+                }
+            }
+            self::assertSame(0, OrgSql::int($this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_user WHERE phone = ?', [$body['phone']])));
+            self::assertSame(0, OrgSql::int($this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_user_role WHERE role_id = ?', [$roleId])));
+
+            $this->service()->create($body + ['confirm' => true], $active, 'req-create-admin-ok', '127.0.0.1', 'phpunit');
+            self::assertSame(1, OrgSql::int($this->connection->fetchOne('SELECT COUNT(*) FROM sand_system_user_role WHERE role_id = ?', [$roleId])));
+        }
+    }
+
     public function testCreateLocksActiveSupersBeforeRoles(): void
     {
         $roleId = $this->addRole('新建顺序角色', 'self', false);

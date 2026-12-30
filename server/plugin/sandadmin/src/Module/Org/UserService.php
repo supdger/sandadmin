@@ -152,13 +152,14 @@ final class UserService
     {
         $draft = $this->draft($body, true);
         try {
-            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
+            return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'user.create', $body, function () use ($draft, $body, $actor, $requestId, $ip, $device): array {
                 $this->lockActiveSuperUsers();
                 $this->assertRefs($draft['dept_id'], $draft['post_id'], $draft['role_ids'], null, null, []);
                 $this->authorization->assertCreateWithinActor($draft['role_ids'], $draft['dept_id'], $actor);
                 $flags = $this->flagsForRoles($draft['role_ids']);
-                if ($flags['is_super']) {
+                if ($flags['is_admin']) {
                     $this->sudo->assertActive($actor);
+                    (new OrgAuthority($this->connection))->assertConfirmed(true, $body['confirm'] ?? null);
                 }
                 $createdId = $this->insertUser($draft, $flags['is_super'], $flags['is_admin'], $actor->userId);
                 $this->replaceRoles($createdId, $draft['role_ids']);

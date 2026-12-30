@@ -255,7 +255,6 @@ final class RoleService
                         );
                     }
                     $replacementName = OrgSql::str($replacement['name'] ?? null);
-                    $replacementIsSuper = $this->truthy($replacement['is_super'] ?? false);
                     foreach ($userIds as $userId) {
                         $target = $holderRows[$userId] ?? null;
                         if ($target === null) {
@@ -274,7 +273,7 @@ final class RoleService
                         $deptId = ($target['dept_id'] ?? null) === null ? null : OrgSql::int($target['dept_id']);
                         $this->userAuthorization->assertWriteWithinActor($target, $actor, $nextRoleIds, $deptId);
                     }
-                    if ($replacementIsSuper) {
+                    if ($authority->roleIdsHighRisk([$replacementRoleId])) {
                         $this->sudo->assertActive($actor);
                     }
                     $this->connection->executeStatement(
