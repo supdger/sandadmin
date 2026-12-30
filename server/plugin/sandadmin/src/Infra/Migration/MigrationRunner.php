@@ -1548,8 +1548,7 @@ final class MigrationRunner
         if ($attempt->namespace === 'host' && $attempt->version === '0007' && $attempt->completedSteps < $attempt->stepCount) {
             throw new MigrationConsistencyException('0007 缺少 DML 回执，完整结构不能代替缺失的提交证据');
         }
-        $isBaseline = $attempt->operation === 'adopt_baseline'
-            || ($attempt->namespace === 'host' && $attempt->version === '0001' && $attempt->direction === 'up');
+        $isBaseline = $attempt->namespace === 'host' && $attempt->version === '0001' && $attempt->direction === 'up';
         if ($this->dialect() === MigrationDialect::Postgres && !$isBaseline) {
             throw new MigrationConsistencyException('PostgreSQL 开放意图没有可单独补记账的终态事务证据，禁止 finalize');
         }
@@ -2005,7 +2004,7 @@ final class MigrationRunner
         foreach ($this->catalog->historicalFilesForNamespace($attempt->namespace) as $file) {
             $files[] = $file;
             if ($file->version === $attempt->version) {
-                if (($files[0]->version ?? null) !== '0001') {
+                if ($files[0]->version !== '0001') {
                     throw new MigrationConsistencyException('基线接管证据前缀不从 0001 开始');
                 }
 

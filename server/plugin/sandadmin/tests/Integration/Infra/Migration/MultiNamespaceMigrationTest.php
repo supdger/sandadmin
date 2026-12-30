@@ -308,8 +308,8 @@ CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
         $attemptId = $this->seedInterruptedD01Adoption($template);
         $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-finalize'), 'phpunit');
         $runner->reconcile($attemptId, 'finalize', 'd01-interrupted-finalize');
-        self::assertSame(0, (int) $conn->fetchOne('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
-        self::assertSame(40, (int) $conn->fetchOne('SELECT COUNT(*) FROM sand_system_schema_migration'));
+        self::assertSame(0, $this->fetchCount('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
+        self::assertSame(40, $this->fetchCount('SELECT COUNT(*) FROM sand_system_schema_migration'));
         $continued = $runner->upgrade();
         self::assertSame(['0041'], array_column($continued['executed'], 'version'));
 
@@ -321,9 +321,9 @@ CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
         $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-abort'), 'phpunit');
         $runner->reconcile($attemptId, 'abort', 'd01-interrupted-abort');
         $runner->reconcile($attemptId, 'abort', 'd01-interrupted-abort');
-        self::assertSame(0, (int) $conn->fetchOne('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
-        self::assertSame(40, (int) $conn->fetchOne('SELECT COUNT(*) FROM sand_system_schema_migration'));
-        self::assertSame(0, (int) $conn->fetchOne("SELECT COUNT(*) FROM sand_system_schema_migration WHERE filename = ''"));
+        self::assertSame(0, $this->fetchCount('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
+        self::assertSame(40, $this->fetchCount('SELECT COUNT(*) FROM sand_system_schema_migration'));
+        self::assertSame(0, $this->fetchCount("SELECT COUNT(*) FROM sand_system_schema_migration WHERE filename = ''"));
     }
 
     /** @param array<string, mixed> $template */
@@ -791,6 +791,20 @@ CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
                 CONSTRAINT ck_sand_system_schema_migration_execution_ms CHECK (execution_ms >= 0)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
             SQL);
+    }
+
+    private function fetchCount(string $sql): int
+    {
+        $conn = $this->conn;
+        self::assertInstanceOf(Connection::class, $conn);
+        $value = $conn->fetchOne($sql);
+        if (is_int($value)) {
+            return $value;
+        }
+        if (is_string($value) && ctype_digit($value)) {
+            return (int) $value;
+        }
+        self::fail('计数查询返回非法结果');
     }
 
     private function tableExists(string $table): bool
