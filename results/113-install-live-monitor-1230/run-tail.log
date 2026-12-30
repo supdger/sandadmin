@@ -1,0 +1,6 @@
+=== launchctl status ===
+-	0	com.assistant.livemonitor
+-	0	com.assistant.autoaudit
+-	0	com.assistant.queue
+-	0	com.assistant.autofix
+-rw-r--r--@ 1 supdger  staff  7972 Dec 29 22:51 /Users/supdger/Desktop/sandadmin-live.html
