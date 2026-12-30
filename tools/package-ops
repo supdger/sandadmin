@@ -102,6 +102,41 @@ function resolvePackageDbParams(bool $memoryHint): array
     return $params;
 }
 
+/**
+ * recover 专用的容错版参数解析：未配置、协议不支持、连接串解析失败都返回 null，
+ * 由调用方决定退路，不像 resolvePackageDbParams 那样直接退出。
+ * @return array<string, mixed>|null
+ */
+function probePackageDbParams(): ?array
+{
+    $dbUrl = getenv('SAND_DB_URL');
+    if (is_string($dbUrl) && $dbUrl !== '') {
+        try {
+            return DatabaseUrlParser::parse($dbUrl);
+        } catch (\InvalidArgumentException) {
+            return null;
+        }
+    }
+    if (!hasPackageDbEnv()) {
+        return null;
+    }
+    $type = getenv('DB_TYPE');
+    try {
+        $driver = DatabaseUrlParser::normalizeDriver(is_string($type) && trim($type) !== '' ? $type : 'pgsql');
+    } catch (\InvalidArgumentException) {
+        return null;
+    }
+
+    return [
+        'driver' => $driver,
+        'host' => (string) getenv('DB_HOST'),
+        'port' => (int) getenv('DB_PORT'),
+        'dbname' => (string) getenv('DB_NAME'),
+        'user' => (string) getenv('DB_USER'),
+        'password' => (string) getenv('DB_PASSWORD'),
+    ];
+}
+
 function openPackageDb(bool $memoryHint, bool $mountLegacyPolicy = true): Connection
 {
     $connection = DriverManager::getConnection(resolvePackageDbParams($memoryHint));
@@ -397,15 +432,17 @@ if ($options['registry'] === 'memory') {
         exit(1);
     }
 } elseif ($command === 'recover') {
-    $dbConfigured = (is_string(getenv('SAND_DB_URL')) && getenv('SAND_DB_URL') !== '') || hasPackageDbEnv();
-    if (!$dbConfigured) {
+    $params = probePackageDbParams();
+    if ($params === null) {
+        // 未配置或配置有误都建不了连接：有 journal 必须如实报缺库退出，
+        // 否则内存账本会误结案；没有任何 journal 时纯文件清理不需要库
         if ((glob($workDir . '/*.json') ?: []) !== []) {
             fwrite(STDERR, PackageText::message('cli_db_missing', ['hint' => '']) . "\n");
             exit(2);
         }
         $registry = new MemoryPluginRegistry();
     } else {
-        $connection = DriverManager::getConnection(resolvePackageDbParams(true));
+        $connection = DriverManager::getConnection($params);
         try {
             $native = $connection->getNativeConnection();
             if ($native instanceof \PDO) {

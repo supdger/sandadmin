@@ -34,10 +34,10 @@ final class PackageOpsToolTest extends TestCase
         self::assertIsString($source);
         // recover 在库有配置时必须接真账本（空账本会把真插件误判成孤儿）；
         // 连接是惰性的：库连不上不拦纯文件恢复，结案失败才如实报告
-        self::assertStringContainsString('$dbConfigured', $source);
+        self::assertStringContainsString('probePackageDbParams', $source);
         self::assertStringContainsString('库连不上不拦恢复', $source);
         self::assertStringContainsString('new DbalPluginRegistry($connection)', $source);
-        // 完全没配置数据库且没有 journal 时才允许内存账本做纯文件恢复
-        self::assertStringContainsString('if (!$dbConfigured)', $source);
+        // 建不了连接（未配置或配置有误）且没有 journal 时才允许内存账本做纯文件恢复
+        self::assertStringContainsString('if ($params === null)', $source);
     }
 }
