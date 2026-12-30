@@ -889,7 +889,7 @@ final class MigrationRunner
     private function assertDownPreflight(array $plan): void
     {
         foreach ($plan as $file) {
-            if ($file->version === '0004' && $this->tableExists('sand_system_announcement')) {
+            if ($file->namespace === 'host' && $file->version === '0004' && $this->tableExists('sand_system_announcement')) {
                 $expression = $this->dialect() === MigrationDialect::Mysql ? 'CHAR_LENGTH(level)' : 'length(level)';
                 $count = $this->conn->fetchOne(
                     "SELECT COUNT(*) FROM sand_system_announcement WHERE {$expression} > 8"
@@ -1159,7 +1159,7 @@ final class MigrationRunner
         $terminalVersion = $this->resolveTerminalBoundary($attempt);
         $this->assertOriginalLedgerBoundary($attempt);
         $this->assertStructureAt($attempt->namespace, $terminalVersion, $historical);
-        if ($attempt->version === '0007' && $attempt->completedSteps < $attempt->stepCount) {
+        if ($attempt->namespace === 'host' && $attempt->version === '0007' && $attempt->completedSteps < $attempt->stepCount) {
             throw new MigrationConsistencyException('0007 缺少 DML 回执，完整结构不能代替缺失的提交证据');
         }
         $isBaseline = $attempt->operation === 'adopt_baseline'
