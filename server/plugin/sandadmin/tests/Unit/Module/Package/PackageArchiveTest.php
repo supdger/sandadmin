@@ -825,47 +825,47 @@ final class PackageArchiveTest extends TestCase
 
     public function testStandardReleasePgOnlyPluginPasses(): void
     {
-        $file = $this->zip('sand-ai-release');
+        $file = $this->zip('sand-pgonly-release');
         $manifestJson = json_encode([
-            'app' => 'sand-ai',
+            'app' => 'sand-pgonly',
             'version' => '1.0.0',
             'kernel_api_min' => '1.0.0',
             'databases' => ['pgsql'],
             'database_requirements' => [
                 'pgsql' => ['min_version' => '15', 'extensions' => ['required' => [], 'optional' => ['pgvector']]],
             ],
-            'namespace' => 'plugin\\sandai\\src\\',
+            'namespace' => 'plugin\\sandpgonly\\src\\',
             'source_dir' => 'src',
-            'table_prefix' => 'sand_ai_',
+            'table_prefix' => 'sand_pgonly_',
             'migrations' => [
-                'namespace' => 'sand-ai',
+                'namespace' => 'sand-pgonly',
                 'directories' => ['pgsql' => 'database/migrations'],
             ],
         ], JSON_THROW_ON_ERROR);
 
-        $sql = 'CREATE TABLE sand_ai_provider (id BIGINT PRIMARY KEY);';
+        $sql = 'CREATE TABLE sand_pgonly_provider (id BIGINT PRIMARY KEY);';
         $schemaContract = PackageKit::migrationSchemaContract(
-            'sand-ai',
+            'sand-pgonly',
             'pgsql',
             ['0001_init.sql' => $sql],
-            ['table:public.sand_ai_provider'],
+            ['table:public.sand_pgonly_provider'],
         );
 
         PackageKit::makeZip($file, [
             'manifest.json' => $manifestJson,
             'composer.lock' => self::validComposerLock(),
-            'sbom.cdx.json' => self::validSbom('sand-ai'),
+            'sbom.cdx.json' => self::validSbom('sand-pgonly'),
             'LICENSE' => "MIT License\n",
-            'plugin/sand-ai/src/AiService.php' => "<?php\nnamespace plugin\\sandai\\src;\nfinal class AiService {}\n",
-            'plugin/sand-ai/contract/openapi.yaml' => "openapi: 3.1.0\n",
-            'plugin/sand-ai/database/migrations/schema-contract.json' => $schemaContract,
-            'plugin/sand-ai/database/migrations/0001_init.sql' => $sql,
+            'plugin/sand-pgonly/src/PgonlyService.php' => "<?php\nnamespace plugin\\sandpgonly\\src;\nfinal class PgonlyService {}\n",
+            'plugin/sand-pgonly/contract/openapi.yaml' => "openapi: 3.1.0\n",
+            'plugin/sand-pgonly/database/migrations/schema-contract.json' => $schemaContract,
+            'plugin/sand-pgonly/database/migrations/0001_init.sql' => $sql,
         ]);
 
         $seen = PackageArchive::inspectStandardRelease($file, null);
 
         self::assertSame([], $seen['problems'], implode("\n", $seen['problems']));
-        self::assertSame('sand-ai', $seen['manifest']?->app);
+        self::assertSame('sand-pgonly', $seen['manifest']?->app);
     }
 
     public function testControlledMigrationRejectsHostTableAccessAndDangerousSql(): void
