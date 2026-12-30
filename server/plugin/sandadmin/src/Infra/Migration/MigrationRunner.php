@@ -246,7 +246,7 @@ final class MigrationRunner
             $plan = [];
             foreach ($planVersions as $version) {
                 if ($this->catalog->isRetiredVersion($targetNamespace, $version)) {
-                    throw new MigrationException("D01 退役迁移 {$namespace}/{$version} 冻结不再执行 down；跨退役区间回退必须先由独立插件接管或从备份恢复");
+                    throw new MigrationException("D01 退役迁移 {$targetNamespace}/{$version} 冻结不再执行 down；跨退役区间回退必须先由独立插件接管或从备份恢复");
                 }
                 $file = $fileByVersion[$version] ?? null;
                 if (!$file instanceof MigrationFile || !$file->hasDown()) {
