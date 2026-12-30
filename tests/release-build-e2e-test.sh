@@ -3,7 +3,8 @@
 # 定向输出到临时 --dist 目录，覆盖：
 # 1. 基线版本 v1.0.0 正式出包；
 # 2. 同版本 v1.1.0 并发正式出包（隔离构建目录 + 串行提交 + 制品配对 + 回退校验）；
-# 3. 对 previous 指向的 v1.0.0 发起重发并在更新登记前注入中断，验证旧版完好且回退校验仍通过。
+# 3. 对 previous 指向的 v1.0.0 发起重发并在更新登记前注入中断，验证旧版完好且回退校验仍通过；
+# 4. 只给建置脚本发终止信号时同步取消发布子进程，取消后不得提交正式制品。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -95,4 +96,47 @@ php "$ROOT/tools/check-release-artifact.php" \
     --strip-manifest="$ROOT/tools/dev-only-paths.txt" \
     --release-manifest="$TMP_DIST/sandadmin-v1.0.0.release-manifest.json"
 
-echo "PASS 正式出包并发与中断恢复端到端测试全部通过"
+echo "== [4/4] 只终止建置脚本时同步取消发布子进程"
+CANCEL_LOG="$TMP_DIST/cancel.log"
+SAND_RELEASE_PUBLISH_HOLD_LOCK_MS=2000 bash "$ROOT/tools/build-release.sh" v3.0.0 --dist "$TMP_DIST" >"$CANCEL_LOG" 2>&1 &
+CANCEL_PID=$!
+PUBLISH_READY=0
+for _ in $(seq 1 360); do
+    if pgrep -P "$CANCEL_PID" -f 'tools/publish-release\.php' >/dev/null 2>&1; then
+        PUBLISH_READY=1
+        break
+    fi
+    if ! kill -0 "$CANCEL_PID" 2>/dev/null; then
+        echo "FAIL 取消测试的建置脚本在进入发布前提前退出" >&2
+        cat "$CANCEL_LOG" >&2
+        exit 1
+    fi
+    sleep 0.5
+done
+if [ "$PUBLISH_READY" -ne 1 ]; then
+    echo "FAIL 取消测试等待发布子进程超时" >&2
+    cat "$CANCEL_LOG" >&2
+    exit 1
+fi
+kill -TERM "$CANCEL_PID"
+CANCEL_CODE=0
+wait "$CANCEL_PID" || CANCEL_CODE=$?
+if [ "$CANCEL_CODE" -ne 143 ]; then
+    echo "FAIL 建置脚本取消退出码异常：$CANCEL_CODE" >&2
+    cat "$CANCEL_LOG" >&2
+    exit 1
+fi
+if [ -e "$TMP_DIST/sandadmin-v3.0.0.tar.gz" ]; then
+    echo "FAIL 取消后仍提交正式归档" >&2
+    exit 1
+fi
+if [ -f "$TMP_DIST/releases.txt" ] && grep -q '^v3\.0\.0[[:space:]]' "$TMP_DIST/releases.txt"; then
+    echo "FAIL 取消后仍写入发行登记" >&2
+    exit 1
+fi
+if [ -d "$TMP_DIST/.release-txn" ]; then
+    echo "FAIL 取消后残留未完成发行事务" >&2
+    exit 1
+fi
+
+echo "PASS 正式出包并发、中断恢复与取消端到端测试全部通过"

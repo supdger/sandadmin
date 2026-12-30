@@ -59,6 +59,7 @@ mkdir -p "$DIST"
 WORK="$(mktemp -d "$DIST/.build-$PKG.XXXXXX")"
 OUT="$DIST/$PKG.tar.gz"
 TMP_RELEASE_DIR=""
+PUBLISH_PID=""
 cleanup_build_dirs() {
     if [ -n "${TMP_RELEASE_DIR:-}" ] && [ -d "$TMP_RELEASE_DIR" ]; then
         rm -rf "$TMP_RELEASE_DIR"
@@ -67,10 +68,21 @@ cleanup_build_dirs() {
         rm -rf "$WORK"
     fi
 }
+handle_build_signal() {
+    local signal="$1"
+    local status="$2"
+    if [ -n "${PUBLISH_PID:-}" ] && kill -0 "$PUBLISH_PID" 2>/dev/null; then
+        kill -s "$signal" "$PUBLISH_PID" 2>/dev/null || true
+        wait "$PUBLISH_PID" 2>/dev/null || true
+        PUBLISH_PID=""
+    fi
+    cleanup_build_dirs
+    exit "$status"
+}
 trap 'cleanup_build_dirs' EXIT
-trap 'cleanup_build_dirs; exit 130' INT
-trap 'cleanup_build_dirs; exit 143' TERM
-trap 'cleanup_build_dirs; exit 129' HUP
+trap 'handle_build_signal INT 130' INT
+trap 'handle_build_signal TERM 143' TERM
+trap 'handle_build_signal HUP 129' HUP
 
 echo "== 1/8 导出 HEAD 到 $WORK"
 git -C "$ROOT" archive --format=tar "--prefix=$PKG/" HEAD | tar -x -C "$WORK"
@@ -320,6 +332,13 @@ fi
 if [ -n "${SAND_RELEASE_PUBLISH_HOLD_LOCK_MS:-}" ]; then
     PUBLISH_ARGS+=(--hold-lock-ms "$SAND_RELEASE_PUBLISH_HOLD_LOCK_MS")
 fi
-php "$ROOT/tools/publish-release.php" "${PUBLISH_ARGS[@]}"
+php "$ROOT/tools/publish-release.php" "${PUBLISH_ARGS[@]}" &
+PUBLISH_PID=$!
+PUBLISH_CODE=0
+wait "$PUBLISH_PID" || PUBLISH_CODE=$?
+PUBLISH_PID=""
+if [ "$PUBLISH_CODE" -ne 0 ]; then
+    exit "$PUBLISH_CODE"
+fi
 
 echo "OK $OUT"
