@@ -194,8 +194,9 @@ php "$ROOT/tools/strip-dev.php" "$SRC"
 printf '%s\n' '{"build_kind":"compiled"}' > "$SRC/server/build-manifest.json"
 
 echo "== 3/9 composer install --no-dev --optimize-autoloader"
-# 框架与 webman/console 的安装骨架会覆盖 server/start.php、server/webman；先保住仓内
-# 入口，composer 结束后立即恢复，否则制品会丢失启动前的装配校验与安装命令预检分流。
+# 框架与 webman/console 的安装骨架在部分环境会覆盖 server/start.php、server/webman；
+# 先保住仓内入口，composer 结束后立即恢复，否则制品会丢失启动前的装配校验、安装命令
+# 预检分流与外置布局引导。
 cp -p "$SRC/server/webman" "$WORK/sand-webman"
 cp -p "$SRC/server/start.php" "$WORK/sand-start.php"
 ( cd "$SRC/server" && composer install --no-dev --optimize-autoloader --no-interaction )

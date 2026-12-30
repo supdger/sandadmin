@@ -380,11 +380,13 @@ final class SetupServiceTest extends TestCase
     public function testInstallBootstrapsBundledPluginsBeforeWritingCompletionLock(): void
     {
         $events = [];
+        $sessions = [];
         $service = new SetupService(
             $this->root,
             static fn (array $env): PDO => new MysqlVersionPdo('8.4.4'),
-            static function (array $env, string $root) use (&$events): int {
+            static function (array $env, string $root, PDO $session) use (&$events, &$sessions): int {
                 $events[] = 'migrate';
+                $sessions[] = $session;
 
                 return 0;
             },
@@ -398,7 +400,8 @@ final class SetupServiceTest extends TestCase
 
                 return ['created' => true, 'username' => $u, 'user_id' => 1, 'existing_username' => null];
             },
-            function (array $env, string $root) use (&$events): void {
+            bootstrapBundledPlugins: function (array $env, string $root, PDO $session) use (&$events, &$sessions): void {
+                $sessions[] = $session;
                 // 随包插件入账必须在 install.lock 落盘之前执行，防止重载后空账本拒启
                 self::assertFalse(is_file($root . '/runtime/install.lock'));
                 $events[] = 'bootstrap_bundled_plugins';
@@ -410,6 +413,8 @@ final class SetupServiceTest extends TestCase
         $result = $service->install($body);
 
         self::assertSame(1, $result['admin_user_id']);
+        // 随包插件入账必须复用持有初始化锁的迁移会话
+        self::assertSame($sessions[0], $sessions[1]);
         self::assertSame(['migrate', 'bootstrap_bundled_plugins', 'create_admin', 'reload'], $events);
         self::assertTrue(is_file($this->root . '/runtime/install.lock'));
     }
@@ -431,7 +436,7 @@ final class SetupServiceTest extends TestCase
 
                 return ['created' => true, 'username' => $u, 'user_id' => 1, 'existing_username' => null];
             },
-            static function (array $env, string $root) use (&$events): void {
+            bootstrapBundledPlugins: static function (array $env, string $root) use (&$events): void {
                 $events[] = 'bootstrap_bundled_plugins';
                 throw new SetupException('随包插件不支持当前数据库', 'VALIDATION_FAILED', 422);
             },
@@ -700,5 +705,15 @@ final class MysqlVersionPdo extends PDO
         }
 
         return parent::query($actual, $fetchMode, ...$fetchModeArgs);
+    }
+
+    /** @param array<array-key, mixed> $options */
+    public function prepare(string $query, array $options = []): \PDOStatement|false
+    {
+        if (str_contains($query, 'GET_LOCK') || str_contains($query, 'IS_USED_LOCK') || str_contains($query, 'RELEASE_LOCK')) {
+            return parent::prepare('SELECT 1 WHERE (:name IS NULL OR 1 = 1)', $options);
+        }
+
+        return parent::prepare($query, $options);
     }
 }

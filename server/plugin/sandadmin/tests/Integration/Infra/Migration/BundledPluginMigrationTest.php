@@ -152,8 +152,16 @@ final class BundledPluginMigrationTest extends TestCase
         self::assertIsArray($lock);
         self::assertIsInt($lock['admin_user_id'] ?? null);
 
-        // 模拟迁移已完成、安装账本尚未入账的中断现场；重跑必须把插件留在正式迁移目录视野里。
+        // 安装已完成的目标库禁止重装，账本缺行也不能绕过。
         $this->connection()->executeStatement("DELETE FROM sand_system_plugin WHERE code = 'sand-hello'");
+        [$completedCode, $completedOutput] = $this->runInstallCli('cli-completed-' . bin2hex(random_bytes(4)));
+        self::assertSame(1, $completedCode, $completedOutput);
+
+        // 模拟迁移已完成、插件账本与管理员尚未入账的中断现场；重跑必须把插件留在正式迁移目录视野里。
+        $this->connection()->executeStatement('DELETE FROM sand_system_user_role');
+        $this->connection()->executeStatement('DELETE FROM sand_system_user');
+        $this->connection()->executeStatement('DELETE FROM sand_system_installation');
+        unlink($this->serverRoot . '/runtime/install.lock');
         [$rerunCode, $rerunOutput, $rerunError] = $this->runInstallCli('cli-rerun-plugin-' . bin2hex(random_bytes(4)));
         self::assertSame(0, $rerunCode, $rerunOutput . $rerunError);
         self::assertSame(1, $this->countRows(

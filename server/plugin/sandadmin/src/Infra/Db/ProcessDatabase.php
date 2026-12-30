@@ -51,14 +51,36 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
 
     private ?Connection $dbal = null;
 
+    private ?ProcessNativePdo $nativeFacade = null;
+
+    private int $nativeFacadeGeneration = -1;
+
     private bool $broken = false;
 
     private bool $verified = false;
 
+    private bool $hasConnected = false;
+
+    private bool $budgetAcquired = false;
+
+    /**
+     * 当前代物理会话存活语句/结果的弱引用清单。弱引用保证语句正常释放后
+     * 不在账本里堆积；丢弃会话时整代作废，外部已持有对象随之失效。
+     *
+     * @var list<\WeakReference<PdoStatementLease>>
+     */
+    private array $statementLeases = [];
+
+    /** @var null|\Closure(array<array-key, mixed>, string, DatabaseSessionGeneration, ?SqlObserverInterface, string, bool): \PDO */
+    private readonly ?\Closure $connector;
+
+    private readonly bool $requireWritable;
+
     /**
      * @param array<array-key, mixed> $databaseConfig 活动数据库连接配置形状
-     * @param string $purpose 连接用途：runtime 或 migration
+     * @param string $purpose 连接用途：runtime、migration 或 replica
      * @param string $connectionName 观测日志里的有界逻辑连接键，不是 DSN 或凭据
+     * @param null|\Closure(array<array-key, mixed>, string, DatabaseSessionGeneration, ?SqlObserverInterface, string, bool): \PDO $connector 连接建立器，测试注入
      */
     public function __construct(
         array $databaseConfig,
@@ -66,6 +88,9 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         private readonly ?SqlObserverInterface $sqlObserver = null,
         private readonly string $connectionName = 'default',
         private readonly ?MetricsRegistry $metrics = null,
+        ?\Closure $connector = null,
+        ?bool $requireWritable = null,
+        private readonly ?ConnectionBudget $budget = null,
     ) {
         try {
             $normalized = DatabaseConfig::normalize($databaseConfig);
@@ -82,6 +107,8 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         }
         $this->databaseConfig = $databaseConfig;
         $this->purpose = $purpose;
+        $this->connector = $connector;
+        $this->requireWritable = $requireWritable ?? ($purpose !== DatabaseSession::PURPOSE_REPLICA);
         $this->driver = $normalized['driver'];
         $this->host = $normalized['host'];
         $this->port = $normalized['port'];
@@ -193,21 +220,47 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         return $this->generation;
     }
 
+    /**
+     * 把一条裸 PDOStatement 挂进当前代租约账本；DBAL 语句与结果只许持有
+     * 返回的租约，丢弃物理会话时整代作废，裸连接因此能被真正释放。
+     */
+    public function leaseStatement(\PDOStatement $statement): PdoStatementLease
+    {
+        if (count($this->statementLeases) >= 256) {
+            $this->statementLeases = array_values(array_filter(
+                $this->statementLeases,
+                static fn (\WeakReference $reference): bool => $reference->get() instanceof PdoStatementLease,
+            ));
+        }
+        $lease = new PdoStatementLease($statement);
+        $this->statementLeases[] = \WeakReference::create($lease);
+
+        return $lease;
+    }
+
+    public function isBroken(): bool
+    {
+        return $this->broken;
+    }
+
+    public function isConnected(): bool
+    {
+        return $this->pdo instanceof \PDO && !$this->broken;
+    }
+
+    public function requiresWritable(): bool
+    {
+        return $this->requireWritable;
+    }
+
     /** 执行单元或进程收尾时显式关闭物理连接；DBAL 外壳仍是稳定代理对象。 */
     public function close(): void
     {
-        $this->rollbackDbal();
-        $pdo = $this->pdo;
-        if ($pdo instanceof \PDO) {
-            try {
-                if ($pdo->inTransaction()) {
-                    $pdo->rollBack();
-                }
-            } catch (\PDOException $error) {
-                $this->noteException($error);
-            }
+        $this->rollbackResidue();
+        // 清理失败路径已销毁会话并保留 broken，再次丢弃会让迁移连接重新可连。
+        if ($this->pdo instanceof \PDO) {
+            $this->discard();
         }
-        $this->discard();
         $this->verified = false;
     }
 
@@ -224,6 +277,22 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         return $this->pdo;
     }
 
+    /**
+     * 原生 PDO 接缝按物理代次缓存同一门面：门面只转发、不持有底层 PDO，
+     * DBAL 逻辑连接关闭重建代理时也不改变同一代健康会话的原生身份。
+     */
+    public function nativePdo(): \PDO
+    {
+        $this->pdo();
+        $generation = $this->generation();
+        if (!$this->nativeFacade instanceof ProcessNativePdo || $this->nativeFacadeGeneration !== $generation) {
+            $this->nativeFacade = new ProcessNativePdo($this, $generation);
+            $this->nativeFacadeGeneration = $generation;
+        }
+
+        return $this->nativeFacade;
+    }
+
     /** DBAL 包装是稳定对象；底层原生连接由 ProcessPdoConnection 每次代理到当前 PDO。 */
     public function dbal(): Connection
     {
@@ -235,7 +304,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
             if ($this->sqlObserver instanceof SqlObserverInterface) {
                 $driver = new ObservingDriver($driver, $this->sqlObserver, $this->connectionName, new RequestScope());
             }
-            $this->dbal = new Connection([
+            $this->dbal = new GuardedConnection([
                 'driver' => $this->driver,
                 'host' => $this->host,
                 'port' => $this->port,
@@ -243,7 +312,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
                 'user' => $this->username,
                 'password' => $this->password,
                 'charset' => $this->charset,
-            ], $driver);
+            ], $driver, null, $this, $this->metrics);
         }
 
         return $this->dbal;
@@ -255,62 +324,67 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         $this->assertNoTransaction();
     }
 
+    /** 事务回滚清理失败后隔离物理会话，禁止这个连接再进入复用。 */
+    public function isolateAfterCleanupFailure(): void
+    {
+        $this->broken = true;
+        $dbal = $this->dbal;
+        if ($dbal instanceof Connection && ($dbal->isTransactionActive() || $dbal->getTransactionNestingLevel() > 0)) {
+            try {
+                $dbal->close();
+            } catch (\Throwable) {
+                // 下面仍会丢弃物理会话。
+            }
+        }
+        $this->discard();
+        $this->broken = true;
+        $this->verified = false;
+    }
+
     /** 执行单元收尾断言；发现残留事务先尽力回滚，再让当前请求/任务失败。 */
     public function assertNoTransaction(): void
     {
-        $pdo = $this->pdo;
-        if (!$pdo instanceof \PDO) {
+        if (!$this->pdo instanceof \PDO || !$this->rollbackResidue()) {
             return;
         }
-        $dbalWasActive = $this->rollbackDbal();
-        $active = false;
-        try {
-            $active = $pdo->inTransaction();
-        } catch (\PDOException $error) {
-            $this->noteException($error);
-        }
-        if ($active) {
-            try {
-                if (!$this->broken) {
-                    $pdo->rollBack();
-                }
-            } catch (\PDOException $error) {
-                $this->noteException($error);
-            }
-        }
-        if (!$dbalWasActive && !$active) {
-            return;
-        }
-        if ($this->broken) {
-            $this->discard();
-        }
-
         throw new TransactionResidueException('请求结束存在未提交事务，已回滚并拒绝复用该执行结果');
     }
 
-    /** DBAL 嵌套计数必须按自己的回滚路径清零；直接物理回滚会让下一层误用保存点。 */
-    private function rollbackDbal(): bool
+    /**
+     * DBAL 嵌套计数必须按自己的回滚路径清零；直接物理回滚会让下一层误用保存点。
+     * 任何回滚异常（不限连接类）都说明会话状态不可信，计数后销毁。返回是否发现残留。
+     */
+    private function rollbackResidue(): bool
     {
+        $pdo = $this->pdo;
         $dbal = $this->dbal;
-        if (!$dbal instanceof Connection || !$dbal->isTransactionActive()) {
-            return false;
-        }
-        $levels = max(1, $dbal->getTransactionNestingLevel());
-        for ($index = 0; $index < $levels && $dbal->isTransactionActive(); $index++) {
-            try {
+        $found = false;
+        try {
+            while ($dbal instanceof Connection && $dbal->isTransactionActive()) {
+                $found = true;
                 $dbal->rollBack();
-            } catch (\Throwable) {
-                break;
             }
-        }
-        if ($dbal->isTransactionActive()) {
-            $dbal->close();
-            if ($this->dbal === $dbal) {
-                $this->dbal = null;
+            if ($pdo instanceof \PDO && $pdo->inTransaction()) {
+                $found = true;
+                if ($this->broken) {
+                    $this->isolateAfterCleanupFailure();
+                } else {
+                    $pdo->rollBack();
+                }
             }
+        } catch (\Throwable $error) {
+            if ($error instanceof \PDOException) {
+                $this->noteException($error);
+            }
+            $this->metrics?->increment('sandadmin_db_transaction_cleanup_failures_total', [
+                'worker_pid' => MetricsRegistry::resolveWorkerPid(),
+            ]);
+            $this->isolateAfterCleanupFailure();
+
+            return true;
         }
 
-        return true;
+        return $found;
     }
 
     /** DB 查询只按驱动计数与计时；SQL 文本、参数、租户和用户永不进指标。 */
@@ -319,7 +393,7 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         if (!$this->metrics instanceof MetricsRegistry) {
             return;
         }
-        $labels = ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()];
+        $labels = ['driver' => $this->driver, 'connection' => $this->connectionName, 'worker_pid' => MetricsRegistry::resolveWorkerPid()];
         $this->metrics->increment('sandadmin_db_queries_total', $labels);
         $this->metrics->observe('sandadmin_db_query_duration_seconds', max(0.0, $seconds), [0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0], $labels);
         $thresholdMs = function_exists('config') ? config('plugin.sandadmin.observability.slow_query_ms', 200) : 200;
@@ -329,17 +403,20 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
         }
     }
 
-    /** 记录底层异常；只有连接类故障才把连接标记为待重建。 */
+    /** 记录底层异常；连接故障或写连接主备降级只读时将连接标记为待重建。 */
     public function noteException(\PDOException $error): void
     {
-        if (PdoError::isConnectionFailure($error)) {
+        if (PdoError::isConnectionFailure($error) || ($this->requireWritable && PdoError::isReadOnlyFailover($error))) {
             $this->broken = true;
         }
-        $this->metrics?->increment('sandadmin_db_errors_total', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()]);
+        $this->metrics?->increment('sandadmin_db_errors_total', ['driver' => $this->driver, 'connection' => $this->connectionName, 'worker_pid' => MetricsRegistry::resolveWorkerPid()]);
     }
 
     private function ensureConnected(): void
     {
+        if ($this->purpose === DatabaseSession::PURPOSE_MIGRATION && $this->broken) {
+            throw new \RuntimeException('迁移物理连接已中断，禁止自动重连');
+        }
         if (!$this->pdo instanceof \PDO || $this->broken) {
             $this->connect();
             $this->verified = true;
@@ -353,6 +430,9 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
             }
         } catch (\PDOException $error) {
             $this->noteException($error);
+            if ($this->purpose === DatabaseSession::PURPOSE_MIGRATION) {
+                throw new \RuntimeException('迁移物理连接探活失败，禁止自动重连', 0, $error);
+            }
             if (!$this->broken) {
                 throw $error;
             }
@@ -363,27 +443,70 @@ final class ProcessDatabase implements ConnectionLifecycleInterface, DatabaseSes
 
     private function connect(): void
     {
+        $isReconnect = $this->hasConnected;
+        $startedAt = microtime(true);
         $this->discard();
-        $this->pdo = DatabaseStartupCheck::connect(
-            $this->databaseConfig,
-            $this->purpose,
-            $this,
-            $this->sqlObserver,
-            $this->connectionName,
-        );
-        $this->metrics?->increment('sandadmin_db_connects_total', ['driver' => $this->driver]);
-        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 1.0);
+        $this->budget?->acquire();
+        $acquired = $this->budget instanceof ConnectionBudget;
+        try {
+            $this->pdo = $this->connector instanceof \Closure
+                ? ($this->connector)(
+                    $this->databaseConfig,
+                    $this->purpose,
+                    $this,
+                    $this->sqlObserver,
+                    $this->connectionName,
+                    $this->requireWritable,
+                )
+                : DatabaseStartupCheck::connect(
+                    $this->databaseConfig,
+                    $this->purpose,
+                    $this,
+                    $this->sqlObserver,
+                    $this->connectionName,
+                    $this->requireWritable,
+                );
+        } catch (\Throwable $error) {
+            if ($acquired) {
+                $this->budget->release();
+            }
+            throw $error;
+        }
+        $this->budgetAcquired = $acquired;
+        $this->hasConnected = true;
+        $this->metrics?->increment('sandadmin_db_connects_total', ['driver' => $this->driver, 'connection' => $this->connectionName]);
+        if ($isReconnect) {
+            $elapsed = max(0.0, microtime(true) - $startedAt);
+            $this->metrics?->increment('sandadmin_db_reconnects_total', ['driver' => $this->driver, 'connection' => $this->connectionName]);
+            $this->metrics?->observe(
+                'sandadmin_db_reconnect_duration_seconds',
+                $elapsed,
+                [0.01, 0.05, 0.1, 0.25, 0.5, 1.0, 3.0, 5.0],
+                ['driver' => $this->driver, 'connection' => $this->connectionName],
+            );
+        }
+        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'connection' => $this->connectionName, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 1.0);
         $this->generation++;
         $this->broken = false;
     }
 
     private function discard(): void
     {
+        // 先作废整代语句/结果租约再放下 PDO：外部已持有对象立即失效，
+        // 预算释放时点才与物理会话真正被受控释放的时点一致。
+        foreach ($this->statementLeases as $reference) {
+            $reference->get()?->invalidate();
+        }
+        $this->statementLeases = [];
         $hadPhysicalSession = $this->pdo instanceof \PDO;
         if ($hadPhysicalSession) {
-            $this->metrics?->increment('sandadmin_db_disconnects_total', ['driver' => $this->driver]);
+            $this->metrics?->increment('sandadmin_db_disconnects_total', ['driver' => $this->driver, 'connection' => $this->connectionName]);
         }
-        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 0.0);
+        if ($this->budgetAcquired) {
+            $this->budget?->release();
+            $this->budgetAcquired = false;
+        }
+        $this->metrics?->setGauge('sandadmin_db_connection_open', ['driver' => $this->driver, 'connection' => $this->connectionName, 'worker_pid' => MetricsRegistry::resolveWorkerPid()], 0.0);
         $this->pdo = null;
         if ($hadPhysicalSession) {
             $this->generation++;
