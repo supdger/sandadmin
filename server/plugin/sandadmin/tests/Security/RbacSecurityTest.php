@@ -151,6 +151,60 @@ final class RbacSecurityTest extends SecurityCase
         self::assertSame('UNAUTHENTICATED', $malformed['body']['code'] ?? null);
     }
 
+    public function testRealHttpAdminTierGrantRequiresSudoAndConfirm(): void
+    {
+        $this->ensureHttpServer();
+        $deptId = $this->addDept('安测 HTTP 建号部');
+        $superRoleId = $this->addRole('安测 HTTP 建号超管角色', 'all', true);
+        $adminRoleId = $this->addRole('安测 HTTP 建号高危角色', 'self');
+        $this->grant($adminRoleId, PermissionRegistry::USER_CREATE);
+        $plainRoleId = $this->addRole('安测 HTTP 建号普通角色', 'self');
+        $this->grant($plainRoleId, PermissionRegistry::USER_INDEX);
+        $operatorId = $this->addUser($deptId, '13800122301', '安测建号超管', true);
+        $this->attachRole($operatorId, $superRoleId, true);
+        $session = $this->addSessionWithToken($operatorId);
+        $body = static fn (int $roleId, string $phone): array => [
+            'nickname' => '安测新账号',
+            'phone' => $phone,
+            'password' => 'X7tq9Vh2mZ',
+            'dept_id' => (string) $deptId,
+            'role_ids' => [(string) $roleId],
+        ];
+        $counts = fn (): array => [
+            OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_user')),
+            OrgSql::int($this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_user_role')),
+        ];
+        $setSudo = fn (int $offset): int|string => $this->conn->update(
+            'sand_system_session',
+            ['sudo_until_time' => gmdate('Y-m-d H:i:s', time() + $offset)],
+            ['id' => $session['id']],
+        );
+
+        $plain = $this->httpJson('POST', '/api/admin/v1/users', $session['token'], $body($plainRoleId, '13800122302'));
+        self::assertSame(200, $plain['status']);
+
+        $before = $counts();
+        foreach ([$superRoleId => '13800122303', $adminRoleId => '13800122304'] as $roleId => $phone) {
+            foreach ([[null, true], [-600, true], [600, false]] as [$offset, $confirm]) {
+                if ($offset !== null) {
+                    $setSudo($offset);
+                }
+                $denied = $this->httpJson('POST', '/api/admin/v1/users', $session['token'], $body($roleId, $phone) + ($confirm ? ['confirm' => true] : []));
+                self::assertSame(403, $denied['status']);
+                self::assertSame('SUDO_REQUIRED', $denied['body']['code'] ?? null);
+            }
+            $this->conn->update('sand_system_session', ['sudo_until_time' => null], ['id' => $session['id']]);
+        }
+        self::assertSame($before, $counts());
+
+        $setSudo(600);
+        foreach ([$superRoleId => '13800122303', $adminRoleId => '13800122304'] as $roleId => $phone) {
+            $allowed = $this->httpJson('POST', '/api/admin/v1/users', $session['token'], $body($roleId, $phone) + ['confirm' => true]);
+            self::assertSame(200, $allowed['status']);
+        }
+        self::assertSame([$before[0] + 2, $before[1] + 2], $counts());
+    }
+
     public function testSudoConfirmAccountLimited(): void
     {
         $this->ensureHttpServer();
@@ -707,6 +761,7 @@ final class RbacSecurityTest extends SecurityCase
             $base->posts,
             $base->dicts,
             $base->menus,
+            $base->auditLogs,
             $principal,
         );
     }

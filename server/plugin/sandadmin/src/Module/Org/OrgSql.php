@@ -34,7 +34,7 @@ final class OrgSql
             return null;
         }
         try {
-            return (new \DateTimeImmutable($value))->format(DATE_ATOM);
+            return (new \DateTimeImmutable($value, new \DateTimeZone('UTC')))->format(DATE_ATOM);
         } catch (\Exception) {
             return null;
         }
