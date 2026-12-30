@@ -76,11 +76,30 @@ final class MigrateEntryEnvTest extends TestCase
         self::assertStringNotContainsString('DB_MIGRATION_URL', $stderr);
     }
 
+    public function testExportedEnvironmentWinsOverEnvFile(): void
+    {
+        // 文件里的 DB_TYPE=pgsql 若覆盖导出的 mysql，就会报方言冲突。
+        $envFile = $this->writeEnv([
+            'APP_ENV' => 'production',
+            'DB_TYPE' => 'pgsql',
+            'DB_HOST' => '127.0.0.1',
+            'DB_PORT' => '3306',
+            'DB_NAME' => 'sandadmin',
+            'DB_USER' => 'sandadmin',
+            'DB_PASSWORD' => 'x',
+            'DB_MIGRATION_URL' => 'mysql://u:p@127.0.0.1:3306/otherdb',
+        ]);
+
+        [, $stderr] = $this->runEntry($envFile, ['status', '--connection=default'], ['DB_TYPE' => 'mysql']);
+
+        self::assertStringNotContainsString('DB_MIGRATION_URL 必须与 DB_TYPE', $stderr);
+    }
+
     public function testEntryScriptLoadsEnvBeforeRunningCommand(): void
     {
         $source = file_get_contents(dirname(__DIR__, 4) . '/bin/migrate.php');
         self::assertIsString($source);
-        $dotenvPosition = strpos($source, 'Dotenv::createUnsafeMutable');
+        $dotenvPosition = strpos($source, 'Dotenv::createUnsafeImmutable');
         $mainPosition = strpos($source, 'MigrationCommand::main');
         self::assertNotFalse($dotenvPosition);
         self::assertNotFalse($mainPosition);
@@ -107,9 +126,10 @@ final class MigrateEntryEnvTest extends TestCase
      * 与宿主机是否存着真实 server/.env 无关。
      *
      * @param list<string> $args
+     * @param array<string, string> $exported
      * @return array{int, string}
      */
-    private function runEntry(string $envFile, array $args): array
+    private function runEntry(string $envFile, array $args, array $exported = []): array
     {
         $bin = dirname(__DIR__, 4) . '/bin/migrate.php';
         $pipes = [];
@@ -118,7 +138,7 @@ final class MigrateEntryEnvTest extends TestCase
             [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
             null,
-            ['PATH' => '/usr/bin:/bin', 'SANDADMIN_ENV_FILE' => $envFile],
+            ['PATH' => '/usr/bin:/bin', 'SANDADMIN_ENV_FILE' => $envFile] + $exported,
         );
         self::assertNotFalse($process);
         fclose($pipes[0]);

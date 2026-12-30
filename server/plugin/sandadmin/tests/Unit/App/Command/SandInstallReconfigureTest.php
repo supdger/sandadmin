@@ -117,6 +117,36 @@ final class SandInstallReconfigureTest extends TestCase
         self::assertSame($before, file_get_contents($envFile), '连接失败时原 .env 不得改动');
     }
 
+    public function testMissingAdminPasswordOnEmptyTargetKeepsOriginalEnv(): void
+    {
+        $envFile = $this->writeInstalledEnv('sandadmin', 'oldaccount');
+        $before = file_get_contents($envFile);
+        putenv('SAND_INSTALL_ADMIN_PASSWORD');
+
+        $tester = $this->tester(false, static fn (array $values): PDO => new PDO('sqlite::memory:'));
+        $code = $tester->execute($this->input('emptydb', 'newaccount'), ['interactive' => false]);
+
+        self::assertSame(Command::FAILURE, $code, $tester->getDisplay());
+        self::assertStringContainsString('初始管理员密码不可用', $tester->getDisplay());
+        self::assertSame($before, file_get_contents($envFile), '管理员密码缺失时原 .env 不得改动');
+    }
+
+    public function testConflictingDatabaseUrlIsRejectedBeforeConnecting(): void
+    {
+        $envFile = $this->writeInstalledEnv('sandadmin', 'oldaccount');
+        file_put_contents($envFile, "DB_URL=pgsql://oldaccount:old-password@db-primary:5432/sandadmin\n", FILE_APPEND);
+        $before = file_get_contents($envFile);
+
+        $tester = $this->tester(false, static function (array $values): PDO {
+            self::fail('配置冲突时不得连接数据库');
+        });
+        $code = $tester->execute([], ['interactive' => false]);
+
+        self::assertSame(Command::FAILURE, $code, $tester->getDisplay());
+        self::assertStringContainsString('数据库配置冲突', $tester->getDisplay());
+        self::assertSame($before, file_get_contents($envFile));
+    }
+
     /**
      * @param \Closure(array<string, string>): PDO $connector
      */

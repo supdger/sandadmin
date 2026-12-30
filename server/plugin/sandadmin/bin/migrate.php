@@ -23,7 +23,7 @@ if (class_exists(\Dotenv\Dotenv::class) && is_file($envFile)) {
     $envDirectory = dirname($envFile);
     $envName = basename($envFile);
     // 宿主 composer 锁定 phpdotenv 5.x，与 src/Task/TaskCli.php 同口径直接调。
-    \Dotenv\Dotenv::createUnsafeMutable($envDirectory, $envName)->load();
+    \Dotenv\Dotenv::createUnsafeImmutable($envDirectory, $envName)->load();
 }
 
 // .env 加载之后、首个数据库连接之前：与 support/bootstrap.php 同口径关闭 libpq GSSAPI 协商。

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace plugin\sandadmin\app\command;
 
+use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Module\Auth\AdminInitializer;
 use Sandadmin\Module\Setup\LockedSessionProvider;
@@ -115,6 +116,13 @@ final class SandInstallCommand extends Command
                 $env = $envWithSecrets;
             }
 
+            try {
+                self::assertUrlConsistent($env);
+            } catch (\InvalidArgumentException $error) {
+                $output->writeln('<error>FAIL .env 数据库配置冲突：' . $error->getMessage() . '</error>');
+                $output->writeln('处理：让 DB_URL 与 DB_* 分项指向同一目标，或只保留一种写法后重跑。');
+                return Command::FAILURE;
+            }
             $env = self::effectiveDatabaseEnv($env);
             try {
                 self::assertUsablePassword($env['DB_PASSWORD'] ?? '', 'DB_PASSWORD');
@@ -160,20 +168,29 @@ final class SandInstallCommand extends Command
                     return Command::FAILURE;
                 }
                 $output->writeln('PASS 数据库连接成功，已取得跨实例初始化锁');
-                if (!$writeEnv && $generatedSecrets !== []) {
-                    try {
-                        InstallEnvironment::writeSecretValues(InstallEnvironment::envPath(), $generatedSecrets);
-                    } catch (\Throwable $error) {
-                        $output->writeln('<error>FAIL 自动写入本机密钥失败：' . $error->getMessage() . '。请检查配置卷写权限；密钥明文不会显示在日志里。</error>');
-                        return Command::FAILURE;
-                    }
-                    $output->writeln('PASS 已自动生成并写入缺失的本机密钥（不回显明文）');
-                }
             } catch (\Throwable $error) {
                 $message = self::redactSecret($error->getMessage(), $env['DB_PASSWORD'] ?? '');
                 $output->writeln('<error>FAIL 数据库连接失败：' . $message . '</error>');
                 $output->writeln('处理：核对刚才输入的数据库项；已有 server/.env 时也核对这些 DB_* 值。确认数据库已启动、库已建好、账号能登录；TLS-only 数据库请用 --db-tls-mode/--db-tls-ca 等参数重跑；这里 2 秒内报错，不会挂死。');
                 return Command::FAILURE;
+            }
+
+            // 先完成全部凭据读取和校验，再写配置和迁移；口令问题不能让原配置指向空库。
+            try {
+                $admin = $this->adminAnswers($input, $output);
+            } catch (\RuntimeException $error) {
+                $output->writeln('<error>FAIL 初始管理员密码不可用：' . $error->getMessage() . '</error>');
+                return Command::FAILURE;
+            }
+
+            if (!$writeEnv && $generatedSecrets !== []) {
+                try {
+                    InstallEnvironment::writeSecretValues(InstallEnvironment::envPath(), $generatedSecrets);
+                } catch (\Throwable $error) {
+                    $output->writeln('<error>FAIL 自动写入本机密钥失败：' . $error->getMessage() . '。请检查配置卷写权限；密钥明文不会显示在日志里。</error>');
+                    return Command::FAILURE;
+                }
+                $output->writeln('PASS 已自动生成并写入缺失的本机密钥（不回显明文）');
             }
 
             if ($writeEnv) {
@@ -184,14 +201,6 @@ final class SandInstallCommand extends Command
                     return Command::FAILURE;
                 }
                 $output->writeln('PASS 已生成精简 server/.env（权限 0600）');
-            }
-
-            // 先完成全部凭据读取和校验，再开始迁移；口令问题不能让首装只做到一半。
-            try {
-                $admin = $this->adminAnswers($input, $output);
-            } catch (\RuntimeException $error) {
-                $output->writeln('<error>FAIL 初始管理员密码不可用：' . $error->getMessage() . '</error>');
-                return Command::FAILURE;
             }
 
             $recoveryPoint = $this->stringOption($input, 'recovery-point');
@@ -470,6 +479,28 @@ final class SandInstallCommand extends Command
     private static function effectiveDatabaseEnv(#[\SensitiveParameter] array $values): array
     {
         return InstallEnvironment::databaseValues($values);
+    }
+
+    /**
+     * 补齐缺省值前按后端同一规则比对 DB_URL 与分项，避免装进后端拒绝连接的目标。
+     *
+     * @param array<string, string> $values
+     */
+    private static function assertUrlConsistent(#[\SensitiveParameter] array $values): void
+    {
+        $url = trim($values['DB_URL'] ?? '');
+        if ($url === '') {
+            return;
+        }
+        DatabaseConfig::normalize([
+            'url' => $url,
+            'driver' => $values['DB_TYPE'] ?? '',
+            'host' => $values['DB_HOST'] ?? '',
+            'port' => $values['DB_PORT'] ?? '',
+            'database' => $values['DB_NAME'] ?? '',
+            'username' => $values['DB_USER'] ?? '',
+            'password' => $values['DB_PASSWORD'] ?? '',
+        ]);
     }
 
     private static function removeTerminalLineEnding(string $answer): string
