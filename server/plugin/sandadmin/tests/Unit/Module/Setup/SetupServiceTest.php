@@ -542,6 +542,48 @@ final class SetupServiceTest extends TestCase
         }
     }
 
+    public function testBundledMigrationPlanIncludesHostAndPluginNamespaces(): void
+    {
+        $hostDir = $this->root . '/plugin/sandadmin/database/migrations/mysql';
+        $pluginDir = $this->root . '/plugin/sand-hello/database/migrations/mysql';
+        mkdir($hostDir, 0o755, true);
+        mkdir($pluginDir, 0o755, true);
+        try {
+            file_put_contents($hostDir . '/0001_host.sql', "SELECT 1;\n");
+            file_put_contents($hostDir . '/0001_host.down.sql', "SELECT 1;\n");
+            file_put_contents($hostDir . '/schema-contract.json', json_encode([
+                'dialect' => 'mysql',
+                'format_version' => 1,
+                'namespaces' => ['host' => ['versions' => [], 'files' => [], 'managed_objects' => []]],
+            ], JSON_UNESCAPED_SLASHES) . "\n");
+            file_put_contents($pluginDir . '/0001_create_record.sql', "SELECT 1;\n");
+            file_put_contents($pluginDir . '/0001_create_record.down.sql', "SELECT 1;\n");
+            file_put_contents($pluginDir . '/schema-contract.json', json_encode([
+                'dialect' => 'mysql',
+                'format_version' => 1,
+                'namespaces' => ['sand-hello' => ['versions' => [], 'files' => [], 'managed_objects' => []]],
+            ], JSON_UNESCAPED_SLASHES) . "\n");
+
+            $method = new \ReflectionMethod(SetupService::class, 'bundledMigrationPlan');
+            $method->setAccessible(true);
+            /** @var array{0: \Sandadmin\Infra\Migration\MigrationCatalog, 1: \Sandadmin\Infra\Migration\MigrationSchema} $plan */
+            $plan = $method->invoke(null, $this->root, 'mysql', ['sand-hello' => $pluginDir]);
+            $namespaces = array_values(array_unique(array_map(
+                static fn (\Sandadmin\Infra\Migration\MigrationFile $file): string => $file->namespace,
+                $plan[0]->all(),
+            )));
+            sort($namespaces);
+
+            self::assertSame(['host', 'sand-hello'], $namespaces);
+            $document = $plan[1]->document();
+            self::assertIsArray($document['namespaces'] ?? null);
+            self::assertArrayHasKey('host', $document['namespaces']);
+            self::assertArrayHasKey('sand-hello', $document['namespaces']);
+        } finally {
+            \Sandadmin\Contract\Build\AssemblyBuilder::removeTree($this->root . '/plugin');
+        }
+    }
+
     /** @return array<string, string> */
     private function validBody(): array
     {

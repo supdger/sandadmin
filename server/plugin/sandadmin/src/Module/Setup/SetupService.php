@@ -25,6 +25,7 @@ use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationRunner;
+use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Module\Auth\AdminInitializer;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginPackageManifest;
@@ -193,8 +194,8 @@ final class SetupService
         }
         ksort($pluginVersions, SORT_STRING);
 
-        $registry = new DbalPluginRegistry($dbal);
-
+        /** @var array<string, array{version: string, display_name: string, manifest_sha256: string, migration_dir: string|null}> $plugins */
+        $plugins = [];
         foreach ($pluginVersions as $app => $version) {
             if (preg_match('/^[a-z0-9][a-z0-9-]*$/', $app) !== 1) {
                 throw new SetupException(
@@ -249,34 +250,95 @@ final class SetupService
             $displayName = is_array($decoded) && is_string($decoded['name'] ?? null) && trim($decoded['name']) !== ''
                 ? trim($decoded['name'])
                 : $app;
-
             $migrationDir = $pluginDir . '/database/migrations/' . $driver;
-            if (is_dir($migrationDir) && !is_link($migrationDir)) {
-                $sqlFiles = glob($migrationDir . '/*.sql');
-                if (is_array($sqlFiles) && $sqlFiles !== []) {
-                    try {
-                        $catalog = MigrationCatalog::load([$app => $migrationDir]);
-                        $runner = new MigrationRunner(
-                            $dbal,
-                            $catalog,
-                            new ManualRecoveryPoint('initial-install-' . gmdate('Ymd-His')),
-                            'setup',
-                            null,
-                            MigrationDownPolicy::production(),
-                        );
-                        $runner->upgrade();
-                    } catch (\Throwable $error) {
-                        throw new SetupException(
-                            ErrorText::detail('setup_bundled_plugin_migration_failed', ['plugin' => $app]),
-                            ErrorCodeRegistry::DB_CONNECTION_FAILED,
-                            422,
-                        );
-                    }
-                }
-            }
-
-            $registry->recordInstall($app, $displayName, $version, $observedSha);
+            $plugins[$app] = [
+                'version' => $version,
+                'display_name' => $displayName,
+                'manifest_sha256' => $observedSha,
+                'migration_dir' => is_dir($migrationDir) && !is_link($migrationDir) ? $migrationDir : null,
+            ];
         }
+
+        $migrationDirs = [];
+        foreach ($plugins as $app => $plugin) {
+            $migrationDir = $plugin['migration_dir'];
+            if (!is_string($migrationDir)) {
+                continue;
+            }
+            $sqlFiles = glob($migrationDir . '/*.sql');
+            if (is_array($sqlFiles) && $sqlFiles !== []) {
+                $migrationDirs[$app] = $migrationDir;
+            }
+        }
+        if ($migrationDirs !== []) {
+            try {
+                [$catalog, $schema] = self::bundledMigrationPlan($serverRoot, $driver, $migrationDirs);
+                $runner = new MigrationRunner(
+                    $dbal,
+                    $catalog,
+                    new ManualRecoveryPoint('initial-install-' . gmdate('Ymd-His')),
+                    'setup',
+                    $schema,
+                    MigrationDownPolicy::production(),
+                );
+                $runner->upgrade();
+            } catch (\Throwable $error) {
+                throw new SetupException(
+                    ErrorText::detail('setup_bundled_plugin_migration_failed', ['plugin' => implode(',', array_keys($migrationDirs))]),
+                    ErrorCodeRegistry::DB_CONNECTION_FAILED,
+                    422,
+                );
+            }
+        }
+
+        $registry = new DbalPluginRegistry($dbal);
+        foreach ($plugins as $app => $plugin) {
+            $registry->recordInstall($app, $plugin['display_name'], $plugin['version'], $plugin['manifest_sha256']);
+        }
+    }
+
+    /**
+     * 宿主与随包插件共用同一迁移账本；执行器必须同时看见宿主已入账迁移和本次插件迁移，
+     * 否则账本一致性检查会把宿主已执行文件误判成缺失。
+     *
+     * @param array<string, string> $pluginMigrationDirs 插件 app => 方言迁移目录
+     * @return array{0: MigrationCatalog, 1: MigrationSchema}
+     */
+    private static function bundledMigrationPlan(string $serverRoot, string $driver, array $pluginMigrationDirs): array
+    {
+        $dialect = $driver === 'mysql' ? MigrationDialect::Mysql : MigrationDialect::Postgres;
+        $hostBase = rtrim($serverRoot, '/') . '/plugin/sandadmin/database/migrations';
+        $hostDir = $driver === 'mysql' ? $hostBase . '/mysql' : $hostBase;
+        $hostSchemaFile = $hostDir . '/schema-contract.json';
+        if (!is_dir($hostDir) || is_link($hostDir) || !is_file($hostSchemaFile) || is_link($hostSchemaFile)) {
+            throw new \RuntimeException('宿主迁移目录或结构清单缺失');
+        }
+
+        $hostSchema = MigrationSchema::fromFile($hostSchemaFile, $dialect);
+        $mergedDocument = $hostSchema->document();
+        if (!is_array($mergedDocument['namespaces'] ?? null)) {
+            throw new \RuntimeException('宿主迁移结构清单缺少 namespaces');
+        }
+        foreach ($pluginMigrationDirs as $app => $migrationDir) {
+            $schemaFile = $migrationDir . '/schema-contract.json';
+            if (!is_file($schemaFile) || is_link($schemaFile)) {
+                throw new \RuntimeException('随包插件迁移缺少结构清单：' . $app);
+            }
+            $pluginSchema = MigrationSchema::fromFile($schemaFile, $dialect);
+            $pluginDocument = $pluginSchema->document();
+            $namespace = $pluginDocument['namespaces'][$app] ?? null;
+            if (!is_array($namespace)) {
+                throw new \RuntimeException('随包插件迁移结构清单缺少命名空间：' . $app);
+            }
+            $mergedDocument['namespaces'][$app] = $namespace;
+        }
+
+        $sources = ['host' => $hostDir];
+        foreach ($pluginMigrationDirs as $app => $migrationDir) {
+            $sources[$app] = $migrationDir;
+        }
+
+        return [MigrationCatalog::load($sources), MigrationSchema::fromDocument($mergedDocument)];
     }
 
     /** @return array<string, mixed>|null */
