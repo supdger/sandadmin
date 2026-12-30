@@ -18,7 +18,7 @@ const pluginPage: MyMenuNode = {
   plugin: 'sand-hello',
 };
 
-function page(key: string, path: string): MyMenuNode {
+function page(key: string, path: string, permission?: string): MyMenuNode {
   return {
     key,
     type: 'page',
@@ -26,6 +26,7 @@ function page(key: string, path: string): MyMenuNode {
     icon: null,
     path,
     url: null,
+    permission,
   };
 }
 
@@ -45,7 +46,7 @@ describe('resolveMenuTitle', () => {
 });
 
 describe('filterMenuTree', () => {
-  it('按查看权限隐藏宿主系统菜单', () => {
+  it('按节点携带的查看权限隐藏系统菜单', () => {
     const group: MyMenuNode = {
       key: 'system',
       type: 'group',
@@ -53,16 +54,17 @@ describe('filterMenuTree', () => {
       icon: 'setting',
       path: null,
       url: null,
-      children: [page('system:user', '/system/user'), page('system:role', '/system/role')],
+      children: [
+        page('system:user', '/system/user', 'system:user:index'),
+        page('system:role', '/system/role', 'system:role:index'),
+        page('system:login-log', '/system/logs/login', 'system:login-log:index'),
+      ],
     };
 
-    const filtered = filterMenuTree([group], ['system:user:index']);
-    expect(filtered[0]?.children?.map((item) => item.key)).toEqual(['system:user']);
-
-    const withAll = filterMenuTree([group], ['system:user:index', 'system:role:index']);
-    expect(withAll[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'system:role']);
-
-    expect(filterMenuTree([group], ['*'])[0]?.children).toHaveLength(2);
+    const filtered = filterMenuTree([group], ['system:user:index', 'system:login-log:index']);
+    expect(filtered[0]?.children?.map((item) => item.key)).toEqual(['system:user', 'system:login-log']);
+    expect(filterMenuTree([group], ['*'])[0]?.children).toHaveLength(3);
+    expect(filterMenuTree([group], [])).toEqual([]);
   });
 
   it('不猜插件菜单权限，未知插件入口原样保留', () => {

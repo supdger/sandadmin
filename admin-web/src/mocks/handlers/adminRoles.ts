@@ -179,6 +179,11 @@ export default [
     if (moved > 0 && !replacement) {
       return failV1(404, 'NOT_FOUND', '要操作的角色不存在或已被删除');
     }
+    if (replacement && replacement.status === 'disabled') {
+      return failV1(422, 'VALIDATION_FAILED', '停用的角色不能接手这些人', {
+        replacement_role_id: ['停用的角色不能接手这些人'],
+      });
+    }
     for (const member of mockUsers) {
       const idx = member.role_ids.indexOf(role.id);
       if (idx >= 0 && replacement) {

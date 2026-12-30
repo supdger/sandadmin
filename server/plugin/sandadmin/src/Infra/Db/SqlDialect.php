@@ -346,6 +346,16 @@ final class SqlDialect
         return $this->isPostgresql() ? $value : ($value ? 1 : 0);
     }
 
+    /** 只能拼固定布尔字面量，绝不接收外部输入。 */
+    public function booleanLiteral(bool $value): string
+    {
+        if ($this->isPostgresql()) {
+            return $value ? 'TRUE' : 'FALSE';
+        }
+
+        return $value ? '1' : '0';
+    }
+
     /** @return list<string> */
     public function sessionStatements(string $purpose = DatabaseSession::PURPOSE_RUNTIME): array
     {

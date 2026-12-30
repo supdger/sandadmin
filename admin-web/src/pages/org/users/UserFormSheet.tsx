@@ -22,8 +22,9 @@ import {
   type UserWrite,
 } from '@/api/v1/users';
 import type { UserStatus } from '@/api/v1/types';
-import { isAdminSystemError, type AdminApiError } from '@/lib/adminClient';
+import { isAdminApiError, isAdminSystemError, type AdminApiError } from '@/lib/adminClient';
 import { adminErrorMessage } from '@/lib/adminError';
+import { confirmAction } from '@/lib/confirmAction';
 import { AdminCopyButton } from '@/components/AdminErrorNotice';
 import {
   FIELD_ACCOUNT_WIDTH,
@@ -35,7 +36,6 @@ import {
 import { useFormIdempotencyKey } from '@/hooks/useFormIdempotencyKey';
 import { useEnabledPostOptions, useRoleOptions, useUserDeptTree } from '../shared/useOrgOptions';
 import type { DeptTreeOption } from '../shared/deptTree';
-import { confirmAction } from '@/lib/confirmAction';
 
 interface FormValues {
   nickname?: string;
@@ -245,7 +245,7 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
     Toast.error(adminErrorMessage(error, t('common:errors.system.message')));
   };
 
-  const handleSubmit = async (values: FormValues) => {
+  const submitValues = async (values: FormValues) => {
     if (!formApi || saving) {
       return;
     }
@@ -264,6 +264,7 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
         post_id: values.post_id || null,
         role_ids: values.role_ids ?? [],
         ...(status !== undefined ? { status } : {}),
+        ...(isEdit ? {} : { confirm: true }),
       };
       if (isEdit && user) {
         const body: UserUpdate = { ...payload };
@@ -284,10 +285,27 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
       onSaved();
       onClose();
     } catch (error) {
-      handleSaveError(error);
+      if (!(isAdminApiError(error) && error.code === 'SUDO_REQUIRED')) {
+        handleSaveError(error);
+      }
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = (values: FormValues) => {
+    if (isEdit) {
+      void submitValues(values);
+      return;
+    }
+    confirmAction({
+      title: t('users.form.grantTitle'),
+      content: t('users.form.grantContent'),
+      okText: t('users.form.grantOk'),
+      cancelText: t('common.thinkAgain'),
+      okType: 'primary',
+      onOk: () => void submitValues(values),
+    });
   };
 
   return (
@@ -325,7 +343,7 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
         <Form<FormValues>
           getFormApi={(api) => setFormApi(api)}
           layout="vertical"
-          onSubmit={handleSubmit}
+          onSubmit={(values) => void handleSubmit(values)}
         >
           <Typography.Title heading={6}>{t('users.form.sectionBasic')}</Typography.Title>
           <Form.Input

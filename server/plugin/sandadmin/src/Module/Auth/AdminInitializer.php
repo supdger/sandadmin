@@ -66,6 +66,23 @@ final class AdminInitializer
         });
     }
 
+    /** 存量实例升级后的幂等权限对账：只补内置审计员新增只读码，不删历史授权。 */
+    public function reconcileAuditorPermissions(): void
+    {
+        $this->connection->transactional(function (): void {
+            $roleId = $this->connection->fetchOne(
+                "SELECT id FROM sand_system_role WHERE code = 'audit_readonly' ORDER BY id ASC LIMIT 1",
+            );
+            if (!is_numeric($roleId)) {
+                return;
+            }
+            $this->ensureRolePermissions((int) $roleId, [
+                PermissionRegistry::LOGIN_LOG_INDEX,
+                PermissionRegistry::AUDIT_LOG_INDEX,
+            ]);
+        });
+    }
+
     public static function generatePassword(): string
     {
         $letters = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ';
@@ -166,6 +183,7 @@ final class AdminInitializer
             AdminInitText::text('auditor_role_remark'),
             'all',
             $this->auditorPermissions(),
+            true,
         );
         $this->seedSettings();
         $this->seedDictTypes();
@@ -220,19 +238,26 @@ final class AdminInitializer
             PermissionRegistry::UPDATE_INDEX,
             PermissionRegistry::TASK_INDEX,
             PermissionRegistry::FILE_INDEX,
+            PermissionRegistry::LOGIN_LOG_INDEX,
+            PermissionRegistry::AUDIT_LOG_INDEX,
         ];
     }
 
     /**
      * @param list<string> $permissions
      */
-    private function ensureRole(string $name, string $code, string $remark, string $dataScope, array $permissions): void
+    private function ensureRole(string $name, string $code, string $remark, string $dataScope, array $permissions, bool $backfillMissing = false): void
     {
-        $existing = $this->connection->fetchOne(
-            'SELECT id FROM sand_system_role WHERE code = :code OR name = :name ORDER BY id ASC LIMIT 1',
+        $existing = $this->connection->fetchAssociative(
+            'SELECT id, code FROM sand_system_role WHERE code = :code OR name = :name ORDER BY id ASC LIMIT 1',
             ['code' => $code, 'name' => $name],
         );
-        if (is_numeric($existing)) {
+        if (is_array($existing)) {
+            // 只有内置编码本身才视为存量内置角色；同名的用户自建角色保持原样。
+            // 回填只补新增只读码，不删除实例上的历史授权，也不回写名称和说明。
+            if ($backfillMissing && ($existing['code'] ?? null) === $code && is_numeric($existing['id'] ?? null)) {
+                $this->ensureRolePermissions((int) $existing['id'], $permissions);
+            }
             return;
         }
 
@@ -249,12 +274,54 @@ final class AdminInitializer
             ],
             'sand_system_role',
         );
+        $this->ensureRolePermissions($id, $permissions);
+    }
+
+    /** @param list<string> $permissions */
+    private function ensureRolePermissions(int $roleId, array $permissions): void
+    {
         foreach (array_values(array_unique($permissions)) as $permission) {
-            $this->connection->insert('sand_system_role_permission', [
-                'role_id' => $id,
-                'permission_code' => $permission,
-            ]);
+            $exists = $this->connection->fetchOne(
+                'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id = :role_id AND permission_code = :permission',
+                ['role_id' => $roleId, 'permission' => $permission],
+            );
+            if (is_numeric($exists) && (int) $exists > 0) {
+                continue;
+            }
+            $this->insertRolePermissionOnce($roleId, $permission);
         }
+    }
+
+    private function insertRolePermissionOnce(int $roleId, string $permission): void
+    {
+        $platform = $this->connection->getDatabasePlatform();
+        if ($platform instanceof PostgreSQLPlatform) {
+            $this->connection->executeStatement(
+                'INSERT INTO sand_system_role_permission (role_id, permission_code) VALUES (?, ?)'
+                . ' ON CONFLICT (role_id, permission_code) DO NOTHING',
+                [$roleId, $permission],
+            );
+            return;
+        }
+        if ($platform instanceof AbstractMySQLPlatform) {
+            $this->connection->executeStatement(
+                'INSERT IGNORE INTO sand_system_role_permission (role_id, permission_code) VALUES (?, ?)',
+                [$roleId, $permission],
+            );
+            return;
+        }
+
+        $exists = $this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_role_permission WHERE role_id = ? AND permission_code = ?',
+            [$roleId, $permission],
+        );
+        if (is_numeric($exists) && (int) $exists > 0) {
+            return;
+        }
+        $this->connection->insert('sand_system_role_permission', [
+            'role_id' => $roleId,
+            'permission_code' => $permission,
+        ]);
     }
 
     private function seedSettings(): void

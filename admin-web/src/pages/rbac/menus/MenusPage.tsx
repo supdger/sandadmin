@@ -6,6 +6,7 @@ import {
   Input,
   Modal,
   Select,
+  Skeleton,
   Switch,
   Table,
   Tag,
@@ -173,6 +174,9 @@ export function MenusPage() {
 
   const items = useMemo(() => tree.data?.items ?? [], [tree.data]);
   const menuVersion = tree.data?.menu_version ?? 0;
+  const hasFilters = Boolean(keyword || source);
+  // 过滤后看到的是残缺同级列表，不能把它当成完整排序坐标。
+  const canReorder = canUpdate && !hasFilters;
 
   // 写操作返回的新 menu_version 先写回缓存，避免连续两次写用旧版本被 409。
   const applyMenuVersion = (result: { menu_version?: number }) => {
@@ -378,7 +382,7 @@ export function MenusPage() {
     const zone = dropTarget?.key === node.key ? dropTarget.zone : 'after';
     setDragKey(null);
     setDropTarget(null);
-    if (!key || key === node.key) return;
+    if (!key || key === node.key || hasFilters) return;
     const resolved = resolveDropMove({ items, dragKey: key, targetKey: node.key, zone });
     if (!resolved.ok) {
       if (resolved.reason === 'depth') {
@@ -405,7 +409,7 @@ export function MenusPage() {
         dataIndex: 'title',
         width: 280,
         render: (_v, node) => {
-          const renamed = Boolean(node.original_title);
+          const renamed = Boolean(node.original_title && node.original_title !== node.title);
           const isRecentlyAdded = Boolean(
             node.new_until && new Date(node.new_until).getTime() > Date.now(),
           );
@@ -413,7 +417,7 @@ export function MenusPage() {
           return (
             // 必须 inline：块级元素会把树形展开箭头挤到上一行。
             <div className="inline-flex items-center gap-2">
-              {canUpdate && !node.locked?.move ? (
+              {canReorder && !node.locked?.move ? (
                 <Tooltip content={t('menus.dragTooltip')}>
                   <span
                     draggable
@@ -535,7 +539,7 @@ export function MenusPage() {
                 onVisibleChange={(v) => setMoreOpenKey(v ? node.key : null)}
                 render={
                   <Dropdown.Menu>
-                    {canUpdate && node.type !== 'group' ? (
+                    {canReorder && node.type !== 'group' ? (
                       <Dropdown.Item
                         onClick={() => {
                           setMoreOpenKey(null);
@@ -546,7 +550,7 @@ export function MenusPage() {
                         {t('menus.moveToGroup')}
                       </Dropdown.Item>
                     ) : null}
-                    {canUpdate && row && !node.locked?.move ? (
+                    {canReorder && row && !node.locked?.move ? (
                       <>
                         <Dropdown.Item
                           icon={<IconArrowUp />}
@@ -597,10 +601,8 @@ export function MenusPage() {
       },
     ],
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [t, items, keyword, canUpdate, canCreate, canDelete, menuVersion],
+    [t, items, keyword, canUpdate, canReorder, canCreate, canDelete, menuVersion],
   );
-
-  const hasFilters = Boolean(keyword || source);
 
   if (tree.isError || tree.isPaused) {
     const forbidden = isAdminApiError(tree.error) && tree.error.httpStatus === 403;
@@ -683,59 +685,65 @@ export function MenusPage() {
           </Select>
         </div>
 
-        <Table<MenuNode>
-          columns={columns}
-          dataSource={items}
-          rowKey="key"
-          loading={tree.isPending || tree.isFetching}
-          pagination={false}
-          childrenRecordName="children"
-          indentSize={24}
-          expandedRowKeys={expandedKeys}
-          onExpand={(expanded, record) => {
-            const key = recordKeyOf(record);
-            if (!key) return;
-            setExpandedKeys((prev) =>
-              expanded ? Array.from(new Set([...prev, key])) : prev.filter((k) => k !== key),
-            );
-          }}
-          onRow={(node) =>
-            node
-              ? {
-                  onDragOver: onRowDragOver(node),
-                  onDrop: onRowDrop(node),
-                  onDragLeave: () => {
-                    if (dropTarget?.key === node.key) setDropTarget(null);
-                  },
-                  className:
-                    dropTarget?.key === node.key
-                      ? dropTarget.zone === 'into'
-                        ? 'outline outline-2 outline-[var(--semi-color-primary)] outline-offset-[-2px]'
-                        : dropTarget.zone === 'before'
-                          ? 'shadow-[inset_0_2px_0_0_var(--semi-color-primary)]'
-                          : 'shadow-[inset_0_-2px_0_0_var(--semi-color-primary)]'
-                      : dragKey === node.key
-                        ? 'opacity-50'
-                        : undefined,
-                }
-              : {}
-          }
-          empty={
-            hasFilters ? (
-              <Empty title={t('menus.emptyFiltered')}>
-                <Button
-                  onClick={() =>
-                    setValues({ keyword: undefined, source: undefined })
+        {tree.isPending || (tree.isFetching && items.length === 0) ? (
+          <div className="rounded-lg border border-[var(--semi-color-border)] p-4">
+            <Skeleton placeholder={<Skeleton.Paragraph rows={8} />} loading />
+          </div>
+        ) : (
+          <Table<MenuNode>
+            columns={columns}
+            dataSource={items}
+            rowKey="key"
+            loading={tree.isPending || tree.isFetching}
+            pagination={false}
+            childrenRecordName="children"
+            indentSize={24}
+            expandedRowKeys={expandedKeys}
+            onExpand={(expanded, record) => {
+              const key = recordKeyOf(record);
+              if (!key) return;
+              setExpandedKeys((prev) =>
+                expanded ? Array.from(new Set([...prev, key])) : prev.filter((k) => k !== key),
+              );
+            }}
+            onRow={(node) =>
+              node
+                ? {
+                    onDragOver: onRowDragOver(node),
+                    onDrop: onRowDrop(node),
+                    onDragLeave: () => {
+                      if (dropTarget?.key === node.key) setDropTarget(null);
+                    },
+                    className:
+                      dropTarget?.key === node.key
+                        ? dropTarget.zone === 'into'
+                          ? 'outline outline-2 outline-[var(--semi-color-primary)] outline-offset-[-2px]'
+                          : dropTarget.zone === 'before'
+                            ? 'shadow-[inset_0_2px_0_0_var(--semi-color-primary)]'
+                            : 'shadow-[inset_0_-2px_0_0_var(--semi-color-primary)]'
+                        : dragKey === node.key
+                          ? 'opacity-50'
+                          : undefined,
                   }
-                >
-                  {t('menus.clearFilters')}
-                </Button>
-              </Empty>
-            ) : (
-              <Empty />
-            )
-          }
-        />
+                : {}
+            }
+            empty={
+              hasFilters ? (
+                <Empty title={t('menus.emptyFiltered')}>
+                  <Button
+                    onClick={() =>
+                      setValues({ keyword: undefined, source: undefined })
+                    }
+                  >
+                    {t('menus.clearFilters')}
+                  </Button>
+                </Empty>
+              ) : (
+                <Empty />
+              )
+            }
+          />
+        )}
       </div>
 
       <MenuPreview items={items} />
@@ -767,7 +775,7 @@ export function MenusPage() {
         visible={moveNode !== null}
         title={t('menus.moveModal.title')}
         okText={t('menus.moveModal.ok')}
-        okButtonProps={{ disabled: !moveParent }}
+        okButtonProps={{ disabled: !moveParent || hasFilters }}
         cancelText={t('common:actions.cancel')}
         onCancel={() => setMoveNode(null)}
         onOk={() => {
