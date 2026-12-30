@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:c7a35bfb1feedc3683c5e020b578ff7b8b9ffabd5f29d9e7383676414834f1b8
+// 源哈希: sha256:1adbacf3b217bbc5bac1a3913f378a37455d81d2780cd1c53abf4a66268f8508
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -139,6 +139,7 @@ export type PermissionCode =
   | 'system:announcement:publish'
   | 'system:announcement:revoke'
   | 'system:announcement:update'
+  | 'system:audit-log:index'
   | 'system:dept:create'
   | 'system:dept:delete'
   | 'system:dept:index'
@@ -150,6 +151,7 @@ export type PermissionCode =
   | 'system:file:cleanup'
   | 'system:file:delete'
   | 'system:file:index'
+  | 'system:login-log:index'
   | 'system:menu:create'
   | 'system:menu:delete'
   | 'system:menu:index'
@@ -595,6 +597,33 @@ export const OPERATIONS: readonly ContractOperation[] = [
   },
   {
     method: 'GET',
+    path: '/api/admin/v1/login-logs',
+    operationId: 'loginLogsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:login-log:index'],
+    errorCodes: [],
+    tags: ['logs'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/audit-logs',
+    operationId: 'auditLogsIndex',
+    permissionKind: 'single',
+    permissionCodes: ['system:audit-log:index'],
+    errorCodes: [],
+    tags: ['logs'],
+  },
+  {
+    method: 'GET',
+    path: '/api/admin/v1/audit-logs/module-options',
+    operationId: 'auditLogsModuleOptions',
+    permissionKind: 'single',
+    permissionCodes: ['system:audit-log:index'],
+    errorCodes: [],
+    tags: ['logs'],
+  },
+  {
+    method: 'GET',
     path: '/api/admin/v1/menus/tree',
     operationId: 'menusTree',
     permissionKind: 'single',
@@ -788,7 +817,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'usersDestroy',
     permissionKind: 'single',
     permissionCodes: ['system:user:delete'],
-    errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN', 'STALE_VERSION'],
+    errorCodes: ['USER_NOT_FOUND', 'LAST_ADMIN', 'STALE_VERSION', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {
@@ -941,7 +970,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'rolesCopy',
     permissionKind: 'single',
     permissionCodes: ['system:role:create'],
-    errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED'],
+    errorCodes: ['NOT_FOUND', 'ROLE_NAME_TAKEN', 'IDEMPOTENCY_KEY_REUSED', 'SUDO_REQUIRED'],
     tags: ['org'],
   },
   {

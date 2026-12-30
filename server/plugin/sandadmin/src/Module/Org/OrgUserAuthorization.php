@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 
 /**
  * 用户写操作的统一授权边界。调用方必须先开事务并用 lockUser 锁住目标行；
@@ -27,7 +29,7 @@ final class OrgUserAuthorization
         $row = $this->connection->fetchAssociative(
             'SELECT id, username, nickname, phone, email, avatar_file_id, dept_id, post_id, status, is_admin, is_super,'
             . ' must_change_password, last_login_time, create_time, password_changed_time'
-            . ' FROM sand_system_user WHERE id = :id AND delete_time IS NULL FOR UPDATE',
+            . ' FROM sand_system_user WHERE id = :id AND delete_time IS NULL' . $this->forUpdateClause(),
             ['id' => $userId],
         );
         if ($row === false) {
@@ -201,13 +203,20 @@ final class OrgUserAuthorization
         $in = implode(',', array_map('intval', $roleIds));
         $roles = $this->connection->fetchAllAssociative(
             'SELECT id, data_scope, is_super, status FROM sand_system_role'
-            . ' WHERE id IN (' . $in . ') ORDER BY id FOR UPDATE',
+            . ' WHERE id IN (' . $in . ') ORDER BY id' . $this->forUpdateClause(),
         );
         if (count($roles) !== count($roleIds)) {
             throw OrgException::roleNotFound();
         }
 
         return $roles;
+    }
+
+    private function forUpdateClause(): string
+    {
+        $platform = $this->connection->getDatabasePlatform();
+
+        return $platform instanceof PostgreSQLPlatform || $platform instanceof AbstractMySQLPlatform ? ' FOR UPDATE' : '';
     }
 
     private function truthy(mixed $value): bool

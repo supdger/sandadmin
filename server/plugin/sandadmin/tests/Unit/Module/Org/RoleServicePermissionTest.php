@@ -19,7 +19,9 @@ use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgIdempotency;
+use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\RoleService;
+use Sandadmin\Tests\Support\OrderProbeConnection;
 use support\Request;
 
 final class CompetingSaveConnection extends Connection
@@ -57,7 +59,7 @@ final class RoleServicePermissionTest extends TestCase
     /** @param class-string<Connection> $wrapperClass */
     private function newConnection(string $wrapperClass): Connection
     {
-        return DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true, 'wrapperClass' => $wrapperClass]);
+        return DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true, 'serverVersion' => '17', 'wrapperClass' => $wrapperClass]);
     }
 
     private function createSchema(Connection $connection): void
@@ -67,17 +69,21 @@ final class RoleServicePermissionTest extends TestCase
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
             . ' name VARCHAR(20) NOT NULL,'
             . ' remark VARCHAR(100) NULL,'
+            . ' code VARCHAR(64) NULL,'
             . ' is_system BOOLEAN NOT NULL DEFAULT 0,'
             . ' is_super BOOLEAN NOT NULL DEFAULT 0,'
             . ' status INTEGER NOT NULL DEFAULT 1,'
             . ' data_scope VARCHAR(32) NOT NULL DEFAULT \'self\','
             . ' authz_version INTEGER NOT NULL DEFAULT 1,'
+            . ' created_by INTEGER NULL,'
+            . ' updated_by INTEGER NULL,'
             . ' update_time DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP)',
         );
         $connection->executeStatement('CREATE TABLE sand_system_role_permission (role_id INTEGER NOT NULL, permission_code VARCHAR(128) NOT NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_role_dept (role_id INTEGER NOT NULL, dept_id INTEGER NOT NULL)');
+        $connection->executeStatement('CREATE TABLE sand_system_dept (id INTEGER PRIMARY KEY AUTOINCREMENT, parent_id INTEGER NULL)');
         $connection->executeStatement('CREATE TABLE sand_system_user_role (user_id INTEGER NOT NULL, role_id INTEGER NOT NULL)');
-        $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, delete_time DATETIME NULL, authz_version INTEGER NOT NULL DEFAULT 1, update_time DATETIME NULL, nickname VARCHAR(20) NOT NULL DEFAULT \'\', dept_id INTEGER NULL, is_super BOOLEAN NOT NULL DEFAULT 0, must_change_password BOOLEAN NOT NULL DEFAULT 0, status INTEGER NOT NULL DEFAULT 1)');
+        $connection->executeStatement('CREATE TABLE sand_system_user (id INTEGER PRIMARY KEY AUTOINCREMENT, username VARCHAR(32) NULL, phone VARCHAR(20) NULL, nickname VARCHAR(20) NOT NULL DEFAULT \'\', email VARCHAR(64) NULL, avatar_file_id INTEGER NULL, dept_id INTEGER NULL, post_id INTEGER NULL, delete_time DATETIME NULL, authz_version INTEGER NOT NULL DEFAULT 1, update_time DATETIME NULL, is_super BOOLEAN NOT NULL DEFAULT 0, is_admin BOOLEAN NOT NULL DEFAULT 0, must_change_password BOOLEAN NOT NULL DEFAULT 0, last_login_time DATETIME NULL, create_time DATETIME NULL, password_changed_time DATETIME NULL, status INTEGER NOT NULL DEFAULT 1)');
         $connection->executeStatement('CREATE TABLE sand_system_session (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, revoked_time DATETIME NULL, revoked_reason VARCHAR(32) NULL, sudo_until_time DATETIME NULL)');
         $connection->executeStatement(
             'CREATE TABLE sand_system_audit_log ('
@@ -282,6 +288,175 @@ final class RoleServicePermissionTest extends TestCase
         self::assertEquals(2, $this->connection->fetchOne('SELECT authz_version FROM sand_system_role WHERE id = ?', [$roleId]));
     }
 
+    public function testSavePermissionsRejectsProposedScopeOutsideActorAuthority(): void
+    {
+        $roleId = $this->addRole('数据范围角色');
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [
+            PermissionRegistry::ROLE_PERMISSION_UPDATE,
+            PermissionRegistry::USER_INDEX,
+        ]);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'all',
+                'permission_codes' => [PermissionRegistry::USER_INDEX],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-scope-denied', '127.0.0.1', 'phpunit');
+            self::fail('操作人没有 all 数据范围时不能把角色扩到 all');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+    }
+
+    public function testSavePermissionsRejectsCurrentScopeOutsideActorAuthorityEvenWhenNarrowing(): void
+    {
+        $roleId = $this->addRole('高范围角色');
+        $this->connection->executeStatement('UPDATE sand_system_role SET data_scope = \'all\' WHERE id = ?', [$roleId]);
+        $limitedActor = new OrgActor(0, '受限管理员', null, false, [
+            PermissionRegistry::ROLE_PERMISSION_UPDATE,
+            PermissionRegistry::USER_INDEX,
+        ]);
+
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'self',
+                'permission_codes' => [PermissionRegistry::USER_INDEX],
+                'base_version' => 1,
+            ], $limitedActor, 'req-save-current-scope-denied', '127.0.0.1', 'phpunit');
+            self::fail('目标当前范围超出操作人边界时，即使收窄也不能改写');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+    }
+
+    public function testSavePermissionsChecksCustomScopeAgainstActorDeptTree(): void
+    {
+        $this->connection->insert('sand_system_dept', ['parent_id' => null]);
+        $rootDeptId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_dept', ['parent_id' => $rootDeptId]);
+        $childDeptId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_dept', ['parent_id' => null]);
+        $outsideDeptId = (int) $this->connection->lastInsertId();
+
+        $roleId = $this->addRole('部门树内角色');
+        $this->connection->insert('sand_system_role', [
+            'name' => '部门树管理员',
+            'data_scope' => 'dept_and_child',
+        ]);
+        $leadRoleId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_user', ['dept_id' => $rootDeptId]);
+        $leadId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_user_role', ['user_id' => $leadId, 'role_id' => $leadRoleId]);
+        $this->connection->insert('sand_system_session', [
+            'user_id' => $leadId,
+            'sudo_until_time' => gmdate('Y-m-d H:i:s', time() + 600),
+        ]);
+        $actor = new OrgActor(
+            $leadId,
+            '范围管理员',
+            $rootDeptId,
+            false,
+            [PermissionRegistry::ROLE_PERMISSION_UPDATE],
+            (int) $this->connection->lastInsertId(),
+        );
+
+        $saved = $this->service()->savePermissions($roleId, [
+            'data_scope' => 'custom',
+            'dept_ids' => [$childDeptId],
+            'permission_codes' => [],
+            'base_version' => 1,
+        ], $actor, 'req-save-scope-in-tree', '127.0.0.1', 'phpunit');
+        self::assertSame(0, $saved['affected_users']);
+
+        $this->connection->insert('sand_system_user', ['dept_id' => $outsideDeptId]);
+        $outsideUserId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_user_role', ['user_id' => $outsideUserId, 'role_id' => $roleId]);
+        try {
+            $this->service()->savePermissions($roleId, [
+                'data_scope' => 'dept_and_child',
+                'permission_codes' => [],
+                'base_version' => 2,
+            ], $actor, 'req-save-scope-outside-holder', '127.0.0.1', 'phpunit');
+            self::fail('角色已有范围外持有人时不能扩到部门树');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('PERMISSION_DENIED', $error->errorCode);
+        }
+    }
+
+    public function testRemoveIgnoresUnaffectedReplacementHoldersOutsideActorDeptTree(): void
+    {
+        $this->connection->insert('sand_system_dept', ['parent_id' => null]);
+        $rootDeptId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_dept', ['parent_id' => null]);
+        $outsideDeptId = (int) $this->connection->lastInsertId();
+
+        $oldRoleId = $this->addRole('待删除角色');
+        $this->connection->insert('sand_system_role', [
+            'name' => '共用替班角色',
+            'data_scope' => 'dept_and_child',
+        ]);
+        $replacementRoleId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_role', [
+            'name' => '部门树管理员',
+            'data_scope' => 'dept_and_child',
+        ]);
+        $leadRoleId = (int) $this->connection->lastInsertId();
+
+        $this->connection->insert('sand_system_user', ['dept_id' => $rootDeptId, 'nickname' => '范围内管理员']);
+        $leadId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_user_role', ['user_id' => $leadId, 'role_id' => $leadRoleId]);
+        $this->connection->insert('sand_system_user', ['dept_id' => $rootDeptId, 'nickname' => '待移成员']);
+        $movingUserId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_user_role', ['user_id' => $movingUserId, 'role_id' => $oldRoleId]);
+        $this->connection->insert('sand_system_user', ['dept_id' => $outsideDeptId, 'nickname' => '范围外既有成员']);
+        $outsideUserId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_user_role', ['user_id' => $outsideUserId, 'role_id' => $replacementRoleId]);
+
+        $actor = new OrgActor($leadId, '范围管理员', $rootDeptId, false, [PermissionRegistry::ROLE_DELETE]);
+        $removed = $this->service()->remove($oldRoleId, $replacementRoleId, $actor, 'req-remove-shared-replacement', '127.0.0.1', 'phpunit');
+
+        self::assertSame(1, $removed['moved_count']);
+        self::assertSame(1, OrgSql::int($this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user_role WHERE user_id = ? AND role_id = ?',
+            [$movingUserId, $replacementRoleId],
+        )));
+        self::assertSame(1, OrgSql::int($this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user_role WHERE user_id = ? AND role_id = ?',
+            [$outsideUserId, $replacementRoleId],
+        )));
+    }
+
+    public function testRemoveWithAdminTierReplacementRequiresActiveSudo(): void
+    {
+        $oldRoleId = $this->addRole('待删普通角色');
+        $replacementRoleId = $this->addRole('高危替换角色');
+        $this->connection->insert('sand_system_role_permission', [
+            'role_id' => $replacementRoleId,
+            'permission_code' => PermissionRegistry::USER_CREATE,
+        ]);
+        $this->connection->insert('sand_system_user', ['nickname' => '待移成员']);
+        $userId = (int) $this->connection->lastInsertId();
+        $this->connection->insert('sand_system_user_role', ['user_id' => $userId, 'role_id' => $oldRoleId]);
+
+        try {
+            $this->service()->remove($oldRoleId, $replacementRoleId, new OrgActor(0, '未二次验证超管', null, true, ['*']), 'req-replace-admin', '127.0.0.1', 'phpunit');
+            self::fail('换成高危角色必须先完成二次验证');
+        } catch (OrgException $error) {
+            self::assertSame(403, $error->status);
+            self::assertSame('SUDO_REQUIRED', $error->errorCode);
+        }
+        self::assertSame($oldRoleId, OrgSql::int($this->connection->fetchOne('SELECT role_id FROM sand_system_user_role WHERE user_id = ?', [$userId])));
+
+        $this->service()->remove($oldRoleId, $replacementRoleId, $this->actor(), 'req-replace-admin-ok', '127.0.0.1', 'phpunit');
+        self::assertSame(1, OrgSql::int($this->connection->fetchOne(
+            'SELECT COUNT(*) FROM sand_system_user_role WHERE user_id = ? AND role_id = ?',
+            [$userId, $replacementRoleId],
+        )));
+    }
+
     public function testSavePermissionsRequiresActiveSudo(): void
     {
         $roleId = $this->addRole('高危授权角色');
@@ -337,6 +512,32 @@ final class RoleServicePermissionTest extends TestCase
             $this->connection->fetchFirstColumn('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$roleId]),
         );
         self::assertEquals(2, $this->connection->fetchOne('SELECT authz_version FROM sand_system_role WHERE id = ?', [$roleId]));
+    }
+
+    public function testCopyLocksActiveSupersBeforeSourceRole(): void
+    {
+        $this->connection->close();
+        $connection = $this->newConnection(OrderProbeConnection::class);
+        self::assertInstanceOf(OrderProbeConnection::class, $connection);
+        $this->connection = $connection;
+        $this->createSchema($connection);
+        $sourceRoleId = $this->addRole('复制顺序源角色');
+
+        $this->service()->copy($sourceRoleId, ['name' => '复制顺序角色'], $this->actor(), 'req-copy-lock-order', '127.0.0.1', 'phpunit');
+
+        $superPos = null;
+        $rolePos = null;
+        foreach ($connection->queries() as $index => $sql) {
+            if ($superPos === null && str_contains($sql, 'FROM sand_system_user WHERE is_super')) {
+                $superPos = $index;
+            }
+            if ($rolePos === null && str_contains($sql, 'FROM sand_system_role') && str_contains($sql, 'FOR UPDATE')) {
+                $rolePos = $index;
+            }
+        }
+        self::assertNotNull($superPos, '复制角色必须先锁活跃超管');
+        self::assertNotNull($rolePos, '复制角色必须再锁源角色');
+        self::assertLessThan($rolePos, $superPos);
     }
 
     private function login(int $userId): OrgActor

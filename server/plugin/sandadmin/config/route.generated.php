@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:c7a35bfb1feedc3683c5e020b578ff7b8b9ffabd5f29d9e7383676414834f1b8
+// 源哈希: sha256:1adbacf3b217bbc5bac1a3913f378a37455d81d2780cd1c53abf4a66268f8508
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -16,6 +16,7 @@ use Sandadmin\Http\FileController;
 use Sandadmin\Http\HealthController;
 use Sandadmin\Http\HostReadController;
 use Sandadmin\Http\LifecycleController;
+use Sandadmin\Http\LogController;
 use Sandadmin\Http\MeController;
 use Sandadmin\Http\MenuController;
 use Sandadmin\Http\MetricsController;
@@ -79,6 +80,9 @@ Route::get('/api/admin/v1/me', [MeController::class, 'me']);
 Route::get('/api/admin/v1/me/profile', [MeController::class, 'profile']);
 Route::put('/api/admin/v1/me/profile', [MeController::class, 'updateProfile']);
 Route::get('/api/admin/v1/me/menus', [MeController::class, 'menus']);
+Route::get('/api/admin/v1/login-logs', [LogController::class, 'loginLogs']);
+Route::get('/api/admin/v1/audit-logs', [LogController::class, 'auditLogs']);
+Route::get('/api/admin/v1/audit-logs/module-options', [LogController::class, 'auditModuleOptions']);
 Route::get('/api/admin/v1/menus/tree', [MenuController::class, 'tree']);
 Route::post('/api/admin/v1/menus/groups', [MenuController::class, 'storeGroup']);
 Route::post('/api/admin/v1/menus/links', [MenuController::class, 'storeLink']);

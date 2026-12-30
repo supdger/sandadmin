@@ -15,6 +15,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
@@ -41,6 +42,7 @@ use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationRetirement;
 use Sandadmin\Infra\Migration\SqlStatementSplitter;
 use Sandadmin\Infra\Plugin\PluginResidue;
+use Sandadmin\Module\Auth\AdminInitializer;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Module\Package\PluginSnapshot;
@@ -913,6 +915,34 @@ final class MigrationRunnerTest extends TestCase
         ));
     }
 
+
+    public function testAuditorPermissionReconciliationCoversExistingInstances(): void
+    {
+        $this->resetSchema();
+        $this->runner()->upgrade('0001');
+        $this->conn()->executeStatement(
+            'INSERT INTO sand_system_role (name, code, remark, data_scope, is_system, is_super, status)'
+            . ' VALUES (?, ?, ?, ?, TRUE, FALSE, ?)',
+            ['只读审计员', 'audit_readonly', '存量实例', 'all', 1],
+        );
+        $roleId = $this->conn()->fetchOne("SELECT id FROM sand_system_role WHERE code = 'audit_readonly'");
+        self::assertIsNumeric($roleId);
+        $this->conn()->insert('sand_system_role_permission', [
+            'role_id' => (int) $roleId,
+            'permission_code' => 'system:user:index',
+        ]);
+
+        (new AdminInitializer($this->conn()))->reconcileAuditorPermissions();
+        (new AdminInitializer($this->conn()))->reconcileAuditorPermissions();
+
+        self::assertSame(
+            [PermissionRegistry::AUDIT_LOG_INDEX, PermissionRegistry::LOGIN_LOG_INDEX, 'system:user:index'],
+            $this->conn()->fetchFirstColumn(
+                'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ? ORDER BY permission_code',
+                [(int) $roleId],
+            ),
+        );
+    }
 
     public function testSqlDoneFinalizeMatchesDialectReceiptContract(): void
     {
