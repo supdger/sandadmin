@@ -206,6 +206,50 @@ final class ReleasePublishTest extends TestCase
         self::assertStringContainsString($v1Old['archive_sha256'], $rbClean['output']);
     }
 
+    public function testInterruptedRecoveryKeepsBackupsReusableForRetry(): void
+    {
+        $dist = $this->dir . '/dist-recovery-retry';
+
+        $v1Old = $this->makeStage('v1.0.0', 'v1-before-recovery-retry');
+        $v2 = $this->makeStage('v2.0.0', 'v2-before-recovery-retry');
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v1Old['dir'], '--version', 'v1.0.0'])['code']);
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v2['dir'], '--version', 'v2.0.0'])['code']);
+        $snapshotBefore = $this->snapshotDist($dist, 'v1.0.0');
+
+        $v1Crash = $this->makeStage('v1.0.0', 'v1-crash-recovery-retry');
+        $crash = $this->runPublisher([
+            '--dist',
+            $dist,
+            '--stage',
+            $v1Crash['dir'],
+            '--version',
+            'v1.0.0',
+            '--crash-after',
+            'after-manifest',
+        ]);
+        self::assertSame(137, $crash['code']);
+
+        $backupDir = $dist . '/.release-txn/backup';
+        $archiveBackup = $backupDir . '/sandadmin-v1.0.0.tar.gz';
+        $archiveBytes = file_get_contents($archiveBackup);
+        self::assertIsString($archiveBytes);
+        self::assertTrue(unlink($archiveBackup));
+
+        $failed = $this->runPublisher(['--recover', '--dist', $dist]);
+        self::assertNotSame(0, $failed['code']);
+        self::assertStringContainsString('发行事务备份缺失', $failed['output']);
+        self::assertFileExists($dist . '/.release-txn/state.json');
+        foreach (['releases.txt', 'previous', 'sandadmin-v1.0.0.release-manifest.json', 'sandadmin-v1.0.0.provenance.json', 'sandadmin-v1.0.0.sbom.json'] as $name) {
+            self::assertFileExists($backupDir . '/' . $name, "恢复中断后不得消耗仍可重用的备份：{$name}");
+        }
+
+        self::assertNotFalse(file_put_contents($archiveBackup, $archiveBytes));
+        $retry = $this->runPublisher(['--recover', '--dist', $dist]);
+        self::assertSame(0, $retry['code'], $retry['output']);
+        self::assertDirectoryDoesNotExist($dist . '/.release-txn');
+        self::assertSame($snapshotBefore, $this->snapshotDist($dist, 'v1.0.0'));
+    }
+
     public function testNextPublishAutoRecoversLeftoverCrashTransaction(): void
     {
         $dist = $this->dir . '/dist-autorecover';

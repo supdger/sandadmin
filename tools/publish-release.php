@@ -368,7 +368,8 @@ final class ReleasePublisher
                 if (!is_file($backupPath)) {
                     throw new \RuntimeException("发行事务备份缺失，无法恢复：{$name}");
                 }
-                $this->installFile($backupPath, $livePath);
+                // 恢复过程也必须可重入：备份只复制不搬走，任何一步中断后都能原样重试。
+                $this->installFile($backupPath, $livePath, true);
             } elseif (is_file($livePath)) {
                 unlink($livePath);
             }
@@ -379,9 +380,9 @@ final class ReleasePublisher
         return true;
     }
 
-    private function installFile(string $src, string $dest): void
+    private function installFile(string $src, string $dest, bool $keepSource = false): void
     {
-        if (@rename($src, $dest)) {
+        if (!$keepSource && @rename($src, $dest)) {
             return;
         }
 
@@ -395,7 +396,9 @@ final class ReleasePublisher
             @unlink($stagedDest);
             throw new \RuntimeException("无法原子替换发行文件：{$dest}");
         }
-        @unlink($src);
+        if (!$keepSource) {
+            @unlink($src);
+        }
     }
 
     private function writeFileExact(string $path, string $content): void
