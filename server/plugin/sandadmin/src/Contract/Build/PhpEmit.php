@@ -610,7 +610,7 @@ final class PhpEmit
 
     /**
      * 权限码 → 常量名：去掉 system: 前缀（全仓主域），
-     * 其余段大写蛇形拼接；mcp:dev:routes → MCP_DEV_ROUTES。
+     * 其余段大写蛇形拼接；plugin:example:routes → PLUGIN_EXAMPLE_ROUTES。
      */
     public static function permissionConst(string $code): string
     {

@@ -276,6 +276,9 @@ x-connections:
 - **数据库与迁移声明**：沿用非空 `databases`（`pgsql`/`mysql` 子集），新增结构化
   `database_requirements`（声明每驱动 `min_version` 及 `extensions.required`/`optional`），
   以及 `migrations`（`namespace` + 按方言声明 `directories`，每目录必带 `schema-contract.json`）。
+- **迁移目标连接**：当前只支持未声明 `x-connections` 的插件携带 `migrations`（落宿主连接）；
+  一旦片段声明独立命名连接且清单携带迁移，安装/升级必须拒绝。连接映射契约补齐前，严禁把
+  SQL 猜落到宿主库。
 - **兼容版本**：声明有依据的 `kernel_api_min`（同主版本向上兼容）；`kernel_api_max` 仅
   在出现真实不兼容边界时划定，禁止凭空填写 `1.9.9`；无依赖时省略 `requires` 字段。
 - **对象所有权红线**：宿主在 `sand_system_plugin_object`（唯一键：`database_identity` +
@@ -313,6 +316,11 @@ x-connections:
   `permissions.json`、`permission-tree.json`、`errors.json`、`mcp-tools.json`、
   `connection-budget.json`、`frontend-manifest.json`、`translations/` 与静态
   `PluginHttpInvoker.php`。
+- **宿主文件登记**：清单字段 `host_file_sha256`（宿主相对路径 → SHA-256，纳入签名）必须
+  登记 `config/` 与各 `plugin/*/config/` 下全部 PHP 文件、自动加载文件和启动回调类文件；
+  启用装配后只按该集合逐个加载配置与路由，不扫描目录，注解路由不生效。
+- **启用开关**：仅由 `assembly.php` 的字面量 `enabled` 决定；激活指针、激活路径、环境变量与
+  目录存在性均不能启用装配，宿主写明 `false` 时一律关闭。
 - **fail-closed 完整性门禁**：缺失清单、任一成员哈希不匹配、存在未登记路由入口或连接
   预算超限时拒绝激活与启动；生产环境取消回退扫描 `server/plugin/*/config/route.php`。
 - **reload 与整实例替换边界**：已发布插件启停原则上无需 reload；纯 Worker 内路由/业务

@@ -154,6 +154,8 @@ return [
     'archive_migration_grant_forbidden' => '禁止通过插件迁移修改数据库权限授权：{{name}}',
     'archive_migration_search_path_forbidden' => '禁止通过插件迁移自行切换 search_path：{{name}}',
     'archive_migration_use_db_forbidden' => '禁止通过插件迁移自行切换数据库：{{name}}',
+    'archive_migration_contract_unreadable' => '插件契约文件不可读或非法，无法确认迁移目标连接：{{name}}',
+    'archive_migration_named_connection_unresolved' => '插件声明了独立命名连接，但迁移目标连接映射契约尚未落地，无法确定 SQL 应落入哪个数据库，拒绝安装或升级',
     'archive_lock_unreadable' => 'composer.lock 超过大小上限或不可读',
     'archive_lock_missing' => 'D02 标准发行包缺少 composer.lock',
     'archive_sbom_unreadable' => 'sbom.cdx.json 超过大小上限或不可读',

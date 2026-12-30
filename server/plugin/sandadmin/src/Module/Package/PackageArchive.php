@@ -10,6 +10,7 @@ namespace Sandadmin\Module\Package;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Infra\File\SafeFsException;
+use Symfony\Component\Yaml\Yaml;
 
 /**
  * 发行 zip 的只读检查与解包（D02 / P0-08 / P0-14 / N06）。
@@ -749,6 +750,12 @@ final class PackageArchive
             return ['problems' => $problems, 'error_code' => $errorCode];
         }
 
+        $connectionTarget = self::migrationConnectionTargetProblems($zip, $payloadPrefix);
+        if ($connectionTarget['problems'] !== []) {
+            $problems = array_merge($problems, $connectionTarget['problems']);
+            $errorCode ??= $connectionTarget['error_code'];
+        }
+
         $declaredDirs = $decl->uniqueDirectories();
         $driverByDir = [];
         foreach ($decl->directories as $driver => $dir) {
@@ -848,6 +855,47 @@ final class PackageArchive
         }
 
         return ['problems' => $problems, 'error_code' => $errorCode];
+    }
+
+    /**
+     * 命名连接的迁移目标映射契约尚未落地；声明了独立连接却携带迁移时 fail-closed，
+     * 不把 SQL 猜落到宿主连接。
+     *
+     * @return array{problems: list<string>, error_code: ?string}
+     */
+    private static function migrationConnectionTargetProblems(\ZipArchive $zip, string $payloadPrefix): array
+    {
+        $contractEntry = $payloadPrefix . 'contract/openapi.yaml';
+        if ($zip->locateName($contractEntry) === false) {
+            return ['problems' => [], 'error_code' => null];
+        }
+        $raw = self::readEntryBounded($zip, $contractEntry, self::INSPECTION_FILE_MAX_BYTES);
+        if ($raw === null) {
+            return [
+                'problems' => [PackageText::message('archive_migration_contract_unreadable', ['name' => $contractEntry])],
+                'error_code' => ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID,
+            ];
+        }
+        try {
+            $decoded = Yaml::parse($raw);
+        } catch (\Throwable) {
+            $decoded = null;
+        }
+        if (!is_array($decoded) || array_is_list($decoded)) {
+            return [
+                'problems' => [PackageText::message('archive_migration_contract_unreadable', ['name' => $contractEntry])],
+                'error_code' => ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID,
+            ];
+        }
+        $connections = $decoded['x-connections'] ?? null;
+        if ($connections === null || $connections === []) {
+            return ['problems' => [], 'error_code' => null];
+        }
+
+        return [
+            'problems' => [PackageText::message('archive_migration_named_connection_unresolved')],
+            'error_code' => ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN,
+        ];
     }
 
     /**

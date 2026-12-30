@@ -36,6 +36,18 @@ final class PackageExecutorTest extends TestCase
         paths: {}
         YAML;
 
+    private const NAMED_CONNECTION_YAML = <<<'YAML'
+        openapi: 3.1.0
+        info: {title: hello, version: "0.1"}
+        paths: {}
+        x-connections:
+          - name: hello_pg
+            connections_per_process: 1
+            ledger: per_connection
+            outbox: none
+            audit_sink: none
+        YAML;
+
     private string $dir = '';
     private string $repoDir = '';
 
@@ -351,6 +363,23 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('failed', $result['result']);
         self::assertSame('gate', $result['stage']);
         self::assertStringContainsString('缺恢复点', implode("\n", $result['problems']));
+        self::assertSame([], $migrations->appliedPayloadRoots);
+        $this->assertNoSideEffects('sand-hello');
+    }
+
+    public function testNamedConnectionMigrationRejectedBeforePlacement(): void
+    {
+        $migrations = new FakeMigrationExecutor();
+        $zip = $this->controlledMigrationZip('hello-named-connection', [
+            'plugin/sand-hello/contract/openapi.yaml' => self::NAMED_CONNECTION_YAML,
+        ]);
+
+        $result = $this->executor(migrationExecutor: $migrations)->install($zip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('inspect', $result['stage']);
+        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
+        self::assertStringContainsString('独立命名连接', implode("\n", $result['problems']));
         self::assertSame([], $migrations->appliedPayloadRoots);
         $this->assertNoSideEffects('sand-hello');
     }
@@ -1165,6 +1194,7 @@ final class PackageExecutorTest extends TestCase
                 'directories' => ['pgsql' => 'database/migrations'],
             ],
         ]), array_merge([
+            'plugin/sand-hello/contract/openapi.yaml' => "openapi: 3.1.0\n",
             'plugin/sand-hello/database/migrations/schema-contract.json' => $contract,
             'plugin/sand-hello/database/migrations/0001_create_item.sql' => $upSql,
             'plugin/sand-hello/database/migrations/0001_create_item.down.sql' => $downSql,

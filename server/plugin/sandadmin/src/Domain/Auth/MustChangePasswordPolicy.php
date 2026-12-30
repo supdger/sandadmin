@@ -13,7 +13,9 @@ final class MustChangePasswordPolicy
     public static function allows(string $method, string $path): bool
     {
         $path = strtolower($path);
-        if ($path === '/api/admin/v1/auth/logout' || $path === '/api/admin/v1/auth/password/change') {
+        if ($path === '/api/admin/v1/auth/login'
+            || $path === '/api/admin/v1/auth/logout'
+            || $path === '/api/admin/v1/auth/password/change') {
             return true;
         }
         if (strtoupper($method) !== 'GET') {

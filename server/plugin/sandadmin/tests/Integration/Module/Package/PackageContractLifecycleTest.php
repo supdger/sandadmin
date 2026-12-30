@@ -178,7 +178,18 @@ final class PackageContractLifecycleTest extends TestCase
             'role_ids' => [$role['id']],
         ], $this->actor, 'req-' . $username . '-u', '127.0.0.1', null);
 
-        return new OrgActor(OrgSql::int($user['id']), $nickname, null, true, ['*']);
+        $ownerId = OrgSql::int($user['id']);
+        self::$conn->insert('sand_system_session', [
+            'user_id' => $ownerId,
+            'token_hash' => hash('sha256', bin2hex(random_bytes(32))),
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => gmdate('Y-m-d H:i:s', time() + 86400),
+            'sudo_until_time' => gmdate('Y-m-d H:i:s', time() + 600),
+        ]);
+        $sessionId = (int) self::$conn->lastInsertId();
+
+        return new OrgActor($ownerId, $nickname, null, true, ['*'], $sessionId);
     }
 
     /** @param callable(): void $work */

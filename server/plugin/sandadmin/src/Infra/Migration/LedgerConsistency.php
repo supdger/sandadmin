@@ -24,11 +24,11 @@ final class LedgerConsistency
     {
         $problems = [];
         $fileByKey = [];
-        $versionsByNs = [];
+        $filesByNs = [];
         $catalogNamespaces = [];
         foreach ($files as $file) {
             $fileByKey[$file->namespace . '' . $file->version] = $file;
-            $versionsByNs[$file->namespace][] = $file->version;
+            $filesByNs[$file->namespace][] = $file;
             $catalogNamespaces[$file->namespace] = true;
         }
 
@@ -66,7 +66,7 @@ final class LedgerConsistency
             }
         }
 
-        foreach ($versionsByNs as $namespace => $versions) {
+        foreach ($filesByNs as $namespace => $namespaceFiles) {
             $applied = [];
             $recorded = [];
             foreach ($rowsByNs[$namespace] ?? [] as $row) {
@@ -77,7 +77,12 @@ final class LedgerConsistency
             }
             sort($applied, SORT_STRING);
             sort($recorded, SORT_STRING);
-            $prefix = array_slice($versions, 0, count($applied));
+            $version = static fn (MigrationFile $file): string => $file->version;
+            $prefix = array_slice(
+                array_map($version, MigrationRetirement::sequence($namespaceFiles, $applied)),
+                0,
+                count($applied),
+            );
             if ($applied !== $prefix) {
                 $problems[] = "命名空间 {$namespace} 账本与迁移序列对不上："
                     . 'applied=[' . implode(',', $applied) . ']，'
@@ -85,9 +90,9 @@ final class LedgerConsistency
             }
             if ($recorded !== []) {
                 $boundary = $recorded[count($recorded) - 1];
-                foreach ($versions as $version) {
-                    if ($version <= $boundary && !in_array($version, $recorded, true)) {
-                        $problems[] = "命名空间 {$namespace} 的版本 {$version}"
+                foreach (array_map($version, MigrationRetirement::sequence($namespaceFiles, $recorded)) as $expected) {
+                    if ($expected <= $boundary && !in_array($expected, $recorded, true)) {
+                        $problems[] = "命名空间 {$namespace} 的版本 {$expected}"
                             . '排在已记账版本之前却没有账本行（账本可能丢行）';
                     }
                 }
