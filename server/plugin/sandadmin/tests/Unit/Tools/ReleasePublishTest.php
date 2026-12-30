@@ -353,6 +353,92 @@ final class ReleasePublishTest extends TestCase
         self::assertSame($before, $this->snapshotDist($dist, 'v1.0.0'));
     }
 
+    public function testDistWithoutFileLockSupportFailsClosedInsteadOfWaiting(): void
+    {
+        if (!is_file('/usr/bin/timeout')) {
+            self::markTestSkipped('需要 coreutils timeout 防止回归时挂死测试');
+        }
+
+        $backendRoot = $this->dir . '/lockless-backend';
+        mkdir($backendRoot . '/dist', 0755, true);
+        $locklessFixture = $this->dir . '/lockless-wrapper.php';
+        $locklessCode = <<<'PHP'
+<?php
+
+declare(strict_types=1);
+
+final class SandLocklessStream
+{
+    /** @var resource|null */
+    public $context;
+    /** @var resource|null */
+    private $fp = null;
+
+    private function localPath(string $path): string
+    {
+        $parts = parse_url($path);
+        $host = is_array($parts) ? (string) ($parts['host'] ?? '') : '';
+        $suffix = is_array($parts) ? (string) ($parts['path'] ?? '') : '';
+
+        return '__BACKEND_ROOT__/' . $host . $suffix;
+    }
+
+    public function stream_open(string $path, string $mode, int $options, ?string &$openedPath): bool
+    {
+        $local = $this->localPath($path);
+        $dir = dirname($local);
+        if (!is_dir($dir)) {
+            mkdir($dir, 0755, true);
+        }
+        $fp = fopen($local, $mode);
+        if ($fp === false) {
+            return false;
+        }
+        $this->fp = $fp;
+
+        return true;
+    }
+
+    public function stream_lock(int $operation): bool
+    {
+        return false;
+    }
+
+    public function stream_close(): void
+    {
+        if (is_resource($this->fp)) {
+            fclose($this->fp);
+        }
+    }
+
+    /** @return array<int|string, int>|false */
+    public function url_stat(string $path, int $flags)
+    {
+        return @stat($this->localPath($path));
+    }
+}
+
+stream_wrapper_register('sandlockless', SandLocklessStream::class);
+PHP;
+        $locklessCode = str_replace('__BACKEND_ROOT__', $backendRoot, $locklessCode);
+        self::assertNotFalse(file_put_contents($locklessFixture, $locklessCode));
+
+        $proc = $this->spawnProcess([
+            '/usr/bin/timeout',
+            '5',
+            PHP_BINARY,
+            '-d',
+            'auto_prepend_file=' . $locklessFixture,
+            $this->publisher,
+            '--dist',
+            'sandlockless://dist',
+            '--recover',
+        ]);
+        $res = $this->waitProcess($proc);
+        self::assertSame(1, $res['code'], '不支持文件锁时必须立即失败，而不是超时挂住：' . $res['output']);
+        self::assertStringContainsString('发行目录不支持文件锁', $res['output']);
+    }
+
     public function testQueuedAndActivePublishCancelOnSigintAndSigtermWithoutCommitting(): void
     {
         if (!function_exists('posix_kill') || !defined('SIGINT') || !defined('SIGTERM')) {

@@ -92,8 +92,17 @@ final class ReleasePublisher
             throw new \RuntimeException("无法打开锁文件：{$lockPath}");
         }
 
-        // 非阻塞轮询获取排他锁，排队期间收到 SIGINT/SIGTERM/SIGHUP 立即退出
-        while (!flock($lockFp, LOCK_EX | LOCK_NB)) {
+        // 非阻塞轮询获取排他锁，排队期间收到 SIGINT/SIGTERM/SIGHUP 立即退出；
+        // wouldBlock 为假说明不是被其他进程占用，而是锁调用本身失败，必须立刻 fail-closed。
+        while (true) {
+            $wouldBlock = false;
+            if (flock($lockFp, LOCK_EX | LOCK_NB, $wouldBlock)) {
+                break;
+            }
+            if (!$wouldBlock) {
+                fclose($lockFp);
+                throw new \RuntimeException("发行目录不支持文件锁，无法安全提交：{$lockPath}");
+            }
             if ($signalInterrupted) {
                 fclose($lockFp);
                 throw new \RuntimeException('等待发行锁期间收到终止信号，取消发行提交');
