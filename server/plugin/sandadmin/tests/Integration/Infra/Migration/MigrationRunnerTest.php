@@ -72,7 +72,7 @@ final class MigrationRunnerTest extends TestCase
 
     private string|false $appEnvBackup = false;
 
-    private ?string $extendedDir = null;
+    private ?string $migrationCopy = null;
 
     public static function setUpBeforeClass(): void
     {
@@ -119,12 +119,15 @@ final class MigrationRunnerTest extends TestCase
             $this->conn->close();
             $this->conn = null;
         }
-        if ($this->extendedDir !== null) {
-            array_map(unlink(...), glob($this->extendedDir . '/backfill/*') ?: []);
-            rmdir($this->extendedDir . '/backfill');
-            array_map(unlink(...), glob($this->extendedDir . '/*') ?: []);
-            rmdir($this->extendedDir);
-            $this->extendedDir = null;
+        if ($this->migrationCopy !== null) {
+            $backfill = $this->migrationCopy . '/backfill';
+            if (is_dir($backfill)) {
+                array_map(unlink(...), glob($backfill . '/*') ?: []);
+                rmdir($backfill);
+            }
+            array_map(unlink(...), glob($this->migrationCopy . '/*') ?: []);
+            rmdir($this->migrationCopy);
+            $this->migrationCopy = null;
         }
     }
 
@@ -483,6 +486,25 @@ final class MigrationRunnerTest extends TestCase
         }
     }
 
+    /** 迁移和配套回填 SQL 必须保持相对路径，才能按正式目录的规则校验。 */
+    private function copyMigrationSql(): string
+    {
+        $source = self::migrationsDir();
+        $dir = sys_get_temp_dir() . '/sand-migrations-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($dir, 0700));
+        $this->migrationCopy = $dir;
+        self::assertTrue(mkdir($dir . '/backfill', 0700));
+        foreach (['/', '/backfill/'] as $subdir) {
+            foreach (glob($source . $subdir . '*.sql') ?: [] as $path) {
+                if (!copy($path, $dir . $subdir . basename($path))) {
+                    self::fail("无法复制迁移文件 {$path}");
+                }
+            }
+        }
+
+        return $dir;
+    }
+
     /**
      * 真实宿主迁移加两份探针迁移，结构清单按本库实测探针补齐。
      *
@@ -490,12 +512,7 @@ final class MigrationRunnerTest extends TestCase
      */
     private function extendedCatalog(): array
     {
-        $dir = sys_get_temp_dir() . '/sand-retire-' . bin2hex(random_bytes(6));
-        mkdir($dir);
-        $this->extendedDir = $dir;
-        foreach (glob(self::migrationsDir() . '/*.sql') ?: [] as $path) {
-            copy($path, $dir . '/' . basename($path));
-        }
+        $dir = $this->copyMigrationSql();
         $latest = self::latestHostVersion();
         $probeAlpha = sprintf('%04d', (int) $latest + 1);
         $probeBeta = sprintf('%04d', (int) $latest + 2);
@@ -548,7 +565,10 @@ final class MigrationRunnerTest extends TestCase
         $namespaces['host'] = ['versions' => $versions, 'managed_objects' => $managed, 'down_terminal' => $downTerminal, 'files' => $files] + $host;
         $document['namespaces'] = $namespaces;
 
-        return [$catalog, MigrationSchema::fromDocument($document), $probeAlpha, $probeBeta];
+        $schema = MigrationSchema::fromDocument($document);
+        self::assertSame([], $schema->catalogProblems($catalog));
+
+        return [$catalog, $schema, $probeAlpha, $probeBeta];
     }
 
     /** 复现退役前装出的库：执行冻结 SQL 并记账到指定版本。 */
@@ -1632,18 +1652,8 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
         $runner->upgrade();
-        $source = self::migrationsDir();
-        $copy = sys_get_temp_dir() . '/sand_migration_tampered_' . bin2hex(random_bytes(6));
-        mkdir($copy, 0700, true);
-        foreach (scandir($source) ?: [] as $name) {
-            if (is_file($source . '/' . $name)) {
-                copy($source . '/' . $name, $copy . '/' . $name);
-            }
-        }
-        mkdir($copy . '/backfill', 0700, true);
-        foreach (glob($source . '/backfill/*.sql') ?: [] as $backfillFile) {
-            copy($backfillFile, $copy . '/backfill/' . basename($backfillFile));
-        }
+        $copy = $this->copyMigrationSql();
+        self::assertTrue(copy(self::migrationsDir() . '/schema-contract.json', $copy . '/schema-contract.json'));
         foreach (glob($copy . '/*.down.sql') ?: [] as $downFile) {
             file_put_contents($downFile, (string) file_get_contents($downFile) . "\n-- tampered\n");
             break;

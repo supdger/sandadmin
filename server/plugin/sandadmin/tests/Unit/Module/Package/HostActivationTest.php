@@ -111,16 +111,19 @@ final class HostActivationTest extends TestCase
         PackageKit::fixtureZip($zip, 'sand-hello');
 
         $assembly->failAfterActivate = true;
-        self::assertSame('failed', $executor->install($zip, null, allowUnsigned: true)['result']);
-        self::assertNull($port->currentReleaseId());
+        $failed = $executor->install($zip, null, allowUnsigned: true);
+        self::assertSame('failed', $failed['result']);
+        $rolledBackRelease = $port->currentReleaseId();
+        self::assertNull($rolledBackRelease);
         self::assertSame($baseline, file_get_contents($manifestFile));
         self::assertNotContains(self::PLUGIN_ROUTE, $this->restartHost());
 
         $assembly->failAfterActivate = false;
         $installed = $executor->install($zip, null, allowUnsigned: true);
         self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
-        $release = $port->currentReleaseId();
-        self::assertSame($installed['release_id'] ?? null, $release);
+        $release = $installed['release_id'] ?? null;
+        self::assertNotNull($release);
+        self::assertSame($release, $port->currentReleaseId());
         self::assertContains(self::PLUGIN_ROUTE, $this->restartHost());
         self::assertNotSame(PluginRuntimeState::AssemblyMismatch->value, $executor->status('sand-hello')[0]['runtime_state']);
 
@@ -165,8 +168,12 @@ final class HostActivationTest extends TestCase
 
         $installed = $executor->install($zip, null, allowUnsigned: true);
         self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        $release = $installed['release_id'] ?? null;
+        self::assertNotNull($release);
         self::assertGreaterThan(5, count($seen));
-        $baseline = $seen->offsetGet(0)['release'];
+        $firstBoot = $seen->offsetGet(0);
+        self::assertNotNull($firstBoot);
+        $baseline = $firstBoot['release'];
         self::assertNotNull($baseline, '动插件目录前必须已有可启动的完整代次');
         foreach ($seen as $boot) {
             self::assertSame($baseline, $boot['release']);
@@ -174,14 +181,14 @@ final class HostActivationTest extends TestCase
             self::assertNotContains(self::PLUGIN_ROUTE, $boot['routes']);
         }
         $after = $this->startHost();
-        self::assertSame($installed['release_id'] ?? null, $after['release']);
+        self::assertSame($release, $after['release']);
         self::assertContains(self::PLUGIN_ROUTE, $after['routes']);
 
         $seen->exchangeArray([]);
         self::assertSame('ok', $executor->uninstall('sand-hello')['result']);
         self::assertNotCount(0, $seen);
         foreach ($seen as $boot) {
-            self::assertSame($installed['release_id'] ?? null, $boot['release'], '卸载发布完成前仍是上一个完整代次');
+            self::assertSame($release, $boot['release'], '卸载发布完成前仍是上一个完整代次');
         }
         self::assertNotContains(self::PLUGIN_ROUTE, $this->restartHost());
     }
