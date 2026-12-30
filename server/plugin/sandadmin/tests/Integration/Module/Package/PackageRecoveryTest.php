@@ -194,13 +194,13 @@ final class PackageRecoveryTest extends TestCase
     public function testRecoveryUsesAuthoritativeLedgerForConnectedDialect(): void
     {
         if (MigrationDialect::fromConnection($this->db()) === MigrationDialect::Mysql) {
-            $this->assertMysqlReconcileCannotCommitBetweenRecoveryLedgerReads();
+            $this->assertMysqlReconcileBlocked();
         } else {
-            $this->assertPostgresShadowLedgersCannotRevertCommittedFiles();
+            $this->assertPostgresShadowIneffective();
         }
     }
 
-    private function assertMysqlReconcileCannotCommitBetweenRecoveryLedgerReads(): void
+    private function assertMysqlReconcileBlocked(): void
     {
         $result = $this->executor($this->failingRegistry())->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
         self::assertSame('failed', $result['result']);
@@ -257,7 +257,7 @@ final class PackageRecoveryTest extends TestCase
         }
     }
 
-    private function assertPostgresShadowLedgersCannotRevertCommittedFiles(): void
+    private function assertPostgresShadowIneffective(): void
     {
         $result = $this->executor($this->failingRegistry())->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
         self::assertSame('failed', $result['result']);
