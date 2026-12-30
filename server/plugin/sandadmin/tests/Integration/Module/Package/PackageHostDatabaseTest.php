@@ -144,6 +144,38 @@ final class PackageHostDatabaseTest extends TestCase
         self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/sand-alpha');
     }
 
+    /** MySQL 可执行注释不得绕过对象所有权校验；PostgreSQL 中同一段字节只是普通注释。 */
+    public function testMysqlExecutableCommentIsRejectedBeforeAnySql(): void
+    {
+        $hostRows = $this->ledgerRows('host');
+        $usersBefore = $this->tableRows('sand_system_user');
+        self::assertTrue($this->tableColumnExists('sand_system_user', 'phone'));
+        $extraSql = $this->isMysql()
+            ? "/* ordinary comment */\nALTER TABLE sand_alpha_items /*! RENAME TO sand_beta_items */;"
+            : "/* ordinary comment */\n/*! SELECT 1 */;";
+        $package = $this->package('sand-alpha', '1.0.0', 1, null, $extraSql);
+        if (!$this->isMysql()) {
+            $this->ops('install', $package);
+            self::assertSame(['0001'], $this->ledgerRows('sand-alpha'));
+            self::assertSame(['sand_alpha_items'], $this->existingTables());
+            self::assertTrue($this->tableColumnExists('sand_system_user', 'phone'));
+
+            return;
+        }
+
+        $output = $this->ops('install', $package, 1);
+
+        self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, $output);
+        self::assertStringContainsString('MySQL executable comment', $output);
+        self::assertSame($usersBefore, $this->tableRows('sand_system_user'));
+        self::assertTrue($this->tableColumnExists('sand_system_user', 'phone'));
+        self::assertSame($hostRows, $this->ledgerRows('host'));
+        self::assertSame([], $this->ledgerRows('sand-alpha'));
+        self::assertSame(0, $this->attemptRows('sand-alpha'));
+        self::assertSame([], $this->existingTables());
+        self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/sand-alpha');
+    }
+
     /** 宿主对象之外，其他插件前缀同样不得删改；合法插件迁移仍可完成并保留数据。 */
     public function testMigrationTouchingOtherPluginObjectIsRejectedBeforeAnySql(): void
     {

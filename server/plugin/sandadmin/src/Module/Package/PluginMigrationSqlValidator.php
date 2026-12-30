@@ -47,6 +47,10 @@ final class PluginMigrationSqlValidator
                 $sources[] = ['backfill', (string) $file->backfillName, $file->backfillSql()];
             }
             foreach ($sources as [, $source, $sql]) {
+                if ($this->dialect === MigrationDialect::Mysql && SqlStatementSplitter::hasExecutableCommentSyntax($sql)) {
+                    $problems[] = $source . ': MySQL executable comment syntax is forbidden in plugin migrations';
+                    continue;
+                }
                 foreach (SqlStatementSplitter::split($sql) as $index => $statement) {
                     $problem = $this->statementProblem($this->lex($statement));
                     if ($problem !== null) {

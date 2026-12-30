@@ -119,6 +119,30 @@ final class SqlStatementSplitterTest extends TestCase
         self::assertStringContainsString('name varchar(8)', $statements[0]);
     }
 
+    public function testExecutableCommentSyntaxIsDetected(): void
+    {
+        $cases = [
+            'unversioned' => "CREATE TABLE a (id int);\n/*! ALTER TABLE a DROP COLUMN id */;",
+            'versioned' => "CREATE TABLE a (id int);\n/*!80400 ALTER TABLE a DROP COLUMN id */;",
+            'inside string is fail-closed' => "CREATE TABLE a (note varchar(32) DEFAULT '/*! not executable text */');",
+        ];
+        foreach ($cases as $label => $sql) {
+            self::assertTrue(SqlStatementSplitter::hasExecutableCommentSyntax($sql), $label);
+        }
+    }
+
+    public function testOrdinaryCommentsDoNotUseExecutableSyntax(): void
+    {
+        $cases = [
+            "-- 普通行注释\nCREATE TABLE a (id int);",
+            "/* 普通块注释 */\nCREATE TABLE a (id int);",
+            "/*+ ordinary optimizer hint */\nCREATE TABLE a (id int);",
+        ];
+        foreach ($cases as $sql) {
+            self::assertFalse(SqlStatementSplitter::hasExecutableCommentSyntax($sql));
+        }
+    }
+
     public function testMysqlBaselineSplitsIntoManyStatements(): void
     {
         $path = __DIR__ . '/../../../../database/migrations/mysql/0001_baseline_1_0_0.sql';

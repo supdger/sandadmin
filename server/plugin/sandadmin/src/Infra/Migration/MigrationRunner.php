@@ -111,6 +111,7 @@ final class MigrationRunner
                 $this->assertAppliedStructure();
                 return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
             }
+            $this->assertNoExecutableComments($pending, 'up');
             $schema = $this->requireVerifiedSchema();
             $target = $this->protectedTarget();
             $reference = $this->recoveryPoint->describe();
@@ -202,6 +203,7 @@ final class MigrationRunner
             if ($plan === []) {
                 return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
             }
+            $this->assertNoExecutableComments($plan, 'down');
             $schema = $this->requireVerifiedSchema();
             $target = $this->protectedTarget();
             $reference = $this->recoveryPoint->describe();
@@ -619,6 +621,27 @@ final class MigrationRunner
         return $attempt->direction === 'up'
             ? $attempt->version
             : $this->previousVersion($attempt->version);
+    }
+
+    /**
+     * @param list<MigrationFile> $files
+     * @param 'up'|'down' $direction
+     */
+    private function assertNoExecutableComments(array $files, string $direction): void
+    {
+        if ($this->dialect() !== MigrationDialect::Mysql) {
+            return;
+        }
+        foreach ($files as $file) {
+            $filename = $direction === 'up' ? $file->name : (string) $file->downName;
+            $sql = $direction === 'up' ? $file->sql() : $file->downSql();
+            if (SqlStatementSplitter::hasExecutableCommentSyntax($sql)) {
+                throw new MigrationException('MySQL executable comment syntax is forbidden in migration SQL: ' . $filename);
+            }
+            if ($file->backfillDirection === $direction && SqlStatementSplitter::hasExecutableCommentSyntax($file->backfillSql())) {
+                throw new MigrationException('MySQL executable comment syntax is forbidden in migration SQL: ' . (string) $file->backfillName);
+            }
+        }
     }
 
     /**

@@ -167,6 +167,62 @@ final class PluginMigrationSqlValidatorTest extends TestCase
             SQL;
 
         self::assertSame([], $this->problems($sql, MigrationDialect::Postgres));
+        self::assertSame([], $this->problems($sql, MigrationDialect::Mysql));
+    }
+
+    public function testMysqlExecutableCommentInUpIsRejectedBeforeExecution(): void
+    {
+        $valid = 'CREATE TABLE sand_alpha_items (id INT NOT NULL PRIMARY KEY);';
+        foreach ([
+            '/*! ALTER TABLE sand_system_user DROP COLUMN phone */',
+            '/*!80400 ALTER TABLE sand_system_user DROP COLUMN phone */',
+            'ALTER TABLE sand_alpha_items /*! RENAME TO sand_beta_items */',
+        ] as $comment) {
+            $problems = $this->problems($valid . "\n" . $comment . ';', MigrationDialect::Mysql);
+
+            self::assertNotSame([], $problems);
+            self::assertStringContainsString('MySQL executable comment', implode("\n", $problems));
+        }
+    }
+
+    public function testMysqlExecutableCommentInDownIsRejectedBeforeExecution(): void
+    {
+        $problems = $this->problems(
+            'CREATE TABLE sand_alpha_items (id INT NOT NULL PRIMARY KEY);',
+            MigrationDialect::Mysql,
+            "DROP TABLE IF EXISTS sand_alpha_items;\n/*! DROP TABLE sand_system_user */;",
+        );
+
+        self::assertNotSame([], $problems);
+        self::assertStringContainsString('MySQL executable comment', implode("\n", $problems));
+    }
+
+    public function testMysqlExecutableCommentInBackfillIsRejectedBeforeExecution(): void
+    {
+        for ($version = 1; $version <= 42; ++$version) {
+            $name = sprintf('%04d_create_items', $version);
+            file_put_contents(
+                $this->dir . "/{$name}.sql",
+                "-- 迁移版本（release_version）：1.0.0\nCREATE TABLE sand_alpha_items (id INT NOT NULL PRIMARY KEY);\n",
+            );
+            file_put_contents(
+                $this->dir . "/{$name}.down.sql",
+                "-- 迁移版本（release_version）：1.0.0\nDROP TABLE IF EXISTS sand_alpha_items;\n",
+            );
+        }
+        mkdir($this->dir . '/backfill', 0700);
+        file_put_contents(
+            $this->dir . '/backfill/legacy_plugin_state_to_installed.sql',
+            "/*! UPDATE sand_system_plugin SET state = 'installed' */;",
+        );
+        $catalog = MigrationCatalog::load(['host' => $this->dir]);
+
+        $problems = PluginMigrationSqlValidator::forPlugin('sand-alpha', MigrationDialect::Mysql)->catalogProblems($catalog);
+
+        self::assertNotSame([], $problems);
+        $text = implode("\n", $problems);
+        self::assertStringContainsString('backfill/legacy_plugin_state_to_installed.sql', $text);
+        self::assertStringContainsString('MySQL executable comment', $text);
     }
 
     public function testTrailingDotInTargetIsRejected(): void
@@ -200,10 +256,10 @@ final class PluginMigrationSqlValidatorTest extends TestCase
     }
 
     /** @return list<string> */
-    private function problems(string $up, MigrationDialect $dialect): array
+    private function problems(string $up, MigrationDialect $dialect, ?string $down = null): array
     {
         file_put_contents($this->dir . '/0001_create_items.sql', "-- 迁移版本（release_version）：1.0.0\n" . $up . "\n");
-        file_put_contents($this->dir . '/0001_create_items.down.sql', "-- 迁移版本（release_version）：1.0.0\nDROP TABLE IF EXISTS sand_alpha_items;\n");
+        file_put_contents($this->dir . '/0001_create_items.down.sql', "-- 迁移版本（release_version）：1.0.0\n" . ($down ?? 'DROP TABLE IF EXISTS sand_alpha_items;') . "\n");
         $catalog = MigrationCatalog::load(['sand-alpha' => $this->dir]);
 
         return PluginMigrationSqlValidator::forPlugin('sand-alpha', $dialect)->catalogProblems($catalog);

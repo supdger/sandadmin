@@ -16,6 +16,15 @@ namespace Sandadmin\Infra\Migration;
 final class SqlStatementSplitter
 {
     /**
+     * MySQL 只认 `/*!` 这一个可执行注释入口；迁移 SQL 失败关闭，入口字节出现在
+     * 普通文本或字符串里同样拒绝，避免引号 sql_mode 差异造成校验与执行不一致。
+     */
+    public static function hasExecutableCommentSyntax(string $sql): bool
+    {
+        return str_contains($sql, '/*!');
+    }
+
+    /**
      * @return list<string> 去掉头尾空白的非空语句，顺序与原文件一致；注释并入所属语句
      */
     public static function split(string $sql): array
