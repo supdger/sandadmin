@@ -1,0 +1,1 @@
+Upgrade live-monitor.sh to render ~/Desktop/sandadmin-live.html with 3 persistent tabs: PR Live Closing, SandAdmin 1.x Feature Modules (dynamic % from merged PRs), and OA (sand-oa / sand-spatial) Feature Modules + live PRs.
