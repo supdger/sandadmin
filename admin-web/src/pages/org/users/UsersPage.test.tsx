@@ -91,12 +91,14 @@ describe('UsersPage', () => {
     expect(screen.queryByText('确认调整高权限角色吗？')).not.toBeInTheDocument();
   });
 
-  it('新建用户时携带高危授权确认标记', async () => {
+  it('新建用户要先确认授权，再携带确认标记', async () => {
     setToken('mock-admin-token');
     const user = userEvent.setup();
     let body: Record<string, unknown> | undefined;
+    let createCalls = 0;
     server.use(
       http.post('/api/admin/v1/users', async ({ request }) => {
+        createCalls += 1;
         body = (await request.json()) as Record<string, unknown>;
         return HttpResponse.json(
           { code: 'SUDO_REQUIRED', message: '这项高危操作需要先完成二次验证', request_id: 'test' },
@@ -115,7 +117,11 @@ describe('UsersPage', () => {
     await user.click((await screen.findAllByText('超级管理员')).at(-1)!);
     await user.click(within(sheet).getByRole('button', { name: /创\s?建/ }));
 
+    expect(await screen.findByText('确认创建并授予角色吗？')).toBeInTheDocument();
+    expect(createCalls).toBe(0);
+    await user.click(screen.getByText('确认创建'));
     await waitFor(() => expect(body?.confirm).toBe(true));
+    expect(createCalls).toBe(1);
   });
 
   it('当前登录的超管不能被勾选批量操作', async () => {

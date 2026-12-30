@@ -245,7 +245,7 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
     Toast.error(adminErrorMessage(error, t('common:errors.system.message')));
   };
 
-  const handleSubmit = async (values: FormValues) => {
+  const submitValues = async (values: FormValues) => {
     if (!formApi || saving) {
       return;
     }
@@ -291,6 +291,21 @@ export function UserFormSheet({ visible, mode, user, defaultDeptId, onClose, onS
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSubmit = (values: FormValues) => {
+    if (isEdit) {
+      void submitValues(values);
+      return;
+    }
+    confirmAction({
+      title: t('users.form.grantTitle'),
+      content: t('users.form.grantContent'),
+      okText: t('users.form.grantOk'),
+      cancelText: t('common.thinkAgain'),
+      okType: 'primary',
+      onOk: () => void submitValues(values),
+    });
   };
 
   return (
