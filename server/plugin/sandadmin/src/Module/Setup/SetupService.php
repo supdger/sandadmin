@@ -558,6 +558,7 @@ final class SetupService
                 }
                 $migrationDone = true;
 
+                ($this->bootstrapBundledPlugins)($env, $this->serverRoot);
                 $adminResult = ($this->createAdmin)(
                     $env,
                     $admin['username'],
@@ -569,7 +570,6 @@ final class SetupService
                 if (!is_int($userId) || $userId <= 0) {
                     throw new \RuntimeException(ErrorText::detail('setup_admin_id_missing'));
                 }
-                ($this->bootstrapBundledPlugins)($env, $this->serverRoot);
                 SetupLock::writeCompletion($this->serverRoot, $userId);
                 SetupToken::destroy($this->serverRoot);
             } catch (SetupException $error) {

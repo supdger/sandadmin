@@ -410,8 +410,45 @@ final class SetupServiceTest extends TestCase
         $result = $service->install($body);
 
         self::assertSame(1, $result['admin_user_id']);
-        self::assertSame(['migrate', 'create_admin', 'bootstrap_bundled_plugins', 'reload'], $events);
+        self::assertSame(['migrate', 'bootstrap_bundled_plugins', 'create_admin', 'reload'], $events);
         self::assertTrue(is_file($this->root . '/runtime/install.lock'));
+    }
+
+    public function testBundledPluginFailureHappensBeforeAdminCreationSoInstallCanRetry(): void
+    {
+        $events = [];
+        $service = new SetupService(
+            $this->root,
+            static fn (array $env): PDO => new MysqlVersionPdo('8.4.4'),
+            static function (array $env, string $root) use (&$events): int {
+                $events[] = 'migrate';
+
+                return 0;
+            },
+            static fn (string $root): bool => true,
+            static function (array $env, string $u, string $p, string $ph, string $n) use (&$events): array {
+                $events[] = 'create_admin';
+
+                return ['created' => true, 'username' => $u, 'user_id' => 1, 'existing_username' => null];
+            },
+            static function (array $env, string $root) use (&$events): void {
+                $events[] = 'bootstrap_bundled_plugins';
+                throw new SetupException('随包插件不支持当前数据库', 'VALIDATION_FAILED', 422);
+            },
+        );
+        $body = $this->validBody();
+        $body['db_type'] = 'mysql';
+        $body['db_port'] = '3306';
+
+        try {
+            $service->install($body);
+            self::fail('随包插件校验失败必须中止安装');
+        } catch (SetupException $error) {
+            self::assertSame(422, $error->status);
+        }
+
+        self::assertSame(['migrate', 'bootstrap_bundled_plugins'], $events);
+        self::assertFileDoesNotExist($this->root . '/runtime/install.lock');
     }
 
     public function testBootstrapBundledPluginsRecordsLedgerForMysqlAndPgsqlAndRejectsUnsupportedDialect(): void
