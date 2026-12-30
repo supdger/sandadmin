@@ -16,14 +16,18 @@ interface PluginMigrationExecutor
     /** @return list<string> */
     public function preflight(PluginPackageManifest $manifest): array;
 
-    /** @param string $payloadRoot 解包后的插件载荷根目录 */
-    public function apply(PluginPackageManifest $manifest, string $payloadRoot): void;
+    /**
+     * @param string $payloadRoot 解包后的插件载荷根目录
+     * @param ?string $expectedTarget 迁移前记录的目标摘要；执行前须在迁移锁内复核
+     */
+    public function apply(PluginPackageManifest $manifest, string $payloadRoot, ?string $expectedTarget = null): void;
 
     /**
-     * 目标库里本命名空间的迁移事实：已应用版本，以及是否有未结案的迁移意图。
-     * 读不出来必须抛出，不能当作没改过。
+     * 在迁移锁内读取物理目标摘要、已应用版本及未结案意图。恢复时须在释放锁前
+     * 同步调用 $inspect，账本缺失或状态不明则抛出，不执行回调。
      *
-     * @return array{applied: list<string>, open: bool}
+     * @param (\Closure(array{applied: list<string>, open: bool, target: string}): void)|null $inspect
+     * @return array{applied: list<string>, open: bool, target: string}
      */
-    public function ledgerState(string $namespace): array;
+    public function ledgerState(string $namespace, ?\Closure $inspect = null): array;
 }

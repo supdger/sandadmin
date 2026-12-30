@@ -119,6 +119,27 @@ enum MigrationDialect: string
         };
     }
 
+    /** 两本账都必须是当前模式下的实体表，不能把视图或行安全策略过滤后的空集当成迁移事实。 */
+    public function isBaseTable(Connection $conn, string $table): bool
+    {
+        if ($this === self::Mysql) {
+            $type = $conn->fetchOne(
+                'SELECT table_type FROM information_schema.tables'
+                . ' WHERE table_schema = DATABASE() AND table_name = :table',
+                ['table' => $table],
+            );
+
+            return $type === 'BASE TABLE';
+        }
+        $kind = $conn->fetchOne(
+            'SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace'
+            . ' WHERE n.nspname = current_schema() AND c.relname = :table AND NOT row_security_active(c.oid)',
+            ['table' => $table],
+        );
+
+        return $kind === 'r';
+    }
+
     public function ledgerColumnExistsSql(): string
     {
         $schemaExpr = match ($this) {

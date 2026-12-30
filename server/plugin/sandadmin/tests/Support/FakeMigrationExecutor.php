@@ -20,6 +20,18 @@ final class FakeMigrationExecutor implements PluginMigrationExecutor
 
     public bool $open = false;
 
+    public string $target = '1111111111111111111111111111111111111111111111111111111111111111';
+
+    public ?string $ledgerFailure = null;
+
+    public bool $inspecting = false;
+
+    /** @var ?\Closure(array{applied: list<string>, open: bool, target: string}): void */
+    public ?\Closure $onInspect = null;
+
+    /** @var ?\Closure(): void */
+    public ?\Closure $afterInspect = null;
+
     /** 迁移提交后、返回前的钩子：模拟账本写坏、并发操作等现场。 */
     public ?\Closure $onApply = null;
 
@@ -40,8 +52,11 @@ final class FakeMigrationExecutor implements PluginMigrationExecutor
         return $this->preflightProblems;
     }
 
-    public function apply(PluginPackageManifest $manifest, string $payloadRoot): void
+    public function apply(PluginPackageManifest $manifest, string $payloadRoot, ?string $expectedTarget = null): void
     {
+        if ($expectedTarget !== null && $expectedTarget !== $this->target) {
+            throw new \RuntimeException('迁移目标与恢复日志不符');
+        }
         $this->appliedPayloadRoots[] = $payloadRoot;
         $this->applied = array_values(array_unique(array_merge($this->applied, $this->commits)));
         if ($this->onApply !== null) {
@@ -52,9 +67,28 @@ final class FakeMigrationExecutor implements PluginMigrationExecutor
         }
     }
 
-    /** @return array{applied: list<string>, open: bool} */
-    public function ledgerState(string $namespace): array
+    /** @return array{applied: list<string>, open: bool, target: string} */
+    public function ledgerState(string $namespace, ?\Closure $inspect = null): array
     {
-        return ['applied' => $this->applied, 'open' => $this->open];
+        if ($this->ledgerFailure !== null) {
+            throw new \RuntimeException($this->ledgerFailure);
+        }
+        $state = ['applied' => $this->applied, 'open' => $this->open, 'target' => $this->target];
+        if ($inspect !== null) {
+            $this->inspecting = true;
+            try {
+                if ($this->onInspect !== null) {
+                    ($this->onInspect)($state);
+                }
+                $inspect($state);
+                if ($this->afterInspect !== null) {
+                    ($this->afterInspect)();
+                }
+            } finally {
+                $this->inspecting = false;
+            }
+        }
+
+        return $state;
     }
 }

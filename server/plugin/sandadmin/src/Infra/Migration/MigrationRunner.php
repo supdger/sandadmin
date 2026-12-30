@@ -86,7 +86,7 @@ final class MigrationRunner
      *
      * @return array{recovery_point: string, executed: list<array{namespace: string, version: string, execution_ms: int}>, batch_id: string|null}
      */
-    public function upgrade(?string $to = null): array
+    public function upgrade(?string $to = null, ?string $expectedTarget = null): array
     {
         if ($to !== null && preg_match('/^\d{4}$/', $to) !== 1) {
             throw new MigrationException('目标版本必须是四位数字');
@@ -98,6 +98,9 @@ final class MigrationRunner
         $primaryError = null;
         try {
             $this->beginProtectedSession();
+            if ($expectedTarget !== null && !hash_equals($expectedTarget, self::hashCanonical($this->protectedTarget()))) {
+                throw new MigrationConsistencyException('迁移前记录的数据库目标与当前连接不一致，拒绝执行');
+            }
             $this->assertNoOpenAttempt();
             $this->assertLedgerConsistent();
             $this->assertLedgerBootstrapAllowed();
@@ -218,6 +221,62 @@ final class MigrationRunner
             }
 
             return ['recovery_point' => $reference, 'executed' => $done, 'batch_id' => $batchId];
+        } catch (\Throwable $error) {
+            $primaryError = $error;
+            throw $error;
+        } finally {
+            $this->releaseLockAfter($primaryError);
+        }
+    }
+
+    /**
+     * 与 upgrade、reconcile 共用写主会话和迁移锁。恢复动作必须在回调内完成，
+     * 否则查账后、回退文件前仍可能有迁移结案。
+     *
+     * @param (\Closure(array{applied: list<string>, open: bool, target: string}): void)|null $inspect
+     * @return array{applied: list<string>, open: bool, target: string}
+     */
+    public function ledgerState(string $namespace, ?\Closure $inspect = null): array
+    {
+        $this->assertNoOuterTransaction();
+        $this->assertSupportedPlatform();
+        $this->lock->acquire();
+        $primaryError = null;
+        try {
+            $this->beginProtectedSession();
+            $target = self::hashCanonical($this->protectedTarget());
+            $shape = $this->ledger->shape();
+            // 仅首次迁移前允许空库。恢复时两本账必须可见，缺表不能当成没有执行过。
+            $empty = $inspect === null && $shape === MigrationLedger::SHAPE_MISSING && !$this->journal->exists();
+            $current = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true);
+            if (!$empty && !$current) {
+                throw new MigrationConsistencyException('无法确认迁移账本和意图表，请核对原数据库与表结构');
+            }
+            $applied = [];
+            foreach ($empty ? [] : $this->ledger->rows(required: true) as $row) {
+                if ($row->namespace !== $namespace) {
+                    continue;
+                }
+                if ($row->status === 'applied' && $row->direction === 'up') {
+                    $applied[] = $row->version;
+                } elseif ($row->status !== 'rolled_back' || $row->direction !== 'down') {
+                    throw new MigrationConsistencyException('迁移账本存在未确认的版本，请先核查迁移状态');
+                }
+            }
+            $open = false;
+            foreach ($empty ? [] : $this->journal->openAttempts(required: true) as $attempt) {
+                if ($attempt->namespace === $namespace) {
+                    $open = true;
+                    break;
+                }
+            }
+            $this->assertProtectedSession();
+            $state = ['applied' => $applied, 'open' => $open, 'target' => $target];
+            if ($inspect !== null) {
+                $inspect->__invoke($state);
+            }
+
+            return $state;
         } catch (\Throwable $error) {
             $primaryError = $error;
             throw $error;
@@ -1530,6 +1589,9 @@ final class MigrationRunner
         $this->assertNoOuterTransaction();
         $this->lock->assertOwnership();
         $this->protectedTarget = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+        if ($this->dialect() === MigrationDialect::Postgres && $this->protectedTarget['schema'] !== 'public') {
+            throw new MigrationConsistencyException('无法使用 PostgreSQL 的 public 模式，请检查迁移账号权限');
+        }
     }
 
     /** @return array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string} */
@@ -1590,7 +1652,8 @@ final class MigrationRunner
             if ((int) $version < 150000) {
                 throw new MigrationException('迁移执行器要求 PostgreSQL 15+');
             }
-            $this->conn->executeStatement('SET search_path TO public');
+            // 显式把临时模式放在 public 之后，避免同名临时表遮蔽正式账本。
+            $this->conn->executeStatement('SET search_path TO public, pg_temp');
             $this->conn->executeStatement("SET lock_timeout = '5s'");
 
             return;

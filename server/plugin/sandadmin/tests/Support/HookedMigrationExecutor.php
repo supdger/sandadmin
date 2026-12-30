@@ -25,15 +25,15 @@ final class HookedMigrationExecutor implements PluginMigrationExecutor
         return $this->inner->preflight($manifest);
     }
 
-    public function apply(PluginPackageManifest $manifest, string $payloadRoot): void
+    public function apply(PluginPackageManifest $manifest, string $payloadRoot, ?string $expectedTarget = null): void
     {
-        $this->inner->apply($manifest, $payloadRoot);
+        $this->inner->apply($manifest, $payloadRoot, $expectedTarget);
         ($this->afterApply)();
     }
 
-    /** @return array{applied: list<string>, open: bool} */
-    public function ledgerState(string $namespace): array
+    /** @return array{applied: list<string>, open: bool, target: string} */
+    public function ledgerState(string $namespace, ?\Closure $inspect = null): array
     {
-        return $this->inner->ledgerState($namespace);
+        return $this->inner->ledgerState($namespace, $inspect);
     }
 }

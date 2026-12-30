@@ -18,6 +18,10 @@ final class MigrationJournal
 {
     public const TABLE = 'sand_system_migration_attempt';
 
+    private const COLUMNS = 'id, batch_id, namespace, version, direction, operation, filename, checksum, up_checksum,'
+        . ' target_hash, manifest_hash, plan_hash, recovery_ref, actor, state, open_slot,'
+        . ' step_count, completed_steps, error_code, resolution_ref, resolved_by, create_time, update_time, delete_time';
+
     private ?MigrationDialect $dialect = null;
 
     public function __construct(private readonly Connection $conn)
@@ -79,11 +83,7 @@ final class MigrationJournal
     public function insertPrepared(MigrationAttempt $attempt): void
     {
         $this->conn->executeStatement(
-            'INSERT INTO ' . self::TABLE . ' ('
-            . 'id, batch_id, namespace, version, direction, operation, filename, checksum, up_checksum,'
-            . ' target_hash, manifest_hash, plan_hash, recovery_ref, actor, state, open_slot,'
-            . ' step_count, completed_steps, error_code, resolution_ref, resolved_by, create_time, update_time, delete_time'
-            . ') VALUES ('
+            'INSERT INTO ' . self::TABLE . ' (' . self::COLUMNS . ') VALUES ('
             . ':id, :batch_id, :namespace, :version, :direction, :operation, :filename, :checksum, :up_checksum,'
             . ' :target_hash, :manifest_hash, :plan_hash, :recovery_ref, :actor, :state, :open_slot,'
             . ' :step_count, :completed_steps, :error_code, :resolution_ref, :resolved_by, :create_time, :update_time, NULL'
@@ -215,13 +215,18 @@ final class MigrationJournal
     }
 
     /** @return list<MigrationAttempt> */
-    public function openAttempts(): array
+    public function openAttempts(bool $required = false): array
     {
-        if (!$this->exists()) {
+        if ($required) {
+            if (!$this->dialect()->isBaseTable($this->conn, self::TABLE)) {
+                throw new MigrationException('无法确认迁移意图表，请核对原数据库与表结构');
+            }
+        } elseif (!$this->exists()) {
             return [];
         }
+        // 显式读取全部写入列，即使没有开放行也要验证列存在且可读。
         $rows = $this->conn->fetchAllAssociative(
-            'SELECT * FROM ' . self::TABLE . ' WHERE open_slot = 1 ORDER BY create_time ASC, id ASC'
+            'SELECT ' . self::COLUMNS . ' FROM ' . self::TABLE . ' WHERE open_slot = 1 ORDER BY create_time ASC, id ASC'
         );
         $result = [];
         foreach ($rows as $row) {

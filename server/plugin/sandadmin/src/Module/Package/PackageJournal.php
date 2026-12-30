@@ -11,9 +11,12 @@ use Sandadmin\Infra\File\SafeFs;
 
 /**
  * 插件操作的失败恢复 journal：工作目录下一操作一 JSON，记 kind、app、步骤、路径与动作前账本快照；
- * 带迁移的安装/升级另记新清单摘要与迁移前账本版本，供执行器按数据库事实决定回滚还是前滚。
+ * 带迁移的安装/升级另记新清单摘要、物理目标摘要与迁移前账本版本，供执行器按数据库事实决定回滚还是前滚。
  * committed（契约收集已通过）且没有 rollback 只向前清备份；其余先持久化 rollback 再把目录、
  * 账本、契约恢复到动作前同一代，任一步无法确认就保留 journal。
+ *
+ * @phpstan-type JournalEntry array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>, target: ?string}
+ * @phpstan-type PendingMigration array{app: string, digest: string, baseline: list<string>, target: ?string, backup: ?string, committed: bool}
  */
 final class PackageJournal
 {
@@ -43,6 +46,7 @@ final class PackageJournal
             'directory_fingerprint' => self::directoryFingerprint($plugin),
             'digest' => null,
             'baseline' => null,
+            'target' => null,
         ]);
 
         return $id;
@@ -64,7 +68,7 @@ final class PackageJournal
      *
      * @param list<string> $baseline
      */
-    public function markMigrating(string $id, string $digest, array $baseline): void
+    public function markMigrating(string $id, string $digest, array $baseline, string $target): void
     {
         $data = $this->read($id);
         if ($data === null) {
@@ -72,19 +76,19 @@ final class PackageJournal
         }
         $data['digest'] = $digest;
         $data['baseline'] = $baseline;
+        $data['target'] = $target;
         $this->write($id, $data);
     }
 
     /**
-     * 迁移已开跑、方向还没落盘的操作：回滚还是前滚要由执行器查过数据库再定。
+     * 迁移开跑后，即使已经写入 rollback 或 committed，重试时仍要确认原库再动文件。
      *
-     * @return ?array{app: string, digest: string, baseline: list<string>, backup: ?string}
+     * @return ?PendingMigration
      */
-    public function undecidedMigration(string $id): ?array
+    public function pendingMigration(string $id): ?array
     {
         $data = $this->read($id);
-        if ($data === null || $data['baseline'] === null
-            || in_array('committed', $data['steps'], true) || in_array('rollback', $data['steps'], true)) {
+        if ($data === null || $data['baseline'] === null) {
             return null;
         }
 
@@ -92,7 +96,9 @@ final class PackageJournal
             'app' => $data['app'],
             'digest' => $data['digest'] ?? '',
             'baseline' => $data['baseline'],
+            'target' => $data['target'],
             'backup' => $data['backup'],
+            'committed' => in_array('committed', $data['steps'], true),
         ];
     }
 
@@ -169,11 +175,14 @@ final class PackageJournal
      * 按 journal 记的已完成步骤回滚文件系统，返回恢复记录；
      * journal 不存在或解析不了返回 null。
      */
-    public function rollback(string $id): ?string
+    public function rollback(string $id, ?string $verifiedTarget = null): ?string
     {
         $data = $this->read($id);
         if ($data === null) {
             return null;
+        }
+        if ($data['baseline'] !== null && ($verifiedTarget === null || $verifiedTarget !== $data['target'])) {
+            return PackageText::message('operation_target_unverified', ['app' => $data['app']]);
         }
         $notes = [];
         $staged = $data['staged'];
@@ -281,7 +290,7 @@ final class PackageJournal
     /**
      * 安装/升级恢复。staged 已清；返回 false 表示现场无法确认，journal 保留。
      *
-     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>} $data
+     * @param JournalEntry $data
      * @param list<string> $notes
      */
     private function settlePackage(string $id, array $data, array &$notes): bool
@@ -349,7 +358,7 @@ final class PackageJournal
     /**
      * 账本可能已写而步骤尚未落盘，一律以账本现态对照动作前快照。
      *
-     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>} $data
+     * @param JournalEntry $data
      * @param list<string> $notes
      */
     private function revertPackageLedger(array $data, ?PluginSnapshot $snapshot, array &$notes): bool
@@ -417,7 +426,7 @@ final class PackageJournal
     {
         $notes = [];
         foreach ($this->pendingIds() as $id) {
-            $migration = $this->undecidedMigration($id);
+            $migration = $this->pendingMigration($id);
             $notes[] = $migration === null
                 ? $this->recoverEntry($id)
                 : PackageText::message('operation_retained', ['app' => $migration['app']]);
@@ -496,7 +505,7 @@ final class PackageJournal
     /**
      * 路径与包版本都不是安装代次：同一个包可以重新安装到同一路径。
      * 账本代次与原目录身份必须同时匹配，才允许旧操作碰运行目录或账本。
-     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>} $data
+     * @param JournalEntry $data
      * @param list<string> $notes
      */
     private function uninstallIdentityMatches(string $id, array $data, array &$notes): bool
@@ -574,7 +583,7 @@ final class PackageJournal
      * 账本仍停在稳定已装态，且日志尚未走到 unregistered/committed/rollback。$requireMovedBackup
      * 恢复前核对现场；恢复过程中 backup 已被挪走，不能再按目录现状重算。
      *
-     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>} $data
+     * @param JournalEntry $data
      */
     private function legacyLedgerMatches(array $data, bool $requireMovedBackup): bool
     {
@@ -759,7 +768,7 @@ final class PackageJournal
         return $this->workDir . '/' . $id . '.json';
     }
 
-    /** @return ?array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>} */
+    /** @return ?JournalEntry */
     private function read(string $id): ?array
     {
         $file = $this->fileOf($id);
@@ -777,6 +786,24 @@ final class PackageJournal
                 $steps[] = $step;
             }
         }
+        $baseline = $data['baseline'] ?? null;
+        if ($baseline !== null) {
+            if (!is_array($baseline) || !array_is_list($baseline)
+                || !in_array($data['kind'], ['install', 'upgrade'], true)
+                || !is_string($data['app'] ?? null) || $data['app'] === ''
+                || !is_string($data['digest'] ?? null)
+                || (in_array('committed', $steps, true) && in_array('rollback', $steps, true))) {
+                return null;
+            }
+            foreach ($baseline as $version) {
+                if (!is_string($version) || preg_match('/\A[0-9]{4}\z/', $version) !== 1) {
+                    return null;
+                }
+            }
+        } elseif (isset($data['target']) || isset($data['digest']) || in_array('migrated', $steps, true)) {
+            // 损坏的迁移基线不能降级成普通文件回滚。
+            return null;
+        }
 
         return [
             'kind' => $data['kind'],
@@ -790,11 +817,12 @@ final class PackageJournal
             'operation_id' => $data['operation_id'] ?? null,
             'directory_fingerprint' => $data['directory_fingerprint'] ?? null,
             'digest' => is_string($data['digest'] ?? null) ? $data['digest'] : null,
-            'baseline' => is_array($data['baseline'] ?? null) ? array_values(array_filter($data['baseline'], 'is_string')) : null,
+            'baseline' => $baseline,
+            'target' => is_string($data['target'] ?? null) ? $data['target'] : null,
         ];
     }
 
-    /** @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>} $data */
+    /** @param JournalEntry $data */
     private function write(string $id, array $data): void
     {
         $json = json_encode($data, JSON_UNESCAPED_SLASHES);

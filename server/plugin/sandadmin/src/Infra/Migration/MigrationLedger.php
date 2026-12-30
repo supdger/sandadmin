@@ -66,7 +66,7 @@ final class MigrationLedger
         if (!$this->exists()) {
             return self::SHAPE_MISSING;
         }
-        if (!$this->isBaseTable()) {
+        if (!$this->dialect()->isBaseTable($this->conn, self::TABLE)) {
             return self::SHAPE_UNKNOWN;
         }
         $columns = $this->columns();
@@ -131,10 +131,10 @@ final class MigrationLedger
         return is_string($found) && $found !== '';
     }
 
-    /** @return list<LedgerRow> 账本不存在时返回空 */
-    public function rows(): array
+    /** @return list<LedgerRow> 仅允许自举时把缺表当空；恢复已验表，直接读，缺表即报错。 */
+    public function rows(bool $required = false): array
     {
-        if (!$this->exists()) {
+        if (!$required && !$this->exists()) {
             return [];
         }
         $rows = $this->conn->fetchAllAssociative(
@@ -261,26 +261,6 @@ final class MigrationLedger
         }
 
         return $columns;
-    }
-
-    private function isBaseTable(): bool
-    {
-        if ($this->dialect() === MigrationDialect::Mysql) {
-            $type = $this->conn->fetchOne(
-                'SELECT table_type FROM information_schema.tables'
-                . ' WHERE table_schema = DATABASE() AND table_name = :table',
-                ['table' => self::TABLE],
-            );
-
-            return $type === 'BASE TABLE';
-        }
-        $kind = $this->conn->fetchOne(
-            'SELECT c.relkind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace'
-            . ' WHERE n.nspname = current_schema() AND c.relname = :table',
-            ['table' => self::TABLE],
-        );
-
-        return $kind === 'r';
     }
 
     private function hasIdPrimaryKey(): bool

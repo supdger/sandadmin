@@ -9,9 +9,11 @@ namespace Sandadmin\Tests\Integration\Module\Package;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
+use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
@@ -28,6 +30,7 @@ use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Module\Package\PluginSnapshot;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\HookedMigrationExecutor;
+use Sandadmin\Tests\Support\LedgerReadConnection;
 use Sandadmin\Tests\Support\MigrationDatabaseReset;
 use Sandadmin\Tests\Support\PackageKit;
 
@@ -186,6 +189,208 @@ final class PackageRecoveryTest extends TestCase
 
         self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
         $this->assertState('0.1.0', '0.1.0', ['0001'], false);
+    }
+
+    public function testRecoveryUsesAuthoritativeLedgerForConnectedDialect(): void
+    {
+        if (MigrationDialect::fromConnection($this->db()) === MigrationDialect::Mysql) {
+            $this->assertMysqlReconcileCannotCommitBetweenRecoveryLedgerReads();
+        } else {
+            $this->assertPostgresShadowLedgersCannotRevertCommittedFiles();
+        }
+    }
+
+    private function assertMysqlReconcileCannotCommitBetweenRecoveryLedgerReads(): void
+    {
+        $result = $this->executor($this->failingRegistry())->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
+        self::assertSame('failed', $result['result']);
+        $attemptId = $this->db()->fetchOne(
+            'SELECT id FROM ' . MigrationJournal::TABLE . ' WHERE namespace = ? AND version = ?',
+            [self::APP, '0002'],
+        );
+        self::assertIsString($attemptId);
+        $this->db()->executeStatement(
+            'DELETE FROM ' . MigrationLedger::TABLE . ' WHERE namespace = ? AND version = ?',
+            [self::APP, '0002'],
+        );
+        $this->db()->executeStatement(
+            "UPDATE " . MigrationJournal::TABLE . " SET state = 'sql_done', open_slot = 1 WHERE id = ?",
+            [$attemptId],
+        );
+        $other = DriverManager::getConnection(DatabaseUrlParser::parse($this->url));
+        $runner = $this->pluginRunner($other);
+        $blocked = false;
+        $params = DatabaseUrlParser::parse($this->url);
+        $params['wrapperClass'] = LedgerReadConnection::class;
+        $connection = DriverManager::getConnection($params);
+        self::assertInstanceOf(LedgerReadConnection::class, $connection);
+        $connection->afterLedgerRead = static function () use ($runner, $attemptId, &$blocked): void {
+            try {
+                $runner->reconcile($attemptId, 'finalize', 'package-recovery-concurrent-finalize');
+            } catch (MigrationBusyException) {
+                $blocked = true;
+            }
+        };
+        try {
+            $journals = glob($this->repoDir . '/work/*.json') ?: [];
+            self::assertCount(1, $journals);
+            $journal = file_get_contents($journals[0]);
+            $recovering = $this->executorWithConnection($connection)->recover();
+            self::assertTrue($blocked, '读取版本和开放意图之间，另一个连接不得完成结案');
+            self::assertSame('failed', $recovering['result']);
+            self::assertSame($journal, file_get_contents($journals[0]));
+            $manifest = json_decode((string) file_get_contents($this->repoDir . '/server/plugin/sand-hello/manifest.json'), true);
+            self::assertIsArray($manifest);
+            self::assertSame('0.2.0', $manifest['version']);
+            self::assertSame('0.1.0', (new DbalPluginRegistry($this->db()))->installedVersion(self::APP));
+            self::assertSame(['0001'], $this->migrator()->ledgerState(self::APP)['applied']);
+            self::assertTrue($this->db()->createSchemaManager()->tablesExist([self::TABLES['0002']]));
+            self::assertCount(1, glob($this->repoDir . '/work/backup-*') ?: []);
+
+            $runner->reconcile($attemptId, 'finalize', 'package-recovery-concurrent-finalize');
+            self::assertFalse($this->migrator()->ledgerState(self::APP)['open']);
+            $this->recoverInNewProcess();
+            $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+        } finally {
+            $connection->close();
+            $other->close();
+        }
+    }
+
+    private function assertPostgresShadowLedgersCannotRevertCommittedFiles(): void
+    {
+        $result = $this->executor($this->failingRegistry())->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
+        self::assertSame('failed', $result['result']);
+        foreach ([MigrationLedger::TABLE, MigrationJournal::TABLE] as $table) {
+            $this->db()->executeStatement('CREATE TEMP TABLE ' . $table . ' (LIKE public.' . $table . ' INCLUDING ALL)');
+        }
+        $this->db()->executeStatement(
+            'INSERT INTO pg_temp.' . MigrationLedger::TABLE . ' SELECT * FROM public.' . MigrationLedger::TABLE
+            . ' WHERE namespace <> ? OR version = ?',
+            [self::APP, '0001'],
+        );
+        $this->db()->executeStatement('SET search_path TO pg_temp, public');
+
+        $recovered = $this->executor()->recover();
+
+        self::assertSame('ok', $recovered['result'], implode("\n", $recovered['notes']));
+        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+    }
+
+    /** @return iterable<string, array{string, bool}> */
+    public static function unavailableMigrationTables(): iterable
+    {
+        yield '迁移账本缺失' => [MigrationLedger::TABLE, false];
+        yield '迁移意图缺失' => [MigrationJournal::TABLE, false];
+        yield '迁移账本形状不可读' => [MigrationLedger::TABLE, true];
+        yield '迁移意图形状不可读' => [MigrationJournal::TABLE, true];
+    }
+
+    #[DataProvider('unavailableMigrationTables')]
+    public function testUnavailableMigrationTableKeepsNewFilesBackupAndRecoveryLog(string $table, bool $malformed): void
+    {
+        $result = $this->executor($this->failingRegistry())->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
+        self::assertSame('failed', $result['result']);
+        $saved = $table . '_saved';
+        $this->db()->executeStatement('ALTER TABLE ' . $table . ' RENAME TO ' . $saved);
+        $replacementCreated = false;
+        $removedLedger = null;
+        try {
+            if ($malformed) {
+                $columns = $table === MigrationJournal::TABLE
+                    ? 'id VARCHAR(64), open_slot INT, create_time TIMESTAMP'
+                    : 'id INT';
+                $this->db()->executeStatement('CREATE TABLE ' . $table . ' (' . $columns . ')');
+                $replacementCreated = true;
+                if ($table === MigrationJournal::TABLE) {
+                    // 版本仍等于原基线，空查询又能成功：缺少形状核验就会误判可以回退。
+                    $ledgerRow = $this->db()->fetchAssociative(
+                        'SELECT id, namespace, version, filename, checksum, direction, status,'
+                        . ' release_version, applied_by, applied_time, execution_ms'
+                        . ' FROM ' . MigrationLedger::TABLE . ' WHERE namespace = ? AND version = ?',
+                        [self::APP, '0002'],
+                    );
+                    self::assertIsArray($ledgerRow);
+                    self::assertSame(1, $this->db()->executeStatement(
+                        'DELETE FROM ' . MigrationLedger::TABLE . ' WHERE namespace = ? AND version = ?',
+                        [self::APP, '0002'],
+                    ));
+                    $removedLedger = $ledgerRow;
+                    self::assertSame(['0001'], $this->db()->fetchFirstColumn(
+                        'SELECT version FROM ' . MigrationLedger::TABLE . " WHERE namespace = ? AND status = 'applied' ORDER BY version",
+                        [self::APP],
+                    ));
+                    self::assertSame([], $this->db()->fetchAllAssociative(
+                        'SELECT id, open_slot, create_time FROM ' . $table . ' WHERE open_slot = 1 ORDER BY create_time, id',
+                    ));
+                }
+            }
+            $journalFiles = glob($this->repoDir . '/work/*.json') ?: [];
+            $backupDirectories = glob($this->repoDir . '/work/backup-*') ?: [];
+            self::assertCount(1, $journalFiles);
+            self::assertCount(1, $backupDirectories);
+            $journal = file_get_contents($journalFiles[0]);
+            $newManifest = file_get_contents($this->repoDir . '/server/plugin/sand-hello/manifest.json');
+            $oldManifest = file_get_contents($backupDirectories[0] . '/manifest.json');
+            foreach ([1, 2] as $round) {
+                self::assertSame('failed', $this->executor()->recover()['result'], (string) $round);
+                self::assertSame($journal, file_get_contents($journalFiles[0]));
+                self::assertSame($newManifest, file_get_contents($this->repoDir . '/server/plugin/sand-hello/manifest.json'));
+                self::assertSame($oldManifest, file_get_contents($backupDirectories[0] . '/manifest.json'));
+                self::assertTrue($this->db()->createSchemaManager()->tablesExist([self::TABLES['0002']]));
+            }
+        } finally {
+            if ($replacementCreated) {
+                $this->db()->executeStatement('DROP TABLE ' . $table);
+            }
+            $this->db()->executeStatement('ALTER TABLE ' . $saved . ' RENAME TO ' . $table);
+            if ($removedLedger !== null) {
+                self::assertSame(1, $this->db()->insert(MigrationLedger::TABLE, $removedLedger));
+            }
+        }
+        $this->recoverInNewProcess();
+        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+    }
+
+    private function recoverInNewProcess(): void
+    {
+        $process = proc_open(
+            [PHP_BINARY, dirname(__DIR__, 3) . '/Support/package-recover-child.php', $this->repoDir],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        self::assertIsResource($process);
+        $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        self::assertSame(0, proc_close($process), $output);
+    }
+
+    private function pluginRunner(Connection $connection): MigrationRunner
+    {
+        $dir = $this->repoDir . '/server/plugin/sand-hello/database/migrations';
+
+        return new MigrationRunner(
+            $connection,
+            MigrationCatalog::load([self::APP => $dir]),
+            new ManualRecoveryPoint('package-recovery-test'),
+            'phpunit',
+            MigrationSchema::fromFile($dir . '/schema-contract.json', MigrationDialect::fromConnection($connection)),
+        );
+    }
+
+    private function executorWithConnection(Connection $connection): PackageExecutor
+    {
+        return new PackageExecutor(
+            new DbalPluginRegistry($connection),
+            $this->repoDir,
+            $this->repoDir . '/server/plugin',
+            $this->repoDir . '/work',
+            PluginDatabaseFacts::probe($connection),
+            $this->repoDir . '/server/build-manifest.json',
+            null,
+            new DbalMigrationExecutor($connection, 'package-recovery-test', 'phpunit'),
+        );
     }
 
     /** @param list<string> $ledger */

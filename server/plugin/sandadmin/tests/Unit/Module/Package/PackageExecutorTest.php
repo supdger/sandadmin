@@ -1675,6 +1675,147 @@ final class PackageExecutorTest extends TestCase
         self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
     }
 
+    public function testRecoveryWithDifferentDatabaseTargetKeepsNewFilesBackupAndJournal(): void
+    {
+        $migrations = $this->pendingMigrationUpgrade();
+        $migrations->target = str_repeat('2', 64);
+        $migrations->applied = ['0001'];
+
+        $this->assertRecoveryMaterialRetained($migrations);
+    }
+
+    public function testRecoveryWithUnreadableLedgerKeepsNewFilesBackupAndJournal(): void
+    {
+        $migrations = $this->pendingMigrationUpgrade();
+        $migrations->ledgerFailure = '账本不可读取';
+
+        $this->assertRecoveryMaterialRetained($migrations);
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function postApplyTargetChanges(): iterable
+    {
+        yield '升级迁移返回后目标漂移' => [false];
+        yield '恢复迁移返回后目标漂移' => [true];
+    }
+
+    #[DataProvider('postApplyTargetChanges')]
+    public function testTargetChangeAfterApplyDoesNotRegisterOrCleanRecoveryMaterial(bool $recover): void
+    {
+        $migrations = $recover ? $this->pendingMigrationUpgrade() : $this->installedWithMigrations();
+        $target = $migrations->target;
+        $migrations->commits = ['0001', '0002'];
+        $migrations->onApply = static function () use ($migrations): void {
+            $migrations->target = str_repeat('2', 64);
+        };
+        $executor = $this->executor(migrationExecutor: $migrations);
+
+        $result = $recover
+            ? $executor->recover()
+            : $executor->upgrade($this->controlledMigrationZip('drift-v2', version: '0.2.0'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('0.2.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        $journals = glob($this->dir . '/work/*.json') ?: [];
+        self::assertCount(1, $journals);
+        $data = json_decode((string) file_get_contents($journals[0]), true);
+        self::assertIsArray($data);
+        self::assertSame($target, $data['target']);
+        self::assertNotSame($target, $migrations->target);
+        $this->assertRecoveryMaterialRetained($migrations);
+    }
+
+    public function testInitialLedgerReadFailureDoesNotReplaceFilesOrApplyMigrations(): void
+    {
+        $migrations = $this->installedWithMigrations();
+        $appliedRoots = $migrations->appliedPayloadRoots;
+        $migrations->ledgerFailure = '首次读取账本失败';
+
+        $result = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('unreadable-v2', version: '0.2.0'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        self::assertSame($appliedRoots, $migrations->appliedPayloadRoots);
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*,staged-*}', GLOB_BRACE) ?: []);
+    }
+
+    public function testDifferentDatabaseTargetKeepsTheOnlyStagedNewFiles(): void
+    {
+        $migrations = $this->pendingMigrationUpgrade();
+        $files = glob($this->dir . '/work/*.json') ?: [];
+        self::assertCount(1, $files);
+        $data = json_decode((string) file_get_contents($files[0]), true);
+        self::assertIsArray($data);
+        self::assertIsString($data['staged']);
+        $staged = $data['staged'];
+        self::assertTrue(rename($this->pluginPath('sand-hello'), $staged));
+        $data['steps'] = ['staged', 'backup'];
+        file_put_contents($files[0], json_encode($data, JSON_THROW_ON_ERROR));
+        $journal = file_get_contents($files[0]);
+        $manifest = file_get_contents($staged . '/manifest.json');
+        $migrations->target = str_repeat('2', 64);
+
+        $result = $this->executor(migrationExecutor: $migrations)->recover();
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame($journal, file_get_contents($files[0]));
+        self::assertSame($manifest, file_get_contents($staged . '/manifest.json'));
+        self::assertCount(1, glob($this->dir . '/work/backup-*') ?: []);
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+    }
+
+    /** @return iterable<string, array{bool}> */
+    public static function legacyMigrationJournals(): iterable
+    {
+        yield '旧日志未绑定数据库' => [false];
+        yield '旧日志已有回退标记' => [true];
+    }
+
+    #[DataProvider('legacyMigrationJournals')]
+    public function testRecoveryWithoutTargetBindingKeepsMaterial(bool $rollbackMarked): void
+    {
+        $migrations = $this->pendingMigrationUpgrade();
+        $files = glob($this->dir . '/work/*.json') ?: [];
+        self::assertCount(1, $files);
+        $data = json_decode((string) file_get_contents($files[0]), true);
+        self::assertIsArray($data);
+        unset($data['target']);
+        if ($rollbackMarked) {
+            self::assertIsArray($data['steps']);
+            $data['steps'][] = 'rollback';
+        }
+        file_put_contents($files[0], json_encode($data, JSON_THROW_ON_ERROR));
+        $migrations->applied = ['0001'];
+
+        $this->assertRecoveryMaterialRetained($migrations);
+    }
+
+    public function testRecoveryChoosesRollbackInsideLedgerInspection(): void
+    {
+        $migrations = $this->pendingMigrationUpgrade();
+        $migrations->applied = ['0001'];
+        $inspections = 0;
+        $migrations->onInspect = static function (array $state) use ($migrations, &$inspections): void {
+            self::assertTrue($migrations->inspecting);
+            self::assertSame(['0001'], $state['applied']);
+            ++$inspections;
+        };
+        $migrations->afterInspect = function () use ($migrations): void {
+            self::assertTrue($migrations->inspecting);
+            self::assertSame('0.1.0', $this->pluginVersion(), '数据库锁释放前必须完成文件回退');
+            self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+        };
+
+        $result = $this->executor(migrationExecutor: $migrations)->recover();
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['notes']));
+        self::assertSame(1, $inspections);
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+    }
+
     public function testLifecycleLockIsHeldWhileMigrationRuns(): void
     {
         $migrations = new FakeMigrationExecutor(commits: ['0001']);
@@ -1780,6 +1921,37 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
 
         return $migrations;
+    }
+
+    private function pendingMigrationUpgrade(): FakeMigrationExecutor
+    {
+        $migrations = $this->installedWithMigrations();
+        $migrations->commits = ['0001', '0002'];
+        $migrations->applyFailure = '迁移提交后失败';
+        $result = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('pending-v2', version: '0.2.0'), null, allowUnsigned: true);
+        self::assertSame('failed', $result['result']);
+        $migrations->applyFailure = null;
+
+        return $migrations;
+    }
+
+    private function assertRecoveryMaterialRetained(FakeMigrationExecutor $migrations): void
+    {
+        $journals = glob($this->dir . '/work/*.json') ?: [];
+        $backups = glob($this->dir . '/work/backup-*') ?: [];
+        self::assertCount(1, $journals);
+        self::assertCount(1, $backups);
+        $manifest = (string) file_get_contents($this->pluginPath('sand-hello') . '/manifest.json');
+        $backupManifest = (string) file_get_contents($backups[0] . '/manifest.json');
+        $journal = (string) file_get_contents($journals[0]);
+        foreach ([1, 2] as $round) {
+            $result = $this->executor(migrationExecutor: $migrations)->recover();
+            self::assertSame('failed', $result['result'], (string) $round);
+            self::assertSame($manifest, file_get_contents($this->pluginPath('sand-hello') . '/manifest.json'));
+            self::assertSame($backupManifest, file_get_contents($backups[0] . '/manifest.json'));
+            self::assertSame($journal, file_get_contents($journals[0]));
+            self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        }
     }
 
     private function pluginVersion(): string

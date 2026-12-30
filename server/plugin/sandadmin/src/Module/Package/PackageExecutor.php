@@ -22,6 +22,9 @@ use Sandadmin\Infra\File\SafeFs;
  * signature_verified 真验签通过才为 true，未签名放行（仅未编译版 +
  * 显式 allowUnsigned）为 false。buildManifest 是构建清单路径，缺失或
  * 非 development 都按编译制品拒绝。
+ *
+ * @phpstan-import-type PendingMigration from PackageJournal
+ * @phpstan-type MigrationState array{applied: list<string>, open: bool, target: string}
  */
 final class PackageExecutor
 {
@@ -305,7 +308,7 @@ final class PackageExecutor
         $journal = new PackageJournal($this->workDir, $this->pluginDir, $this->registry, $collect);
         $notes = [];
         foreach ($journal->pendingIds() as $id) {
-            $migration = $journal->undecidedMigration($id);
+            $migration = $journal->pendingMigration($id);
             $notes[] = $migration === null
                 ? $journal->recoverEntry($id)
                 : $this->settleMigration($journal, $id, $migration, true);
@@ -313,7 +316,8 @@ final class PackageExecutor
         $leftovers = glob($this->workDir . '/staged-*');
         if ($leftovers !== false) {
             foreach ($leftovers as $dir) {
-                if (!is_dir($dir)) {
+                // 落位前中断时，暂存目录可能是尚未结案操作的唯一新版副本。
+                if (!is_dir($dir) || $journal->isPending(substr(basename($dir), strlen('staged-')))) {
                     continue;
                 }
                 try {
@@ -374,12 +378,12 @@ final class PackageExecutor
     private function pendingBlock(string $app): ?array
     {
         $journal = $this->journal();
-        $pending = $journal->settleApp($app);
         foreach ($journal->pendingIds() as $id) {
-            if ($journal->undecidedMigration($id) !== null) {
+            if ($journal->pendingMigration($id) !== null) {
                 return ['stage' => 'recover', 'problems' => [PackageText::message('operation_pending')]];
             }
         }
+        $pending = $journal->settleApp($app);
 
         return $pending === [] ? null : ['stage' => 'journal', 'problems' => array_map(
             static fn (string $id): string => PackageText::message('journal_retained', ['id' => $id]),
@@ -391,7 +395,7 @@ final class PackageExecutor
      * 迁移已开跑的操作按数据库事实定方向：库没动过就回滚，动过只能前滚到新版；
      * $forward=false（操作进程内失败）时原样留给 recover。
      *
-     * @param array{app: string, digest: string, baseline: list<string>, backup: ?string} $migration
+     * @param PendingMigration $migration
      */
     private function settleMigration(PackageJournal $journal, string $id, array $migration, bool $forward): string
     {
@@ -399,37 +403,87 @@ final class PackageExecutor
         if ($this->migrationExecutor === null) {
             return PackageText::message('operation_executor_required', ['app' => $app]);
         }
+        $target = $migration['target'];
+        if ($target === null || preg_match('/\A[0-9a-f]{64}\z/', $target) !== 1) {
+            return PackageText::message('operation_target_unverified', ['app' => $app]);
+        }
+        $note = PackageText::message('operation_retained', ['app' => $app]);
         try {
-            $state = $this->migrationExecutor->ledgerState($app);
+            $before = $this->migrationExecutor->ledgerState($app, static function (array $state) use ($migration, $target, $app, $journal, $id, $forward, &$note): void {
+                $baseline = $migration['baseline'];
+                $problem = self::migrationProblem($app, $target, $baseline, $state);
+                if ($problem !== null) {
+                    $note = $problem;
+                    return;
+                }
+                if ($migration['committed'] || $state['applied'] === $baseline) {
+                    $note = $journal->rollback($id, $target) ?? PackageText::message('operation_journal_lost', ['id' => $id]);
+                } elseif ($forward) {
+                    // 前滚交给 upgrade 重新取锁、核对原目标，不能在查账锁内嵌套执行。
+                    $note = null;
+                }
+            });
         } catch (\Throwable $error) {
             return PackageText::message('operation_state_unreadable', ['app' => $app, 'message' => $error->getMessage()]);
         }
-        if (!$state['open'] && $state['applied'] === $migration['baseline']) {
-            return $journal->rollback($id) ?? PackageText::message('operation_journal_lost', ['id' => $id]);
+
+        return $note ?? $this->rollForward($journal, $id, $migration, $this->migrationExecutor, $before);
+    }
+
+    /**
+     * @param list<string> $baseline
+     * @param MigrationState $state
+     */
+    private static function migrationProblem(string $app, string $target, array $baseline, array $state): ?string
+    {
+        if ($state['target'] !== $target) {
+            return PackageText::message('operation_target_unverified', ['app' => $app]);
+        }
+        if ($state['open']) {
+            return PackageText::message('operation_migration_open', ['app' => $app]);
+        }
+        if (array_slice($state['applied'], 0, count($baseline)) !== $baseline) {
+            return PackageText::message('operation_ledger_unconfirmed', ['app' => $app]);
         }
 
-        return $forward
-            ? $this->rollForward($journal, $id, $migration, $this->migrationExecutor)
-            : PackageText::message('operation_retained', ['app' => $app]);
+        return null;
+    }
+
+    /**
+     * 迁移释放锁会断开连接。登记也要在核准原库及模式的会话内完成。
+     *
+     * @param MigrationState $before
+     */
+    private function registerMigrated(PluginMigrationExecutor $executor, PluginPackageManifest $manifest, string $digest, array $before): void
+    {
+        $app = $manifest->app;
+        $executor->ledgerState($app, function (array $state) use ($app, $before, $manifest, $digest): void {
+            $problem = self::migrationProblem($app, $before['target'], $before['applied'], $state);
+            if ($problem !== null) {
+                throw new \RuntimeException($problem);
+            }
+            $this->registry->recordInstall($app, $app, $manifest->version, $digest);
+        });
     }
 
     /**
      * 迁移已改过库：用保留的新版材料补齐迁移、登记与契约产物。
      *
-     * @param array{app: string, digest: string, baseline: list<string>, backup: ?string} $migration
+     * @param PendingMigration $migration
+     * @param MigrationState $before
      */
-    private function rollForward(PackageJournal $journal, string $id, array $migration, PluginMigrationExecutor $executor): string
+    private function rollForward(PackageJournal $journal, string $id, array $migration, PluginMigrationExecutor $executor, array $before): string
     {
         $app = $migration['app'];
         $pluginPath = $this->pluginDir . '/' . $app;
         $raw = is_file($pluginPath . '/manifest.json') ? file_get_contents($pluginPath . '/manifest.json') : false;
         $manifest = is_string($raw) && hash('sha256', $raw) === $migration['digest'] ? PluginPackageManifest::parse($raw)['manifest'] : null;
-        if ($manifest === null) {
+        if ($manifest === null || $manifest->app !== $app || $manifest->migrations === null) {
             return PackageText::message('operation_material_missing', ['app' => $app]);
         }
         try {
-            $executor->apply($manifest, $pluginPath);
-            $this->registry->recordInstall($app, $app, $manifest->version, $migration['digest']);
+            $executor->apply($manifest, $pluginPath, $before['target']);
+            $this->registerMigrated($executor, $manifest, $migration['digest'], $before);
             $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
             if ($report['result'] !== 'ok') {
                 throw new \RuntimeException(implode('；', array_merge($report['problems'], $report['conflicts'])));
@@ -613,6 +667,23 @@ final class PackageExecutor
             return $this->fail($app, $manifest->version, 'gate', $problems, $shaOk);
         }
 
+        // 在替换文件前取基线。锁忙、连接异常或已有未结案意图时，运行目录保持原样。
+        $state = null;
+        if ($manifest->migrations !== null && $this->migrationExecutor !== null) {
+            try {
+                $state = $this->migrationExecutor->ledgerState($app);
+            } catch (\Throwable $error) {
+                return $this->fail($app, $manifest->version, 'migrate', [
+                    PackageText::message('operation_state_unreadable', ['app' => $app, 'message' => $error->getMessage()]),
+                ], $shaOk);
+            }
+            if ($state['open']) {
+                return $this->fail($app, $manifest->version, 'migrate', [
+                    PackageText::message('operation_migration_open', ['app' => $app]),
+                ], $shaOk);
+            }
+        }
+
         $journal = $this->journal();
         try {
             $id = $journal->begin($kind, $app, 'keep', $pluginPath, $this->registry->snapshot($app));
@@ -629,6 +700,9 @@ final class PackageExecutor
             PackageArchive::unpack($zipFile, $seen['payload'], $staged, $manifest, [], $seen['entries']);
             $journal->setPaths($id, staged: $staged);
             $journal->mark($id, 'staged');
+            if ($state !== null) {
+                $journal->markMigrating($id, $this->manifestDigest($staged), $state['applied'], $state['target']);
+            }
             $stage = 'place';
             if ($kind === 'upgrade' && is_dir($pluginPath)) {
                 $journal->setPaths($id, backup: $backup);
@@ -645,13 +719,15 @@ final class PackageExecutor
                 throw new \RuntimeException(PackageText::message('contract_collect_failed'));
             }
             $stage = 'migrate';
-            if ($manifest->migrations !== null && $this->migrationExecutor !== null) {
-                $journal->markMigrating($id, $this->manifestDigest($pluginPath), $this->migrationExecutor->ledgerState($app)['applied']);
-                $this->migrationExecutor->apply($manifest, $pluginPath);
+            if ($state !== null) {
+                $this->migrationExecutor->apply($manifest, $pluginPath, $state['target']);
                 $journal->mark($id, 'migrated');
+                $stage = 'register';
+                $this->registerMigrated($this->migrationExecutor, $manifest, $this->manifestDigest($pluginPath), $state);
+            } else {
+                $stage = 'register';
+                $this->registry->recordInstall($app, $app, $manifest->version, $this->manifestDigest($pluginPath));
             }
-            $stage = 'register';
-            $this->registry->recordInstall($app, $app, $manifest->version, $this->manifestDigest($pluginPath));
             $journal->mark($id, 'registered');
             $stage = 'collect';
             $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
@@ -768,7 +844,7 @@ final class PackageExecutor
     private function undoPlace(string $id, string $pluginPath, array &$problems): void
     {
         $journal = $this->journal();
-        $migration = $journal->undecidedMigration($id);
+        $migration = $journal->pendingMigration($id);
         $note = $migration === null ? $journal->rollback($id) : $this->settleMigration($journal, $id, $migration, false);
         if ($note === null) {
             $problems[] = 'journal 缺失，文件回滚未完成，需人工核查 ' . $pluginPath;
