@@ -222,7 +222,7 @@ CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
         self::assertCount(15, $versions);
         self::assertContains('0041', $versions);
         self::assertNotContains('0015', $versions);
-        self::assertFalse($this->tableExists('sand_ai_legacy_d01'));
+        self::assertFalse($this->tableExists('sand_legacy_d01'));
         self::assertTrue($this->tableExists('sand_system_plugin_object'));
     }
 
@@ -271,8 +271,8 @@ CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
 
         $continued = $runner->upgrade();
         self::assertSame(['0041'], array_column($continued['executed'], 'version'));
-        self::assertTrue($this->tableExists('sand_ai_legacy_d01'));
-        self::assertTrue($this->tableExists('sand_ai_legacy_d01_40'));
+        self::assertTrue($this->tableExists('sand_legacy_d01'));
+        self::assertTrue($this->tableExists('sand_legacy_d01_40'));
         self::assertTrue($this->tableExists('sand_system_plugin_object'));
     }
 
@@ -609,10 +609,10 @@ CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
         if (!is_file($upPath)) {
             $dialect = self::$dialect;
             self::assertInstanceOf(MigrationDialect::class, $dialect);
-            file_put_contents($upPath, $this->createTableSql($dialect, 'sand_ai_legacy_d01'));
+            file_put_contents($upPath, $this->createTableSql($dialect, 'sand_legacy_d01'));
         }
         if (!is_file($downPath)) {
-            file_put_contents($downPath, 'DROP TABLE sand_ai_legacy_d01;');
+            file_put_contents($downPath, 'DROP TABLE sand_legacy_d01;');
         }
         $frozen = [
             '0015_create_ai_legacy.sql' => hash_file('sha256', $upPath),
@@ -620,7 +620,7 @@ CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
         ];
         for ($version = 16; $version <= 40; ++$version) {
             $ver = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
-            $table = 'sand_ai_legacy_d01_' . $version;
+            $table = 'sand_legacy_d01_' . $version;
             $frozenUpPath = $dir . "/{$ver}_create_ai_legacy.sql";
             $frozenDownPath = $dir . "/{$ver}_create_ai_legacy.down.sql";
             $dialect = self::$dialect;
@@ -709,7 +709,7 @@ CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
             foreach (SqlStatementSplitter::split($upSql) as $statement) {
                 $conn->executeStatement($statement);
             }
-            $table = $version === 15 ? 'sand_ai_legacy_d01' : 'sand_ai_legacy_d01_' . $version;
+            $table = $version === 15 ? 'sand_legacy_d01' : 'sand_legacy_d01_' . $version;
             $probed = MigrationSchema::probeObjects($conn, $dialect);
             $introducedObjects = [];
             foreach ($probed as $key => $object) {

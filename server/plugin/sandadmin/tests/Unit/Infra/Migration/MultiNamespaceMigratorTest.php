@@ -66,14 +66,14 @@ final class MultiNamespaceMigratorTest extends TestCase
 
     public function testOwnershipScopeEnforcesPluginPrefixAndBlocksHostReservedNames(): void
     {
-        $scope = MigrationOwnershipScope::forPlugin('sand-ai', 'sand_ai_');
+        $scope = MigrationOwnershipScope::forPlugin('sand-demo', 'sand_demo_');
         self::assertTrue($scope->isPlugin());
-        self::assertSame('sand_ai_', $scope->allowedTablePrefix);
-        self::assertTrue($scope->allowsTableName('sand_ai_provider'));
-        self::assertFalse($scope->allowsTableName('sand_ai_'));
+        self::assertSame('sand_demo_', $scope->allowedTablePrefix);
+        self::assertTrue($scope->allowsTableName('sand_demo_provider'));
+        self::assertFalse($scope->allowsTableName('sand_demo_'));
         self::assertFalse($scope->allowsTableName('sand_system_user'));
         self::assertFalse($scope->allowsTableName('sand_workflow_task'));
-        self::assertTrue($scope->allowsObjectKey('table:public.sand_ai_provider'));
+        self::assertTrue($scope->allowsObjectKey('table:public.sand_demo_provider'));
         self::assertFalse($scope->allowsObjectKey('table:public.sand_system_user'));
 
         foreach (['host', 'system', 'sandadmin', 'sand-system', 'system-core'] as $reserved) {
@@ -87,7 +87,7 @@ final class MultiNamespaceMigratorTest extends TestCase
 
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('与宿主推导前缀');
-        MigrationOwnershipScope::forPlugin('sand-ai', 'sand_other_');
+        MigrationOwnershipScope::forPlugin('sand-demo', 'sand_other_');
     }
 
     public function testMigrationPlanRejectsCrossNamespaceFiles(): void
@@ -153,8 +153,8 @@ final class MultiNamespaceMigratorTest extends TestCase
         }
 
         // 宿主声明退役区间后，目录内不得再残留 0015–0040 文件
-        file_put_contents($dir . '/0015_legacy_ai.sql', 'CREATE TABLE sand_ai_legacy (id int PRIMARY KEY);');
-        file_put_contents($dir . '/0015_legacy_ai.down.sql', 'DROP TABLE sand_ai_legacy;');
+        file_put_contents($dir . '/0015_legacy_ai.sql', 'CREATE TABLE sand_demo_legacy (id int PRIMARY KEY);');
+        file_put_contents($dir . '/0015_legacy_ai.down.sql', 'DROP TABLE sand_demo_legacy;');
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('禁止包含已退役编号区间 0015–0040');
         MigrationCatalog::load(
@@ -175,13 +175,13 @@ final class MultiNamespaceMigratorTest extends TestCase
         }
         file_put_contents($dir . '/0041_add_plugin_object.sql', 'CREATE TABLE sand_system_plugin_object (id int PRIMARY KEY);');
         file_put_contents($dir . '/0041_add_plugin_object.down.sql', 'DROP TABLE sand_system_plugin_object;');
-        $frozenUp = 'CREATE TABLE sand_ai_legacy (id int PRIMARY KEY);';
-        $frozenDown = 'DROP TABLE sand_ai_legacy;';
+        $frozenUp = 'CREATE TABLE sand_demo_legacy (id int PRIMARY KEY);';
+        $frozenDown = 'DROP TABLE sand_demo_legacy;';
         $frozenFiles = [];
         for ($v = 15; $v <= 40; ++$v) {
             $ver = str_pad((string) $v, 4, '0', STR_PAD_LEFT);
-            $up = "CREATE TABLE sand_ai_legacy_{$v} (id int PRIMARY KEY);";
-            $down = "DROP TABLE sand_ai_legacy_{$v};";
+            $up = "CREATE TABLE sand_demo_legacy_{$v} (id int PRIMARY KEY);";
+            $down = "DROP TABLE sand_demo_legacy_{$v};";
             if ($v === 15) {
                 $up = $frozenUp;
                 $down = $frozenDown;
@@ -250,8 +250,8 @@ final class MultiNamespaceMigratorTest extends TestCase
         } catch (\InvalidArgumentException $error) {
             self::assertStringContainsString('冻结历史文件缺失', $error->getMessage());
         }
-        file_put_contents($dir . '/0016_legacy_ai.sql', 'CREATE TABLE sand_ai_legacy_16 (id int PRIMARY KEY);');
-        file_put_contents($dir . '/0016_legacy_ai.down.sql', 'DROP TABLE sand_ai_legacy_16;');
+        file_put_contents($dir . '/0016_legacy_ai.sql', 'CREATE TABLE sand_demo_legacy_16 (id int PRIMARY KEY);');
+        file_put_contents($dir . '/0016_legacy_ai.down.sql', 'DROP TABLE sand_demo_legacy_16;');
 
         file_put_contents($dir . '/0015_legacy_ai.sql', $frozenUp . '-- corrupted');
         try {
@@ -396,33 +396,33 @@ final class MultiNamespaceMigratorTest extends TestCase
 
     public function testPluginSqlValidatorAllowsScopedDdlAndBlocksForbiddenOperations(): void
     {
-        $scope = MigrationOwnershipScope::forPlugin('sand-ai', 'sand_ai_', [
-            'table:public.sand_ai_provider',
-            'table:public.sand_ai_conv',
-            'table:public.sand_ai_x',
-            'index:public.ix_sand_ai_conv_provider',
+        $scope = MigrationOwnershipScope::forPlugin('sand-demo', 'sand_demo_', [
+            'table:public.sand_demo_provider',
+            'table:public.sand_demo_conv',
+            'table:public.sand_demo_x',
+            'index:public.ix_sand_demo_conv_provider',
         ]);
 
         // 合法插件声明式 DDL
         PluginMigrationSqlValidator::assertAllowed(
-            "CREATE TABLE sand_ai_provider (id int PRIMARY KEY);\n"
-            . "COMMENT ON TABLE sand_ai_provider IS 'Tasks processed concurrently; safely';\n"
-            . "COMMENT ON COLUMN sand_ai_provider.id IS '主键';",
+            "CREATE TABLE sand_demo_provider (id int PRIMARY KEY);\n"
+            . "COMMENT ON TABLE sand_demo_provider IS 'Tasks processed concurrently; safely';\n"
+            . "COMMENT ON COLUMN sand_demo_provider.id IS '主键';",
             $scope,
             MigrationDialect::Postgres,
         );
         PluginMigrationSqlValidator::assertAllowed(
-            'CREATE TABLE sand_ai_conv (id bigint PRIMARY KEY, provider_id int REFERENCES sand_ai_provider(id));',
+            'CREATE TABLE sand_demo_conv (id bigint PRIMARY KEY, provider_id int REFERENCES sand_demo_provider(id));',
             $scope,
             MigrationDialect::Postgres,
         );
         PluginMigrationSqlValidator::assertAllowed(
-            'CREATE INDEX ix_sand_ai_conv_provider ON sand_ai_conv (provider_id);',
+            'CREATE INDEX ix_sand_demo_conv_provider ON sand_demo_conv (provider_id);',
             $scope,
             MigrationDialect::Postgres,
         );
         PluginMigrationSqlValidator::assertAllowed(
-            'DROP INDEX ix_sand_ai_conv_provider ON sand_ai_conv;',
+            'DROP INDEX ix_sand_demo_conv_provider ON sand_demo_conv;',
             $scope,
             MigrationDialect::Mysql,
         );
@@ -430,30 +430,30 @@ final class MultiNamespaceMigratorTest extends TestCase
 
         $forbiddenCases = [
             '修改宿主表' => 'ALTER TABLE sand_system_user ADD COLUMN hacked int;',
-            '外键引用宿主表' => 'CREATE TABLE sand_ai_x (id int PRIMARY KEY, user_id int REFERENCES sand_system_user(id));',
+            '外键引用宿主表' => 'CREATE TABLE sand_demo_x (id int PRIMARY KEY, user_id int REFERENCES sand_system_user(id));',
             '跨插件表前缀' => 'CREATE TABLE sand_workflow_task (id int PRIMARY KEY);',
-            '跨 schema 限定' => 'CREATE TABLE other_schema.sand_ai_x (id int PRIMARY KEY);',
-            '显式事务控制' => 'BEGIN; CREATE TABLE sand_ai_x (id int PRIMARY KEY); COMMIT;',
+            '跨 schema 限定' => 'CREATE TABLE other_schema.sand_demo_x (id int PRIMARY KEY);',
+            '显式事务控制' => 'BEGIN; CREATE TABLE sand_demo_x (id int PRIMARY KEY); COMMIT;',
             '会话/库切换' => 'USE other_db;',
             '权限变更' => 'GRANT ALL ON sand_system_user TO PUBLIC;',
             '角色变更' => 'CREATE ROLE evil_role;',
             '动态执行 DO' => "DO $$ BEGIN PERFORM 1; END $$;",
-            'IF NOT EXISTS' => 'CREATE TABLE IF NOT EXISTS sand_ai_x (id int PRIMARY KEY);',
-            'CONCURRENTLY' => 'CREATE INDEX CONCURRENTLY ix_sand_ai_x ON sand_ai_x (id);',
-            'DML 写入' => "INSERT INTO sand_ai_provider (id) VALUES (1);",
-            '级联删表' => 'DROP TABLE sand_ai_provider CASCADE;',
-            '多对象删表夹带宿主表' => 'DROP TABLE sand_ai_provider, sand_system_user;',
-            '多对象删索引夹带未登记索引' => 'DROP INDEX ix_sand_ai_conv_provider, ix_sand_ai_not_registered;',
-            '索引只靠前缀未登记' => 'DROP INDEX ix_sand_ai_fake_owned_by_other_plugin ON sand_ai_conv;',
-            '语句内注释绕写' => 'CREATE TABLE sand_ai_x /* hidden */ (id int PRIMARY KEY);',
-            'MySQL 可执行注释绕写' => '/*!40101 DROP TABLE sand_system_user */ CREATE TABLE sand_ai_x (id int PRIMARY KEY);',
-            'DROP 尾部伪选项' => 'DROP TABLE sand_ai_x RESTRICT;',
-            'ALTER 接管既有索引' => 'ALTER TABLE sand_ai_x ADD CONSTRAINT pk_sand_ai_x PRIMARY KEY USING INDEX ix_sand_ai_conv_provider;',
-            '多语句夹带越权' => 'CREATE TABLE sand_ai_x (id int PRIMARY KEY); DROP TABLE sand_system_user;',
-            '删除视图' => 'DROP VIEW sand_ai_v;',
-            '删除序列' => 'DROP SEQUENCE sand_ai_seq;',
-            '直接 RENAME' => 'ALTER TABLE sand_ai_provider RENAME TO sand_ai_provider_v2;',
-            '创建触发器' => 'CREATE TRIGGER trg_sand_ai_x AFTER INSERT ON sand_ai_provider FOR EACH ROW EXECUTE FUNCTION foo();',
+            'IF NOT EXISTS' => 'CREATE TABLE IF NOT EXISTS sand_demo_x (id int PRIMARY KEY);',
+            'CONCURRENTLY' => 'CREATE INDEX CONCURRENTLY ix_sand_demo_x ON sand_demo_x (id);',
+            'DML 写入' => "INSERT INTO sand_demo_provider (id) VALUES (1);",
+            '级联删表' => 'DROP TABLE sand_demo_provider CASCADE;',
+            '多对象删表夹带宿主表' => 'DROP TABLE sand_demo_provider, sand_system_user;',
+            '多对象删索引夹带未登记索引' => 'DROP INDEX ix_sand_demo_conv_provider, ix_sand_demo_not_registered;',
+            '索引只靠前缀未登记' => 'DROP INDEX ix_sand_demo_fake_owned_by_other_plugin ON sand_demo_conv;',
+            '语句内注释绕写' => 'CREATE TABLE sand_demo_x /* hidden */ (id int PRIMARY KEY);',
+            'MySQL 可执行注释绕写' => '/*!40101 DROP TABLE sand_system_user */ CREATE TABLE sand_demo_x (id int PRIMARY KEY);',
+            'DROP 尾部伪选项' => 'DROP TABLE sand_demo_x RESTRICT;',
+            'ALTER 接管既有索引' => 'ALTER TABLE sand_demo_x ADD CONSTRAINT pk_sand_demo_x PRIMARY KEY USING INDEX ix_sand_demo_conv_provider;',
+            '多语句夹带越权' => 'CREATE TABLE sand_demo_x (id int PRIMARY KEY); DROP TABLE sand_system_user;',
+            '删除视图' => 'DROP VIEW sand_demo_v;',
+            '删除序列' => 'DROP SEQUENCE sand_demo_seq;',
+            '直接 RENAME' => 'ALTER TABLE sand_demo_provider RENAME TO sand_demo_provider_v2;',
+            '创建触发器' => 'CREATE TRIGGER trg_sand_demo_x AFTER INSERT ON sand_demo_provider FOR EACH ROW EXECUTE FUNCTION foo();',
         ];
 
         foreach ($forbiddenCases as $label => $sql) {
@@ -1056,8 +1056,8 @@ final class MultiNamespaceMigratorTest extends TestCase
         );
         self::assertSame(2, $migrationOverrideCode);
         self::assertSame(
-            '/srv/plugin/sand-ai/database/migrations',
-            MigrationCommand::defaultMigrationsDir('/srv', 'sand-ai'),
+            '/srv/plugin/sand-demo/database/migrations',
+            MigrationCommand::defaultMigrationsDir('/srv', 'sand-demo'),
         );
         self::assertSame(
             '/srv/plugin/sandadmin/database/migrations',
@@ -1068,28 +1068,28 @@ final class MultiNamespaceMigratorTest extends TestCase
     public function testPluginMigrationDirectoryUsesManifestDeclarationAndSafeFallback(): void
     {
         $serverRoot = $this->makeTempDir();
-        $packageRoot = $serverRoot . '/plugin/sand-ai';
+        $packageRoot = $serverRoot . '/plugin/sand-demo';
         mkdir($packageRoot . '/database/db-pg', 0700, true);
         mkdir($packageRoot . '/database/migrations/mysql', 0700, true);
         file_put_contents($packageRoot . '/manifest.json', json_encode([
-            'app' => 'sand-ai',
+            'app' => 'sand-demo',
             'migrations' => [
-                'namespace' => 'sand-ai',
+                'namespace' => 'sand-demo',
                 'directories' => [
                     'pgsql' => 'database/db-pg',
                     'mysql' => 'database/migrations/mysql',
                 ],
             ],
         ], JSON_THROW_ON_ERROR));
-        $baseDir = MigrationCommand::defaultMigrationsDir($serverRoot, 'sand-ai');
+        $baseDir = MigrationCommand::defaultMigrationsDir($serverRoot, 'sand-demo');
 
         self::assertSame(
             $packageRoot . '/database/db-pg',
-            MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::Postgres, 'sand-ai'),
+            MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::Postgres, 'sand-demo'),
         );
         self::assertSame(
             $packageRoot . '/database/migrations/mysql',
-            MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::Mysql, 'sand-ai'),
+            MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::Mysql, 'sand-demo'),
         );
 
         $fallbackRoot = $serverRoot . '/plugin/sand-beta';
@@ -1104,15 +1104,15 @@ final class MultiNamespaceMigratorTest extends TestCase
         );
 
         file_put_contents($packageRoot . '/manifest.json', json_encode([
-            'app' => 'sand-ai',
+            'app' => 'sand-demo',
             'migrations' => [
-                'namespace' => 'sand-ai',
+                'namespace' => 'sand-demo',
                 'directories' => ['pgsql' => '../outside'],
             ],
         ], JSON_THROW_ON_ERROR));
         $this->expectException(MigrationException::class);
         $this->expectExceptionMessage('迁移目录非法');
-        MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::Postgres, 'sand-ai');
+        MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::Postgres, 'sand-demo');
     }
 
     /**

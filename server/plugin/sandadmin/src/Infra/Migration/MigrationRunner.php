@@ -225,7 +225,8 @@ final class MigrationRunner
             if ($to === '0000' && $targetNamespace === 'host') {
                 throw new MigrationException('host 禁止以 0000 作为回退边界');
             }
-            if (!$emptyBoundary && !isset($fileByVersion[$to])) {
+            $retiredBoundary = $this->catalog->isRetiredVersion($targetNamespace, $to);
+            if (!$emptyBoundary && !isset($fileByVersion[$to]) && !$retiredBoundary) {
                 throw new MigrationException("目标版本 {$to} 在命名空间 {$targetNamespace} 里不存在");
             }
             $appliedVersions = [];
@@ -244,12 +245,12 @@ final class MigrationRunner
             rsort($planVersions, SORT_STRING);
             $plan = [];
             foreach ($planVersions as $version) {
+                if ($this->catalog->isRetiredVersion($targetNamespace, $version)) {
+                    throw new MigrationException("D01 退役迁移 {$namespace}/{$version} 冻结不再执行 down；跨退役区间回退必须先由独立插件接管或从备份恢复");
+                }
                 $file = $fileByVersion[$version] ?? null;
                 if (!$file instanceof MigrationFile || !$file->hasDown()) {
                     throw new MigrationException("迁移 {$targetNamespace}/{$version} 没有回退文件，无法回退到 {$to}");
-                }
-                if (MigrationRetirement::isRetired($file)) {
-                    throw new MigrationException("D01 退役迁移 {$namespace}/{$version} 冻结不再执行 down；跨退役区间回退必须先由独立插件接管或从备份恢复");
                 }
                 $plan[] = $file;
             }

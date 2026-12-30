@@ -137,8 +137,8 @@ final class MigrationRunnerTest extends TestCase
         $report = $runner->upgrade();
         self::assertCount(76, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
-        self::assertFalse($this->tableExists('sand_ai_message'));
-        self::assertFalse($this->tableExists('sand_ai_knowledge_chunk'));
+        $this->assertFrozenTableAbsent('0032_create_ai_message.sql');
+        $this->assertFrozenTableAbsent('0039_create_ai_knowledge_chunk.sql');
         self::assertTrue($this->tableExists('sand_system_plugin_object'));
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
@@ -1915,6 +1915,17 @@ final class MigrationRunnerTest extends TestCase
     /**
      * MySQL 迁移文件在迁移目录的 mysql/ 子目录（与 MigrationCommand 同一约定）。
      */
+    private function assertFrozenTableAbsent(string $filename): void
+    {
+        $path = self::migrationsDir() . '/' . $filename;
+        $sql = is_file($path) ? file_get_contents($path) : false;
+        self::assertIsString($sql);
+        self::assertSame(1, preg_match('/^CREATE\s+TABLE\s+([a-z0-9_]+)/mi', $sql, $match));
+        $table = $match[1] ?? '';
+        self::assertNotSame('', $table);
+        self::assertFalse($this->tableExists($table), "D01 冻结表 {$table} 不得进入全新安装");
+    }
+
     private static function migrationsDir(): string
     {
         if (self::dialect() === MigrationDialect::Mysql) {
