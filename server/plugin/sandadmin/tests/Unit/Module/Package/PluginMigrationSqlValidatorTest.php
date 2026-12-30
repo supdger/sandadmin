@@ -169,6 +169,36 @@ final class PluginMigrationSqlValidatorTest extends TestCase
         self::assertSame([], $this->problems($sql, MigrationDialect::Postgres));
     }
 
+    public function testTrailingDotInTargetIsRejected(): void
+    {
+        $problems = $this->problems('ALTER TABLE sand_alpha_items. ;', MigrationDialect::Postgres);
+
+        self::assertNotSame([], $problems);
+        self::assertStringContainsString('table alteration target is missing', implode("\n", $problems));
+    }
+
+    public function testProblemTextsAreDiagnosticsNotSqlStatements(): void
+    {
+        $cases = [
+            'CREATE TABLE;',
+            'CREATE TABLE sand_alpha_items;',
+            'ALTER TABLE;',
+            'ALTER TABLE sand_alpha_items OWNER TO root;',
+            'ALTER TABLE sand_alpha_items RENAME sand_system_items;',
+            'DROP TABLE;',
+            'DROP TABLE sand_alpha_items nonsense;',
+        ];
+        $problems = [];
+        foreach ($cases as $sql) {
+            array_push($problems, ...$this->problems($sql, MigrationDialect::Postgres));
+        }
+
+        self::assertNotSame([], $problems);
+        foreach ($problems as $problem) {
+            self::assertSame(0, preg_match('/\b(?:CREATE|ALTER|DROP)\s+TABLE\b/i', $problem), $problem);
+        }
+    }
+
     /** @return list<string> */
     private function problems(string $up, MigrationDialect $dialect): array
     {

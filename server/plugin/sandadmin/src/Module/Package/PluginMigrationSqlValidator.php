@@ -113,14 +113,14 @@ final class PluginMigrationSqlValidator
         $offset = $this->skipIfNotExists($tokens, $offset);
         $target = self::readName($tokens, $offset);
         if ($target === null) {
-            return 'CREATE TABLE target is missing or is not a plain identifier';
+            return 'table creation target is missing or is not a plain identifier';
         }
         if (!$this->isOwnedTable($target['parts'])) {
             return $this->outsideProblem('table', $target['parts']);
         }
         $next = $target['next'];
         if (!self::isSymbol($tokens, $next, '(')) {
-            return 'CREATE TABLE must use an explicit column definition list';
+            return 'table creation must use an explicit column definition list';
         }
         foreach ($tokens as $index => $token) {
             if ($token['kind'] !== 'word') {
@@ -134,10 +134,10 @@ final class PluginMigrationSqlValidator
                 continue;
             }
             if (in_array($token['text'], ['LIKE', 'INHERITS', 'UNION', 'FEDERATED', 'SELECT', 'VALUES', 'EXECUTE'], true)) {
-                return 'CREATE TABLE uses forbidden object-copying or dynamic operation: ' . $token['text'];
+                return 'table creation uses forbidden object-copying or dynamic operation: ' . $token['text'];
             }
             if ($token['text'] === 'PARTITION' && self::isWord($tokens, $index + 1, 'OF')) {
-                return 'CREATE TABLE PARTITION OF is forbidden in plugin migrations';
+                return 'partition child table creation is forbidden in plugin migrations';
             }
         }
 
@@ -200,7 +200,7 @@ final class PluginMigrationSqlValidator
         }
         $target = self::readName($tokens, $offset);
         if ($target === null) {
-            return 'ALTER TABLE target is missing or is not a plain identifier';
+            return 'table alteration target is missing or is not a plain identifier';
         }
         if (!$this->isOwnedTable($target['parts'])) {
             return $this->outsideProblem('table', $target['parts']);
@@ -217,21 +217,21 @@ final class PluginMigrationSqlValidator
                 continue;
             }
             if ($token['text'] === 'OWNER' && self::isWord($tokens, $index + 1, 'TO')) {
-                return 'ALTER TABLE OWNER is a forbidden operation';
+                return 'table owner change is a forbidden operation';
             }
             if ($token['text'] === 'SET' && self::isWord($tokens, $index + 1, 'SCHEMA')) {
-                return 'ALTER TABLE SET SCHEMA is a forbidden operation';
+                return 'table schema move is a forbidden operation';
             }
             if ($token['text'] === 'TABLESPACE'
                 && in_array(self::word($tokens, $index - 1), ['SET', 'DISCARD', 'IMPORT'], true)) {
-                return 'ALTER TABLE tablespace operations are forbidden';
+                return 'tablespace operations are forbidden';
             }
             if (in_array($token['text'], ['ATTACH', 'DETACH', 'EXCHANGE'], true)
                 && self::isWord($tokens, $index + 1, 'PARTITION')) {
-                return 'ALTER TABLE partition operation is forbidden: ' . $token['text'];
+                return 'table partition operation is forbidden: ' . $token['text'];
             }
             if ($token['text'] === 'INHERIT') {
-                return 'ALTER TABLE inheritance operation is forbidden';
+                return 'table inheritance operation is forbidden';
             }
             if ($token['text'] === 'RENAME') {
                 $rename = $this->renameProblem($tokens, $index);
@@ -256,14 +256,14 @@ final class PluginMigrationSqlValidator
             return null;
         }
         if (!self::isWord($tokens, $offset, 'TO') && !self::isWord($tokens, $offset, 'AS')) {
-            return 'ALTER TABLE RENAME shape is unsupported';
+            return 'table rename shape is unsupported';
         }
         $target = self::readName($tokens, $offset + 1);
         if ($target === null) {
-            return 'ALTER TABLE RENAME target is missing or is not a plain identifier';
+            return 'table rename target is missing or is not a plain identifier';
         }
         if (!$this->isOwnedTable($target['parts'])) {
-            return 'ALTER TABLE RENAME target escapes the plugin prefix: ' . implode('.', $target['parts']);
+            return 'table rename target escapes the plugin prefix: ' . implode('.', $target['parts']);
         }
 
         return null;
@@ -310,11 +310,11 @@ final class PluginMigrationSqlValidator
             ++$offset;
         }
         if (!$seen) {
-            return 'DROP TABLE target is missing or is not a plain identifier';
+            return 'table drop target is missing or is not a plain identifier';
         }
         for ($index = $offset; $index < count($tokens); $index++) {
             if (!self::isWord($tokens, $index, 'CASCADE') && !self::isWord($tokens, $index, 'RESTRICT')) {
-                return 'DROP TABLE uses unsupported trailing syntax';
+                return 'table drop uses unsupported trailing syntax';
             }
         }
 
@@ -553,9 +553,6 @@ final class PluginMigrationSqlValidator
         while (true) {
             $token = $tokens[$position] ?? null;
             if (!is_array($token) || !in_array($token['kind'], ['word', 'ident'], true)) {
-                if ($expectsName && $parts !== []) {
-                    return null;
-                }
                 break;
             }
             $name = $token['kind'] === 'word' ? strtolower($token['text']) : $token['text'];
