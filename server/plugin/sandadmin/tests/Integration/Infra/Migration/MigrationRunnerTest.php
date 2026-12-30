@@ -61,6 +61,9 @@ final class MigrationRunnerTest extends TestCase
 {
     private const MIGRATIONS = __DIR__ . '/../../../../database/migrations';
 
+    /** 上一版制品对应的主干提交（迁移止于 0041）。 */
+    private const PREVIOUS_RELEASE_COMMIT = '3b0da4a7351db902292ad67b759624c855c60b1f';
+
     private static ?string $url = null;
     private static ?string $scratchDb = null;
     private static ?MigrationDialect $dialect = null;
@@ -582,7 +585,7 @@ final class MigrationRunnerTest extends TestCase
     {
         $interrupt = function (string $state) use ($attemptId, $version): void {
             $this->conn()->executeStatement(
-                "DELETE FROM sand_system_schema_migration WHERE namespace = 'host' AND version = :version",
+                "DELETE FROM sand_system_schema_migration WHERE namespace IN ('host', 'host:expand') AND version = :version",
                 ['version' => $version],
             );
             $this->conn()->executeStatement(
@@ -1159,6 +1162,75 @@ final class MigrationRunnerTest extends TestCase
         self::assertNull($registry->installedVersion('removed'));
     }
 
+    public function testPreviousReleaseArtifactPassesReadinessOnUpgradedDatabaseWithoutDown(): void
+    {
+        $this->resetSchema();
+        $this->installLegacyBaseline();
+        $this->insertLegacyPlugin('running', 'installed');
+        $runner = $this->runner();
+        $runner->adoptLegacyBaseline('integration-baseline-recovery', 'integration-baseline-evidence');
+        $runner->upgrade('0041');
+        $runner->upgrade();
+        $ledger = 'SELECT namespace, version, checksum, direction, status FROM sand_system_schema_migration'
+            . ' ORDER BY namespace, version';
+        $rows = $this->conn()->fetchAllAssociative($ledger);
+        self::assertSame(61, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host:expand'"
+        ));
+
+        $report = $this->probePreviousRelease();
+
+        self::assertSame(200, $report['http_status'], (string) json_encode($report));
+        self::assertSame('0041', $report['current']);
+        self::assertSame('0041', $report['expected']);
+        // 旧版容器入口按 status 判断要不要迁移：不得出现待执行项
+        self::assertSame(0, $report['pending']);
+        self::assertSame($rows, $this->conn()->fetchAllAssociative($ledger));
+        self::assertSame(1, $this->countRows("SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'running'"));
+        // 再切回新版：账本仍按 host 读出，无需任何修复
+        self::assertSame([], $this->runner()->status()['pending']);
+        self::assertSame([], $this->runner()->upgrade()['executed']);
+    }
+
+    /**
+     * 从 git 历史取上一版制品源码，在独立进程里只用旧类跑 /health/ready 与迁移状态。
+     *
+     * @return array{http_status: int, current: ?string, expected: ?string, pending: int}
+     */
+    private function probePreviousRelease(): array
+    {
+        $root = dirname(__DIR__, 7);
+        $release = sys_get_temp_dir() . '/sand-previous-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($release));
+        try {
+            $output = [];
+            exec(sprintf(
+                'git -C %s archive %s server/plugin/sandadmin/src server/plugin/sandadmin/database/migrations'
+                . ' | tar -x -C %s 2>&1',
+                escapeshellarg($root),
+                self::PREVIOUS_RELEASE_COMMIT,
+                escapeshellarg($release),
+            ), $output, $code);
+            self::assertSame(0, $code, implode("\n", $output));
+            self::assertFileExists($release . '/server/plugin/sandadmin/src/Infra/Health/ReadinessChecker.php', '需要完整 git 历史');
+
+            $output = [];
+            exec(implode(' ', array_map(escapeshellarg(...), [
+                PHP_BINARY,
+                dirname(__DIR__, 3) . '/Support/previous-release-child.php',
+                $release . '/server/plugin/sandadmin',
+                (string) self::$url,
+            ])) . ' 2>&1', $output, $code);
+            self::assertSame(0, $code, implode("\n", $output));
+            /** @var array{http_status: int, current: ?string, expected: ?string, pending: int} $report */
+            $report = json_decode((string) end($output), true, flags: JSON_THROW_ON_ERROR);
+
+            return $report;
+        } finally {
+            exec('rm -rf ' . escapeshellarg($release));
+        }
+    }
+
     public function testUpgradedSchemaRemainsCompatibleWithPreviousReleaseArtifactWithoutDown(): void
     {
         $this->resetSchema();
@@ -1262,7 +1334,7 @@ final class MigrationRunnerTest extends TestCase
 
         self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
         self::assertSame(76, $this->countRows(
-            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND status = 'applied' AND direction = 'up'"
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace IN ('host', 'host:expand') AND status = 'applied' AND direction = 'up'"
         ));
     }
 

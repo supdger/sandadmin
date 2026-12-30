@@ -21,7 +21,7 @@ use Workerman\Worker;
 /**
  * 主进程启动入口：在 Webman 执行任何配置文件之前完成内核落位与装配代次校验。
  *
- * 装配启用时配置只从已校验快照装载；未启用时行为与 support\App 相同。
+ * 装配启用时配置只从已校验快照装载；两种模式共用同一套进程装配，插件进程都过账本启停闸。
  */
 final class KernelApp extends App
 {
@@ -31,12 +31,7 @@ final class KernelApp extends App
         if (is_file(run_path('.env'))) {
             Dotenv::createUnsafeImmutable(run_path())->load();
         }
-        if (!self::mount(base_path(), ['route', 'container'])) {
-            parent::run();
-
-            return;
-        }
-        self::runMounted();
+        self::boot();
     }
 
     /** @param list<string> $excludes */
@@ -67,23 +62,21 @@ final class KernelApp extends App
     }
 
     /**
-     * 与 support\App::run 相同的进程装配流程，唯一差异是首个 app.php 也从快照内存执行。
+     * 与 support\App::run 相同的进程装配流程；装配启用时全部配置（含 app.php）只从快照内存执行，
      * 这样主进程 fork Worker 前不会把已验证文件换成磁盘上的另一份。
+     * 不回退到父类：父类不查账本，会登记停用插件的自定义进程。
      */
-    private static function runMounted(): void
+    private static function boot(): void
     {
         ini_set('display_errors', 'on');
         error_reporting(E_ALL);
 
-        $appConfigFile = config_path('app.php');
-        if ($appConfigFile === '') {
-            throw new RuntimeException('Config file not found: app.php');
+        static::loadAllConfig(['route', 'container']);
+
+        if (!is_array(config('app'))) {
+            throw new RuntimeException('Config file not found or invalid: app.php');
         }
-        $appConfig = AssemblyConfig::readFile($appConfigFile);
-        if (!is_array($appConfig)) {
-            throw new RuntimeException('Config file must return array: app.php');
-        }
-        $timezone = $appConfig['default_timezone'] ?? null;
+        $timezone = config('app.default_timezone');
         if ($timezone !== null) {
             if (!is_string($timezone)) {
                 throw new RuntimeException('app.default_timezone must be string');
@@ -92,8 +85,6 @@ final class KernelApp extends App
                 date_default_timezone_set($timezone);
             }
         }
-
-        static::loadAllConfig(['route', 'container']);
 
         if (!is_phar() && DIRECTORY_SEPARATOR === '\\' && empty(config('server.listen'))) {
             echo "Please run 'php windows.php' on windows system." . PHP_EOL;
