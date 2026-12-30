@@ -10,16 +10,10 @@ namespace Sandadmin\Module\Package;
 use Sandadmin\Infra\File\SafeFs;
 
 /**
- * 插件操作的失败恢复 journal：工作目录下一操作一 JSON，
- * 记 kind、app、已完成步骤与 staged/backup/plugin 三个路径。
- * 进程中断后由 recoverPending 按已完成步骤反推回滚：
- * 清掉半成品目录、把 backup 挪回 plugin。卸载动作开始前的账本快照
- * 一并持久化在 journal 里；目录回滚结案时同步把账本恢复到动作前
- * 启停状态。卸载方向只认落盘的步骤：committed（契约收集已通过）且没有
- * rollback 才把遗留 backup 向前删完；其余一律先持久化 rollback 再恢复，
+ * 插件操作的失败恢复 journal：工作目录下一操作一 JSON，记 kind、app、步骤、路径与动作前账本快照。
+ * committed（契约收集已通过）且没有 rollback 只向前清备份；其余先持久化 rollback 再把目录、
+ * 账本、契约恢复到动作前同一代，任一步无法确认就保留 journal。
  * 不留「已装但文件没了」或「文件恢复但账本仍卸载」的中间态。
- * 安装与升级同一口径：committed 之后只清备份；之前按目录、账本、契约一起
- * 回到动作前代次，任一步无法确认就保留 journal。
  */
 final class PackageJournal
 {

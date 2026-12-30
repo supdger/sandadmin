@@ -92,7 +92,7 @@ if ($assemblySnapshot !== null) {
     }
 }
 // 停用插件不得执行任何启动代码：下面各装载段跳过账本未启用的插件包。
-$blockedPlugins = \Sandadmin\Bootstrap\PluginActivation::boot($kernelPaths);
+$blockedPlugins = \Sandadmin\Bootstrap\PluginActivation::blocked($kernelPaths);
 if ($timezone = config('app.default_timezone')) {
     date_default_timezone_set($timezone);
 }
@@ -236,5 +236,5 @@ if (is_file($pluginRouteManifest)) {
 }
 Route::load(array_values(array_filter(
     $paths,
-    static fn (string $path): bool => !\Sandadmin\Bootstrap\PluginActivation::skipsRouteFile($path . '/route.php'),
+    static fn (string $path): bool => !\Sandadmin\Bootstrap\PluginActivation::skipsRouteFile($path . '/route.php', $blockedPlugins),
 )));

@@ -56,13 +56,6 @@ final class ResidentStateRule implements Rule
         'Sandadmin\\Module\\Package\\MemoryPluginRegistry' => [
             'locks' => '进程级文件锁资源登记',
         ],
-        // 插件启停闸：进程启动时挂载一次装载名单；账本替身仅供测试注入
-        'Sandadmin\\Bootstrap\\PluginActivation' => [
-            'paths' => '启动期挂载一次的内核路径',
-            'ledger' => '测试注入的账本替身，生产恒为 null',
-            'blockedApps' => '启动期挂载一次的停用插件名单',
-            'packagedApps' => '启动期挂载一次的插件包目录名单',
-        ],
     ];
 
     public function getNodeType(): string

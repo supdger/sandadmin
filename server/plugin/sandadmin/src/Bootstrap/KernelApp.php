@@ -228,7 +228,7 @@ final class KernelApp extends App
         if (!is_array($plugins)) {
             throw new RuntimeException('plugin config must be array');
         }
-        $blocked = PluginActivation::boot(KernelLocationGuard::assert(base_path()));
+        $blocked = PluginActivation::blocked(KernelLocationGuard::assert(base_path()));
         foreach ($plugins as $firm => $projects) {
             if (!is_string($firm) || !is_array($projects)) {
                 throw new RuntimeException('plugin process config must use string firm keys');

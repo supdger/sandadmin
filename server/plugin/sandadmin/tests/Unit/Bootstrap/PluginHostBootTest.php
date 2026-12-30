@@ -31,6 +31,13 @@ final class PluginHostBootTest extends TestCase
         foreach (glob($server . '/plugin/sandadmin/*.*') ?: [] as $file) {
             copy($file, $this->host() . '/plugin/sandadmin/' . basename($file));
         }
+        $container = $this->host() . '/config/container.php';
+        $this->write('server/config/container.php', str_replace(
+            'return $container;',
+            '$container->addDefinitions([\Sandadmin\Module\Package\PluginRegistry::class => static fn () => '
+            . 'new \Sandadmin\Module\Package\MemoryPluginRegistry(' . var_export($this->dir . '/ledger.state', true) . ")]);\nreturn \$container;",
+            (string) file_get_contents($container),
+        ));
         $this->write('server/build-manifest.json', '{"build_kind":"development"}');
         $this->write('contract/openapi.yaml', (string) file_get_contents(PackageKit::repoRoot() . '/contract/openapi.yaml'));
         $this->writeLegacyPlugin();
@@ -95,7 +102,7 @@ final class PluginHostBootTest extends TestCase
     {
         $command = 'env APP_ENV=test SAND_PLUGIN_DIR=' . escapeshellarg($this->pluginRoot()) . ' '
             . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__, 2) . '/Support/plugin-host-child.php')
-            . ' ' . escapeshellarg($this->host()) . ' ' . escapeshellarg($this->dir . '/ledger.state') . ' ' . escapeshellarg($mode) . ' 2>&1';
+            . ' ' . escapeshellarg($this->host()) . ' ' . escapeshellarg($mode) . ' 2>&1';
         exec($command, $output, $code);
         $result = json_decode((string) end($output), true);
         self::assertSame(0, $code, implode("\n", $output));

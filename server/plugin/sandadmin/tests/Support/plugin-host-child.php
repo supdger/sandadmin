@@ -6,26 +6,27 @@ declare(strict_types=1);
 // SPDX-License-Identifier: MIT
 
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
-use Sandadmin\Bootstrap\PluginActivation;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
-use Sandadmin\Module\Package\MemoryPluginRegistry;
+use Sandadmin\Module\Package\PluginRegistry;
 use Webman\Route;
 use Workerman\Connection\TcpConnection;
 
 // 在临时宿主上真实执行 support/bootstrap.php（等价一次重启），再发请求。
-// 参数：<宿主 server 目录> <账本文件> [disable-after-boot]
-[, $host, $ledgerFile] = $argv;
+// 账本由临时宿主 config/container.php 登记。参数：<宿主 server 目录> [disable-after-boot]
+$host = $argv[1];
 define('BASE_PATH', $host);
 require dirname(__DIR__, 4) . '/vendor/autoload.php';
 // 生成类须取临时宿主按自定义插件根生成的那一份
 require $host . '/plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php';
-
-$ledger = new MemoryPluginRegistry($ledgerFile);
-PluginActivation::useLedger($ledger);
 require $host . '/support/bootstrap.php';
 
-if (($argv[3] ?? '') === 'disable-after-boot') {
+$ledger = \support\Container::get(PluginRegistry::class);
+if (!$ledger instanceof PluginRegistry) {
+    fwrite(STDERR, "临时宿主没有登记插件账本\n");
+    exit(1);
+}
+if (($argv[2] ?? '') === 'disable-after-boot') {
     $ledger->recordDisable('sand-legacy');
 }
 

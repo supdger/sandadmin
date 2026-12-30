@@ -12,14 +12,10 @@ use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\Plugin\PluginResidue;
 
 /**
- * sand_system_plugin 的 DBAL 账本，网页通道与离线包执行器共用。
- * state 使用七态模型；Expand 版本内“已启用”仍落旧值 installed（desired_state=enabled），
- * 免 down 切回只认 installed 的上一版制品时插件不下线；执行面同时认 enabled 与 installed。
- * 首装与卸载后重装在受控安装闭环
- * 完成后保持 disabled，经独立启用入口放行；升级保持动作前启停状态。
- * host_constraint 记安装时宿主的 kernel_api 版本。
- * 不删数据的卸载同步 suspend 定时任务与扩展位覆盖，独立启用
- * 时同步 resume，重装完成不提前恢复。
+ * sand_system_plugin 的 DBAL 账本，网页通道与离线包执行器共用。state 使用七态模型；Expand 版本内
+ * 启用态仍落 installed（desired_state=enabled），免 down 切回上一版制品时插件不下线。
+ * 首装与卸载后重装保持 disabled 并独立启用；升级保持动作前启停状态。host_constraint 记 kernel_api。
+ * 不删数据的卸载 suspend 定时任务与扩展位覆盖，独立启用时才 resume。
  */
 final class DbalPluginRegistry implements PluginRegistry
 {
