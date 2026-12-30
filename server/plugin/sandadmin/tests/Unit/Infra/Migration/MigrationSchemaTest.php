@@ -221,4 +221,14 @@ final class MigrationSchemaTest extends TestCase
         $this->expectException(\Sandadmin\Infra\Migration\Exception\MigrationException::class);
         $schema->expectedObjects('host', '0001');
     }
+
+    public function testCommittedContractsKeepCanonicalByteEnding(): void
+    {
+        // CI 用 cmp 逐字节比对参考库产物，合并冲突残留的多余换行也会让门禁失败。
+        $dir = dirname(__DIR__, 4) . '/database/migrations';
+        foreach (['/schema-contract.json', '/mysql/schema-contract.json'] as $path) {
+            $tail = (string) file_get_contents($dir . $path, false, null, filesize($dir . $path) - 3);
+            $this->assertSame("\n}\n", $tail, $path);
+        }
+    }
 }
