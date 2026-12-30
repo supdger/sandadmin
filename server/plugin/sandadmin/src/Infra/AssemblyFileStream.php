@@ -147,7 +147,7 @@ final class AssemblyFileStream
         ];
     }
 
-    private static function pathFromUri(string $uri): ?string
+    public static function pathFromUri(string $uri): ?string
     {
         $prefix = self::SCHEME . '://';
         if (!str_starts_with($uri, $prefix)) {

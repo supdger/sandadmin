@@ -71,31 +71,50 @@ final class SourceHash
     }
 
     /**
-     * 宿主契约 + server/plugin 下全部片段，按相对路径排序的哈希输入表。
+     * 宿主契约 + 指定插件目录下全部片段，按相对路径排序的哈希输入表。
      * @return array<string, string> 相对路径 => 绝对路径
      */
-    public static function sourcesOf(string $repoRoot, string $serverRoot): array
+    public static function sourcesOf(string $repoRoot, string $serverRoot, ?string $pluginRoot = null): array
     {
         $sources = ['contract/openapi.yaml' => $repoRoot . '/contract/openapi.yaml'];
-        $fragmentPattern = $serverRoot . '/plugin/*/contract/openapi.yaml';
+        $pluginRoot = str_replace('\\', '/', $pluginRoot ?? $serverRoot . '/plugin');
+        $fragmentPattern = rtrim($pluginRoot, '/') . '/*/contract/openapi.yaml';
         $fragments = glob($fragmentPattern);
         if ($fragments === false) {
             $fragments = [];
         }
         sort($fragments);
         foreach ($fragments as $fragment) {
-            // server/plugin/sandadmin/contract/openapi.yaml 是宿主契约的独立部署副本，
+            // <插件根>/sandadmin/contract/openapi.yaml 是宿主契约的独立部署副本，
             // 不是第三方插件片段；计入哈希会把同一份契约重复算两次。
-            if (str_contains($fragment, '/plugin/sandadmin/contract/openapi.yaml')) {
+            if (basename(dirname($fragment, 2)) === 'sandadmin') {
                 continue;
             }
             if (!is_file($fragment)) {
                 continue;
             }
-            $relative = 'server/' . substr($fragment, strlen($serverRoot) + 1);
-            $sources[$relative] = $fragment;
+            $sources[self::relativePath($repoRoot, $fragment)] = $fragment;
         }
 
         return $sources;
+    }
+
+    /** 仓内来源保持仓内相对路径；仓外自定义插件根用 ../ 形式保持可辨识。 */
+    private static function relativePath(string $fromDir, string $toPath): string
+    {
+        $fromParts = array_values(array_filter(explode('/', self::normalizePath($fromDir)), static fn(string $part): bool => $part !== ''));
+        $toParts = array_values(array_filter(explode('/', self::normalizePath($toPath)), static fn(string $part): bool => $part !== ''));
+        $common = 0;
+        $limit = min(count($fromParts), count($toParts));
+        while ($common < $limit && $fromParts[$common] === $toParts[$common]) {
+            ++$common;
+        }
+
+        return str_repeat('../', count($fromParts) - $common) . implode('/', array_slice($toParts, $common));
+    }
+
+    private static function normalizePath(string $path): string
+    {
+        return rtrim(str_replace('\\', '/', $path), '/');
     }
 }

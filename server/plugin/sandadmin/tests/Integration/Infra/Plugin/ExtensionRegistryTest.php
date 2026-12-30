@@ -160,7 +160,7 @@ final class ExtensionRegistryTest extends TestCase
         $this->conn->executeStatement(
             'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)
              VALUES (?, ?, ?, ?, ?, ?)',
-            [$code, $code, '1.0.0', '^1.0', str_repeat('a', 64), 'installed'],
+            [$code, $code, '1.0.0', '^1.0', str_repeat('a', 64), 'enabled'],
         );
     }
 

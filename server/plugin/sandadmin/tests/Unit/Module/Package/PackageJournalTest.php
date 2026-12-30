@@ -10,9 +10,10 @@ namespace Sandadmin\Tests\Unit\Module\Package;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Module\Package\PackageJournal;
+use Sandadmin\Tests\Support\FakePluginRegistry;
 use Sandadmin\Tests\Support\FileKit;
 
-/** journal 生命周期与中断恢复：按已完成步骤反推文件回滚，账本状态不归它管。 */
+/** journal 生命周期与中断恢复：按已完成步骤反推文件回滚，卸载快照随 journal 幂等校准账本。 */
 final class PackageJournalTest extends TestCase
 {
     private string $dir = '';
@@ -207,7 +208,7 @@ final class PackageJournalTest extends TestCase
         $this->writeJournal($work, 'uninstall-1', [
             'kind' => 'uninstall',
             'app' => 'sand-hello',
-            'steps' => ['removed', 'unregistered'],
+            'steps' => ['removed', 'committed'],
             'staged' => null,
             'backup' => $backup,
             'plugin' => $plugin,
@@ -218,6 +219,36 @@ final class PackageJournalTest extends TestCase
 
         self::assertDirectoryDoesNotExist($backup);
         self::assertDirectoryDoesNotExist($plugin);
+    }
+
+    public function testRecoverUninstallRollbackOverridesCommitted(): void
+    {
+        // 提交标记结果不明后已落盘 rollback：以回滚为准，不许向前删备份
+        $work = $this->dir . '/work';
+        $plugin = $this->dir . '/plugin/sand-hello';
+        $backup = $work . '/backup-x';
+        mkdir($backup, 0755, true);
+        file_put_contents($backup . '/v.txt', 'old');
+        $this->writeJournal($work, 'uninstall-1', [
+            'kind' => 'uninstall',
+            'app' => 'sand-hello',
+            'steps' => ['removed', 'committed', 'rollback'],
+            'staged' => null,
+            'backup' => $backup,
+            'plugin' => $plugin,
+        ]);
+
+        (new PackageJournal($work))->recoverPending();
+
+        self::assertFileExists($plugin . '/v.txt');
+        self::assertDirectoryDoesNotExist($backup);
+    }
+
+    public function testMarkOnMissingJournalThrows(): void
+    {
+        $this->expectException(\RuntimeException::class);
+
+        (new PackageJournal($this->dir . '/work'))->mark('uninstall-missing', 'committed');
     }
 
     public function testMalformedJournalIsKeptAndReported(): void
@@ -266,6 +297,236 @@ final class PackageJournalTest extends TestCase
         self::assertFalse(is_link($link));
         self::assertDirectoryExists($target);
         self::assertSame('stay', file_get_contents($target . '/keep.txt'));
+    }
+
+    public function testLegacyUncommittedUninstallRestoresBackupAndClosesWhenLedgerStillInstalled(): void
+    {
+        foreach (['disabled', 'enabled'] as $state) {
+            $root = $this->dir . '/' . $state;
+            $work = $root . '/work';
+            $plugin = $root . '/plugin/sand-hello';
+            $backup = $work . '/backup-x';
+            mkdir($backup, 0755, true);
+            file_put_contents($backup . '/v.txt', 'old');
+            $registry = new FakePluginRegistry();
+            $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+            if ($state === 'enabled') {
+                $registry->recordEnable('sand-hello');
+            }
+            $this->writeJournal($work, 'uninstall-legacy', [
+                'kind' => 'uninstall',
+                'app' => 'sand-hello',
+                'steps' => ['removed'],
+                'staged' => null,
+                'backup' => $backup,
+                'plugin' => $plugin,
+            ]);
+
+            $notes = (new PackageJournal($work, $root . '/plugin', $registry))->recoverPending();
+
+            self::assertFileExists($plugin . '/v.txt');
+            self::assertDirectoryDoesNotExist($backup);
+            self::assertFileDoesNotExist($work . '/uninstall-legacy.json');
+            self::assertSame($state, $registry->stateOf('sand-hello'));
+            self::assertStringContainsString('按当前账本已装状态收口', implode("\n", $notes));
+        }
+    }
+
+    public function testLegacyUnregisteredJournalCannotDeleteUnboundRunningDirectory(): void
+    {
+        // 旧版日志缺少安装身份；即使账本已卸载，也无法证明现有目录属于旧代。
+        $work = $this->dir . '/work';
+        $plugin = $this->dir . '/plugin/sand-hello';
+        $backup = $work . '/backup-x';
+        mkdir($backup, 0755, true);
+        mkdir($plugin, 0755, true);
+        file_put_contents($backup . '/v.txt', 'old');
+        file_put_contents($plugin . '/v.txt', 'bad-recovered');
+        $registry = new FakePluginRegistry();
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $registry->recordUninstall('sand-hello', false);
+        $this->writeJournal($work, 'uninstall-legacy', [
+            'kind' => 'uninstall',
+            'app' => 'sand-hello',
+            'steps' => ['removed', 'unregistered'],
+            'staged' => null,
+            'backup' => $backup,
+            'plugin' => $plugin,
+        ]);
+
+        (new PackageJournal($work, $this->dir . '/plugin', $registry))->recoverPending();
+
+        self::assertDirectoryExists($backup);
+        self::assertSame('bad-recovered', file_get_contents($plugin . '/v.txt'));
+        self::assertFileExists($work . '/uninstall-legacy.json');
+    }
+
+    public function testRollbackWithoutSnapshotAndUninstalledLedgerStaysPending(): void
+    {
+        // 回滚方向没有安装身份与旧快照，不能移动目录或猜测旧启停状态。
+        $work = $this->dir . '/work';
+        $plugin = $this->dir . '/plugin/sand-hello';
+        $backup = $work . '/backup-x';
+        mkdir($backup, 0755, true);
+        file_put_contents($backup . '/v.txt', 'old');
+        $registry = new FakePluginRegistry();
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $registry->recordUninstall('sand-hello', false);
+        $this->writeJournal($work, 'uninstall-legacy', [
+            'kind' => 'uninstall',
+            'app' => 'sand-hello',
+            'steps' => ['removed', 'rollback'],
+            'staged' => null,
+            'backup' => $backup,
+            'plugin' => $plugin,
+        ]);
+
+        $notes = (new PackageJournal($work, $this->dir . '/plugin', $registry))->recoverPending();
+
+        self::assertFileDoesNotExist($plugin . '/v.txt');
+        self::assertFileExists($backup . '/v.txt');
+        self::assertFileExists($work . '/uninstall-legacy.json');
+        $text = implode("\n", $notes);
+        self::assertStringContainsString('无法确认旧卸载日志的安装代次', $text);
+        self::assertStringContainsString('journal 保留待下次恢复', $text);
+    }
+
+    public function testLegacyRollbackCannotRestoreBackupOverNewLedgerWithMissingDirectory(): void
+    {
+        // 稳定账本也可能属于新安装；现役目录丢失不构成恢复旧备份的授权。
+        $work = $this->dir . '/work';
+        $plugin = $this->dir . '/plugin/sand-hello';
+        $backup = $work . '/backup-x';
+        mkdir($backup, 0755, true);
+        file_put_contents($backup . '/v.txt', 'old');
+        $registry = new FakePluginRegistry();
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $this->writeJournal($work, 'uninstall-legacy', [
+            'kind' => 'uninstall',
+            'app' => 'sand-hello',
+            'steps' => ['removed', 'rollback'],
+            'staged' => null,
+            'backup' => $backup,
+            'plugin' => $plugin,
+        ]);
+
+        $notes = (new PackageJournal($work, $this->dir . '/plugin', $registry))->recoverPending();
+
+        self::assertFileDoesNotExist($plugin . '/v.txt');
+        self::assertFileExists($backup . '/v.txt');
+        self::assertFileExists($work . '/uninstall-legacy.json');
+        self::assertStringContainsString('无法确认旧卸载日志的安装代次', implode("\n", $notes));
+    }
+
+    public function testOldUninstallCannotTouchReinstalledGenerationEvenWhenItsDirectoryIsMissing(): void
+    {
+        foreach (['committed', 'rollback'] as $step) {
+            foreach ([true, false] as $directoryPresent) {
+                $root = $this->dir . '/' . $step . ($directoryPresent ? '-present' : '-missing');
+                $plugin = $root . '/plugin/sand-hello';
+                $work = $root . '/work';
+                mkdir($plugin, 0755, true);
+                file_put_contents($plugin . '/manifest.json', '{"version":"0.1.0"}');
+                $registry = new FakePluginRegistry();
+                $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'same-manifest');
+                $registry->recordEnable('sand-hello');
+                $before = $registry->snapshot('sand-hello');
+                self::assertNotNull($before);
+                $writer = new PackageJournal($work, $root . '/plugin', $registry);
+                $id = $writer->begin('uninstall', 'sand-hello', 'keep', $plugin, $before);
+                $backup = $work . '/backup-sand-hello-' . $id;
+                $writer->setPaths($id, backup: $backup);
+                self::assertTrue(rename($plugin, $backup));
+                $registry->recordUninstall('sand-hello', false);
+                $writer->mark($id, $step);
+                // 相同版本、相同清单仍然是新一次安装；旧 enabled 快照不许覆盖新 disabled 行。
+                $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'same-manifest');
+                if ($directoryPresent) {
+                    mkdir($plugin, 0755, true);
+                    file_put_contents($plugin . '/manifest.json', '{"version":"0.1.0"}');
+                }
+                $current = $registry->snapshot('sand-hello');
+                for ($round = 0; $round < 2; $round++) {
+                    $writer->recoverPending();
+                    self::assertEquals($current, $registry->snapshot('sand-hello'));
+                    self::assertSame($directoryPresent, is_dir($plugin));
+                    self::assertFileExists($backup . '/manifest.json');
+                    self::assertFileExists($work . '/' . $id . '.json');
+                    self::assertFalse($registry->isExecutable('sand-hello'));
+                }
+            }
+        }
+    }
+
+    public function testCommittedJournalCannotDeleteStillInstalledOriginalGeneration(): void
+    {
+        $plugin = $this->dir . '/plugin/sand-hello';
+        mkdir($plugin, 0755, true);
+        file_put_contents($plugin . '/manifest.json', '{}');
+        $registry = new FakePluginRegistry();
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $journal = new PackageJournal($this->dir . '/work', $this->dir . '/plugin', $registry);
+        $id = $journal->begin('uninstall', 'sand-hello', 'keep', $plugin, $registry->snapshot('sand-hello'));
+        $journal->mark($id, 'committed');
+
+        $journal->recoverPending();
+
+        self::assertFileExists($plugin . '/manifest.json');
+        self::assertTrue($journal->isPending($id));
+        self::assertSame('disabled', $registry->stateOf('sand-hello'));
+    }
+
+    public function testCommittedCleanupCanFinishAfterManifestWasAlreadyPurged(): void
+    {
+        $plugin = $this->dir . '/plugin/sand-hello';
+        $work = $this->dir . '/work';
+        mkdir($plugin, 0755, true);
+        file_put_contents($plugin . '/manifest.json', '{}');
+        file_put_contents($plugin . '/left.txt', 'remaining');
+        $registry = new FakePluginRegistry();
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $journal = new PackageJournal($work, $this->dir . '/plugin', $registry);
+        $id = $journal->begin('uninstall', 'sand-hello', 'keep', $plugin, $registry->snapshot('sand-hello'));
+        $backup = $work . '/backup-sand-hello-' . $id;
+        $journal->setPaths($id, backup: $backup);
+        self::assertTrue(rename($plugin, $backup));
+        $registry->recordUninstall('sand-hello', false);
+        $journal->mark($id, 'committed');
+        self::assertTrue(unlink($backup . '/manifest.json'));
+
+        self::assertSame([], $journal->settleApp('sand-hello'));
+        self::assertDirectoryDoesNotExist($backup);
+        self::assertFalse($journal->isPending($id));
+        self::assertSame('uninstalled', $registry->stateOf('sand-hello'));
+    }
+
+    public function testInvalidBoundJournalCannotFallBackToLegacyCleanup(): void
+    {
+        $plugin = $this->dir . '/plugin/sand-hello';
+        $work = $this->dir . '/work';
+        mkdir($plugin, 0755, true);
+        file_put_contents($plugin . '/manifest.json', '{}');
+        $registry = new FakePluginRegistry();
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $journal = new PackageJournal($work, $this->dir . '/plugin', $registry);
+        $id = $journal->begin('uninstall', 'sand-hello', 'keep', $plugin, $registry->snapshot('sand-hello'));
+        $backup = $work . '/backup-sand-hello-' . $id;
+        $journal->setPaths($id, backup: $backup);
+        self::assertTrue(rename($plugin, $backup));
+        $registry->recordUninstall('sand-hello', false);
+        $journal->mark($id, 'committed');
+        $raw = file_get_contents($work . '/' . $id . '.json');
+        self::assertIsString($raw);
+        $data = json_decode($raw, true);
+        self::assertIsArray($data);
+        $data['operation_id'] = 'uninstall-other-operation';
+        file_put_contents($work . '/' . $id . '.json', json_encode($data, JSON_THROW_ON_ERROR));
+
+        $notes = $journal->recoverPending();
+
+        self::assertFileExists($backup . '/manifest.json');
+        self::assertTrue($journal->isPending($id));
+        self::assertStringContainsString('操作标识或目录指纹无效', implode("\n", $notes));
     }
 
     /** @param array<string, mixed> $data */
