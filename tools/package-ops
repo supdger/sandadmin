@@ -13,7 +13,7 @@ declare(strict_types=1);
 //   php tools/package-ops uninstall <app> [--data keep|export-delete|delete]
 //   php tools/package-ops trust-add <kid> <pubkey-file>
 //   php tools/package-ops trust-list
-//   php tools/package-ops recover
+//   php tools/package-ops recover [--recovery-point R]
 // 签名：check/install/upgrade 先验 Ed25519 分离签名再解包，验不过一律拒绝。
 //       签名侧车是 {"kid","alg","sig"} JSON 信封；公钥只从内核信任根、
 //       development 测试钥与本地白名单按 kid 选择，不再接受逐次传入公钥。
@@ -371,12 +371,12 @@ if ($command === 'check') {
     exit(0);
 }
 
-// recover 不碰账本，装/升/卸才需要登记口。真实数据库驱动、版本与扩展能力
+// recover 只在有未完结操作时需要登记口与数据库；装/升/卸总是需要。真实数据库驱动、版本与扩展能力
 // 只从同一个目标连接实测；--registry memory 是本地演练，因缺少真实事实会在安装闸 fail-closed。
 $registry = null;
 $databaseFacts = null;
 $migrationExecutor = null;
-if ($command === 'recover') {
+if ($command === 'recover' && (glob($workDir . '/*.json') ?: []) === []) {
     $registry = new MemoryPluginRegistry();
 } elseif ($options['registry'] === 'memory') {
     // 仅供本地无库演练：账本落 work-dir 下 registry.state（刻意不叫

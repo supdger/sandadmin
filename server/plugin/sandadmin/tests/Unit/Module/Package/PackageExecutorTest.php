@@ -1044,6 +1044,124 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('stay', file_get_contents($outside . '/keep.txt'));
     }
 
+    public function testCommittedMigrationKeepsNewFilesAndBlocksUntilRecovered(): void
+    {
+        $migrations = $this->installedWithMigrations();
+        $migrations->commits = ['0001', '0002'];
+        $migrations->applyFailure = '迁移提交后失败';
+
+        $result = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('v2', version: '0.2.0'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('0.2.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        self::assertSame('recover', $this->executor()->uninstall('sand-hello')['stage']);
+        self::assertSame('recover', $this->executor()->install($this->zip('hello'), null, allowUnsigned: true)['stage']);
+        // 没有数据库执行器或账本读不出时都不许动现场
+        self::assertSame('failed', $this->executor()->recover()['result']);
+        self::assertSame('failed', $this->executor(migrationExecutor: $migrations)->recover()['result']);
+        self::assertSame('0.2.0', $this->pluginVersion());
+        self::assertCount(1, glob($this->dir . '/work/backup-*') ?: []);
+
+        $migrations->applyFailure = null;
+        $recovered = $this->executor(migrationExecutor: $migrations)->recover();
+
+        self::assertSame('ok', $recovered['result'], implode("\n", $recovered['notes']));
+        self::assertSame('0.2.0', $this->registry->installedVersion('sand-hello'));
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+    }
+
+    public function testOpenMigrationAttemptIsNotRolledBack(): void
+    {
+        $migrations = $this->installedWithMigrations();
+        $migrations->applyFailure = '执行到一半';
+        $migrations->onApply = static function () use ($migrations): void {
+            $migrations->open = true;
+        };
+
+        $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('v2', version: '0.2.0'), null, allowUnsigned: true);
+
+        self::assertSame('0.2.0', $this->pluginVersion());
+        self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+
+        // 人工结案并把库恢复到原账本后，回到旧版
+        $migrations->open = false;
+        $recovered = $this->executor(migrationExecutor: $migrations)->recover();
+
+        self::assertSame('ok', $recovered['result'], implode("\n", $recovered['notes']));
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+    }
+
+    public function testMigrationFailureThatTouchedNothingRollsBackImmediately(): void
+    {
+        $migrations = $this->installedWithMigrations();
+        $migrations->applyFailure = '取锁失败';
+
+        $result = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('v2', version: '0.2.0'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+    }
+
+    public function testConcurrentRecoverIsRefusedWhileAnOperationRuns(): void
+    {
+        $migrations = new FakeMigrationExecutor(commits: ['0001']);
+        $concurrent = null;
+        $migrations->onApply = function () use (&$concurrent): void {
+            $concurrent = $this->executor()->recover();
+        };
+
+        $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('v1'), null, allowUnsigned: true);
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        self::assertNotNull($concurrent);
+        self::assertSame('failed', $concurrent['result']);
+        self::assertSame([], $concurrent['notes']);
+    }
+
+    public function testRecoverRestoresUpgradeInterruptedBetweenPlaceAndMark(): void
+    {
+        $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+        $work = $this->dir . '/work';
+        $backup = $work . '/backup-sand-hello-upgrade-aabbccddeeff';
+        self::assertTrue(rename($this->pluginPath('sand-hello'), $backup));
+        mkdir($this->pluginPath('sand-hello'));
+        file_put_contents($this->pluginPath('sand-hello') . '/manifest.json', PackageKit::fixtureManifest('sand-hello', ['version' => '0.2.0']));
+        // 进程死在落位之后、记步骤之前；登记已被写成新版
+        $this->registry->recordInstall('sand-hello', 'sand-hello', '0.2.0', 'x');
+        file_put_contents($work . '/upgrade-aabbccddeeff.json', (string) json_encode([
+            'kind' => 'upgrade', 'app' => 'sand-hello', 'steps' => ['staged', 'backup'],
+            'staged' => $work . '/staged-gone', 'backup' => $backup,
+            'plugin' => $this->pluginPath('sand-hello'), 'previous' => '0.1.0',
+        ]));
+
+        $result = $this->executor()->recover();
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+    }
+
+    private function installedWithMigrations(): FakeMigrationExecutor
+    {
+        $migrations = new FakeMigrationExecutor(commits: ['0001']);
+        $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('v1'), null, allowUnsigned: true);
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+
+        return $migrations;
+    }
+
+    private function pluginVersion(): string
+    {
+        $manifest = json_decode((string) file_get_contents($this->pluginPath('sand-hello') . '/manifest.json'), true);
+        self::assertIsArray($manifest);
+        self::assertIsString($manifest['version']);
+
+        return $manifest['version'];
+    }
+
     /**
      * 打一个夹具 zip，并用仓内 development-only 测试钥对应的测试种子签名。
      *
@@ -1162,7 +1280,7 @@ final class PackageExecutorTest extends TestCase
      * 打一份声明了受控迁移且契约完整的 sand-hello 测试包。
      * @param array<string, string> $extra
      */
-    private function controlledMigrationZip(string $name, array $extra = []): string
+    private function controlledMigrationZip(string $name, array $extra = [], string $version = '0.1.0'): string
     {
         $upSql = <<<'SQL'
             -- target_version: 0.1.0
@@ -1188,6 +1306,7 @@ final class PackageExecutorTest extends TestCase
         );
         $file = $this->dir . '/' . $name . '.zip';
         PackageKit::fixtureZip($file, 'sand-hello', PackageKit::fixtureManifest('sand-hello', [
+            'version' => $version,
             'databases' => ['pgsql'],
             'migrations' => [
                 'namespace' => 'sand-hello',

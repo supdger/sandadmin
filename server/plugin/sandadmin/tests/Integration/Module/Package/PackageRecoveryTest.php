@@ -1,0 +1,351 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Integration\Module\Package;
+
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\DriverManager;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\Migration\ManualRecoveryPoint;
+use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationCommand;
+use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationJournal;
+use Sandadmin\Infra\Migration\MigrationLedger;
+use Sandadmin\Infra\Migration\MigrationRunner;
+use Sandadmin\Infra\Migration\MigrationSchema;
+use Sandadmin\Module\Package\DbalMigrationExecutor;
+use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\PackageExecutor;
+use Sandadmin\Module\Package\PluginDatabaseFacts;
+use Sandadmin\Module\Package\PluginMigrationExecutor;
+use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Tests\Support\FileKit;
+use Sandadmin\Tests\Support\HookedMigrationExecutor;
+use Sandadmin\Tests\Support\MigrationDatabaseReset;
+use Sandadmin\Tests\Support\PackageKit;
+
+/**
+ * 迁移提交后的恢复闭环（真库）：插件目录、插件登记、迁移账本与库结构必须一致。
+ * 需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的独立空 PostgreSQL 或 MySQL 8.4 库。
+ */
+final class PackageRecoveryTest extends TestCase
+{
+    private const APP = 'sand-hello';
+    private const TABLES = [
+        '0001' => 'sand_hello_item',
+        '0002' => 'sand_hello_note',
+        '0003' => 'sand_hello_tag',
+    ];
+
+    private string $url = '';
+    private string $dir = '';
+    private string $repoDir = '';
+    private ?Connection $conn = null;
+    private string|false $appEnvBackup = false;
+
+    protected function setUp(): void
+    {
+        $url = getenv('SAND_MIGRATION_TEST_DB_URL');
+        if (!is_string($url) || $url === '') {
+            self::fail('需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的空 PostgreSQL 或 MySQL 8.4 临时库');
+        }
+        $this->url = $url;
+        $this->appEnvBackup = getenv('APP_ENV');
+        putenv('APP_ENV=test');
+        MigrationDatabaseReset::run($url);
+        $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+
+        $this->dir = FileKit::scratchRoot();
+        $this->repoDir = $this->dir . '/repo';
+        foreach (['contract', 'server/plugin/sandadmin/config', 'work'] as $sub) {
+            self::assertTrue(mkdir($this->repoDir . '/' . $sub, 0755, true));
+        }
+        foreach (['contract/openapi.yaml', 'server/plugin/sandadmin/config/package-trust-root.json'] as $file) {
+            self::assertTrue(copy(PackageKit::repoRoot() . '/' . $file, $this->repoDir . '/' . $file));
+        }
+        file_put_contents($this->repoDir . '/server/build-manifest.json', '{"build_kind":"development"}');
+        $this->migrateHost();
+        $installed = $this->executor()->install($this->package('0.1.0', 1), null, allowUnsigned: true);
+        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+    }
+
+    protected function tearDown(): void
+    {
+        putenv($this->appEnvBackup === false ? 'APP_ENV' : 'APP_ENV=' . $this->appEnvBackup);
+        $this->conn?->close();
+        $this->conn = null;
+        if ($this->url !== '') {
+            MigrationDatabaseReset::run($this->url);
+        }
+        if ($this->dir !== '') {
+            FileKit::removeTree($this->dir);
+        }
+    }
+
+    public function testRegistryFailureAfterCommitIsRolledForwardAndBlocksUntilThen(): void
+    {
+        $zip = $this->package('0.2.0', 2);
+        $result = $this->executor($this->failingRegistry())->upgrade($zip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('register', $result['stage']);
+        $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
+        $blocked = $this->executor()->uninstall(self::APP);
+        self::assertSame('recover', $blocked['stage']);
+        $blocked = $this->executor()->upgrade($zip, null, allowUnsigned: true);
+        self::assertSame('recover', $blocked['stage']);
+
+        // 恢复进行中的第二个 recover 与安装类操作一律拒绝，不碰现场
+        $concurrent = [];
+        $recovered = $this->executor(null, function () use (&$concurrent, $zip): void {
+            $concurrent[] = $this->executor()->recover();
+            $concurrent[] = $this->executor()->upgrade($zip, null, allowUnsigned: true);
+        })->recover();
+
+        self::assertSame(['failed', 'failed'], array_column($concurrent, 'result'));
+        self::assertSame('lock', $concurrent[1]['stage']);
+        self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+        self::assertSame('ok', $this->executor()->recover()['result']);
+        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+    }
+
+    public function testContractWriteFailureAfterCommitKeepsMaterialAcrossRepeatedRecovery(): void
+    {
+        $host = $this->repoDir . '/contract/openapi.yaml';
+        $result = $this->executor(null, static function () use ($host): void {
+            rename($host, $host . '.away');
+            mkdir($host);
+        })->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        $first = $this->executor()->recover();
+        self::assertSame('failed', $first['result']);
+        self::assertFileExists($this->repoDir . '/server/plugin/sand-hello/database/migrations/0002_create_note.sql');
+        self::assertCount(1, glob($this->repoDir . '/work/*.json') ?: []);
+
+        rmdir($host);
+        rename($host . '.away', $host);
+        $second = $this->executor()->recover();
+        self::assertSame('ok', $second['result'], implode("\n", array_merge($second['problems'], $second['notes'])));
+        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+    }
+
+    public function testProcessDeathAfterCommitIsRolledForward(): void
+    {
+        $zip = $this->package('0.2.0', 2);
+        $process = proc_open(
+            [PHP_BINARY, dirname(__DIR__, 3) . '/Support/package-crash-child.php', $this->url, $this->repoDir, $this->repoDir . '/work', $zip],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        self::assertIsResource($process);
+        $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+        self::assertSame(75, proc_close($process), $output);
+        $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
+
+        $recovered = $this->executor()->recover();
+
+        self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+    }
+
+    public function testPartialMigrationStaysBlockedUntilDatabaseIsRestored(): void
+    {
+        // 0002 提交成功，0003 的结构与清单不符：账本部分前进并留下未结案意图
+        $result = $this->executor()->upgrade($this->package('0.2.0', 3, brokenLast: true), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('migrate', $result['stage']);
+        foreach ([1, 2] as $ignored) {
+            $blocked = $this->executor()->recover();
+            self::assertSame('failed', $blocked['result']);
+            $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
+        }
+
+        // 运维把数据库恢复到恢复点后，recover 让文件与登记回到旧版
+        $this->db()->executeStatement('DROP TABLE IF EXISTS ' . self::TABLES['0003']);
+        $this->db()->executeStatement('DROP TABLE IF EXISTS ' . self::TABLES['0002']);
+        $this->db()->executeStatement(
+            'DELETE FROM ' . MigrationLedger::TABLE . ' WHERE namespace = ? AND version > ?',
+            [self::APP, '0001'],
+        );
+        $this->db()->executeStatement(
+            'DELETE FROM ' . MigrationJournal::TABLE . ' WHERE namespace = ? AND version > ?',
+            [self::APP, '0001'],
+        );
+        $recovered = $this->executor()->recover();
+
+        self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+        $this->assertState('0.1.0', '0.1.0', ['0001'], false);
+    }
+
+    /** @param list<string> $ledger */
+    private function assertState(string $files, string $registered, array $ledger, bool $pending): void
+    {
+        $manifest = json_decode((string) file_get_contents($this->repoDir . '/server/plugin/sand-hello/manifest.json'), true);
+        self::assertIsArray($manifest);
+        self::assertSame($files, $manifest['version']);
+        self::assertSame($registered, (new DbalPluginRegistry($this->db()))->installedVersion(self::APP));
+        self::assertSame($ledger, $this->migrator()->ledgerState(self::APP)['applied']);
+        $schema = $this->db()->createSchemaManager();
+        foreach (self::TABLES as $version => $table) {
+            if ($version !== '0003') {
+                self::assertSame(in_array($version, $ledger, true), $schema->tablesExist([$table]), $table);
+            }
+        }
+        self::assertCount($pending ? 1 : 0, glob($this->repoDir . '/work/*.json') ?: []);
+        self::assertCount($pending ? 1 : 0, glob($this->repoDir . '/work/backup-*') ?: []);
+    }
+
+    private function db(): Connection
+    {
+        self::assertInstanceOf(Connection::class, $this->conn);
+
+        return $this->conn;
+    }
+
+    private function migrator(): DbalMigrationExecutor
+    {
+        return new DbalMigrationExecutor($this->db(), 'package-recovery-test', 'phpunit');
+    }
+
+    private function executor(?PluginRegistry $registry = null, ?\Closure $afterApply = null): PackageExecutor
+    {
+        $migrator = $this->migrator();
+        $migrations = $afterApply === null ? $migrator : new HookedMigrationExecutor($migrator, $afterApply);
+
+        return new PackageExecutor(
+            $registry ?? new DbalPluginRegistry($this->db()),
+            $this->repoDir,
+            $this->repoDir . '/server/plugin',
+            $this->repoDir . '/work',
+            PluginDatabaseFacts::probe($this->db()),
+            $this->repoDir . '/server/build-manifest.json',
+            null,
+            $migrations,
+        );
+    }
+
+    private function failingRegistry(): PluginRegistry
+    {
+        return new class (new DbalPluginRegistry($this->db())) implements PluginRegistry {
+            public function __construct(private readonly PluginRegistry $inner)
+            {
+            }
+
+            public function installedVersion(string $app): ?string
+            {
+                return $this->inner->installedVersion($app);
+            }
+
+            public function installedVersions(): array
+            {
+                return $this->inner->installedVersions();
+            }
+
+            public function occupiedApps(): array
+            {
+                return $this->inner->occupiedApps();
+            }
+
+            public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
+            {
+                throw new \RuntimeException('登记写入失败');
+            }
+
+            public function recordUninstall(string $app, bool $purge): void
+            {
+                $this->inner->recordUninstall($app, $purge);
+            }
+        };
+    }
+
+    private function migrateHost(): void
+    {
+        $dialect = MigrationDialect::fromConnection($this->db());
+        $dir = MigrationCommand::resolveMigrationsDir(dirname(__DIR__, 4) . '/database/migrations', $dialect);
+        (new MigrationRunner(
+            $this->db(),
+            MigrationCatalog::load(['host' => $dir]),
+            new ManualRecoveryPoint('package-recovery-test'),
+            'phpunit',
+        ))->upgrade();
+    }
+
+    /** 结构清单取自同一目标库的实测结构，保证与执行器的核验口径一致。 */
+    private function package(string $version, int $count, bool $brokenLast = false): string
+    {
+        $mysql = MigrationDialect::fromConnection($this->db()) === MigrationDialect::Mysql;
+        $driver = $mysql ? 'mysql' : 'pgsql';
+        $sql = [];
+        $keys = [];
+        $snapshots = [];
+        $tables = array_slice(self::TABLES, 0, $count, true);
+        $names = ['0001' => 'create_item', '0002' => 'create_note', '0003' => 'create_tag'];
+        $suffix = $mysql ? ' ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin' : '';
+        $existing = array_values(array_filter(
+            self::TABLES,
+            fn (string $table): bool => $this->db()->createSchemaManager()->tablesExist([$table]),
+        ));
+        foreach ($tables as $number => $table) {
+            $number = str_pad((string) $number, 4, '0', STR_PAD_LEFT);
+            // 已发布迁移内容不随包版本变化
+            $release = $number === '0001' ? '0.1.0' : '0.2.0';
+            $header = "-- target_version: {$release}\n-- change_kind: compatible\n-- 迁移版本（release_version）：{$release}\n";
+            $sql["{$number}_{$names[$number]}.sql"] = $header . "CREATE TABLE {$table} (id INT PRIMARY KEY){$suffix};\n";
+            $sql["{$number}_{$names[$number]}.down.sql"] = $header . "DROP TABLE {$table};\n";
+            if (!in_array($table, $existing, true)) {
+                $this->db()->executeStatement("CREATE TABLE {$table} (id INT PRIMARY KEY){$suffix}");
+            }
+            $live = MigrationSchema::probeObjects($this->db(), MigrationDialect::fromConnection($this->db()));
+            foreach (array_keys($live) as $key) {
+                if (str_starts_with((string) $key, 'table:') && str_ends_with((string) $key, '.' . $table)) {
+                    $keys[$number] = (string) $key;
+                }
+            }
+            foreach ($keys as $key) {
+                $snapshots[$number][$key] = $live[$key];
+            }
+        }
+        foreach (array_reverse($tables, true) as $table) {
+            if (!in_array($table, $existing, true)) {
+                $this->db()->executeStatement("DROP TABLE {$table}");
+            }
+        }
+        if ($brokenLast) {
+            $snapshots['0003'] = $snapshots['0002'];
+        }
+        $snapshots = array_combine(
+            array_map(static fn (int|string $number): string => str_pad((string) $number, 4, '0', STR_PAD_LEFT), array_keys($snapshots)),
+            $snapshots,
+        );
+        $entries = [
+            'plugin/sand-hello/contract/openapi.yaml' => "openapi: 3.1.0\n",
+            'plugin/sand-hello/database/migrations/schema-contract.json' => PackageKit::migrationSchemaContract(
+                self::APP,
+                $driver,
+                $sql,
+                array_values($keys),
+                $snapshots,
+            ),
+        ];
+        foreach ($sql as $name => $content) {
+            $entries['plugin/sand-hello/database/migrations/' . $name] = $content;
+        }
+        $file = $this->dir . '/' . $version . '.zip';
+        PackageKit::fixtureZip($file, self::APP, PackageKit::fixtureManifest(self::APP, [
+            'version' => $version,
+            'databases' => [$driver],
+            'migrations' => ['namespace' => self::APP, 'directories' => [$driver => 'database/migrations']],
+        ]), $entries);
+
+        return $file;
+    }
+}

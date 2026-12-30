@@ -11,6 +11,8 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationJournal;
+use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationSchema;
 
@@ -73,6 +75,23 @@ final class DbalMigrationExecutor implements PluginMigrationExecutor
             $schema,
         );
         $runner->upgrade();
+    }
+
+    /** @return array{applied: list<string>, open: bool} */
+    public function ledgerState(string $namespace): array
+    {
+        $applied = [];
+        foreach ((new MigrationLedger($this->connection))->rows() as $row) {
+            if ($row->namespace === $namespace && $row->status === 'applied') {
+                $applied[] = $row->version;
+            }
+        }
+        $open = false;
+        foreach ((new MigrationJournal($this->connection))->openAttempts() as $attempt) {
+            $open = $open || $attempt->namespace === $namespace;
+        }
+
+        return ['applied' => $applied, 'open' => $open];
     }
 
     private function migrationDirectory(PluginPackageManifest $manifest): ?string

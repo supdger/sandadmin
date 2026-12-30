@@ -18,4 +18,12 @@ interface PluginMigrationExecutor
 
     /** @param string $payloadRoot 解包后的插件载荷根目录 */
     public function apply(PluginPackageManifest $manifest, string $payloadRoot): void;
+
+    /**
+     * 目标库里本命名空间的迁移事实：已应用版本，以及是否有未结案的迁移意图。
+     * 读不出来必须抛出，不能当作没改过。
+     *
+     * @return array{applied: list<string>, open: bool}
+     */
+    public function ledgerState(string $namespace): array;
 }

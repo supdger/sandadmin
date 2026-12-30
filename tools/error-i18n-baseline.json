@@ -458,7 +458,6 @@
         "'插件目录已存在，不静默覆盖：'": 1,
         "'插件未安装，无法升级：'": 1,
         "'目标版本与已装版本相同，不算升级：'": 1,
-        "'journal 缺失，文件回滚未完成，需人工核查 '": 1,
         "'账本回写失败：'": 2
     },
     "server/plugin/sandadmin/src/Module/Package/PackageGate.php": {
