@@ -8,7 +8,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-TMP_DIST="$(mktemp -d -t sandadmin-release-e2e.XXXXXX)"
+TMP_DIST="$(mktemp -d -t sandadmin-official-e2e.XXXXXX)"
 trap 'rm -rf "$TMP_DIST"' EXIT
 
 # 编译装配正式出包 fail-closed 要求显式签名接口；测试用一次性 Ed25519 密钥
@@ -18,7 +18,7 @@ require $argv[3];
 $pair = sodium_crypto_sign_keypair();
 $public = sodium_crypto_sign_publickey($pair);
 file_put_contents($argv[1], base64_encode(sodium_crypto_sign_secretkey($pair)));
-file_put_contents($argv[2], json_encode(["version" => 1, "keys" => [["kid" => "release-e2e", "alg" => "Ed25519",
+file_put_contents($argv[2], json_encode(["version" => 1, "keys" => [["kid" => "official-e2e", "alg" => "Ed25519",
     "public_key" => base64_encode($public), "fingerprint" => Sandadmin\Module\Package\PackageTrustKey::fingerprintFor($public)]],
     "revoked_kids" => []]));
 ' "$TMP_DIST/sign.key" "$TMP_DIST/trust.json" "$ROOT/server/plugin/sandadmin/src/Module/Package/PackageTrustKey.php"
@@ -43,7 +43,7 @@ PHP
 sed -i "s|__KEY_FILE__|$TMP_DIST/sign.key|g" "$TMP_DIST/assembly-signer"
 chmod 0700 "$TMP_DIST/assembly-signer"
 SIGN_ARGS=(--package-trust-root "$TMP_DIST/trust.json" \
-    --assembly-signing-command "$TMP_DIST/assembly-signer" --assembly-signing-key-id release-e2e)
+    --assembly-signing-command "$TMP_DIST/assembly-signer" --assembly-signing-key-id official-e2e)
 
 echo "== [1/3] 正式出包基线版本 v1.0.0"
 bash "$ROOT/tools/build-release.sh" v1.0.0 --dist "$TMP_DIST" "${SIGN_ARGS[@]}"

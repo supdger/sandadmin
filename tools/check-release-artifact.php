@@ -66,6 +66,18 @@ function releaseDeleteTree(string $path): void
         unlink($path);
         return;
     }
+    // 发行包内的装配目录按生产口径只读；检查临时副本必须先恢复属主写权限，
+    // 否则递归删除会在第一层只读目录处中断。
+    @chmod($path, 0700);
+    $permissionIterator = new RecursiveIteratorIterator(
+        new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
+        RecursiveIteratorIterator::SELF_FIRST,
+    );
+    foreach ($permissionIterator as $item) {
+        if ($item instanceof SplFileInfo && $item->isDir() && !is_link($item->getPathname())) {
+            @chmod($item->getPathname(), 0700);
+        }
+    }
     $iterator = new RecursiveIteratorIterator(
         new RecursiveDirectoryIterator($path, FilesystemIterator::SKIP_DOTS),
         RecursiveIteratorIterator::CHILD_FIRST,
@@ -163,8 +175,14 @@ function releaseOpenArtifact(string $artifact): array
             }
             $zip->close();
         } elseif (str_ends_with($lower, '.tar') || str_ends_with($lower, '.tar.gz') || str_ends_with($lower, '.tgz')) {
-            $phar = new PharData($artifact);
-            $phar->extractTo($scratchDir, null, true);
+            // PharData 会按归档权限立即落地只读目录，导致目录内后续文件无法解出。
+            // 门禁只需要读取内容，不解出生产权限；由 tar 按当前 umask 建立可写临时树。
+            $command = 'tar --no-same-owner --no-same-permissions -xf '
+                . escapeshellarg($artifact) . ' -C ' . escapeshellarg($scratchDir) . ' 2>&1';
+            exec($command, $output, $code);
+            if ($code !== 0) {
+                throw new RuntimeException('tar 包解包失败：' . implode("\n", $output));
+            }
         } else {
             throw new RuntimeException('artifact 只接受目录、.tar、.tar.gz、.tgz 或 .zip');
         }

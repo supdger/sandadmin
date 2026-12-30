@@ -27,14 +27,7 @@ final class DevReleaseGateTest extends TestCase
 
     protected function tearDown(): void
     {
-        $it = new \RecursiveIteratorIterator(
-            new \RecursiveDirectoryIterator($this->dir, \FilesystemIterator::SKIP_DOTS),
-            \RecursiveIteratorIterator::CHILD_FIRST,
-        );
-        foreach ($it as $file) {
-            $file instanceof \SplFileInfo && ($file->isDir() ? rmdir($file->getPathname()) : unlink($file->getPathname()));
-        }
-        rmdir($this->dir);
+        releaseDeleteTree($this->dir);
     }
 
     /** @return array{rm: list<string>, strip: list<string>} */
@@ -215,5 +208,31 @@ final class DevReleaseGateTest extends TestCase
         self::assertTrue(matchAnyDevPath($manifest['rm'], 'docs/mcp/selfhost-findings.md'));
         self::assertFalse(matchAnyDevPath($manifest['rm'], 'docs/deploy-production.md'));
         self::assertFalse(matchAnyDevPath($manifest['rm'], 'docs/install.md'));
+    }
+
+    public function testReleaseOpenArtifactExtractsReadOnlyAssemblyTree(): void
+    {
+        $source = $this->dir . '/source';
+        $assembly = $source . '/pkg/server/assembly';
+        mkdir($assembly . '/rel_test', 0755, true);
+        file_put_contents($assembly . '/current.json', '{"active":"rel_test"}');
+        file_put_contents($assembly . '/rel_test/manifest.json', '{"release_id":"rel_test"}');
+        chmod($assembly . '/current.json', 0444);
+        chmod($assembly . '/rel_test/manifest.json', 0444);
+        chmod($assembly . '/rel_test', 0555);
+        chmod($assembly, 0555);
+        $artifact = $this->dir . '/readonly.tar.gz';
+        exec('tar -czf ' . escapeshellarg($artifact) . ' -C ' . escapeshellarg($source) . ' pkg', $output, $code);
+        self::assertSame(0, $code, implode("\n", $output));
+
+        [$opened, $scratch] = releaseOpenArtifact($artifact);
+        try {
+            self::assertFileExists($opened . '/pkg/server/assembly/current.json');
+            self::assertSame('{"active":"rel_test"}', file_get_contents($opened . '/pkg/server/assembly/current.json'));
+        } finally {
+            if (is_string($scratch)) {
+                releaseDeleteTree($scratch);
+            }
+        }
     }
 }
