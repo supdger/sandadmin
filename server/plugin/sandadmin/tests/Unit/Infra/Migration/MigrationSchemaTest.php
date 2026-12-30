@@ -122,6 +122,39 @@ final class MigrationSchemaTest extends TestCase
         self::assertArrayNotHasKey('table:public.sand_system_schema_migration', $filtered);
     }
 
+    public function testRelevantFilteringIgnoresForeignRegisteredObjects(): void
+    {
+        $schema = MigrationSchema::fromDocument([
+            'format_version' => 1,
+            'dialect' => 'postgres',
+            'namespaces' => [
+                'host' => [
+                    'managed_objects' => ['table:public.sand_system_user'],
+                ],
+                'sand-hello' => [
+                    'managed_objects' => ['table:public.sand_hello_entry'],
+                ],
+            ],
+        ]);
+        $objects = [
+            'table:public.sand_system_user' => ['type' => 'table'],
+            'table:public.sand_system_rogue' => ['type' => 'table'],
+            'table:public.sand_hello_entry' => ['type' => 'table'],
+        ];
+
+        $registered = $schema->allManagedObjectKeys();
+        self::assertContains('table:public.sand_system_user', $registered);
+        self::assertContains('table:public.sand_hello_entry', $registered);
+        $filtered = MigrationSchema::filterRelevantObjects(
+            $objects,
+            $schema->managedObjectKeys('sand-hello'),
+            $registered,
+        );
+        self::assertArrayNotHasKey('table:public.sand_system_user', $filtered);
+        self::assertArrayHasKey('table:public.sand_system_rogue', $filtered);
+        self::assertArrayHasKey('table:public.sand_hello_entry', $filtered);
+    }
+
 
     /**
      * 逐属性构造漂移：列类型/符号、CHECK 生效、索引方向与谓词、FK 动作、额外触发器、

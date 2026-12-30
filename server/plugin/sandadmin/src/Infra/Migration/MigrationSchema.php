@@ -219,6 +219,27 @@ final class MigrationSchema
     }
 
     /**
+     * 所有命名空间已登记对象；核验单个命名空间时，其它命名空间的宿主表不是异常残留。
+     *
+     * @return list<string>
+     */
+    public function allManagedObjectKeys(): array
+    {
+        $namespaces = $this->document['namespaces'] ?? null;
+        if (!is_array($namespaces)) {
+            return [];
+        }
+        $keys = [];
+        foreach (array_keys($namespaces) as $namespace) {
+            if (is_string($namespace)) {
+                $keys = array_merge($keys, $this->managedObjectKeys($namespace));
+            }
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
      * 递归比较规范化结构。数组保留语义顺序；对象路径精确到属性，返回值 code 恒为 4。
      *
      * @param array<string|int, mixed> $expected
@@ -284,13 +305,18 @@ final class MigrationSchema
      *
      * @param array<string, mixed> $objects
      * @param list<string> $managedKeys
+     * @param list<string> $registeredKeys 全部命名空间已登记对象；非本命名空间对象不参与本次比对
      * @return array<string, mixed>
      */
-    public static function filterRelevantObjects(array $objects, array $managedKeys): array
+    public static function filterRelevantObjects(array $objects, array $managedKeys, array $registeredKeys = []): array
     {
         $managed = [];
         foreach ($managedKeys as $key) {
             $managed[$key] = true;
+        }
+        $registered = [];
+        foreach ($registeredKeys as $key) {
+            $registered[$key] = true;
         }
         $managedTables = [];
         foreach ($managedKeys as $key) {
@@ -304,6 +330,9 @@ final class MigrationSchema
                 continue;
             }
             $include = isset($managed[$key]);
+            if (!$include && isset($registered[$key])) {
+                continue;
+            }
             if (!$include && str_starts_with($key, 'table:')) {
                 $table = self::tableNameFromKey($key);
                 if (preg_match('/^sand_system_[a-z0-9_]+$/', $table) === 1) {
