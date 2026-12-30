@@ -122,6 +122,10 @@ final class RunnerMigrationPort implements MigrationPort
             if ($files === []) {
                 throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['migration directory contains no migration files']);
             }
+            $sqlProblems = PluginMigrationSqlValidator::forPlugin($app, $dialect)->catalogProblems($catalog);
+            if ($sqlProblems !== []) {
+                throw new LifecycleException(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, 'migrate', $sqlProblems);
+            }
             $before = $this->appliedBoundary($schema, $namespace, $conn, $dialect);
             $ledger = new MigrationLedger($conn);
             $versionsBefore = $ledger->exists() ? $this->appliedUpVersions($ledger, $namespace) : [];
@@ -182,7 +186,9 @@ final class RunnerMigrationPort implements MigrationPort
                 appliedVersions: $settled['applied'],
                 rolledBack: !$unconfirmed,
                 unconfirmedResidue: $unconfirmed,
-                errorCode: $unconfirmed ? ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED : ErrorCodeRegistry::INTERNAL_ERROR,
+                errorCode: $unconfirmed
+                    ? ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED
+                    : ($error instanceof LifecycleException ? $error->errorCode : ErrorCodeRegistry::INTERNAL_ERROR),
                 detail: $error->getMessage(),
             );
         }

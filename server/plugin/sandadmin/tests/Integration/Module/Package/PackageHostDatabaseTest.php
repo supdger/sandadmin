@@ -120,6 +120,72 @@ final class PackageHostDatabaseTest extends TestCase
         self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/sand-alpha');
     }
 
+    /** 越权 DDL 必须在首条迁移 SQL 前拒绝：宿主结构、数据、迁移账本与意图都保持原样。 */
+    public function testMigrationTouchingHostObjectIsRejectedBeforeAnySql(): void
+    {
+        $hostRows = $this->ledgerRows('host');
+        $usersBefore = $this->tableRows('sand_system_user');
+        self::assertTrue($this->tableColumnExists('sand_system_user', 'phone'));
+
+        $output = $this->ops(
+            'install',
+            $this->package('sand-alpha', '1.0.0', 1, null, 'ALTER TABLE sand_system_user DROP COLUMN phone;'),
+            1,
+        );
+
+        self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, $output);
+        self::assertStringContainsString('sand_system_user', $output);
+        self::assertSame($usersBefore, $this->tableRows('sand_system_user'));
+        self::assertTrue($this->tableColumnExists('sand_system_user', 'phone'));
+        self::assertSame($hostRows, $this->ledgerRows('host'));
+        self::assertSame([], $this->ledgerRows('sand-alpha'));
+        self::assertSame(0, $this->attemptRows('sand-alpha'));
+        self::assertSame([], $this->existingTables());
+        self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/sand-alpha');
+    }
+
+    /** 宿主对象之外，其他插件前缀同样不得删改；合法插件迁移仍可完成并保留数据。 */
+    public function testMigrationTouchingOtherPluginObjectIsRejectedBeforeAnySql(): void
+    {
+        $this->ops('install', $this->package('sand-beta', '1.0.0', 1));
+        $this->conn->executeStatement('INSERT INTO sand_beta_items (id) VALUES (1)');
+        $betaRows = $this->tableRows('sand_beta_items');
+        $hostRows = $this->ledgerRows('host');
+
+        $output = $this->ops(
+            'install',
+            $this->package('sand-alpha', '1.0.0', 1, null, 'DROP TABLE sand_beta_items;'),
+            1,
+        );
+
+        self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, $output);
+        self::assertStringContainsString('sand_beta_items', $output);
+        self::assertSame($betaRows, $this->tableRows('sand_beta_items'));
+        self::assertSame(['0001'], $this->ledgerRows('sand-beta'));
+        self::assertSame([], $this->ledgerRows('sand-alpha'));
+        self::assertSame(0, $this->attemptRows('sand-alpha'));
+        self::assertSame($hostRows, $this->ledgerRows('host'));
+        self::assertSame(['sand_beta_items'], $this->existingTables());
+        self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/sand-alpha');
+    }
+
+    /** 所有权变更属于禁止操作；即使目标是本插件表，也在执行前拒绝。 */
+    public function testMigrationOwnershipOperationIsRejectedBeforeAnySql(): void
+    {
+        $output = $this->ops(
+            'install',
+            $this->package('sand-alpha', '1.0.0', 1, null, 'ALTER TABLE sand_alpha_items OWNER TO root;'),
+            1,
+        );
+
+        self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, $output);
+        self::assertStringContainsString('OWNER', $output);
+        self::assertSame([], $this->ledgerRows('sand-alpha'));
+        self::assertSame(0, $this->attemptRows('sand-alpha'));
+        self::assertSame([], $this->existingTables());
+        self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/sand-alpha');
+    }
+
     /**
      * 建表已执行、账本还没写时杀掉执行器。
      * MySQL 的建表已经隐式提交，恢复必须保留现场并报失败；PostgreSQL 随事务回滚，核实后可以干净收口。
@@ -456,6 +522,28 @@ final class PackageHostDatabaseTest extends TestCase
         $state = $this->conn->fetchOne('SELECT state FROM sand_system_migration_attempt WHERE namespace = ? ORDER BY create_time DESC LIMIT 1', [$namespace]);
 
         return is_string($state) ? $state : null;
+    }
+
+    private function tableRows(string $table): int
+    {
+        self::assertMatchesRegularExpression('/\A[a-z0-9_]+\z/', $table);
+        $rows = $this->conn->fetchOne('SELECT COUNT(*) FROM ' . $table);
+        self::assertTrue(is_int($rows) || (is_string($rows) && ctype_digit($rows)));
+
+        return (int) $rows;
+    }
+
+    private function tableColumnExists(string $table, string $column): bool
+    {
+        return array_key_exists($column, $this->conn->createSchemaManager()->listTableColumns($table));
+    }
+
+    private function attemptRows(string $namespace): int
+    {
+        $rows = $this->conn->fetchOne('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE namespace = ?', [$namespace]);
+        self::assertTrue(is_int($rows) || (is_string($rows) && ctype_digit($rows)));
+
+        return (int) $rows;
     }
 
     /** @return list<string> */

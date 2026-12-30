@@ -1,0 +1,181 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Unit\Module\Package;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Module\Package\PluginMigrationSqlValidator;
+use Sandadmin\Tests\Support\FileKit;
+
+/** 插件迁移 SQL 边界校验：合法声明式结构语句放行，越权对象与禁止操作前置拒绝。 */
+final class PluginMigrationSqlValidatorTest extends TestCase
+{
+    private string $dir = '';
+
+    protected function setUp(): void
+    {
+        $this->dir = FileKit::scratchRoot();
+        if (!mkdir($this->dir, 0700, true) && !is_dir($this->dir)) {
+            self::fail('无法创建临时目录');
+        }
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->dir !== '' && is_dir($this->dir)) {
+            FileKit::removeTree($this->dir);
+            $this->dir = '';
+        }
+    }
+
+    /** @return iterable<string, array{MigrationDialect, string}> */
+    public static function validDdl(): iterable
+    {
+        $create = <<<'SQL'
+            CREATE TABLE IF NOT EXISTS sand_alpha_items (
+                id bigint NOT NULL,
+                parent_id bigint NULL,
+                title varchar(128) NOT NULL,
+                create_time timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                CONSTRAINT pk_sand_alpha_items PRIMARY KEY (id),
+                CONSTRAINT fk_sand_alpha_items_parent FOREIGN KEY (parent_id) REFERENCES sand_alpha_items (id)
+            );
+            ALTER TABLE sand_alpha_items ADD COLUMN note text;
+            CREATE UNIQUE INDEX uk_sand_alpha_items_title ON sand_alpha_items (title);
+            COMMENT ON TABLE sand_alpha_items IS 'mentions sand_system_user and GRANT inside a string';
+            COMMENT ON COLUMN sand_alpha_items.title IS 'DROP TABLE sand_system_user inside a string';
+            SQL;
+        yield 'postgres' => [
+            MigrationDialect::Postgres,
+            $create . "\nDROP INDEX IF EXISTS uk_sand_alpha_items_title CASCADE;\n",
+        ];
+        yield 'mysql' => [
+            MigrationDialect::Mysql,
+            $create . "\nDROP INDEX uk_sand_alpha_items_title ON sand_alpha_items;\n",
+        ];
+    }
+
+    #[DataProvider('validDdl')]
+    public function testOwnedDeclarativeDdlPasses(MigrationDialect $dialect, string $sql): void
+    {
+        self::assertSame([], $this->problems($sql, $dialect));
+    }
+
+    /** @return iterable<string, array{string, string}> */
+    public static function outsideObjects(): iterable
+    {
+        yield 'alter host table' => [
+            'ALTER TABLE sand_system_user DROP COLUMN phone;',
+            'outside plugin prefix',
+        ];
+        yield 'drop other plugin table' => [
+            'DROP TABLE IF EXISTS sand_beta_items;',
+            'outside plugin prefix',
+        ];
+        yield 'create host table' => [
+            'CREATE TABLE sand_system_backdoor (id INT);',
+            'outside plugin prefix',
+        ];
+        yield 'rename escapes prefix' => [
+            'ALTER TABLE sand_alpha_items RENAME TO sand_system_items;',
+            'escapes the plugin prefix',
+        ];
+        yield 'qualified own table rejected' => [
+            'ALTER TABLE public.sand_alpha_items ADD COLUMN note INT;',
+            'qualified or outside plugin prefix',
+        ];
+        yield 'foreign key to host rejected' => [
+            'ALTER TABLE sand_alpha_items ADD CONSTRAINT fk_x FOREIGN KEY (id) REFERENCES sand_system_user(id);',
+            'foreign key references an object outside',
+        ];
+        yield 'index on host table rejected' => [
+            'CREATE INDEX ix_sand_system_user_phone ON sand_system_user(phone);',
+            'outside plugin prefix',
+        ];
+        yield 'comment on host table rejected' => [
+            "COMMENT ON TABLE sand_system_user IS 'x';",
+            'outside plugin prefix',
+        ];
+        yield 'copy structure rejected' => [
+            'CREATE TABLE sand_alpha_copy (LIKE sand_system_user INCLUDING ALL);',
+            'LIKE',
+        ];
+        yield 'copy rows rejected' => [
+            'CREATE TABLE sand_alpha_copy AS SELECT * FROM sand_system_user;',
+            'explicit column definition list',
+        ];
+    }
+
+    #[DataProvider('outsideObjects')]
+    public function testOutsideObjectIsRejectedBeforeExecution(string $sql, string $expected): void
+    {
+        $problems = $this->problems($sql, MigrationDialect::Postgres);
+
+        self::assertNotSame([], $problems);
+        self::assertStringContainsString($expected, implode("\n", $problems));
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function forbiddenOperations(): iterable
+    {
+        yield 'grant' => ['GRANT SELECT ON sand_alpha_items TO PUBLIC;'];
+        yield 'create function' => ["CREATE FUNCTION sand_alpha_fn() RETURNS INT LANGUAGE SQL AS 'SELECT 1';"];
+        yield 'copy program' => ["COPY sand_alpha_items FROM PROGRAM 'cat /etc/passwd';"];
+        yield 'load data' => ["LOAD DATA INFILE '/tmp/x' INTO TABLE sand_alpha_items;"];
+        yield 'update' => ["UPDATE sand_alpha_items SET title = 'x';"];
+        yield 'delete' => ['DELETE FROM sand_alpha_items;'];
+        yield 'truncate' => ['TRUNCATE TABLE sand_alpha_items;'];
+        yield 'ownership change' => ['ALTER TABLE sand_alpha_items OWNER TO root;'];
+        yield 'schema move' => ['ALTER TABLE sand_alpha_items SET SCHEMA public;'];
+    }
+
+    #[DataProvider('forbiddenOperations')]
+    public function testForbiddenOperationIsRejectedBeforeExecution(string $sql): void
+    {
+        $problems = $this->problems($sql, MigrationDialect::Postgres);
+
+        self::assertNotSame([], $problems);
+        self::assertStringContainsString('forbidden', implode("\n", $problems));
+    }
+
+    public function testDropIndexBoundaryIsDialectAware(): void
+    {
+        $pg = $this->problems('DROP INDEX ix_sand_system_user_phone;', MigrationDialect::Postgres);
+        $mysql = $this->problems('DROP INDEX ix_sand_system_user_phone ON sand_system_user;', MigrationDialect::Mysql);
+
+        self::assertNotSame([], $pg);
+        self::assertNotSame([], $mysql);
+    }
+
+    public function testCommentsAndStringsDoNotCreateFalsePositives(): void
+    {
+        $sql = <<<'SQL'
+            -- ALTER TABLE sand_system_user DROP COLUMN phone;
+            /* GRANT SELECT ON sand_alpha_items TO PUBLIC; */
+            CREATE TABLE sand_alpha_items (
+                id INT NOT NULL,
+                note varchar(128) NOT NULL DEFAULT 'sand_system_user GRANT DELETE'
+            );
+            COMMENT ON TABLE sand_alpha_items IS 'DROP TABLE sand_system_user';
+            SQL;
+
+        self::assertSame([], $this->problems($sql, MigrationDialect::Postgres));
+    }
+
+    /** @return list<string> */
+    private function problems(string $up, MigrationDialect $dialect): array
+    {
+        file_put_contents($this->dir . '/0001_create_items.sql', "-- 迁移版本（release_version）：1.0.0\n" . $up . "\n");
+        file_put_contents($this->dir . '/0001_create_items.down.sql', "-- 迁移版本（release_version）：1.0.0\nDROP TABLE IF EXISTS sand_alpha_items;\n");
+        $catalog = MigrationCatalog::load(['sand-alpha' => $this->dir]);
+
+        return PluginMigrationSqlValidator::forPlugin('sand-alpha', $dialect)->catalogProblems($catalog);
+    }
+}
