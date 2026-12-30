@@ -78,6 +78,37 @@ final class DbalPluginRegistryTest extends TestCase
         self::assertNull($this->registry->enabledVersion(self::APP));
     }
 
+    public function testLegacyInstalledStateRemainsExecutableAndDisableableDuringExpandPhase(): void
+    {
+        $this->conn->executeStatement(
+            'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
+            . ' VALUES (?, ?, ?, ?, ?, ?)',
+            [self::APP, 'Hello', '0.1.0', '1.0', str_repeat('a', 64), 'installed'],
+        );
+
+        self::assertSame('0.1.0', $this->registry->installedVersion(self::APP));
+        self::assertSame('0.1.0', $this->registry->enabledVersion(self::APP));
+        self::assertTrue($this->registry->isExecutable(self::APP));
+
+        $snapshot = $this->registry->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        self::assertSame('installed', $snapshot->state);
+
+        $this->registry->recordDisable(self::APP);
+        self::assertSame(['disabled', 'disabled'], $this->states());
+        self::assertFalse($this->registry->isExecutable(self::APP));
+        self::assertNull($this->registry->enabledVersion(self::APP));
+
+        // 卸载后恢复为旧 installed 快照时同样恢复被挂起残留
+        $this->seedResidue(self::APP);
+        $this->registry->recordUninstall(self::APP, false);
+        self::assertSame(2, $this->suspendedResidueRows());
+        $this->registry->restore(self::APP, $snapshot);
+        self::assertSame('installed', $this->pluginState());
+        self::assertTrue($this->registry->isExecutable(self::APP));
+        self::assertSame(0, $this->suspendedResidueRows());
+    }
+
     public function testRecordUninstallSuspendsResidue(): void
     {
         $this->registry->recordInstall(self::APP, 'Hello', '0.1.0', 'x');

@@ -479,7 +479,7 @@ final class MigrationSchema
 
     /**
      * 生成文件步骤清单。每步记录顺序、类型与规范化语句摘要；历史 0007 的
-     * MySQL UPDATE 与 0082 配套回填的 plugin UPDATE 是仅有的数据步骤，其它显式事务、动态 SQL、会话切换均拒绝。
+     * MySQL UPDATE 与 0042 down 配套逆回填的 plugin UPDATE 是仅有的数据步骤，其它显式事务、动态 SQL、会话切换均拒绝。
      *
      * @param 'up'|'down' $direction
      * @return list<array{seq: int, kind: string, sha256: string}>
@@ -530,9 +530,10 @@ final class MigrationSchema
             return $direction === 'up' ? 'data_update_up' : 'data_update_down';
         }
         if ($allowPluginBackfill
-            && $version === ($direction === 'up' ? '0082' : '0042')
+            && $direction === 'down'
+            && $version === '0042'
             && preg_match('/^UPDATE\s+sand_system_plugin\b/i', $normalized) === 1) {
-            return $direction === 'up' ? 'data_update_up' : 'data_update_down';
+            return 'data_update_down';
         }
 
         throw new MigrationException('迁移 SQL 包含未编目或不支持的语句类型：' . substr($upper, 0, 48));

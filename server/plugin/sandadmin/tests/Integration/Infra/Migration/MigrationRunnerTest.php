@@ -12,6 +12,13 @@ use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Application\File\FileRuntime;
+use Sandadmin\Application\Plugin\PluginExecutionCatalog;
+use Sandadmin\Contract\KernelApi\KernelApiVersion;
+use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
+use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
@@ -31,10 +38,12 @@ use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\SqlStatementSplitter;
 use Sandadmin\Infra\Plugin\PluginResidue;
 use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Module\Package\PluginSnapshot;
 use Sandadmin\Tests\Support\UserFixture;
 
 /**
- * 迁移执行器真库验证：空库 → 0001…0105 → 回退到 0003 → 再升级到 0105，
+ * 迁移执行器真库验证：空库 → 0001…0102 → 回退到 0003 → 再升级到 0102，
  * 外加失败记账/半成品库拒绝与会话锁冲突拒绝。
  * 需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的独立空 PostgreSQL 或 MySQL 8.4，方言由 URL scheme 决定；
  * MySQL 走 migrations/mysql/ 对等迁移目录。测试另建 <库名>_migrunner 临时库
@@ -107,7 +116,7 @@ final class MigrationRunnerTest extends TestCase
         $runner = $this->runner();
 
         $report = $runner->upgrade();
-        self::assertCount(105, $report['executed']);
+        self::assertCount(102, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
         self::assertTrue($this->tableExists('sand_ai_message'));
         self::assertTrue($this->tableExists('sand_ai_knowledge_chunk'));
@@ -119,7 +128,7 @@ final class MigrationRunnerTest extends TestCase
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
-            self::versionsDown(105, 4),
+            self::versionsDown(102, 4),
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));
@@ -134,14 +143,14 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame('8', $this->varcharLength('sand_system_announcement', 'level'));
 
         $report = $runner->upgrade();
-        self::assertCount(102, $report['executed']);
+        self::assertCount(99, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
         self::assertTrue($this->tableExists('sand_system_id_node'));
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
-        self::assertCount(105, $status['rows']);
+        self::assertCount(102, $status['rows']);
         foreach ($status['rows'] as $row) {
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);
@@ -556,10 +565,10 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
         $runner->upgrade();
-        // 先正常回退 0105–0009 让 0008 成为最新 applied，再把 0008 down 单独暴露给消费者阻断场景
+        // 先正常回退 0102–0009 让 0008 成为最新 applied，再把 0008 down 单独暴露给消费者阻断场景
         $rollback = $runner->downgrade('host', '0008');
         self::assertSame(
-            self::versionsDown(105, 9),
+            self::versionsDown(102, 9),
             array_map(static fn (array $item): string => $item['version'], $rollback['executed']),
         );
         $consumer = DriverManager::getConnection(self::dbParams(self::scratchName()));
@@ -584,7 +593,7 @@ final class MigrationRunnerTest extends TestCase
 
 
 
-    public function testLegacyBaselinePluginStatesBackfillAcrossInterruption(): void
+    public function testLegacyBaselinePluginStatesRemainInstalledOnExpandAndBackfillIdempotently(): void
     {
         $this->resetSchema();
         $this->installLegacyBaseline();
@@ -623,54 +632,11 @@ final class MigrationRunnerTest extends TestCase
         // 写入 uninstalled 与残留 suspend_time；不拿 suspend() 单独伪造成 installed 停用样本。
         $runner->upgrade('0041');
         $this->uninstallLegacyPlugin('half-removed');
-        $runner->upgrade('0081');
-        self::assertSame(6, $this->countRows("SELECT COUNT(*) FROM sand_system_plugin WHERE state = 'installed'"));
 
-        // 另一连接的未结束读事务挡住 0082 的加约束，让迁移在回填之后真实中断
-        $reader = DriverManager::getConnection(self::dbParams(self::scratchName()));
-        $reader->beginTransaction();
-        $reader->fetchOne('SELECT COUNT(*) FROM sand_system_plugin');
-        $interrupted = null;
-        try {
-            $runner->upgrade();
-        } catch (MigrationFailedException $exception) {
-            $interrupted = $exception;
-        } finally {
-            $reader->rollBack();
-            $reader->close();
-        }
-        self::assertInstanceOf(MigrationFailedException::class, $interrupted, '0082 必须在加约束时中断');
-        // PostgreSQL 整体回滚；MySQL 回填已逐条提交，只差约束
-        self::assertSame(
-            self::dialect() === MigrationDialect::Mysql ? 0 : 6,
-            $this->countRows("SELECT COUNT(*) FROM sand_system_plugin WHERE state = 'installed'"),
-        );
-
-        $isReplayRefused = false;
-        try {
-            $runner->upgrade();
-        } catch (MigrationConsistencyException) {
-            $isReplayRefused = true;
-        }
-        self::assertTrue($isReplayRefused, '中断意图结案前不得重放');
-        $attempt = $this->conn()->fetchAssociative(
-            'SELECT id, version FROM sand_system_migration_attempt WHERE open_slot = 1'
-        );
-        self::assertIsArray($attempt);
-        self::assertSame('0082', $attempt['version']);
-        self::assertIsString($attempt['id']);
-        $runner->reconcile($attempt['id'], 'abort', 'integration-backfill-abort');
-
+        // Expand 版本升级完成后必须保留存量 installed 行，不破坏生产只切回旧制品路径
         $runner->upgrade();
         self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
-        $this->assertBackfilledStates();
-
-        foreach (SqlStatementSplitter::split(
-            (string) file_get_contents(self::migrationsDir() . '/backfill/legacy_plugin_state_to_enabled.sql')
-        ) as $statement) {
-            self::assertSame(0, (int) $this->conn()->executeStatement($statement), '重跑回填不得再改任何行');
-        }
-        $this->assertBackfilledStates();
+        self::assertSame(6, $this->countRows("SELECT COUNT(*) FROM sand_system_plugin WHERE state = 'installed'"));
 
         $registry = new DbalPluginRegistry($this->conn());
         self::assertTrue($registry->isExecutable('running'));
@@ -682,6 +648,71 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame(1, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_schedule WHERE plugin_code = 'half-removed' AND suspend_time IS NOT NULL"
         ), '真实卸载残留保持停用，不被回填成可执行');
+
+        // 下一独立发布版本 Contract 前显式执行独立回填脚本：首次回填 6 行，重跑影响 0 行
+        $statements = SqlStatementSplitter::split(
+            (string) file_get_contents(self::migrationsDir() . '/backfill/legacy_plugin_state_to_enabled.sql')
+        );
+        self::assertCount(1, $statements);
+        self::assertSame(6, (int) $this->conn()->executeStatement($statements[0]));
+        $this->assertBackfilledStates();
+        self::assertSame(0, (int) $this->conn()->executeStatement($statements[0]), '重跑回填不得再改任何行');
+        $this->assertBackfilledStates();
+
+        self::assertTrue($registry->isExecutable('running'));
+        self::assertTrue($registry->isExecutable('menu-hidden'));
+        self::assertTrue($registry->isExecutable('tasks-off'));
+        self::assertTrue($registry->isExecutable('stopped'));
+        self::assertFalse($registry->isExecutable('half-removed'));
+        self::assertNull($registry->installedVersion('removed'));
+    }
+
+    public function testUpgradedSchemaRemainsCompatibleWithPreviousReleaseArtifactWithoutDown(): void
+    {
+        $this->resetSchema();
+        $this->installLegacyBaseline();
+        $this->insertLegacyPlugin('running', 'installed');
+        $this->insertLegacyPlugin('removed', 'uninstalled');
+
+        $runner = $this->runner();
+        $runner->adoptLegacyBaseline('integration-baseline-recovery', 'integration-baseline-evidence');
+        $runner->upgrade('0041');
+
+        // 升级到 Expand 终态（0102），保留升级后的数据库，不执行任何数据库 down
+        $runner->upgrade();
+        self::assertSame([], $runner->status()['pending']);
+        $this->assertPluginRow('running', 'installed', 'disabled', 1, null);
+        $this->assertPluginRow('removed', 'uninstalled', 'disabled', 1, null);
+
+        // 新版制品在升级后数据库上正常识别、执行并签发连接身份
+        $expandedRegistry = new DbalPluginRegistry($this->conn());
+        self::assertSame('1.0.0', $expandedRegistry->installedVersion('running'));
+        self::assertSame('1.0.0', $expandedRegistry->enabledVersion('running'));
+        self::assertTrue($expandedRegistry->isExecutable('running'));
+        self::assertNull($expandedRegistry->installedVersion('removed'));
+        $this->assertPluginIdentityAccess($expandedRegistry, 'running', true);
+        $this->assertPluginIdentityAccess($expandedRegistry, 'removed', false);
+
+        // 切回上一版制品（0041 口径：只查询 state = 'installed'，写入 state = 'installed' / 'uninstalled'）
+        $legacyRegistry = $this->previousReleaseRegistry($this->conn());
+        self::assertSame('1.0.0', $legacyRegistry->installedVersion('running'));
+        self::assertSame(['running' => '1.0.0'], $legacyRegistry->installedVersions());
+        self::assertNull($legacyRegistry->installedVersion('removed'));
+        $this->assertPluginIdentityAccess($legacyRegistry, 'running', true);
+        $this->assertPluginIdentityAccess($legacyRegistry, 'removed', false);
+
+        // 旧版状态写入：新装 installed、重装 uninstalled -> installed、卸载 -> uninstalled 均正常
+        $legacyRegistry->recordInstall('legacy-new', 'Legacy New', '1.2.0', str_repeat('c', 64));
+        self::assertSame('1.2.0', $legacyRegistry->installedVersion('legacy-new'));
+        $this->assertPluginIdentityAccess($legacyRegistry, 'legacy-new', true);
+
+        $legacyRegistry->recordInstall('removed', 'Removed', '1.3.0', str_repeat('d', 64));
+        self::assertSame('1.3.0', $legacyRegistry->installedVersion('removed'));
+        $this->assertPluginIdentityAccess($legacyRegistry, 'removed', true);
+
+        $legacyRegistry->recordUninstall('legacy-new', false);
+        self::assertNull($legacyRegistry->installedVersion('legacy-new'));
+        $this->assertPluginIdentityAccess($legacyRegistry, 'legacy-new', false);
     }
 
     public function testLegacyPluginsSurviveDowngradeToTwoStateSchemaAndUpgradeAgain(): void
@@ -695,16 +726,21 @@ final class MigrationRunnerTest extends TestCase
         $runner->upgrade('0041');
 
         $runner->upgrade();
-        $this->assertPluginRow('running', 'enabled', 'enabled', 2, 'running');
+        $this->assertPluginRow('running', 'installed', 'disabled', 1, null);
+        $plugins = new DbalPluginRegistry($this->conn());
+        $plugins->recordInstall('fresh', 'Fresh', '1.0.0', str_repeat('b', 64));
+        $plugins->recordEnable('fresh');
+        $this->assertPluginRow('fresh', 'enabled', 'enabled', 2, 'fresh');
 
         $runner->downgrade('host', '0041');
         self::assertSame(
-            ['removed' => 'uninstalled', 'running' => 'installed'],
+            ['fresh' => 'installed', 'removed' => 'uninstalled', 'running' => 'installed'],
             $this->conn()->fetchAllKeyValue('SELECT code, state FROM sand_system_plugin ORDER BY code'),
         );
 
         $runner->upgrade();
-        $this->assertPluginRow('running', 'enabled', 'enabled', 2, 'running');
+        $this->assertPluginRow('fresh', 'installed', 'disabled', 1, null);
+        $this->assertPluginRow('running', 'installed', 'disabled', 1, null);
         $this->assertPluginRow('removed', 'uninstalled', 'disabled', 1, null);
         self::assertSame([], $runner->status()['pending']);
     }
@@ -726,7 +762,7 @@ final class MigrationRunnerTest extends TestCase
         }
 
         self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
-        self::assertSame(105, $this->countRows(
+        self::assertSame(102, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND status = 'applied' AND direction = 'up'"
         ));
     }
@@ -848,7 +884,7 @@ final class MigrationRunnerTest extends TestCase
         $status = $this->runner()->status();
         $after = MigrationSchema::probeObjects($this->conn(), self::dialect());
 
-        self::assertCount(105, $status['pending']);
+        self::assertCount(102, $status['pending']);
         self::assertSame([], $status['open_attempts']);
         self::assertSame($before, $after);
         self::assertFalse($this->tableExists('sand_system_migration_attempt'));
@@ -1455,6 +1491,220 @@ final class MigrationRunnerTest extends TestCase
         }
 
         return (int) $value;
+    }
+
+    /**
+     * 复现上一版制品（0041 / origin/main）DbalPluginRegistry 的严格两态读写口径：
+     * 只查 state = 'installed'，只写 installed / uninstalled，且 INSERT 不带 1.2.0 新增列。
+     */
+    private function previousReleaseRegistry(Connection $connection): PluginRegistry
+    {
+        return new class ($connection) implements PluginRegistry {
+            public function __construct(private readonly Connection $connection)
+            {
+            }
+
+            public function installedVersion(string $app): ?string
+            {
+                $version = $this->connection->fetchOne(
+                    'SELECT version FROM sand_system_plugin WHERE code = ? AND state = \'installed\'',
+                    [$app],
+                );
+
+                return is_string($version) ? $version : null;
+            }
+
+            /** @return array<string, string> */
+            public function installedVersions(): array
+            {
+                $rows = $this->connection->fetchAllKeyValue(
+                    'SELECT code, version FROM sand_system_plugin WHERE state = \'installed\'',
+                );
+                $versions = [];
+                foreach ($rows as $app => $version) {
+                    if (is_string($version)) {
+                        $versions[(string) $app] = $version;
+                    }
+                }
+
+                return $versions;
+            }
+
+            public function enabledVersion(string $app): ?string
+            {
+                return $this->installedVersion($app);
+            }
+
+            public function isExecutable(string $app): bool
+            {
+                return $this->installedVersion($app) !== null;
+            }
+
+            public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
+            {
+                $this->connection->transactional(static function (Connection $conn) use ($app, $name, $version, $manifestSha256): void {
+                    $kept = $conn->fetchOne('SELECT id FROM sand_system_plugin WHERE code = ?', [$app]);
+                    if ($kept === false) {
+                        $conn->executeStatement(
+                            'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
+                            . ' VALUES (:code, :name, :version, :host, :sha, \'installed\')',
+                            [
+                                'code' => $app,
+                                'name' => $name,
+                                'version' => $version,
+                                'host' => KernelApiVersion::CURRENT,
+                                'sha' => $manifestSha256,
+                            ],
+                        );
+                    } else {
+                        $conn->executeStatement(
+                            'UPDATE sand_system_plugin SET name = :name, version = :version, manifest_sha256 = :sha,'
+                            . ' state = \'installed\', uninstall_time = NULL, update_time = CURRENT_TIMESTAMP WHERE code = :code',
+                            [
+                                'name' => $name,
+                                'version' => $version,
+                                'sha' => $manifestSha256,
+                                'code' => $app,
+                            ],
+                        );
+                    }
+                    (new PluginResidue($conn))->resume($app, new \DateTimeImmutable());
+                });
+            }
+
+            public function recordEnable(string $app, ?int $expectedStateVersion = null): void
+            {
+            }
+
+            public function recordDisable(string $app): void
+            {
+            }
+
+            public function recordUninstall(string $app, bool $purge): void
+            {
+                if ($purge) {
+                    $this->connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$app]);
+
+                    return;
+                }
+                $this->connection->transactional(static function (Connection $conn) use ($app): void {
+                    $conn->executeStatement(
+                        'UPDATE sand_system_plugin SET state = \'uninstalled\', uninstall_time = CURRENT_TIMESTAMP,'
+                        . ' update_time = CURRENT_TIMESTAMP WHERE code = ?',
+                        [$app],
+                    );
+                    (new PluginResidue($conn))->suspend($app, new \DateTimeImmutable());
+                });
+            }
+
+            public function snapshot(string $app): ?PluginSnapshot
+            {
+                return null;
+            }
+
+            public function restore(string $app, PluginSnapshot $snapshot, ?int $expectedStateVersion = null): void
+            {
+            }
+        };
+    }
+
+    private function assertPluginIdentityAccess(PluginRegistry $plugins, string $pluginCode, bool $shouldSucceed): void
+    {
+        $url = self::$url;
+        self::assertIsString($url);
+        $isMysql = self::dialect() === MigrationDialect::Mysql;
+        $driver = $isMysql ? 'pdo_mysql' : 'pdo_pgsql';
+        $scheme = $isMysql ? 'mysql' : 'pgsql';
+        $parts = parse_url($url);
+        self::assertIsArray($parts);
+        $target = sprintf(
+            '%s://%s:%d/%s',
+            $scheme,
+            strtolower((string) ($parts['host'] ?? '127.0.0.1')),
+            (int) ($parts['port'] ?? ($isMysql ? 3306 : 5432)),
+            trim((string) ($parts['path'] ?? ''), '/'),
+        );
+        $registry = ConnectionRegistry::fromDatabaseConfig([
+            'connections' => [
+                'default' => [
+                    'write' => ['url' => $url],
+                    'read' => ['url' => $url],
+                ],
+                'plugin_probe' => ['url' => $url],
+            ],
+            'connection_definitions' => [
+                [
+                    'name' => 'default',
+                    'owner' => 'host',
+                    'owner_plugin' => null,
+                    'driver' => $driver,
+                    'usage' => 'runtime_write',
+                    'runtime_config_key' => 'database.connections.default.write',
+                    'migration_config_key' => null,
+                    'migration_target_key' => $target,
+                    'connections_per_process' => 1,
+                ],
+                [
+                    'name' => 'default',
+                    'owner' => 'host',
+                    'owner_plugin' => null,
+                    'driver' => $driver,
+                    'usage' => 'runtime_read',
+                    'runtime_config_key' => 'database.connections.default.read',
+                    'migration_config_key' => null,
+                    'migration_target_key' => $target,
+                    'connections_per_process' => 1,
+                ],
+                [
+                    'name' => 'probe',
+                    'owner' => 'plugin',
+                    'owner_plugin' => $pluginCode,
+                    'driver' => $driver,
+                    'usage' => 'runtime_write',
+                    'runtime_config_key' => 'database.connections.plugin_probe',
+                    'migration_config_key' => null,
+                    'migration_target_key' => $target,
+                    'connections_per_process' => 1,
+                ],
+            ],
+        ]);
+        $usageKey = $pluginCode . '.probe';
+        $pluginConn = null;
+        $handler = static function (PluginConnectionIdentity $identity, ConnectionRegistry $bound) use ($pluginCode, &$pluginConn): int {
+            self::assertSame(PluginExecutionEntrypoint::File, $identity->entrypoint());
+            self::assertSame($pluginCode, $identity->code());
+            $conn = $bound->forPlugin($identity, 'probe');
+            $pluginConn = $conn;
+            $probeResult = $conn->fetchOne('SELECT 1');
+
+            return is_numeric($probeResult) ? (int) $probeResult : 0;
+        };
+        $catalog = new PluginExecutionCatalog([], [], [
+            $usageKey => ['plugin' => $pluginCode, 'handler' => $handler],
+        ]);
+        $fileRoot = sys_get_temp_dir() . '/sand-mig-rollback-' . bin2hex(random_bytes(6));
+        mkdir($fileRoot, 0o700, true);
+        try {
+            $fileRuntime = FileRuntime::fromRegistry($registry, ['root' => $fileRoot], $plugins, $catalog);
+            if ($shouldSucceed) {
+                self::assertSame(1, $fileRuntime->dispatchPluginFileUsage($usageKey, $handler, 'req_rollback_probe'));
+            } else {
+                try {
+                    $fileRuntime->dispatchPluginFileUsage($usageKey, $handler, 'req_rollback_probe');
+                    self::fail("未启用/未安装插件 {$pluginCode} 不得签发数据库连接身份");
+                } catch (ConnectionAccessException) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+        } finally {
+            if ($pluginConn instanceof Connection) {
+                $pluginConn->close();
+            }
+            $registry->host()->close();
+            if (is_dir($fileRoot)) {
+                @rmdir($fileRoot);
+            }
+        }
     }
 
     /** @return list<string> 从 $from 递减到 $to 的四位迁移版本号 */

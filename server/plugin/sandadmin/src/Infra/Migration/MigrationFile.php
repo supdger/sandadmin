@@ -69,11 +69,10 @@ final class MigrationFile
             $downChecksum = hash('sha256', $downBytes);
         }
 
-        // N01 历史插件状态的转换与逆转换：分别和 0082 up、0042 down 属于同一恢复单元，
-        // 目录加载时一并冻结字节；其他任何迁移不得附带数据回填。
+        // N01 历史插件状态逆转换：和 0042 down 属于同一恢复单元，目录加载时一并冻结字节；
+        // Expand 版本（1.2.0）不得在 up 期间改写旧 installed 状态，确保生产只切旧制品回滚兼容。
         [$backfillName, $backfillDirection] = match ($namespace === 'host' ? $match[1] : '') {
             '0042' => ['backfill/legacy_plugin_state_to_installed.sql', 'down'],
-            '0082' => ['backfill/legacy_plugin_state_to_enabled.sql', 'up'],
             default => [null, null],
         };
         $backfillBytes = null;

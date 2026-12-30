@@ -97,7 +97,7 @@ final class MemoryPluginRegistry implements PluginRegistry
     {
         $row = $this->rows[$app] ?? null;
 
-        return $row !== null && $row['state'] === 'enabled' ? $row['version'] : null;
+        return $row !== null && in_array($row['state'], ['enabled', 'installed'], true) ? $row['version'] : null;
     }
 
     public function isExecutable(string $app): bool
@@ -130,7 +130,7 @@ final class MemoryPluginRegistry implements PluginRegistry
 
     public function recordDisable(string $app): void
     {
-        if (($this->rows[$app]['state'] ?? null) === 'enabled') {
+        if (in_array($this->rows[$app]['state'] ?? null, ['enabled', 'installed'], true)) {
             $this->rows[$app]['state'] = 'disabled';
             ++$this->rows[$app]['state_version'];
             $this->save();
@@ -161,7 +161,7 @@ final class MemoryPluginRegistry implements PluginRegistry
             $row['version'],
             $row['sha256'],
             $row['state'],
-            $row['state'] === 'enabled' ? 'enabled' : 'disabled',
+            in_array($row['state'], ['enabled', 'installed'], true) ? 'enabled' : 'disabled',
             null,
             $row['state_version'],
         );

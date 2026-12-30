@@ -54,7 +54,7 @@ final class DbalPluginRegistry implements PluginRegistry
     public function enabledVersion(string $app): ?string
     {
         $version = $this->connection->fetchOne(
-            'SELECT version FROM sand_system_plugin WHERE code = ? AND state = \'enabled\'',
+            'SELECT version FROM sand_system_plugin WHERE code = ? AND state IN (\'enabled\', \'installed\')',
             [$app],
         );
 
@@ -110,7 +110,7 @@ final class DbalPluginRegistry implements PluginRegistry
     {
         $this->connection->executeStatement(
             'UPDATE sand_system_plugin SET state = \'disabled\', desired_state = \'disabled\','
-            . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = ? AND state = \'enabled\'',
+            . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = ? AND state IN (\'enabled\', \'installed\')',
             [$app],
         );
     }
@@ -181,7 +181,7 @@ final class DbalPluginRegistry implements PluginRegistry
             $residue = new PluginResidue($connection);
             if ($snapshot->state === 'uninstalled') {
                 $residue->suspend($app, new \DateTimeImmutable());
-            } elseif ($state === 'uninstalled' && $snapshot->state === 'enabled') {
+            } elseif ($state === 'uninstalled' && in_array($snapshot->state, ['enabled', 'installed'], true)) {
                 $residue->resume($app, new \DateTimeImmutable());
             }
         });

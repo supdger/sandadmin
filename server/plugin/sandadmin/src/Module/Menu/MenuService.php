@@ -743,7 +743,7 @@ final class MenuService
     {
         try {
             $rows = $this->connection->fetchAllAssociative(
-                'SELECT code, name FROM sand_system_plugin WHERE state = \'enabled\' ORDER BY name',
+                'SELECT code, name FROM sand_system_plugin WHERE state IN (\'enabled\', \'installed\') ORDER BY name',
             );
         } catch (\Throwable) {
             return [];

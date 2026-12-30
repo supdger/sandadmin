@@ -80,7 +80,7 @@ final class PackageExecutor
                 return $this->fail($app, null, 'gate', [PackageText::message('executor_plugin_not_installed', ['app' => $app])], false);
             }
             $version = $snapshot->version;
-            if (!in_array($snapshot->state, ['disabled', 'enabled'], true)) {
+            if (!in_array($snapshot->state, ['disabled', 'enabled', 'installed'], true)) {
                 return $this->fail($app, $version, 'gate', [PackageText::message('executor_enable_state_invalid', ['app' => $app])], false);
             }
             if (!is_dir($this->pluginDir)) {

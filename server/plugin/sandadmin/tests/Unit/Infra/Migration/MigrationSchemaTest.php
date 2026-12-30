@@ -246,15 +246,15 @@ final class MigrationSchemaTest extends TestCase
             );
 
             $v41 = $schema->expectedObjects('host', '0041');
-            $v105 = $schema->expectedObjects('host', '0105');
-            foreach ([$v41, $v105] as $snapshot) {
+            $v102 = $schema->expectedObjects('host', '0102');
+            foreach ([$v41, $v102] as $snapshot) {
                 $session = $snapshot[$prefix . 'sand_system_session'] ?? null;
                 self::assertIsArray($session);
                 $columns = $session['columns'] ?? null;
                 self::assertIsArray($columns);
                 self::assertArrayHasKey('sudo_until_time', $columns);
             }
-            self::assertArrayHasKey($prefix . 'sand_system_plugin_object', $v105);
+            self::assertArrayHasKey($prefix . 'sand_system_plugin_object', $v102);
             self::assertContains($prefix . 'sand_system_plugin_object', $schema->managedObjectKeys('host'));
         }
     }
