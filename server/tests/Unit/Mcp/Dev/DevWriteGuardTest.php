@@ -282,19 +282,44 @@ final class DevWriteGuardTest extends TestCase
         self::assertSame("CREATE TABLE example (id int);\n", file_get_contents($root . '/' . $up));
     }
 
-    public function testPluginDialectMigrationPairCanBeWrittenTogether(): void
+    public function testHostRetiredMigrationNumberCannotBeWrittenThroughPgsqlDirectory(): void
     {
         [$root, $state] = $this->fixture();
         $guard = new DevWriteGuard($root, $state);
-        $up = 'server/plugin/sand-probe/database/migrations/pgsql/0001_create_record.sql';
-        $down = 'server/plugin/sand-probe/database/migrations/pgsql/0001_create_record.down.sql';
-        $registration = $guard->registerExecution('bp-plugin-dialect-migration-pair', [$up, $down], 'tester');
+        foreach ([
+            'server/plugin/sandadmin/database/migrations/pgsql/0015_create_ai_usage.sql',
+            'server/plugin/sandadmin/database/migrations/pgsql/0015_create_ai_usage.down.sql',
+        ] as $index => $path) {
+            try {
+                $guard->registerExecution('bp-host-retired-nested-' . $index, [$path], 'tester');
+                self::fail('宿主冻结迁移号段不能借 pgsql 子目录复用：' . $path);
+            } catch (WriteGuardException $error) {
+                self::assertSame('WRITE_OUTSIDE_GENERATED_ZONE', $error->errorCode);
+                self::assertSame($path, $error->details['path'] ?? null);
+            }
+            self::assertFileDoesNotExist($root . '/' . $path);
+        }
+    }
 
-        $guard->writeFile($registration['execution_id'], $down, "DROP TABLE sand_probe_record;\n");
-        $guard->writeFile($registration['execution_id'], $up, "CREATE TABLE sand_probe_record (id int);\n");
-
-        self::assertSame("DROP TABLE sand_probe_record;\n", file_get_contents($root . '/' . $down));
-        self::assertSame("CREATE TABLE sand_probe_record (id int);\n", file_get_contents($root . '/' . $up));
+    public function testDeeplyNestedMigrationDirectoriesAreRejected(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        foreach ([
+            'server/plugin/sandadmin/database/migrations/mysql/pgsql/0041_create_example.sql',
+            'server/plugin/sandadmin/database/migrations/pgsql/extra/0041_create_example.down.sql',
+            'server/plugin/sand-probe/database/migrations/mysql/pgsql/0001_create_record.sql',
+            'server/plugin/sand-probe/database/migrations/pgsql/extra/0001_create_record.down.sql',
+        ] as $index => $path) {
+            try {
+                $guard->registerExecution('bp-deep-nested-migration-' . $index, [$path], 'tester');
+                self::fail('深层嵌套迁移目录应被拒绝：' . $path);
+            } catch (WriteGuardException $error) {
+                self::assertSame('WRITE_OUTSIDE_GENERATED_ZONE', $error->errorCode);
+                self::assertSame($path, $error->details['path'] ?? null);
+            }
+            self::assertFileDoesNotExist($root . '/' . $path);
+        }
     }
 
     public function testRollbackMigrationWithoutMatchingUpgradeIsRejected(): void

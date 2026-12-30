@@ -69,7 +69,7 @@ final class PathPolicy
     {
         $path = str_replace('\\', '/', $relativePath);
         if (preg_match(
-            '#^(server/plugin/[^/]+/database/migrations/(?:[^/]+/)*)([^/]+\.sql)$#',
+            '#^(server/plugin/[^/]+/database/migrations/(?:mysql/)?)([^/]+\.sql)$#',
             $path,
             $matches,
         ) !== 1) {
