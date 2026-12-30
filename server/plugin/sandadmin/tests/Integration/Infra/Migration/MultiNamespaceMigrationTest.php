@@ -219,17 +219,17 @@ CREATE TABLE sand_gamma_item (id integer PRIMARY KEY, tenant_id integer NOT NULL
                 'name' => '0001_create_gamma_item.sql',
                 'up' => $tableSql . "
 CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
-                'down' => null,
+                'down' => 'DROP TABLE sand_gamma_item;',
             ],
             '0002' => [
                 'name' => '0002_drop_gamma_lookup.sql',
                 'up' => $dropIndex,
-                'down' => null,
+                'down' => 'CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);',
             ],
             '0003' => [
                 'name' => '0003_recreate_gamma_lookup.sql',
                 'up' => 'CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (code);',
-                'down' => null,
+                'down' => $dropIndex,
             ],
         ]);
         $conn->executeStatement($this->objectRegistryTableSql($dialect));
