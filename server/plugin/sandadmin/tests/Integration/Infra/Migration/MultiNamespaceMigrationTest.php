@@ -36,7 +36,6 @@ final class MultiNamespaceMigrationTest extends TestCase
     private static ?MigrationDialect $dialect = null;
 
     private ?Connection $conn = null;
-    private int $registryObjectId = 1;
     private string|false $appEnvBackup = false;
     /** @var list<string> */
     private array $tempDirs = [];
@@ -120,7 +119,9 @@ final class MultiNamespaceMigrationTest extends TestCase
             ],
             '0002' => [
                 'name' => '0002_create_alpha_two.sql',
-                'up' => $this->createTableSql($dialect, 'sand_alpha_two'),
+                'up' => $this->createTableSql($dialect, 'sand_alpha_two')
+                    . "
+CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
                 'down' => 'DROP TABLE sand_alpha_two;',
             ],
         ]);
@@ -143,8 +144,6 @@ final class MultiNamespaceMigrationTest extends TestCase
         );
         $r1 = $hostRunner->upgrade('0001');
         self::assertCount(1, $r1['executed']);
-        $this->registerPluginObjects($identity, $schemaName, 'sand-alpha', 'sand_alpha_mig', ['sand_alpha_one', 'sand_alpha_two']);
-        $this->registerPluginObjects($identity, $schemaName, 'sand-beta', 'sand_beta_mig', ['sand_beta_one']);
 
         // 2. 安装插件 A（仅到 0001）
         $alphaTarget = MigrationTarget::forPlugin('sand_alpha_mig', $dialect, $identity, 'sand-alpha', $alphaDir, $schemaName, null, null, $targetProbe['server_id'], $targetProbe['role']);
@@ -157,6 +156,7 @@ final class MultiNamespaceMigrationTest extends TestCase
         );
         $r2 = $alphaRunner->upgrade('0001');
         self::assertCount(1, $r2['executed']);
+        $this->assertPluginObjectRegistered('sand-alpha', 'table', 'sand_alpha_one', '0001');
 
         // 3. 安装插件 B
         $betaTarget = MigrationTarget::forPlugin('sand_beta_mig', $dialect, $identity, 'sand-beta', $betaDir, $schemaName, null, null, $targetProbe['server_id'], $targetProbe['role']);
@@ -169,6 +169,7 @@ final class MultiNamespaceMigrationTest extends TestCase
         );
         $r3 = $betaRunner->upgrade('0001');
         self::assertCount(1, $r3['executed']);
+        $this->assertPluginObjectRegistered('sand-beta', 'table', 'sand_beta_one', '0001');
 
         // 4. 升级宿主至 0002（不得顺便升级插件 A 的 0002）
         $r4 = $hostRunner->upgrade('0002');
@@ -179,6 +180,8 @@ final class MultiNamespaceMigrationTest extends TestCase
         $r5 = $alphaRunner->upgrade('0002');
         self::assertSame(['0002'], array_column($r5['executed'], 'version'));
         self::assertSame('sand-alpha', $r5['executed'][0]['namespace']);
+        $this->assertPluginObjectRegistered('sand-alpha', 'table', 'sand_alpha_two', '0002');
+        $this->assertPluginObjectRegistered('sand-alpha', 'index', 'ix_sand_alpha_two_id', '0002');
 
         // 6. 模拟卸载 B 保留数据后再次升级宿主至 0003，status 明确识别未知命名空间
         $r6 = $hostRunner->upgrade('0003');
@@ -403,47 +406,46 @@ final class MultiNamespaceMigrationTest extends TestCase
         $ledger->upgradeLegacyShapeRows($binding);
     }
 
-    /** @param list<string> $tables */
-    private function registerPluginObjects(string $identity, string $schemaName, string $pluginCode, string $connectionName, array $tables): void
+    private function assertPluginObjectRegistered(string $pluginCode, string $objectType, string $objectName, string $migrationVersion): void
     {
         $conn = $this->conn;
         self::assertInstanceOf(Connection::class, $conn);
-        foreach ($tables as $table) {
-            $conn->executeStatement(
-                'INSERT INTO sand_system_plugin_object'
-                . ' (id, plugin_code, connection_name, database_identity, schema_name, object_type, object_name, migration_namespace, ownership_state)'
-                . ' VALUES (:id, :plugin_code, :connection_name, :database_identity, :schema_name, :object_type, :object_name, :migration_namespace, :ownership_state)',
-                [
-                    'id' => $this->registryObjectId++,
-                    'plugin_code' => $pluginCode,
-                    'connection_name' => $connectionName,
-                    'database_identity' => $identity,
-                    'schema_name' => $schemaName,
-                    'object_type' => 'table',
-                    'object_name' => $table,
-                    'migration_namespace' => $pluginCode,
-                    'ownership_state' => 'active',
-                ],
-            );
-        }
+        $row = $conn->fetchAssociative(
+            'SELECT plugin_code, connection_name, migration_namespace, migration_version, definition_hash, ownership_state'
+            . ' FROM sand_system_plugin_object WHERE object_type = :type AND object_name = :name',
+            ['type' => $objectType, 'name' => $objectName],
+        );
+        self::assertIsArray($row, "迁移结案后必须登记 {$objectType} {$objectName}");
+        self::assertSame($pluginCode, $row['plugin_code'] ?? null);
+        self::assertSame(str_replace('-', '_', $pluginCode) . '_mig', $row['connection_name'] ?? null);
+        self::assertSame($pluginCode, $row['migration_namespace'] ?? null);
+        self::assertSame($migrationVersion, $row['migration_version'] ?? null);
+        self::assertSame('active', $row['ownership_state'] ?? null);
+        $definitionHash = $row['definition_hash'] ?? null;
+        self::assertIsString($definitionHash);
+        self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $definitionHash);
     }
 
     private function objectRegistryTableSql(MigrationDialect $dialect): string
     {
         if ($dialect === MigrationDialect::Postgres) {
             return 'CREATE TABLE sand_system_plugin_object ('
-                . 'id integer PRIMARY KEY, plugin_code varchar(64) NOT NULL, connection_name varchar(64) NOT NULL,'
+                . 'id integer GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY, plugin_code varchar(64) NOT NULL, connection_name varchar(64) NOT NULL,'
                 . ' database_identity varchar(128) NOT NULL, schema_name varchar(64) NOT NULL,'
                 . ' object_type varchar(24) NOT NULL, object_name varchar(128) NOT NULL,'
-                . ' migration_namespace varchar(64) NOT NULL, ownership_state varchar(16) NOT NULL'
+                . ' migration_namespace varchar(64) NOT NULL, migration_version char(4) NOT NULL,'
+                . ' definition_hash char(64) NOT NULL, created_request_id bigint NULL, ownership_state varchar(16) NOT NULL,'
+                . ' CONSTRAINT uk_sand_system_plugin_object_identity UNIQUE (database_identity, schema_name, object_type, object_name)'
                 . ');';
         }
 
         return 'CREATE TABLE sand_system_plugin_object ('
-            . 'id int unsigned NOT NULL PRIMARY KEY, plugin_code varchar(64) NOT NULL, connection_name varchar(64) NOT NULL,'
+            . 'id int unsigned NOT NULL AUTO_INCREMENT PRIMARY KEY, plugin_code varchar(64) NOT NULL, connection_name varchar(64) NOT NULL,'
             . ' database_identity varchar(128) NOT NULL, schema_name varchar(64) NOT NULL,'
             . ' object_type varchar(24) NOT NULL, object_name varchar(128) NOT NULL,'
-            . ' migration_namespace varchar(64) NOT NULL, ownership_state varchar(16) NOT NULL'
+            . ' migration_namespace varchar(64) NOT NULL, migration_version char(4) NOT NULL,'
+            . ' definition_hash char(64) NOT NULL, created_request_id bigint NULL, ownership_state varchar(16) NOT NULL,'
+            . ' CONSTRAINT uk_sand_system_plugin_object_identity UNIQUE (database_identity, schema_name, object_type, object_name)'
             . ') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;';
     }
 

@@ -905,12 +905,12 @@ final class MigrationRunner
         $this->assertProtectedSession();
 
         return $this->dialect() === MigrationDialect::Postgres
-            ? $this->applyPostgres($file, $direction, $attempt)
-            : $this->applyMysql($file, $direction, $attempt);
+            ? $this->applyPostgres($file, $direction, $attempt, $schema)
+            : $this->applyMysql($file, $direction, $attempt, $schema);
     }
 
     /** @param 'up'|'down' $direction */
-    private function applyPostgres(MigrationFile $file, string $direction, MigrationAttempt $attempt): int
+    private function applyPostgres(MigrationFile $file, string $direction, MigrationAttempt $attempt, MigrationSchema $schema): int
     {
         $start = microtime(true);
         $filename = $direction === 'up' ? $file->name : (string) $file->downName;
@@ -940,6 +940,9 @@ final class MigrationRunner
             $this->assertStructureAt($file->namespace, $terminalVersion);
             $this->assertProtectedSession();
             $elapsed = $this->elapsedMs($start);
+            if ($direction === 'up') {
+                $this->registerCreatedObjects($file, $terminalVersion, $schema);
+            }
             $this->ledger->record($file, $direction, $status, $filename, $checksum, $this->actor, $elapsed);
             $this->journal->closeInTransaction(
                 $attempt,
@@ -970,7 +973,7 @@ final class MigrationRunner
     }
 
     /** @param 'up'|'down' $direction */
-    private function applyMysql(MigrationFile $file, string $direction, MigrationAttempt $attempt): int
+    private function applyMysql(MigrationFile $file, string $direction, MigrationAttempt $attempt, MigrationSchema $schema): int
     {
         $start = microtime(true);
         $filename = $direction === 'up' ? $file->name : (string) $file->downName;
@@ -1053,6 +1056,9 @@ final class MigrationRunner
             $elapsed = $this->elapsedMs($start);
             $this->conn->beginTransaction();
             try {
+                if ($direction === 'up') {
+                    $this->registerCreatedObjects($file, $terminalVersion, $schema);
+                }
                 $this->ledger->record($file, $direction, $status, $filename, $checksum, $this->actor, $elapsed);
                 $this->journal->closeInTransaction(
                     $attempt,
@@ -1572,6 +1578,9 @@ final class MigrationRunner
             }
             $filename = $attempt->direction === 'up' ? $file->name : (string) $file->downName;
             $status = $attempt->direction === 'up' ? 'applied' : 'rolled_back';
+            if ($attempt->direction === 'up') {
+                $this->registerCreatedObjects($file, $terminalVersion, $this->requireVerifiedSchema($attempt->namespace));
+            }
             $this->ledger->record(
                 $file,
                 $attempt->direction,
@@ -2070,7 +2079,7 @@ final class MigrationRunner
         ]);
     }
 
-    /** @param array<string, mixed> $value */
+    /** @param array<mixed, mixed> $value */
     private static function hashCanonical(array $value): string
     {
         $canonical = self::canonicalize($value);
@@ -2359,6 +2368,152 @@ final class MigrationRunner
                 }
             }
         };
+    }
+
+    /**
+     * 插件 up 迁移结案前，把本版本首次进入审定结构的表与显式索引登记到宿主所有权表。
+     * 主键索引与约束随表登记，不单独占对象名；PG 在业务事务内登记，MySQL 与账本行共用最终 DML 事务。
+     */
+    private function registerCreatedObjects(MigrationFile $file, string $terminalVersion, MigrationSchema $schema): void
+    {
+        if ($file->namespace === 'host') {
+            return;
+        }
+        $target = $this->target;
+        if (!$target instanceof MigrationTarget || $target->namespace !== $file->namespace) {
+            throw new MigrationConsistencyException('插件迁移缺少独立登记的权威 MigrationTarget，禁止登记对象所有权');
+        }
+        if (!$this->tableExists('sand_system_plugin_object')) {
+            throw new MigrationConsistencyException('宿主对象所有权登记表缺失，禁止结案插件迁移');
+        }
+
+        $scope = $this->ownershipScopeFor($file->namespace)
+            ->withOwnedObjects($schema->ownershipObjectKeys($file->namespace));
+        $terminalObjects = $schema->expectedObjects($file->namespace, $terminalVersion);
+        $priorObjects = $schema->expectedObjects($file->namespace, $this->previousVersion($file->namespace, $terminalVersion));
+        foreach ($terminalObjects as $objectKey => $object) {
+            if (!is_array($object)) {
+                throw new MigrationConsistencyException("插件 {$file->namespace}/{$terminalVersion} 审定结构对象形态非法");
+            }
+            if (str_starts_with($objectKey, 'table:')) {
+                if (!$scope->allowsObjectKey($objectKey)) {
+                    throw new MigrationConsistencyException("插件 {$file->namespace} 审定结构越界声明对象：{$objectKey}");
+                }
+                $tableName = self::nameFromObjectKey($objectKey);
+                if (!array_key_exists($objectKey, $priorObjects)) {
+                    $this->registerOwnedObject($target, 'table', $tableName, $object, $file->version);
+                }
+                $indexes = $object['indexes'] ?? null;
+                if (!is_array($indexes)) {
+                    throw new MigrationConsistencyException("插件 {$file->namespace}/{$terminalVersion} 表索引审定结构非法");
+                }
+                $priorTable = $priorObjects[$objectKey] ?? null;
+                $priorIndexList = is_array($priorTable) && is_array($priorTable['indexes'] ?? null)
+                    ? $priorTable['indexes']
+                    : [];
+                foreach ($indexes as $indexName => $indexDefinition) {
+                    if (!is_string($indexName) || $indexName === '' || !is_array($indexDefinition)) {
+                        throw new MigrationConsistencyException("插件 {$file->namespace}/{$terminalVersion} 索引审定结构非法");
+                    }
+                    $isPrimary = ($indexDefinition['primary'] ?? false) === true || strtolower($indexName) === 'primary';
+                    if ($isPrimary || array_key_exists($indexName, $priorIndexList)) {
+                        continue;
+                    }
+                    $schemaPart = substr($objectKey, strlen('table:'));
+                    $dot = strrpos($schemaPart, '.');
+                    $objectSchema = $dot === false ? $schemaPart : substr($schemaPart, 0, $dot);
+                    $indexKey = 'index:' . $objectSchema . '.' . strtolower($indexName);
+                    if (!$scope->allowsObjectKey($indexKey)) {
+                        throw new MigrationConsistencyException("插件 {$file->namespace} 审定结构越界声明索引：{$indexKey}");
+                    }
+                    $this->registerOwnedObject($target, 'index', $indexName, $indexDefinition, $file->version);
+                }
+
+                continue;
+            }
+            if (str_starts_with($objectKey, 'sequence:') && !array_key_exists($objectKey, $priorObjects)) {
+                if (!$scope->allowsObjectKey($objectKey)) {
+                    throw new MigrationConsistencyException("插件 {$file->namespace} 审定结构越界声明对象：{$objectKey}");
+                }
+                $sequenceName = self::nameFromObjectKey($objectKey);
+                $this->registerOwnedObject($target, 'sequence', $sequenceName, $object, $file->version);
+            }
+        }
+    }
+
+    /** @param array<mixed, mixed> $definition */
+    private function registerOwnedObject(
+        MigrationTarget $target,
+        string $objectType,
+        string $objectName,
+        array $definition,
+        string $migrationVersion,
+    ): void {
+        $normalizedName = strtolower($objectName);
+        $row = $this->conn->fetchAssociative(
+            'SELECT plugin_code, migration_namespace, ownership_state FROM sand_system_plugin_object'
+            . ' WHERE database_identity = :database_identity'
+            . ' AND schema_name = :schema AND object_type = :type AND object_name = :name',
+            [
+                'database_identity' => $target->databaseIdentity,
+                'schema' => $target->schemaName,
+                'type' => $objectType,
+                'name' => $normalizedName,
+            ],
+        );
+        if (is_array($row)) {
+            $ownedByPlugin = ($row['plugin_code'] ?? null) === $target->namespace
+                || ($row['migration_namespace'] ?? null) === $target->namespace;
+            $state = $row['ownership_state'] ?? null;
+            if (!$ownedByPlugin) {
+                throw new MigrationConsistencyException(
+                    "插件 {$target->namespace} 创建目标 {$objectType} {$normalizedName} 已登记给其他插件，禁止结案"
+                );
+            }
+            if (!in_array($state, ['active', 'retained'], true)) {
+                throw new MigrationConsistencyException(
+                    "插件 {$target->namespace} 创建目标 {$objectType} {$normalizedName} 的所有权状态不可复用"
+                );
+            }
+
+            return;
+        }
+
+        $this->conn->executeStatement(
+            'INSERT INTO sand_system_plugin_object'
+            . ' (plugin_code, connection_name, database_identity, schema_name, object_type, object_name,'
+            . ' migration_namespace, migration_version, definition_hash, created_request_id, ownership_state)'
+            . ' VALUES (:plugin_code, :connection_name, :database_identity, :schema_name, :object_type, :object_name,'
+            . ' :migration_namespace, :migration_version, :definition_hash, NULL, :ownership_state)',
+            [
+                'plugin_code' => $target->namespace,
+                'connection_name' => $target->connectionName,
+                'database_identity' => $target->databaseIdentity,
+                'schema_name' => $target->schemaName,
+                'object_type' => $objectType,
+                'object_name' => $normalizedName,
+                'migration_namespace' => $target->namespace,
+                'migration_version' => $migrationVersion,
+                'definition_hash' => $this->definitionHash($objectType, $definition),
+                'ownership_state' => 'active',
+            ],
+        );
+    }
+
+    private static function nameFromObjectKey(string $objectKey): string
+    {
+        $dot = strrpos($objectKey, '.');
+
+        return $dot === false ? $objectKey : substr($objectKey, $dot + 1);
+    }
+
+    /** @param array<mixed, mixed> $definition */
+    private function definitionHash(string $objectType, array $definition): string
+    {
+        return self::hashCanonical([
+            'type' => $objectType,
+            'definition' => $definition,
+        ]);
     }
 
     /** @return 'self'|'foreign'|'none' */

@@ -1452,6 +1452,15 @@ final class MemoryMigrationConnection extends Connection
 
             return 1;
         }
+        if (str_contains($sql, 'INSERT INTO sand_system_plugin_object')) {
+            $this->pluginObjects[] = [
+                'namespace' => self::strParam($params, 'plugin_code'),
+                'type' => self::strParam($params, 'object_type'),
+                'name' => self::strParam($params, 'object_name'),
+            ];
+
+            return 1;
+        }
         if (str_contains($sql, 'INSERT INTO sand_system_schema_migration')) {
             $this->ledgerExists = true;
             $ns = self::strParam($params, 'namespace');
@@ -1607,6 +1616,7 @@ final class MemoryMigrationConnection extends Connection
                     return [
                         'plugin_code' => $object['namespace'],
                         'migration_namespace' => $object['namespace'],
+                        'ownership_state' => 'active',
                     ];
                 }
             }
