@@ -754,6 +754,40 @@ final class DevWriteGuardTest extends TestCase
         self::assertSame(hash('sha256', 'candidate content'), $entry['sha256'] ?? null);
     }
 
+    public function testManualSaveDuringExistingFileRollbackIsNeverErased(): void
+    {
+        foreach (['rollback-save', 'rollback-replace'] as $action) {
+            [$root, $state, $path, $executionId] = $this->registeredUpdate();
+            self::assertSame(
+                'WRITE_STATE_UNWRITABLE',
+                $this->runInterleavedWrite($root, $state, $path, $executionId, $action),
+            );
+            self::assertSame('human rollback content', file_get_contents($root . '/' . $path));
+            $preserved = glob(dirname($root . '/' . $path) . '/.sand-dev-write-backup-*/target');
+            self::assertIsArray($preserved);
+            self::assertCount(1, $preserved);
+            self::assertSame('original generated content', file_get_contents($preserved[0]));
+            $this->assertOriginalLedger($state, $path);
+        }
+    }
+
+    public function testManualSaveDuringNewFileRollbackIsNeverErased(): void
+    {
+        foreach (['rollback-save', 'rollback-replace'] as $action) {
+            [$root, $state] = $this->fixture();
+            $path = 'server/plugin/sandadmin/src/Contract/Generated/RollbackRaceNew.php';
+            $guard = new DevWriteGuard($root, $state);
+            $registration = $guard->registerExecution('bp-rollback-race-new-' . $action, [$path], 'tester');
+            self::assertSame(
+                'WRITE_STATE_UNWRITABLE',
+                $this->runInterleavedWrite($root, $state, $path, $registration['execution_id'], $action),
+            );
+            self::assertSame('human rollback content', file_get_contents($root . '/' . $path));
+            self::assertSame([], glob(dirname($root . '/' . $path) . '/.sand-dev-write-*'));
+            self::assertFileDoesNotExist($state . '/write-ledger.json');
+        }
+    }
+
     public function testSameVersionMigrationRollbackBlocksCompetingStemAndKeepsCatalogValid(): void
     {
         [$root, $state] = $this->fixture();
@@ -1028,8 +1062,22 @@ function scandir(string $directory): array|false
 function rename(string $from, string $to): bool
 {
     $arguments = $GLOBALS['argv'];
-    if ($arguments[6] === 'ledger-write-failure' && $to === $arguments[3] . '/write-ledger.json') {
+    $rollbackActions = ['ledger-write-failure', 'rollback-save', 'rollback-replace'];
+    if (in_array($arguments[6], $rollbackActions, true) && $to === $arguments[3] . '/write-ledger.json') {
         return false;
+    }
+    $target = $arguments[2] . '/' . $arguments[5];
+    if (
+        in_array($arguments[6], ['rollback-save', 'rollback-replace'], true)
+        && $from === $target
+        && str_ends_with($to, '/published')
+    ) {
+        if ($arguments[6] === 'rollback-save') {
+            file_put_contents($target, 'human rollback content');
+        } else {
+            file_put_contents($target . '.human', 'human rollback content');
+            \rename($target . '.human', $target);
+        }
     }
     return \rename($from, $to);
 }

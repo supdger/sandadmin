@@ -608,22 +608,85 @@ final class DevWriteGuard
         if (!is_string($currentHash) || $currentHash !== $expectedSha256) {
             return;
         }
-        if ($backup === null) {
-            @unlink($absolute);
-
+        $publishedStat = fstat($targetHandle);
+        if ($publishedStat === false) {
             return;
         }
         try {
-            $asideCurrent = $this->inspectAsideState($backup['backup'], $path);
+            $publishedFields = $this->statFields($publishedStat, $path);
         } catch (WriteGuardException) {
             return;
         }
-        if (!$this->sameTargetState($backup['aside_state'], $asideCurrent)) {
+        /** @var TargetState $publishedState */
+        $publishedState = ['exists' => true, 'sha256' => $expectedSha256] + $publishedFields;
+
+        $ownsRollbackDirectory = false;
+        $rollbackDirectory = $backup['directory'] ?? dirname($absolute) . '/.sand-dev-write-rollback-' . bin2hex(random_bytes(6));
+        if ($backup === null) {
+            if (!@mkdir($rollbackDirectory, 0700)) {
+                return;
+            }
+            $ownsRollbackDirectory = true;
+        }
+        $publishedAside = $rollbackDirectory . '/published';
+
+        // 先把当前路径移开再判断：人工在复核后替换的目标只会被移到受控备份名，绝不会被覆盖或删除。
+        if (!@rename($absolute, $publishedAside)) {
+            if ($ownsRollbackDirectory) {
+                @rmdir($rollbackDirectory);
+            }
             return;
         }
-        if (@rename($backup['backup'], $absolute)) {
-            @rmdir($backup['directory']);
+        try {
+            $asideCurrent = $this->inspectAsideState($publishedAside, $path);
+        } catch (WriteGuardException) {
+            return;
         }
+        if (!$this->sameTargetState($publishedState, $asideCurrent)) {
+            if ($this->restoreAsideTarget($publishedAside, $absolute, $asideCurrent, $path) && $ownsRollbackDirectory) {
+                @rmdir($rollbackDirectory);
+            }
+            return;
+        }
+
+        if ($backup === null) {
+            $this->removeOwnedTemporary($publishedAside, $targetHandle);
+            @rmdir($rollbackDirectory);
+
+            return;
+        }
+
+        try {
+            $backupCurrent = $this->inspectAsideState($backup['backup'], $path);
+        } catch (WriteGuardException) {
+            $this->restoreAsideTarget($publishedAside, $absolute, $asideCurrent, $path);
+            return;
+        }
+        if (!$this->sameTargetState($backup['aside_state'], $backupCurrent)) {
+            $this->restoreAsideTarget($publishedAside, $absolute, $asideCurrent, $path);
+            return;
+        }
+        if (!@link($backup['backup'], $absolute)) {
+            clearstatcache(true, $absolute);
+            if (file_exists($absolute) || is_link($absolute)) {
+                // 空档里出现的人工文件保留在原路径；已移开的生成内容可以安全删除，原文件继续留在备份名。
+                $this->removeOwnedTemporary($publishedAside, $targetHandle);
+            } else {
+                $this->restoreAsideTarget($publishedAside, $absolute, $asideCurrent, $path);
+            }
+            return;
+        }
+
+        $this->removeOwnedTemporary($publishedAside, $targetHandle);
+        try {
+            $backupAfterLink = $this->inspectAsideState($backup['backup'], $path);
+            if ($this->sameTargetState($backup['aside_state'], $backupAfterLink)) {
+                @unlink($backup['backup']);
+            }
+        } catch (WriteGuardException) {
+            // 原文件已经恢复；备份清理失败不影响失败路径本身的安全性。
+        }
+        @rmdir($backup['directory']);
     }
 
     /**
