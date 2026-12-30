@@ -18,6 +18,8 @@ namespace App\Mcp\Dev;
  * @phpstan-type ParentState array{realpath: string, device: int, inode: int}
  * @phpstan-type PlannedFile array{path?: string, kind?: string, preexisting_sha256?: string|null, preexisting_device?: int|null, preexisting_inode?: int|null, preexisting_mtime?: int|null, preexisting_size?: int|null, preexisting_parent_exists?: bool|null, preexisting_parent_realpath?: string|null, preexisting_parent_device?: int|null, preexisting_parent_inode?: int|null}
  * @phpstan-type LedgerEntry array{sha256: string, execution_id: string, written_at: string, device?: int, inode?: int, mtime?: int, size?: int, parent_realpath?: string, parent_device?: int, parent_inode?: int}
+ * @phpstan-type LedgerData array{format_version: int, files: array<string, LedgerEntry>}
+ * @phpstan-type BackupHandle array{directory: string, backup: string, aside_state: TargetState}
  */
 final class DevWriteGuard
 {
@@ -226,69 +228,57 @@ final class DevWriteGuard
                 ],
             );
         }
-        if (!is_dir($directory) && !@mkdir($directory, 0775, true) && !is_dir($directory)) {
-            throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '无法创建目标目录', ['path' => $path]);
-        }
+        $createdDirectories = $this->ensureTargetDirectory($directory, $path);
         try {
-            $this->assertWithinRepository($path, $absolute);
-            $parentSnapshot = $this->parentDirectoryState($directory, $path);
-        } catch (WriteGuardException $error) {
-            throw $this->boundaryExceptionWithReport($executionId, $path, $content, $error);
+            try {
+                $this->assertWithinRepository($path, $absolute);
+                $parentSnapshot = $this->parentDirectoryState($directory, $path);
+            } catch (WriteGuardException $error) {
+                throw $this->boundaryExceptionWithReport($executionId, $path, $content, $error);
+            }
+
+            if (!$this->plannedParentMatches($planned, $parentSnapshot) || !$this->ledgerParentMatches($ledgerEntry, $parentSnapshot)) {
+                throw new WriteGuardException(
+                    'WRITE_PATH_BOUNDARY_CHANGED',
+                    '登记或上次生成后目标父目录发生变化，写入已中止；请人工核对目录后重新登记',
+                    [
+                        'path' => $path,
+                        'diff_file' => $this->writeDifferenceReport(
+                            $executionId,
+                            $path,
+                            $state['sha256'],
+                            null,
+                            $content,
+                            '登记或上次生成后目标父目录的真实路径或目录身份发生变化；为避免读取越界内容，未附当前内容。',
+                            false,
+                        ),
+                    ],
+                );
+            }
+
+            $state = $this->inspectTargetState($absolute, $path);
+            $this->assertExpectedTargetState($executionId, $path, $planned, $ledgerEntry, $state, $content);
+            $this->assertMigrationWriteAllowed($path, $plannedPaths);
+
+            $sha256 = hash('sha256', $content);
+            $this->commitFile($executionId, $path, $absolute, $state, $parentSnapshot, $content, $sha256, $plannedPaths, $ledger);
+
+            return ['path' => $path, 'sha256' => $sha256, 'bytes' => strlen($content)];
+        } catch (\Throwable $error) {
+            $this->cleanupCreatedDirectories($createdDirectories);
+            throw $error;
         }
-
-        if (!$this->plannedParentMatches($planned, $parentSnapshot) || !$this->ledgerParentMatches($ledgerEntry, $parentSnapshot)) {
-            throw new WriteGuardException(
-                'WRITE_PATH_BOUNDARY_CHANGED',
-                '登记或上次生成后目标父目录发生变化，写入已中止；请人工核对目录后重新登记',
-                [
-                    'path' => $path,
-                    'diff_file' => $this->writeDifferenceReport(
-                        $executionId,
-                        $path,
-                        $state['sha256'],
-                        null,
-                        $content,
-                        '登记或上次生成后目标父目录的真实路径或目录身份发生变化；为避免读取越界内容，未附当前内容。',
-                        false,
-                    ),
-                ],
-            );
-        }
-
-        $state = $this->inspectTargetState($absolute, $path);
-        $this->assertExpectedTargetState($executionId, $path, $planned, $ledgerEntry, $state, $content);
-        $this->assertMigrationWriteAllowed($path, $plannedPaths);
-
-        $writtenStat = $this->commitFile($executionId, $path, $absolute, $state, $parentSnapshot, $content, $plannedPaths);
-
-        $sha256 = hash('sha256', $content);
-        $ledger['format_version'] = 1;
-        $ledger['files'][$path] = [
-            'sha256' => $sha256,
-            'execution_id' => $executionId,
-            'written_at' => gmdate('c'),
-            'device' => $writtenStat['device'],
-            'inode' => $writtenStat['inode'],
-            'mtime' => $writtenStat['mtime'],
-            'size' => $writtenStat['size'],
-            'parent_realpath' => $parentSnapshot['realpath'],
-            'parent_device' => $parentSnapshot['device'],
-            'parent_inode' => $parentSnapshot['inode'],
-        ];
-        $this->writeJsonAtomic($this->stateDirectory . '/write-ledger.json', $ledger);
-
-        return ['path' => $path, 'sha256' => $sha256, 'bytes' => strlen($content)];
     }
 
     /**
      * 新文件只以硬链接独占发布；已有文件先写同目录受控临时文件，复核父目录仍绑定原路径后原子替换。
+     * 账本持久化紧随发布完成；若账本写入失败，仅在确认目标仍是本次发布产物且父目录未变时回滚，保证重试可恢复。
      * flock 是协作锁：不承诺阻止绕过锁直接修改同一 inode 的外部进程，也不提供断电事务。
      *
      * @param TargetState $expected
      * @param ParentState $parent
      * @param list<string> $plannedPaths
-     *
-     * @return StatFields
+     * @param LedgerData $ledger
      */
     private function commitFile(
         string $executionId,
@@ -297,8 +287,10 @@ final class DevWriteGuard
         array $expected,
         array $parent,
         string $content,
+        string $sha256,
         array $plannedPaths,
-    ): array {
+        array $ledger,
+    ): void {
         $directoryHandle = @fopen(dirname($absolute), 'rb');
         if ($directoryHandle === false) {
             throw new WriteGuardException('WRITE_PATH_BOUNDARY_CHANGED', '无法保持目标父目录身份，写入已中止', ['path' => $path]);
@@ -306,6 +298,9 @@ final class DevWriteGuard
         $targetHandle = null;
         $lockedTargetHandle = null;
         $temporary = null;
+        /** @var BackupHandle|null $backup */
+        $backup = null;
+        $published = false;
         try {
             $this->assertCommitParent($executionId, $path, $absolute, $directoryHandle, $parent, $content);
             $beforeCommit = $this->inspectTargetState($absolute, $path);
@@ -404,7 +399,7 @@ final class DevWriteGuard
                         '原子替换前目标句柄状态发生变化，写入已中止。',
                     );
                 }
-                $this->publishReplacingExistingTarget(
+                $backup = $this->publishReplacingExistingTarget(
                     $executionId,
                     $path,
                     $absolute,
@@ -414,6 +409,7 @@ final class DevWriteGuard
                     $directoryHandle,
                     $content,
                 );
+                $published = true;
                 // 此时新内容已经独占发布；临时名是否被外部动过都不再影响账本真实性，只做尽力清理。
                 $this->removeOwnedTemporary($temporary, $targetHandle);
                 $temporary = null;
@@ -432,6 +428,7 @@ final class DevWriteGuard
                     }
                     throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '目标不支持独占硬链接落盘，写入已中止', ['path' => $path]);
                 }
+                $published = true;
                 if (!$this->removeOwnedTemporary($temporary, $targetHandle)) {
                     throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '临时文件清理失败，账本未更新', ['path' => $path]);
                 }
@@ -441,9 +438,9 @@ final class DevWriteGuard
             $this->assertCommitParent($executionId, $path, $absolute, $directoryHandle, $parent, $content);
             $writtenState = $this->handleTargetState($targetHandle, $path, $this->readHandleContent($targetHandle, $path));
             $current = $this->inspectTargetState($absolute, $path);
-            if ($writtenState['sha256'] !== hash('sha256', $content) || !$this->sameTargetState($writtenState, $current)) {
+            if ($writtenState['sha256'] !== $sha256 || !$this->sameTargetState($writtenState, $current)) {
                 throw $this->manualModificationException(
-                    $executionId, $path, hash('sha256', $content), $current['sha256'], $content,
+                    $executionId, $path, $sha256, $current['sha256'], $content,
                     '写入后目标身份或内容发生变化，账本未更新。',
                 );
             }
@@ -453,7 +450,18 @@ final class DevWriteGuard
                 throw new WriteGuardException('WRITE_TARGET_UNREADABLE', '无法读取写入后的句柄状态', ['path' => $path]);
             }
 
-            return $this->statFields($writtenStat, $path);
+            $this->persistLedgerEntry($ledger, $path, $sha256, $executionId, $this->statFields($writtenStat, $path), $parent);
+            $published = false;
+            if ($backup !== null) {
+                $this->discardAsideOriginal($backup['backup'], $backup['aside_state'], $path);
+                @rmdir($backup['directory']);
+                $backup = null;
+            }
+        } catch (\Throwable $error) {
+            if ($published && is_resource($targetHandle)) {
+                $this->rollbackPublishedFile($absolute, $path, $directoryHandle, $parent, $targetHandle, $sha256, $backup);
+            }
+            throw $error;
         } finally {
             if ($temporary !== null && is_resource($targetHandle)) {
                 $this->removeOwnedTemporary($temporary, $targetHandle);
@@ -471,10 +479,13 @@ final class DevWriteGuard
     /**
      * 把现有目标先移到独占备份目录，再用硬链接独占放入新内容。
      * 任何并发人工替换最多被移到备份名，绝不被新内容覆盖；目标空档内出现新文件时发布失败。
+     * 备份文件保留至账本持久化成功后再清理，以便账本落盘失败时原子恢复原目标。
      *
      * @param TargetState $expected
      * @param ParentState $parent
      * @param resource $directoryHandle
+     *
+     * @return BackupHandle
      */
     private function publishReplacingExistingTarget(
         string $executionId,
@@ -485,7 +496,7 @@ final class DevWriteGuard
         array $parent,
         $directoryHandle,
         string $content,
-    ): void {
+    ): array {
         $backupDirectory = dirname($absolute) . '/.sand-dev-write-backup-' . bin2hex(random_bytes(6));
         if (!@mkdir($backupDirectory, 0700)) {
             throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '无法创建独占备份目录，写入已中止', ['path' => $path]);
@@ -525,16 +536,152 @@ final class DevWriteGuard
                 }
                 throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '目标不支持独占硬链接替换，写入已中止', ['path' => $path]);
             }
-            $this->discardAsideOriginal($backup, $asideState, $path);
             $movedAside = false;
+
+            return [
+                'directory' => $backupDirectory,
+                'backup' => $backup,
+                'aside_state' => $asideState,
+            ];
         } finally {
             if ($movedAside) {
                 if ($asideState !== null && $this->restoreAsideTarget($backup, $absolute, $asideState, $path)) {
                     @rmdir($backupDirectory);
                 }
-            } else {
+            } elseif ($asideState === null) {
                 @rmdir($backupDirectory);
             }
+        }
+    }
+
+    /**
+     * @param LedgerData $ledger
+     * @param StatFields $writtenStat
+     * @param ParentState $parent
+     */
+    private function persistLedgerEntry(
+        array $ledger,
+        string $path,
+        string $sha256,
+        string $executionId,
+        array $writtenStat,
+        array $parent,
+    ): void {
+        $ledger['format_version'] = 1;
+        $ledger['files'][$path] = [
+            'sha256' => $sha256,
+            'execution_id' => $executionId,
+            'written_at' => gmdate('c'),
+            'device' => $writtenStat['device'],
+            'inode' => $writtenStat['inode'],
+            'mtime' => $writtenStat['mtime'],
+            'size' => $writtenStat['size'],
+            'parent_realpath' => $parent['realpath'],
+            'parent_device' => $parent['device'],
+            'parent_inode' => $parent['inode'],
+        ];
+        $this->writeJsonAtomic($this->stateDirectory . '/write-ledger.json', $ledger);
+    }
+
+    /**
+     * @param resource $directoryHandle
+     * @param ParentState $parent
+     * @param resource $targetHandle
+     * @param BackupHandle|null $backup
+     */
+    private function rollbackPublishedFile(
+        string $absolute,
+        string $path,
+        $directoryHandle,
+        array $parent,
+        $targetHandle,
+        string $expectedSha256,
+        ?array $backup,
+    ): void {
+        if (!$this->isCommitParentUnchanged($path, $absolute, $directoryHandle, $parent)) {
+            return;
+        }
+        if (!$this->isOwnedTemporary($absolute, $targetHandle)) {
+            return;
+        }
+        $currentHash = @hash_file('sha256', $absolute);
+        if (!is_string($currentHash) || $currentHash !== $expectedSha256) {
+            return;
+        }
+        if ($backup === null) {
+            @unlink($absolute);
+
+            return;
+        }
+        try {
+            $asideCurrent = $this->inspectAsideState($backup['backup'], $path);
+        } catch (WriteGuardException) {
+            return;
+        }
+        if (!$this->sameTargetState($backup['aside_state'], $asideCurrent)) {
+            return;
+        }
+        if (@rename($backup['backup'], $absolute)) {
+            @rmdir($backup['directory']);
+        }
+    }
+
+    /**
+     * @param resource $directoryHandle
+     * @param ParentState $expected
+     */
+    private function isCommitParentUnchanged(string $path, string $absolute, $directoryHandle, array $expected): bool
+    {
+        try {
+            clearstatcache(true);
+            $this->assertWithinRepository($path, $absolute);
+            $current = $this->parentDirectoryState(dirname($absolute), $path);
+            $opened = fstat($directoryHandle);
+
+            return $opened !== false
+                && ($opened['mode'] & 0170000) === 0040000
+                && $opened['dev'] === $expected['device']
+                && $opened['ino'] === $expected['inode']
+                && $this->sameParentState($expected, $current);
+        } catch (WriteGuardException) {
+            return false;
+        }
+    }
+
+    /**
+     * 创建缺失的目标目录，并按从深到浅顺序返回本次实际新建的目录列表以便失败时清理。
+     *
+     * @return list<string>
+     *
+     * @throws WriteGuardException
+     */
+    private function ensureTargetDirectory(string $directory, string $path): array
+    {
+        if (is_dir($directory)) {
+            return [];
+        }
+        $missing = [];
+        $cursor = $directory;
+        while ($cursor !== '' && $cursor !== '/' && !is_dir($cursor)) {
+            $missing[] = $cursor;
+            $parent = dirname($cursor);
+            if ($parent === $cursor) {
+                break;
+            }
+            $cursor = $parent;
+        }
+        if (!@mkdir($directory, 0775, true) && !is_dir($directory)) {
+            throw new WriteGuardException('WRITE_TARGET_UNWRITABLE', '无法创建目标目录', ['path' => $path]);
+        }
+
+        return $missing;
+    }
+
+    /** @param list<string> $directories */
+    private function cleanupCreatedDirectories(array $directories): void
+    {
+        foreach ($directories as $directory) {
+            @rmdir($directory);
         }
     }
 
@@ -739,13 +886,12 @@ final class DevWriteGuard
             $candidate = PathPolicy::migrationDetails($details['directory'] . $candidateFile);
             if (
                 $candidate !== null
-                && $candidate['direction'] === 'up'
                 && $candidate['version'] === $details['version']
                 && $candidate['up_file'] !== $details['up_file']
             ) {
                 throw new WriteGuardException(
                     'WRITE_MIGRATION_VERSION_CONFLICT',
-                    '同一迁移目录内同四位版本号已存在其他升级文件，写入已中止',
+                    '同一迁移目录内同四位版本号已存在其他迁移文件，写入已中止',
                     ['path' => $path],
                 );
             }
@@ -758,13 +904,12 @@ final class DevWriteGuard
             if (
                 $planned !== null
                 && $planned['directory'] === $details['directory']
-                && $planned['direction'] === 'up'
                 && $planned['version'] === $details['version']
                 && $planned['up_file'] !== $details['up_file']
             ) {
                 throw new WriteGuardException(
                     'WRITE_MIGRATION_VERSION_CONFLICT',
-                    '同一写入计划内同四位版本号存在不同升级文件，写入已中止',
+                    '同一写入计划内同四位版本号存在不同迁移文件，写入已中止',
                     ['path' => $path],
                 );
             }

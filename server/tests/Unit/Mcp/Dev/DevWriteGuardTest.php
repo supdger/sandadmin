@@ -10,6 +10,7 @@ use App\Mcp\Dev\DevWriteGuard;
 use App\Mcp\Dev\FileLockStore;
 use App\Mcp\Dev\WriteGuardException;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Migration\MigrationCatalog;
 
 /** 生成区边界、人工修改防覆盖与哈希账本。 */
 final class DevWriteGuardTest extends TestCase
@@ -702,6 +703,160 @@ final class DevWriteGuardTest extends TestCase
         self::assertFileDoesNotExist($root . '/' . $path);
     }
 
+    public function testNewFileRollsBackWhenLedgerWriteFailsAndRetryRecovers(): void
+    {
+        [$root, $state] = $this->fixture();
+        $path = 'server/plugin/sandadmin/src/Contract/Generated/LedgerRollbackNew.php';
+        $guard = new DevWriteGuard($root, $state);
+        $registration = $guard->registerExecution('bp-ledger-fail-new', [$path], 'tester');
+
+        self::assertSame(
+            'WRITE_STATE_UNWRITABLE',
+            $this->runInterleavedWrite($root, $state, $path, $registration['execution_id'], 'ledger-write-failure'),
+        );
+        self::assertFileDoesNotExist($root . '/' . $path);
+        self::assertDirectoryDoesNotExist(dirname($root . '/' . $path));
+        self::assertFileDoesNotExist($state . '/write-ledger.json');
+
+        $recovered = $guard->writeFile($registration['execution_id'], $path, 'candidate content');
+        self::assertSame($path, $recovered['path']);
+        self::assertSame('candidate content', file_get_contents($root . '/' . $path));
+        $ledger = json_decode((string) file_get_contents($state . '/write-ledger.json'), true);
+        self::assertIsArray($ledger);
+        $files = $ledger['files'] ?? null;
+        self::assertIsArray($files);
+        $entry = $files[$path] ?? null;
+        self::assertIsArray($entry);
+        self::assertSame(hash('sha256', 'candidate content'), $entry['sha256'] ?? null);
+    }
+
+    public function testExistingFileRestoresOriginalWhenLedgerWriteFailsAndRetryRecovers(): void
+    {
+        [$root, $state, $path, $executionId] = $this->registeredUpdate();
+        self::assertSame(
+            'WRITE_STATE_UNWRITABLE',
+            $this->runInterleavedWrite($root, $state, $path, $executionId, 'ledger-write-failure'),
+        );
+        self::assertSame('original generated content', file_get_contents($root . '/' . $path));
+        self::assertSame([], glob(dirname($root . '/' . $path) . '/.sand-dev-write-*'));
+        $this->assertOriginalLedger($state, $path);
+
+        $guard = new DevWriteGuard($root, $state);
+        $recovered = $guard->writeFile($executionId, $path, 'candidate content');
+        self::assertSame($path, $recovered['path']);
+        self::assertSame('candidate content', file_get_contents($root . '/' . $path));
+        $ledger = json_decode((string) file_get_contents($state . '/write-ledger.json'), true);
+        self::assertIsArray($ledger);
+        $files = $ledger['files'] ?? null;
+        self::assertIsArray($files);
+        $entry = $files[$path] ?? null;
+        self::assertIsArray($entry);
+        self::assertSame(hash('sha256', 'candidate content'), $entry['sha256'] ?? null);
+    }
+
+    public function testSameVersionMigrationRollbackBlocksCompetingStemAndKeepsCatalogValid(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $alphaUp = 'server/plugin/sandadmin/database/migrations/0001_create_alpha.sql';
+        $alphaDown = 'server/plugin/sandadmin/database/migrations/0001_create_alpha.down.sql';
+        $betaUp = 'server/plugin/sandadmin/database/migrations/0001_create_beta.sql';
+        $betaDown = 'server/plugin/sandadmin/database/migrations/0001_create_beta.down.sql';
+
+        $alphaReg = $guard->registerExecution('bp-alpha', [$alphaUp, $alphaDown], 'tester');
+        $betaReg = $guard->registerExecution('bp-beta', [$betaUp, $betaDown], 'tester');
+
+        $guard->writeFile($alphaReg['execution_id'], $alphaDown, "DROP TABLE alpha;\n");
+
+        foreach ([$betaUp, $betaDown] as $competingPath) {
+            try {
+                $guard->writeFile($betaReg['execution_id'], $competingPath, "-- beta\n");
+                self::fail('同版本已落盘回退文件时应拒绝不同 stem 的竞争写入');
+            } catch (WriteGuardException $error) {
+                self::assertSame('WRITE_MIGRATION_VERSION_CONFLICT', $error->errorCode);
+            }
+            self::assertFileDoesNotExist($root . '/' . $competingPath);
+        }
+
+        $guard->writeFile($alphaReg['execution_id'], $alphaUp, "CREATE TABLE alpha (id int);\n");
+
+        $catalog = MigrationCatalog::load([
+            'sandadmin' => $root . '/server/plugin/sandadmin/database/migrations',
+        ]);
+        $migrations = $catalog->forNamespace('sandadmin');
+        self::assertCount(1, $migrations);
+        self::assertSame('0001', $migrations[0]->version);
+        self::assertTrue($migrations[0]->hasDown());
+    }
+
+    public function testConcurrentSameVersionMigrationDownAndCompetingUpNeverLeavesOrphanDown(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $alphaUp = 'server/plugin/sandadmin/database/migrations/0001_create_alpha.sql';
+        $alphaDown = 'server/plugin/sandadmin/database/migrations/0001_create_alpha.down.sql';
+        $betaUp = 'server/plugin/sandadmin/database/migrations/0001_create_beta.sql';
+        $betaDown = 'server/plugin/sandadmin/database/migrations/0001_create_beta.down.sql';
+
+        $alphaReg = $guard->registerExecution('bp-concurrent-alpha', [$alphaUp, $alphaDown], 'tester');
+        $betaReg = $guard->registerExecution('bp-concurrent-beta', [$betaUp, $betaDown], 'tester');
+
+        $results = $this->runConcurrentWrites($root, $state, [
+            [
+                'execution_id' => $alphaReg['execution_id'],
+                'path' => $alphaDown,
+                'content' => "DROP TABLE alpha;\n",
+            ],
+            [
+                'execution_id' => $betaReg['execution_id'],
+                'path' => $betaUp,
+                'content' => "CREATE TABLE beta (id int);\n",
+            ],
+        ]);
+
+        $winners = [];
+        foreach ($results as $index => $result) {
+            if ($result['ok']) {
+                $winners[] = $index;
+            } else {
+                self::assertSame('WRITE_MIGRATION_VERSION_CONFLICT', $result['code']);
+            }
+        }
+        self::assertCount(1, $winners);
+
+        if ($winners[0] === 0) {
+            $guard->writeFile($alphaReg['execution_id'], $alphaUp, "CREATE TABLE alpha (id int);\n");
+            self::assertFileDoesNotExist($root . '/' . $betaUp);
+        } else {
+            $guard->writeFile($betaReg['execution_id'], $betaDown, "DROP TABLE beta;\n");
+            self::assertFileDoesNotExist($root . '/' . $alphaDown);
+        }
+
+        $catalog = MigrationCatalog::load([
+            'sandadmin' => $root . '/server/plugin/sandadmin/database/migrations',
+        ]);
+        $migrations = $catalog->forNamespace('sandadmin');
+        self::assertCount(1, $migrations);
+        self::assertTrue($migrations[0]->hasDown());
+    }
+
+    public function testSamePlanMixedSameVersionMigrationStemsAreRejected(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        $alphaUp = 'server/plugin/sandadmin/database/migrations/0001_create_alpha.sql';
+        $betaDown = 'server/plugin/sandadmin/database/migrations/0001_create_beta.down.sql';
+        $registration = $guard->registerExecution('bp-mixed-plan', [$alphaUp, $betaDown], 'tester');
+
+        try {
+            $guard->writeFile($registration['execution_id'], $alphaUp, "CREATE TABLE alpha (id int);\n");
+            self::fail('同计划内同版本号不同 stem 的升级与回退文件应被拒绝');
+        } catch (WriteGuardException $error) {
+            self::assertSame('WRITE_MIGRATION_VERSION_CONFLICT', $error->errorCode);
+        }
+        self::assertFileDoesNotExist($root . '/' . $alphaUp);
+    }
+
     /** @return array{string, string, string, string} */
     private function registeredUpdate(): array
     {
@@ -868,6 +1023,15 @@ function link(string $from, string $to): bool
 function scandir(string $directory): array|false
 {
     return $GLOBALS['argv'][6] === 'scan-failure' ? false : \scandir($directory);
+}
+
+function rename(string $from, string $to): bool
+{
+    $arguments = $GLOBALS['argv'];
+    if ($arguments[6] === 'ledger-write-failure' && $to === $arguments[3] . '/write-ledger.json') {
+        return false;
+    }
+    return \rename($from, $to);
 }
 
 require $argv[1];
