@@ -71,8 +71,8 @@ $app = new \Webman\App(\support\Request::class, \support\Log::channel('default')
 /**
  * @return array{status: int, code: string, body: string}
  */
-$requestOnce = static function (string $uri) use ($app, $connection): array {
-    $app->onMessage($connection, new \support\Request("GET {$uri} HTTP/1.1\r\nHost: example.test\r\n\r\n"));
+$requestOnce = static function (string $uri, string $method = 'GET') use ($app, $connection): array {
+    $app->onMessage($connection, new \support\Request("{$method} {$uri} HTTP/1.1\r\nHost: example.test\r\n\r\n"));
     $response = $connection->takeSent();
     if (!$response instanceof Response) {
         fwrite(STDERR, "路由 {$uri} 没有返回响应\n");
@@ -191,6 +191,30 @@ if ($mode === 'same-worker-lifecycle') {
         'dir_removed_enabled_ledger' => $removedEnabled,
         'dir_removed_purged_ledger' => $removedPurged,
     ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    exit(0);
+}
+
+if ($mode === 'registration-forms') {
+    $probe = static fn (): array => [
+        'closure' => $requestOnce('/legacy/closure'),
+        'shared' => $requestOnce('/legacy/shared/7'),
+        'shared_head' => $requestOnce('/legacy/shared/7', 'HEAD'),
+        'fallback' => $requestOnce('/app/sand-legacy/missing'),
+        'host_shared' => $requestOnce('/host/shared'),
+        'plain' => $requestOnce('/plain/ping'),
+        'hits' => ['closure' => $hitCount('closure'), 'shared' => $hitCount('shared'), 'fallback' => $hitCount('fallback')],
+    ];
+    $forms = ['active' => $probe()];
+    $ledger->recordDisable('sand-legacy');
+    $forms['disabled'] = $probe();
+    $ledger->recordEnable('sand-legacy');
+    $pluginDir = getenv('SAND_PLUGIN_DIR') . '/sand-legacy';
+    if (!rename($pluginDir, $root . '/sand-legacy-moved')) {
+        fwrite(STDERR, "无法移走插件目录\n");
+        exit(1);
+    }
+    $forms['removed'] = $probe();
+    echo "\n" . json_encode($forms, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     exit(0);
 }
 

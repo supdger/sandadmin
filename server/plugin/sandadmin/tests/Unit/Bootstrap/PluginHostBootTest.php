@@ -44,6 +44,15 @@ final class PluginHostBootTest extends TestCase
         $this->write('server/config/route.php', <<<'PHP'
 <?php
 declare(strict_types=1);
+final class HostSharedAction
+{
+    public function index(\Webman\Http\Request $request): \support\Response
+    {
+        file_put_contents(dirname(BASE_PATH) . '/hits-shared', '1', FILE_APPEND);
+        return new \support\Response(200, [], 'shared-ok');
+    }
+}
+\Webman\Route::get('/host/shared', [HostSharedAction::class, 'index']);
 \Webman\Route::get('/host/ping', static function (): \support\Response {
     file_put_contents(dirname(BASE_PATH) . '/hits-host', '1', FILE_APPEND);
     return new \support\Response(200, [], 'host-ok');
@@ -53,6 +62,7 @@ PHP);
         $this->write('contract/openapi.yaml', (string) file_get_contents(PackageKit::repoRoot() . '/contract/openapi.yaml'));
         $this->writeLegacyPlugin();
         $this->writeContractPlugin();
+        $this->writePlainPlugin();
         $report = ContractBuild::collectPlugins($this->dir, $this->pluginRoot());
         self::assertSame('ok', $report['result'], implode("\n", array_merge($report['problems'], $report['conflicts'])));
     }
@@ -171,6 +181,54 @@ PHP);
             $purged['hits'],
             '目录移走后任何驻留插件路由处理器均不得执行，宿主路由正常响应',
         );
+    }
+
+    public function testSameWorkerBlocksEveryPluginRegistrationForm(): void
+    {
+        $this->writeLedger('installed');
+        $this->assertRegistrationForms($this->boot('registration-forms'));
+    }
+
+    public function testSameWorkerBlocksSymlinkedPluginRoutes(): void
+    {
+        $this->writeLedger('installed');
+        $linked = $this->dir . '/linked-legacy';
+        self::assertTrue(rename($this->pluginRoot() . '/sand-legacy', $linked));
+        self::assertTrue(symlink($linked, $this->pluginRoot() . '/sand-legacy'));
+
+        $this->assertRegistrationForms($this->boot('registration-forms'));
+    }
+
+    /** @param array<mixed> $forms */
+    private function assertRegistrationForms(array $forms): void
+    {
+        $served = static fn (string $body): array => ['status' => 200, 'code' => '', 'body' => $body];
+        self::assertSame([
+            'closure' => $served('closure-ok'),
+            'shared' => $served('shared-ok'),
+            'shared_head' => $served('shared-ok'),
+            'fallback' => $served('fallback-ok'),
+            'host_shared' => $served('shared-ok'),
+            'plain' => $served('plain-ok'),
+            'hits' => ['closure' => 1, 'shared' => 3, 'fallback' => 1],
+        ], $forms['active'] ?? null);
+
+        foreach (['disabled', 'removed'] as $stage) {
+            $after = $forms[$stage] ?? null;
+            self::assertIsArray($after);
+            foreach (['closure', 'shared', 'shared_head', 'fallback'] as $form) {
+                self::assertIsArray($after[$form]);
+                self::assertSame(403, $after[$form]['status'], "{$stage}：{$form}");
+                self::assertSame('PLUGIN_DISABLED', $after[$form]['code']);
+            }
+            self::assertSame($served('shared-ok'), $after['host_shared']);
+            self::assertSame($served('plain-ok'), $after['plain']);
+            self::assertSame(
+                ['closure' => 1, 'shared' => $stage === 'disabled' ? 4 : 5, 'fallback' => 1],
+                $after['hits'],
+                '只有宿主自己的共享路由可以继续执行',
+            );
+        }
     }
 
     public function testAssemblyModeBlocksLegacyClosureAndControllerAfterDisableAndRemoval(): void
@@ -354,7 +412,26 @@ PHP);
     file_put_contents(dirname(BASE_PATH) . '/hits-cold', '1', FILE_APPEND);
     return new \support\Response(200, [], 'cold-closure-ok');
 });
+\Webman\Route::group('/legacy', static function (): void {
+    \Webman\Route::get('/shared/{id}', [\HostSharedAction::class, 'index']);
+});
+\Webman\Route::fallback(static function (): \support\Response {
+    file_put_contents(dirname(BASE_PATH) . '/hits-fallback', '1', FILE_APPEND);
+    return new \support\Response(200, [], 'fallback-ok');
+}, 'sand-legacy');
 PHP);
+    }
+
+    /** 没有清单的普通 Webman 插件不归账本管理。 */
+    private function writePlainPlugin(): void
+    {
+        $this->write('custom-plugins/plainapp/config/app.php', "<?php\nreturn ['enable' => true];\n");
+        $this->write('custom-plugins/plainapp/config/autoload.php', "<?php\nreturn ['files' => [dirname(__DIR__) . '/classes.php']];\n");
+        $this->write('custom-plugins/plainapp/classes.php', "<?php\nnamespace plugin\\plainapp\\controller;\n"
+            . "final class PlainController {\n"
+            . "    public function index(\$request) { return new \\support\\Response(200, [], 'plain-ok'); }\n}\n");
+        $this->write('custom-plugins/plainapp/config/route.php', "<?php\n"
+            . "\\Webman\\Route::get('/plain/ping', [\\plugin\\plainapp\\controller\\PlainController::class, 'index']);\n");
     }
 
     private function writeContractPlugin(): void

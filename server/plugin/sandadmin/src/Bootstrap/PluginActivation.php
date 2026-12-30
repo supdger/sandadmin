@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Bootstrap;
 
 use Psr\Container\ContainerInterface;
+use Sandadmin\Http\Middleware\PluginStateMiddleware;
 use Sandadmin\Http\PluginHttpEntry;
 use Sandadmin\Infra\AssemblyFileStream;
 use Sandadmin\Infra\BuildKind;
@@ -26,13 +27,13 @@ use Webman\Route\Route as RouteItem;
  * 插件包（带 manifest.json 的目录）的执行准入：账本不是启用态就不装载启动项与旧式路由，
  * 运行期请求同样拒绝；契约式生成路由照常登记，由业务内核返回 PLUGIN_DISABLED。
  * 账本读不到按停用处理；没有登记行的目录只在开发构建且清单在盘时放行。启用后需重载服务才装载启动项。
- * 不持有进程静态状态；启动期装载的插件目录与旧式路由归属作为只读实例登记进宿主容器。
+ * 不持有进程静态状态；启动期装载的插件目录与路由归属作为只读实例登记进宿主容器。
  */
 final readonly class PluginActivation
 {
     /**
      * @param array<string, string> $packaged 请求侧去连字符插件名 => 插件目录名
-     * @param array<string, string> $routes   "METHOD /path" => 插件目录名
+     * @param array<string, string> $routes   路由键 => 插件目录名
      */
     public function __construct(
         private array $packaged = [],
@@ -93,309 +94,108 @@ final readonly class PluginActivation
     }
 
     /**
-     * 按单个路由文件收集本次新增的非契约插件路由归属。
+     * 路由装载完毕后把插件包与路由归属固化进当前进程容器，插件目录移走后仍能识别驻留路由。
+     * 没有命中路由的插件兜底处理器不经过全局中间件，单独挂启停闸。
      *
-     * @param array<int|string, mixed> $added
-     * @return array<string, string>
+     * @param array<string, string> $sources   路由键 => 注册该路由的插件目录名
+     * @param array<RouteItem>      $fallbacks 请求侧插件名 => 兜底路由
      */
-    public static function collectFileRoutes(KernelPaths $paths, string $file, array $added): array
+    public static function mountRoutes(KernelPaths $paths, array $sources, array $fallbacks): void
     {
         $packaged = self::diskPackaged($paths);
-        $app = self::routeFileApp($file, $paths, $packaged);
-        if ($app === null) {
-            return [];
+        if ($packaged === []) {
+            return;
         }
+        $roots = self::pluginRoots($paths);
         $routes = [];
-        foreach ($added as $route) {
-            if (!$route instanceof RouteItem || self::isContractCallback($route->getCallback())) {
+        foreach (Route::getRoutes() as $route) {
+            $callback = $route->getCallback();
+            if (self::isContractCallback($callback)) {
                 continue;
             }
-            foreach ($route->getMethods() as $method) {
-                if (is_string($method) && $method !== '') {
-                    $routes[strtoupper($method) . ' ' . $route->getPath()] = $app;
-                }
+            $key = self::routeKey($route);
+            $app = $sources[$key] ?? self::callbackApp($callback, $roots);
+            if ($app !== null) {
+                $routes[$key] = $app;
             }
         }
-
-        return $routes;
-    }
-
-    /**
-     * 路由装载完毕后把启动期在盘插件包与旧式路由归属固化进当前进程容器，
-     * 使 Webman 标成宿主请求的闭包路由及目录移走后的驻留路由仍能识别原归属插件。
-     *
-     * @param array<string, string> $loaded
-     */
-    public static function mountRoutes(KernelPaths $paths, array $loaded = []): void
-    {
-        $packaged = self::diskPackaged($paths);
-        $routes = $loaded;
-        foreach (Route::getRoutes() as $route) {
-            if (self::isContractCallback($route->getCallback())) {
-                continue;
-            }
-            $app = self::callbackApp($route->getCallback(), $paths, $packaged, true);
-            if ($app === null) {
-                continue;
-            }
-            foreach ($route->getMethods() as $method) {
-                if (!is_string($method) || $method === '') {
-                    continue;
-                }
-                $key = strtoupper($method) . ' ' . $route->getPath();
-                $routes[$key] ??= $app;
+        foreach ($fallbacks as $plugin => $route) {
+            $app = self::callbackApp($route->getCallback(), $roots) ?? $packaged[str_replace('-', '', (string) $plugin)] ?? null;
+            if ($app !== null) {
+                $route->middleware(new PluginStateMiddleware($app));
             }
         }
         $container = Container::instance();
-        if ($container instanceof WebmanContainer) {
-            $activation = new self($packaged, $routes);
-            $container->addDefinitions([self::class => static fn (): self => $activation]);
+        if (!$container instanceof WebmanContainer) {
+            throw new \RuntimeException('宿主容器不支持登记插件路由归属，拒绝启动');
         }
+        $activation = new self($packaged, $routes);
+        $container->addDefinitions([self::class => static fn (): self => $activation]);
     }
 
     /**
-     * 运行期按请求实际命中的路由、回调定义位置与请求插件名联合判定归属，
-     * 并实时核对磁盘清单与账本现态；停用提交或插件目录/清单移走后的新请求立即拒绝。
+     * 运行期按启动期固化的路由归属判定；没有命中路由的请求（默认路由、静态文件）按请求侧插件名判定。
+     * 清单在盘与账本现态逐请求核对，停用提交或插件目录移走后的新请求立即拒绝。
      */
     public static function allowsHttpRequest(Request $request): bool
     {
         $fields = get_object_vars($request);
-        $route = $fields['route'] ?? null;
-        if ($route instanceof RouteItem && self::isContractCallback($route->getCallback())) {
-            return true;
-        }
-        $paths = KernelLocationGuard::assert(base_path());
         $mounted = self::mountedActivation();
-        $known = $mounted->packaged + self::diskPackaged($paths);
-        $app = self::resolveRequestApp($request, $fields, $paths, $mounted, $known);
-        if ($app === null) {
-            return true;
-        }
-        if (!self::hasManifest($paths, $app)) {
-            return false;
-        }
-        $ledger = self::runtimeLedger();
-        if ($ledger === null) {
-            return false;
-        }
-
-        return self::allows($paths, $ledger, $app);
-    }
-
-    /**
-     * 运行期按账本现态判定，停用提交或清单移走后的新请求立即生效。
-     * $plugin 是请求侧插件名（命名空间段或插件目录名）。
-     */
-    public static function allowsRequest(string $plugin): bool
-    {
-        if ($plugin === '' || $plugin === 'sandadmin') {
-            return true;
-        }
-        $paths = KernelLocationGuard::assert(base_path());
-        $mounted = self::mountedActivation();
-        $known = $mounted->packaged + self::diskPackaged($paths);
-        $app = self::pluginNameApp($plugin, $paths, $known);
-        if ($app === null) {
-            return true;
-        }
-        if (!self::hasManifest($paths, $app)) {
-            return false;
-        }
-        $ledger = self::runtimeLedger();
-        if ($ledger === null) {
-            return false;
-        }
-
-        return self::allows($paths, $ledger, $app);
-    }
-
-    /**
-     * @param array<array-key, mixed> $fields
-     * @param array<string, string>   $known
-     */
-    private static function resolveRequestApp(
-        Request $request,
-        array $fields,
-        KernelPaths $paths,
-        self $mounted,
-        array $known,
-    ): ?string {
         $route = $fields['route'] ?? null;
-        if ($route instanceof RouteItem) {
-            $routeKey = strtoupper($request->method()) . ' ' . $route->getPath();
-            $fromRoute = $mounted->routes[$routeKey] ?? null;
-            if ($fromRoute !== null) {
-                return $fromRoute;
-            }
-            $fromCallback = self::callbackApp($route->getCallback(), $paths, $known, false);
-            if ($fromCallback !== null) {
-                return $fromCallback;
-            }
-        }
-        $controller = $fields['controller'] ?? null;
-        if (is_string($controller) && $controller !== '') {
-            $fromController = self::classApp($controller, $paths, $known, false);
-            if ($fromController !== null) {
-                return $fromController;
-            }
+        $app = $route instanceof RouteItem ? $mounted->routes[self::routeKey($route)] ?? null : null;
+        if ($app !== null) {
+            return self::allowsApp($app);
         }
         $plugin = $fields['plugin'] ?? null;
-        if (is_string($plugin) && $plugin !== '' && $plugin !== 'sandadmin') {
-            return self::pluginNameApp($plugin, $paths, $known);
-        }
-
-        return null;
-    }
-
-    /**
-     * @param array<string, string> $known
-     */
-    private static function callbackApp(
-        mixed $callback,
-        KernelPaths $paths,
-        array $known,
-        bool $packagedOnly,
-    ): ?string {
-        if ($callback instanceof \Closure) {
-            if (self::isContractCallback($callback)) {
-                return null;
-            }
-            $reflection = new \ReflectionFunction($callback);
-            $file = $reflection->getFileName();
-            if (is_string($file) && $file !== '') {
-                $fromFile = self::fileApp($file, $paths, $known, $packagedOnly);
-                if ($fromFile !== null) {
-                    return $fromFile;
-                }
-            }
-            $scopeClass = $reflection->getClosureScopeClass()?->getName();
-
-            return is_string($scopeClass) ? self::classApp($scopeClass, $paths, $known, $packagedOnly) : null;
-        }
-        if (is_array($callback)) {
-            $target = $callback[0] ?? null;
-            if (is_object($target)) {
-                return self::classApp($target::class, $paths, $known, $packagedOnly);
-            }
-
-            return is_string($target) && $target !== ''
-                ? self::classApp($target, $paths, $known, $packagedOnly)
-                : null;
-        }
-        if (is_string($callback) && $callback !== '') {
-            foreach (['@', '::'] as $separator) {
-                if (str_contains($callback, $separator)) {
-                    [$className] = explode($separator, $callback, 2);
-
-                    return $className !== '' ? self::classApp($className, $paths, $known, $packagedOnly) : null;
-                }
-            }
-            if (function_exists($callback)) {
-                $file = (new \ReflectionFunction($callback))->getFileName();
-                if (is_string($file) && $file !== '') {
-                    $fromFile = self::fileApp($file, $paths, $known, $packagedOnly);
-                    if ($fromFile !== null) {
-                        return $fromFile;
-                    }
-                }
-            }
-
-            return self::namespaceApp($callback, $paths, $known);
-        }
-        if (is_object($callback)) {
-            return self::classApp($callback::class, $paths, $known, $packagedOnly);
-        }
-
-        return null;
-    }
-
-    /**
-     * @param array<string, string> $known
-     */
-    private static function classApp(
-        string $className,
-        KernelPaths $paths,
-        array $known,
-        bool $packagedOnly,
-    ): ?string {
-        if (class_exists($className)) {
-            $file = (new \ReflectionClass($className))->getFileName();
-            if (is_string($file)) {
-                $fromFile = self::fileApp($file, $paths, $known, $packagedOnly);
-                if ($fromFile !== null) {
-                    return $fromFile;
-                }
-            }
-        }
-
-        return self::namespaceApp($className, $paths, $known);
-    }
-
-    /**
-     * @param array<string, string> $known
-     */
-    private static function namespaceApp(string $symbol, KernelPaths $paths, array $known): ?string
-    {
-        $segments = explode('\\', ltrim($symbol, '\\'), 3);
-        if ($segments[0] !== 'plugin') {
-            return null;
-        }
-        $firm = $segments[1] ?? '';
-        if ($firm === '' || $firm === 'sandadmin') {
-            return null;
-        }
-
-        return self::pluginNameApp($firm, $paths, $known);
-    }
-
-    /**
-     * @param array<string, string> $known
-     */
-    private static function pluginNameApp(string $plugin, KernelPaths $paths, array $known): ?string
-    {
-        if ($plugin === '' || $plugin === 'sandadmin') {
-            return null;
+        if (!is_string($plugin) || $plugin === '' || $plugin === 'sandadmin') {
+            return true;
         }
         $key = str_replace('-', '', $plugin);
-        if (isset($known[$key])) {
-            return $known[$key];
-        }
-        foreach (glob($paths->pluginDir() . '/*', GLOB_ONLYDIR) ?: [] as $dir) {
-            $candidate = basename($dir);
-            if ($candidate !== 'sandadmin' && ($candidate === $plugin || str_replace('-', '', $candidate) === $key)) {
-                return $candidate;
-            }
-        }
-        $ledger = self::runtimeLedger();
-        if ($ledger !== null) {
-            if ($ledger->snapshot($plugin) !== null) {
-                return $plugin;
-            }
-            foreach (array_keys($ledger->installedVersions()) as $code) {
-                if (str_replace('-', '', $code) === $key) {
-                    return $code;
-                }
-            }
-        }
-        if (is_dir($paths->hostConfigDir('plugin/' . $plugin))) {
-            return null;
-        }
+        $app = $mounted->packaged[$key] ?? self::diskPackaged(KernelLocationGuard::assert(base_path()))[$key] ?? null;
 
-        return $plugin;
+        return $app === null || self::allowsApp($app);
+    }
+
+    /** $app 是插件目录名。 */
+    public static function allowsApp(string $app): bool
+    {
+        $ledger = self::runtimeLedger();
+
+        return $ledger !== null && self::allows(KernelLocationGuard::assert(base_path()), $ledger, $app);
+    }
+
+    /** 同一方法与路径不能重复注册，因此方法集合加路径足以标识一条路由。 */
+    public static function routeKey(RouteItem $route): string
+    {
+        return json_encode([$route->getMethods(), $route->getPath()], JSON_THROW_ON_ERROR);
     }
 
     /**
-     * @param array<string, string> $packaged
+     * 插件目录可以是软链接，PHP 报告的文件名是解析后的路径，两种前缀都登记。
+     *
+     * @return array<string, string> 目录前缀 => 插件目录名
      */
-    private static function routeFileApp(string $file, KernelPaths $paths, array $packaged): ?string
+    public static function pluginRoots(KernelPaths $paths): array
     {
-        $candidate = self::fileApp($file, $paths, $packaged, true);
-        if ($candidate !== null) {
-            return $candidate;
+        $roots = [];
+        foreach (self::diskPackaged($paths) as $app) {
+            $dir = $paths->pluginDir($app);
+            foreach ([$dir, realpath($dir)] as $root) {
+                if (is_string($root)) {
+                    $roots[str_replace('\\', '/', $root) . '/'] = $app;
+                }
+            }
         }
-        $normalized = str_replace('\\', '/', $file);
-        foreach ($packaged as $app) {
-            if (str_ends_with($normalized, "/{$app}/config/route.php")) {
+
+        return $roots;
+    }
+
+    /** @param array<string, string> $roots */
+    public static function fileApp(string $file, array $roots): ?string
+    {
+        $file = AssemblyFileStream::pathFromUri($file) ?? str_replace('\\', '/', $file);
+        foreach ($roots as $root => $app) {
+            if (str_starts_with($file, $root)) {
                 return $app;
             }
         }
@@ -403,57 +203,30 @@ final readonly class PluginActivation
         return null;
     }
 
-    /**
-     * @param array<string, string> $known
-     */
-    private static function fileApp(
-        string $file,
-        KernelPaths $paths,
-        array $known,
-        bool $packagedOnly,
-    ): ?string {
-        $streamPrefix = AssemblyFileStream::SCHEME . '://';
-        if (str_starts_with($file, $streamPrefix)) {
-            $file = substr($file, strlen($streamPrefix));
-            if (preg_match('/^\/[A-Za-z]:\//', $file) === 1) {
-                $file = substr($file, 1);
+    /** @param array<string, string> $roots */
+    private static function callbackApp(mixed $callback, array $roots): ?string
+    {
+        if (is_string($callback)) {
+            $callback = explode('@', str_replace('::', '@', $callback), 2);
+            if (count($callback) === 1 && function_exists($callback[0])) {
+                return self::fileApp((string) (new \ReflectionFunction($callback[0]))->getFileName(), $roots);
             }
         }
-        $normalized = str_replace('\\', '/', $file);
-        $pluginRoot = $paths->pluginDir() . '/';
-        if (!str_starts_with($normalized, $pluginRoot)) {
-            $resolved = is_file($file) ? realpath($file) : false;
-            if (!is_string($resolved)) {
-                return null;
-            }
-            $normalized = str_replace('\\', '/', $resolved);
-            if (!str_starts_with($normalized, $pluginRoot)) {
-                return null;
-            }
+        if ($callback instanceof \Closure) {
+            return self::fileApp((string) (new \ReflectionFunction($callback))->getFileName(), $roots);
         }
-        $inside = substr($normalized, strlen($pluginRoot));
-        $slash = strpos($inside, '/');
-        if ($slash === false) {
-            return null;
-        }
-        $candidate = substr($inside, 0, $slash);
-        if ($candidate === '' || $candidate === 'sandadmin') {
-            return null;
-        }
-        if ($packagedOnly && !in_array($candidate, $known, true)) {
+        $target = is_array($callback) ? $callback[0] ?? null : $callback;
+        if (!is_object($target) && !(is_string($target) && class_exists($target))) {
             return null;
         }
 
-        return $candidate;
+        return self::fileApp((string) (new \ReflectionClass($target))->getFileName(), $roots);
     }
 
     private static function isContractCallback(mixed $callback): bool
     {
-        if (!$callback instanceof \Closure) {
-            return false;
-        }
-
-        return (new \ReflectionFunction($callback))->getClosureScopeClass()?->getName() === PluginHttpEntry::class;
+        return $callback instanceof \Closure
+            && (new \ReflectionFunction($callback))->getClosureScopeClass()?->getName() === PluginHttpEntry::class;
     }
 
     /** @return array<string, string> 请求侧插件名 => 插件目录名 */
@@ -473,9 +246,7 @@ final readonly class PluginActivation
 
     private static function hasManifest(KernelPaths $paths, string $app): bool
     {
-        $pluginPath = $paths->pluginDir($app);
-        $manifest = $pluginPath . '/manifest.json';
-        clearstatcache(true, $pluginPath);
+        $manifest = $paths->pluginDir($app) . '/manifest.json';
         clearstatcache(true, $manifest);
 
         return is_file($manifest);

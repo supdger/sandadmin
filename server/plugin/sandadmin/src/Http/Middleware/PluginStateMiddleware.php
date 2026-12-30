@@ -21,11 +21,17 @@ use Webman\MiddlewareInterface;
  * 插件应用请求（默认路由、注解路由、旧式路由、静态文件）的启停闸；
  * 宿主全局中间件不作用于插件应用，故以 '@' 键单独挂载。
  */
-final class PluginStateMiddleware implements MiddlewareInterface
+final readonly class PluginStateMiddleware implements MiddlewareInterface
 {
+    /** @param string|null $app 固定归属的插件目录名；空表示按请求判定 */
+    public function __construct(private ?string $app = null)
+    {
+    }
+
     public function process(Request $request, callable $handler): Response
     {
-        if (!PluginActivation::allowsHttpRequest($request)) {
+        $allowed = $this->app === null ? PluginActivation::allowsHttpRequest($request) : PluginActivation::allowsApp($this->app);
+        if (!$allowed) {
             $contexts = new RequestContextStore();
             $requestId = $contexts->ensure($request)->requestId;
             $contexts->clear();

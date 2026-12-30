@@ -17,7 +17,6 @@ use support\Log;
 use Webman\Bootstrap;
 use Webman\Config;
 use Webman\Middleware;
-use Webman\Route;
 use Webman\Util;
 use Workerman\Events\Select;
 use Workerman\Worker;
@@ -237,8 +236,7 @@ if (is_file($pluginRouteManifest)) {
         }
     }
 }
-Route::load(array_values(array_filter(
+\Sandadmin\Infra\HostRoute::load(array_values(array_filter(
     $paths,
     static fn (string $path): bool => !\Sandadmin\Bootstrap\PluginActivation::skipsRouteFile($path . '/route.php', $blockedPlugins),
 )));
-\Sandadmin\Bootstrap\PluginActivation::mountRoutes($kernelPaths);
