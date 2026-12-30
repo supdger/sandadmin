@@ -1,0 +1,5 @@
+Patched auto-audit.sh with Sol rule 5
+auto-audit.sh syntax OK
+PR #278 state|head: OPEN|2c0d1a6544512922d6a81e8e73f8ca87ba1f9ad9
+MERGED #278 cleanly
+Refreshed live-monitor.sh
