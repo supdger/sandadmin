@@ -2408,7 +2408,7 @@ final class MigrationRunner
                     throw new MigrationConsistencyException("插件 {$file->namespace}/{$terminalVersion} 表索引审定结构非法");
                 }
                 $priorTable = $priorObjects[$objectKey] ?? null;
-                $priorIndexList = is_array($priorTable) && is_array($priorTable['indexes'] ?? null)
+                $priorIndexes = is_array($priorTable) && is_array($priorTable['indexes'] ?? null)
                     ? $priorTable['indexes']
                     : [];
                 foreach ($indexes as $indexName => $indexDefinition) {
@@ -2416,7 +2416,7 @@ final class MigrationRunner
                         throw new MigrationConsistencyException("插件 {$file->namespace}/{$terminalVersion} 索引审定结构非法");
                     }
                     $isPrimary = ($indexDefinition['primary'] ?? false) === true || strtolower($indexName) === 'primary';
-                    if ($isPrimary || array_key_exists($indexName, $priorIndexList)) {
+                    if ($isPrimary || array_key_exists($indexName, $priorIndexes)) {
                         continue;
                     }
                     $schemaPart = substr($objectKey, strlen('table:'));
