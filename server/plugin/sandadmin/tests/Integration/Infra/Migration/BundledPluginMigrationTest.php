@@ -98,6 +98,34 @@ final class BundledPluginMigrationTest extends TestCase
         ));
     }
 
+    public function testInterruptedMixedNamespaceBatchCanBeAbortedAndRetried(): void
+    {
+        $this->connection()->executeStatement('CREATE TABLE sand_hello_note (id bigint)');
+
+        [$failedCode] = $this->runMigration(['up', '--recovery-point=mixed-batch-' . bin2hex(random_bytes(4))]);
+        self::assertSame(5, $failedCode);
+        $attemptId = $this->connection()->fetchOne(
+            'SELECT id FROM sand_system_migration_attempt WHERE open_slot = 1',
+        );
+        self::assertIsString($attemptId);
+        $this->connection()->executeStatement('DROP TABLE sand_hello_note');
+
+        [$abortCode, $abortOutput] = $this->runMigration([
+            'reconcile',
+            '--attempt=' . $attemptId,
+            '--resolve=abort',
+            '--evidence=mixed-batch-clean-abort',
+        ]);
+        self::assertSame(0, $abortCode, $abortOutput);
+        self::assertSame('aborted', $this->connection()->fetchOne(
+            'SELECT state FROM sand_system_migration_attempt WHERE id = ' . $this->connection()->quote($attemptId),
+        ));
+
+        [$retryCode, $retryOutput] = $this->runMigration(['up', '--recovery-point=mixed-retry-' . bin2hex(random_bytes(4))]);
+        self::assertSame(0, $retryCode, $retryOutput);
+        self::assertTrue($this->tableExists('sand_hello_note'));
+    }
+
     public function testCommandLineInstallRegistersBundledPluginBeforeLockAndRetriesSafely(): void
     {
         $manifestPath = $this->serverRoot . '/plugin/sand-hello/manifest.json';
