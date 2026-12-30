@@ -1,0 +1,3 @@
+Detected Antigravity Claude fallback model: claude-sonnet-5-5-low
+patched from v114
+Patched auto-fix.sh and cleared /Users/supdger/agent-work/assistant/auto-fix-seen.txt
