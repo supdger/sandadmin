@@ -27,16 +27,17 @@ final class PackageOpsToolTest extends TestCase
         self::assertStringContainsString('$connection = openPackageDb(true);', $source);
     }
 
-    public function testRecoverMemoryShortcutSkipsWhenBackupsRemain(): void
+    public function testRecoverUsesLazyRealRegistryWhenDbConfigured(): void
     {
         $root = dirname(__DIR__, 6);
         $source = file_get_contents($root . '/tools/package-ops');
         self::assertIsString($source);
-        // 空账本捷径必须同时确认无 journal 且无 backup-* 残留：
-        // 有备份时用 MemoryPluginRegistry 会把真插件误判成孤儿删除
-        self::assertStringContainsString(
-            "(glob(\$workDir . '/*.json') ?: []) === [] && (glob(\$workDir . '/backup-*') ?: []) === []",
-            $source,
-        );
+        // recover 在库有配置时必须接真账本（空账本会把真插件误判成孤儿）；
+        // 连接是惰性的：库连不上不拦纯文件恢复，结案失败才如实报告
+        self::assertStringContainsString('$dbConfigured', $source);
+        self::assertStringContainsString('库连不上不拦恢复', $source);
+        self::assertStringContainsString('new DbalPluginRegistry($connection)', $source);
+        // 完全没配置数据库且没有 journal 时才允许内存账本做纯文件恢复
+        self::assertStringContainsString('if (!$dbConfigured)', $source);
     }
 }

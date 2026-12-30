@@ -61,7 +61,8 @@ function hasPackageDbEnv(): bool
     return getenv('DB_PASSWORD') !== false;
 }
 
-function openPackageDb(bool $memoryHint, bool $mountLegacyPolicy = true): Connection
+/** @return array<string, mixed> 连接参数；未配置或非法时按原口径写错退出 */
+function resolvePackageDbParams(bool $memoryHint): array
 {
     $dbUrl = getenv('SAND_DB_URL');
     $params = null;
@@ -98,7 +99,12 @@ function openPackageDb(bool $memoryHint, bool $mountLegacyPolicy = true): Connec
         exit(2);
     }
 
-    $connection = DriverManager::getConnection($params);
+    return $params;
+}
+
+function openPackageDb(bool $memoryHint, bool $mountLegacyPolicy = true): Connection
+{
+    $connection = DriverManager::getConnection(resolvePackageDbParams($memoryHint));
     try {
         $native = $connection->getNativeConnection();
     } catch (\Throwable $error) {
@@ -371,16 +377,15 @@ if ($command === 'check') {
     exit(0);
 }
 
-// recover 只在有未完结操作时需要登记口与数据库；装/升/卸总是需要。真实数据库驱动、版本与扩展能力
-// 只从同一个目标连接实测；--registry memory 是本地演练，因缺少真实事实会在安装闸 fail-closed。
-// 无 journal 但留有 backup-* 时不能用空账本糊弄：孤儿判定要靠真实登记，
-// 否则会把仍在安装中的插件唯一备份误判成孤儿删掉。
+// 装/升/卸总是需要真实登记口与数据库，驱动、版本与扩展能力只从同一个目标连接实测；
+// --registry memory 是本地演练，因缺少真实事实会在安装闸 fail-closed。
+// recover 只有结案才需要动账：库有配置就接真账本（惰性连接，连不上不拦——
+// 孤儿备份挪回、暂存回收都是纯文件判断不查账，真到结案时连接失败会如实进 notes、
+// journal 保留）；完全没配置且无任何 journal 时才退回内存账本做纯文件恢复。
 $registry = null;
 $databaseFacts = null;
 $migrationExecutor = null;
-if ($command === 'recover' && (glob($workDir . '/*.json') ?: []) === [] && (glob($workDir . '/backup-*') ?: []) === []) {
-    $registry = new MemoryPluginRegistry();
-} elseif ($options['registry'] === 'memory') {
+if ($options['registry'] === 'memory') {
     // 仅供本地无库演练：账本落 work-dir 下 registry.state（刻意不叫
     // .json，免得被 recoverPending 当成 journal 扫描），跨命令进程的
     // 装/升/卸才读到同一状态；不产生真实登记
@@ -390,6 +395,36 @@ if ($command === 'recover' && (glob($workDir . '/*.json') ?: []) === [] && (glob
         // 账本打不开时报干净失败退出，不能让构造异常以裸错误冒出来
         fwrite(STDERR, '  ' . PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()]) . "\n");
         exit(1);
+    }
+} elseif ($command === 'recover') {
+    $dbConfigured = (is_string(getenv('SAND_DB_URL')) && getenv('SAND_DB_URL') !== '') || hasPackageDbEnv();
+    if (!$dbConfigured) {
+        if ((glob($workDir . '/*.json') ?: []) !== []) {
+            fwrite(STDERR, PackageText::message('cli_db_missing', ['hint' => '']) . "\n");
+            exit(2);
+        }
+        $registry = new MemoryPluginRegistry();
+    } else {
+        $connection = DriverManager::getConnection(resolvePackageDbParams(true));
+        try {
+            $native = $connection->getNativeConnection();
+            if ($native instanceof \PDO) {
+                try {
+                    LegacyIdPolicy::mountPdo($native);
+                } catch (\Throwable) {
+                    // 挂载失败不拦恢复：结案真用到库时会按实际错误进 notes
+                }
+            }
+        } catch (\Throwable) {
+            // 库连不上不拦恢复：文件层面清理照做，结案失败会保留 journal 如实报告
+        }
+        $registry = new DbalPluginRegistry($connection);
+        $recoveryPoint = is_string($options['recovery-point']) ? $options['recovery-point'] : '';
+        $migrationExecutor = new DbalMigrationExecutor(
+            $connection,
+            $recoveryPoint,
+            PackageTrustAudit::resolveCliActor(),
+        );
     }
 } else {
     $connection = openPackageDb(true);
