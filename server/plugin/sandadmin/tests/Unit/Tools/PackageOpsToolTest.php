@@ -26,4 +26,17 @@ final class PackageOpsToolTest extends TestCase
         self::assertStringContainsString('$connection = openPackageDb(false, false);', $source);
         self::assertStringContainsString('$connection = openPackageDb(true);', $source);
     }
+
+    public function testRecoverMemoryShortcutSkipsWhenBackupsRemain(): void
+    {
+        $root = dirname(__DIR__, 6);
+        $source = file_get_contents($root . '/tools/package-ops');
+        self::assertIsString($source);
+        // 空账本捷径必须同时确认无 journal 且无 backup-* 残留：
+        // 有备份时用 MemoryPluginRegistry 会把真插件误判成孤儿删除
+        self::assertStringContainsString(
+            "(glob(\$workDir . '/*.json') ?: []) === [] && (glob(\$workDir . '/backup-*') ?: []) === []",
+            $source,
+        );
+    }
 }
