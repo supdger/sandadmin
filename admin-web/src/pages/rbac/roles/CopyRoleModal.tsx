@@ -46,7 +46,7 @@ export function CopyRoleModal({ role, onClose, onCopied }: CopyRoleModalProps) {
     setPending(true);
     setError('');
     try {
-      const copied = await copyRole(role.id, { name: trimmed }, submitKey);
+      const copied = await copyRole(role.id, { name: trimmed, confirm: true }, submitKey);
       onCopied(copied);
       onClose();
     } catch (err) {

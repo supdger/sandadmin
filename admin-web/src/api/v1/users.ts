@@ -40,6 +40,8 @@ export interface UserWrite {
   post_id?: Id | null;
   role_ids: Id[];
   status?: UserStatus;
+  /** 高危授权写的服务端二次确认标记；只在用户确认后由页面置真。 */
+  confirm?: boolean;
 }
 
 /** 更新用户入参：字段同 UserWrite 但不含 password，改密码走 reset-password。 */
@@ -92,18 +94,21 @@ export function updateUser(userId: Id, body: UserUpdate): Promise<User> {
 
 export function deleteUser(
   userId: Id,
-  options?: { transferToUserId?: Id | null },
+  options?: { transferToUserId?: Id | null; confirm?: boolean },
 ): Promise<EmptyResult> {
-  const body =
-    options?.transferToUserId === undefined
-      ? undefined
-      : { transfer_to_user_id: options.transferToUserId };
-  return adminDelete<EmptyResult>(userPath(userId), body);
+  const body: { transfer_to_user_id?: Id | null; confirm?: boolean } = {};
+  if (options?.transferToUserId !== undefined) {
+    body.transfer_to_user_id = options.transferToUserId;
+  }
+  if (options?.confirm === true) {
+    body.confirm = true;
+  }
+  return adminDelete<EmptyResult>(userPath(userId), Object.keys(body).length === 0 ? undefined : body);
 }
 
 export function updateUserStatus(
   userId: Id,
-  body: { status: UserStatus; transfer_to_user_id?: Id | null },
+  body: { status: UserStatus; transfer_to_user_id?: Id | null; confirm?: boolean },
 ): Promise<EmptyResult> {
   return adminPut<EmptyResult>(`${userPath(userId)}/status`, body);
 }
@@ -113,11 +118,14 @@ export function getUserDisableCheck(userId: Id): Promise<DisableCheckItem[]> {
 }
 
 export function resetUserPassword(userId: Id, password: string): Promise<EmptyResult> {
-  return adminPost<EmptyResult>(`${userPath(userId)}/reset-password`, { password });
+  return adminPost<EmptyResult>(`${userPath(userId)}/reset-password`, { password, confirm: true });
 }
 
-export function assignUserRoles(userId: Id, roleIds: Id[]): Promise<EmptyResult> {
-  return adminPut<EmptyResult>(`${userPath(userId)}/roles`, { role_ids: roleIds });
+export function assignUserRoles(userId: Id, roleIds: Id[], confirm = false): Promise<EmptyResult> {
+  return adminPut<EmptyResult>(`${userPath(userId)}/roles`, {
+    role_ids: roleIds,
+    ...(confirm ? { confirm: true } : {}),
+  });
 }
 
 export function exportUsers(body?: UserExportBody): Promise<TaskAccepted> {
