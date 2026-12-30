@@ -65,6 +65,15 @@ final class MemoryLeasePort implements LifecycleLeasePort
         }
     }
 
+    public function fenced(LifecycleLease $lease, \Closure $write): mixed
+    {
+        if (!$this->verify($lease)) {
+            throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, 'lease');
+        }
+
+        return $write->__invoke();
+    }
+
     public function release(LifecycleLease $lease): void
     {
         if ($this->active !== null && $this->active->fenceToken === $lease->fenceToken) {

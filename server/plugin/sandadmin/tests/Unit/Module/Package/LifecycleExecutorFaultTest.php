@@ -295,6 +295,121 @@ final class LifecycleExecutorFaultTest extends TestCase
         self::assertTrue($recoverResult['recovery_required'] ?? false);
     }
 
+    public function testPartiallyCommittedPostgresUpgradeIsNeverRestoredToTheOldRunnableState(): void
+    {
+        $registry = new MemoryPluginRegistry();
+        $first = $this->makeExecutor($registry, migrationPort: $this->makeFakeMigration('pgsql', 'db:pg'));
+        self::assertSame('ok', $first->install($this->zip('partial', 'sand-partial'), null, allowUnsigned: true)['result']);
+        self::assertSame('ok', $first->enable('sand-partial')['result']);
+
+        $partial = new class implements MigrationPort {
+            public function acquireLock(string $connectionName): void
+            {
+            }
+
+            public function releaseLock(string $connectionName): void
+            {
+            }
+
+            public function migrate(string $app, string $namespace, string $pluginPath, string $driver, array $context = []): MigrationReceipt
+            {
+                return new MigrationReceipt(
+                    namespace: $namespace,
+                    batchId: '',
+                    driver: $driver,
+                    succeeded: false,
+                    appliedVersions: ['0002'],
+                    unconfirmedResidue: true,
+                    errorCode: ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
+                    detail: 'second migration failed',
+                );
+            }
+
+            public function verifyOwnership(string $app, string $databaseIdentity, array $entries): array
+            {
+                return ['verified' => true, 'unconfirmed' => false, 'missing' => [], 'problems' => []];
+            }
+
+            public function dropOwnedObject(OwnershipRecord $entry): bool
+            {
+                return true;
+            }
+        };
+        $executor = $this->makeExecutor($registry, migrationPort: $partial);
+
+        $result = $executor->upgrade($this->zip('partial-up', 'sand-partial', ['version' => '0.2.0']), null, allowUnsigned: true);
+
+        self::assertTrue($result['recovery_required'] ?? false);
+        self::assertTrue($result['migration_committed'] ?? false);
+        self::assertFalse($result['rolled_back'] ?? true);
+        self::assertSame(PluginState::Broken, $registry->pluginRecord('sand-partial')?->state);
+        self::assertFalse($registry->isExecutable('sand-partial'));
+        self::assertSame('failed', $executor->enable('sand-partial')['result']);
+        $journal = new PackageJournal($this->dir . '/work');
+        $pending = $journal->pendingIds();
+        self::assertCount(1, $pending);
+        $entry = $journal->readEntry($pending[0]);
+        self::assertNotNull($entry);
+        self::assertIsString($entry['backup']);
+        self::assertDirectoryExists($entry['backup'], '旧版文件只作恢复证据保留，不得放回运行目录');
+        $manifest = (string) file_get_contents($this->repoDir . '/server/plugin/sand-partial/manifest.json');
+        self::assertStringContainsString('0.2.0', $manifest);
+        self::assertSame('failed', $executor->recover()['result']);
+        self::assertSame([$pending[0]], $journal->pendingIds());
+    }
+
+    public function testExecutorOvertakenMidTaskLeavesOnlyTheRecoveryMarker(): void
+    {
+        $registry = new MemoryPluginRegistry();
+        $leasePort = new MemoryLeasePort();
+        $queue = new MemoryLifecycleQueue();
+        $migration = new class ($leasePort) implements MigrationPort {
+            public function __construct(private readonly MemoryLeasePort $leasePort)
+            {
+            }
+
+            public function acquireLock(string $connectionName): void
+            {
+            }
+
+            public function releaseLock(string $connectionName): void
+            {
+            }
+
+            public function migrate(string $app, string $namespace, string $pluginPath, string $driver, array $context = []): MigrationReceipt
+            {
+                $this->leasePort->occupyByOther();
+
+                return new MigrationReceipt($namespace, '', $driver, true);
+            }
+
+            public function verifyOwnership(string $app, string $databaseIdentity, array $entries): array
+            {
+                return ['verified' => true, 'unconfirmed' => false, 'missing' => [], 'problems' => []];
+            }
+
+            public function dropOwnedObject(OwnershipRecord $entry): bool
+            {
+                return true;
+            }
+        };
+        $zip = $this->zip('taken', 'sand-taken');
+        $task = $queue->enqueue('plugin_install', 'sand-taken', 'cli', 'req-taken', hash('sha256', 'taken'), 'cli', 'ops@host', [
+            'zip' => $zip,
+            'allow_unsigned' => true,
+        ]);
+        $assembly = new ContractAssemblyPort();
+
+        $this->makeExecutor($registry, queue: $queue, leasePort: $leasePort, migrationPort: $migration, assemblyPort: $assembly)
+            ->claimAndExecute($task->publicId);
+
+        $after = $queue->find($task->publicId);
+        self::assertSame(LifecycleTask::STATE_RECOVERING, $after?->state);
+        self::assertTrue($after->recoveryRequired);
+        self::assertNull($assembly->currentReleaseId(), '失租后不得发布');
+        self::assertNull($registry->installedVersion('sand-taken'));
+    }
+
     public function testCompatGateBlocksReservedNamespaceAndMissingExtension(): void
     {
         $registry = new MemoryPluginRegistry();

@@ -279,6 +279,36 @@ final class DatabaseLeaseLock
         }
     }
 
+    /**
+     * 在持有锁行排他锁的事务内执行库外发布动作：动作期间后继执行器无法领取租约，
+     * 已被接管或过期的旧持有人在动作开始前即被拒绝。
+     *
+     * @template T
+     * @param \Closure(): T $write
+     * @return T
+     *
+     * @throws LockUnavailable
+     */
+    public function fenced(DatabaseLease $lease, \Closure $write): mixed
+    {
+        $this->conn->beginTransaction();
+        try {
+            $this->guard($lease, $this->conn);
+            $result = $write->__invoke();
+        } catch (\Throwable $error) {
+            $this->rollbackQuietly();
+            throw $error;
+        }
+        try {
+            $this->conn->commit();
+        } catch (\Throwable) {
+            // 事务内只有行锁、没有库内写入；发布动作已完成，弃用结果不明的会话即可
+            $this->discardSession();
+        }
+
+        return $result;
+    }
+
     /** @return array<string, mixed> */
     private function lockRow(LockResource $resource): array
     {

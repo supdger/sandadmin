@@ -73,28 +73,7 @@ final class PackageContractLifecycleTest extends TestCase
         $repo = $this->makeRepo();
         try {
             $this->writeFragment($repo, 'sand-bad', self::BAD_FRAGMENT);
-            $this->withPackageOpsEnabled(function () use ($repo): void {
-                $owner = $this->ownerActor('13700088001', 'pkgconflict', '契约冲突人');
-                $ops = new PackageOps(self::$conn);
-                $accepted = $ops->install('flow', $owner, 'req-pkg-conflict');
-                $this->assertSame(200, $accepted['status']);
-                $requestId = $this->requestId($accepted);
-                $ops->advance($requestId);
-
-                $row = self::$conn->fetchAssociative(
-                    'SELECT state, stage, rolled_back, error_code, executor_id'
-                    . ' FROM sand_system_lifecycle_request WHERE public_id = ?',
-                    [$requestId],
-                );
-                $this->assertIsArray($row);
-                $this->assertSame('queued', $row['state'], '网页只统一登记，契约判定归真实执行器');
-                $this->assertNull($row['error_code']);
-                $this->assertNull($row['executor_id']);
-                $this->assertSame(0, OrgSql::int(self::$conn->fetchOne(
-                    "SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow'",
-                )));
-                $this->assertFileDoesNotExist($repo . '/server/plugin/sandadmin/config/route.generated.php');
-            });
+            $this->assertWebInstallRejected($repo, '13700088001', 'pkgconflict', '契约冲突人');
         } finally {
             self::removeTree($repo);
         }
@@ -105,38 +84,28 @@ final class PackageContractLifecycleTest extends TestCase
         $repo = $this->makeRepo();
         try {
             self::copyTree(self::fixtureDir('sand-hello'), $repo . '/server/plugin/sand-hello');
-            $this->withPackageOpsEnabled(function () use ($repo): void {
-                $owner = $this->ownerActor('13700088002', 'pkgcontract', '契约通过人');
-                $ops = new PackageOps(self::$conn);
-                $accepted = $ops->install('flow', $owner, 'req-pkg-contract-ok');
-                $this->assertSame(200, $accepted['status']);
-                $requestId = $this->requestId($accepted);
-                $ops->advance($requestId);
-
-                $this->assertSame('queued', self::$conn->fetchOne(
-                    'SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?',
-                    [$requestId],
-                ));
-                $this->assertSame(0, OrgSql::int(self::$conn->fetchOne(
-                    "SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow'",
-                )));
-                $this->assertFileDoesNotExist($repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
-            });
+            $this->assertWebInstallRejected($repo, '13700088002', 'pkgcontract', '契约通过人');
         } finally {
             self::removeTree($repo);
         }
     }
 
-    /** @param array{status: int, body: array<string, mixed>} $response */
-    private function requestId(array $response): string
+    private function assertWebInstallRejected(string $repo, string $phone, string $username, string $nickname): void
     {
-        $data = $response['body']['data'] ?? null;
-        $this->assertIsArray($data);
-        $id = $data['request_id'] ?? '';
-        $this->assertIsString($id);
-        $this->assertNotSame('', $id);
-
-        return $id;
+        $this->withPackageOpsEnabled(function () use ($repo, $phone, $username, $nickname): void {
+            $owner = $this->ownerActor($phone, $username, $nickname);
+            $denied = (new PackageOps(self::$conn))->install('flow', $owner, 'req-' . $username);
+            $this->assertSame(403, $denied['status'], '网页没有可执行的安装包输入，入队前拒绝');
+            $this->assertSame(0, OrgSql::int(self::$conn->fetchOne(
+                'SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE requested_by = ?',
+                [$owner->userId],
+            )));
+            $this->assertSame(0, OrgSql::int(self::$conn->fetchOne(
+                "SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow'",
+            )));
+            $this->assertFileDoesNotExist($repo . '/server/plugin/sandadmin/config/route.generated.php');
+            $this->assertFileDoesNotExist($repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
+        });
     }
 
     private function ownerActor(string $phone, string $username, string $nickname): OrgActor

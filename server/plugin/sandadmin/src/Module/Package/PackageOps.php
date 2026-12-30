@@ -38,6 +38,12 @@ final class PackageOps
         ],
     ];
 
+    /**
+     * 网页能受理并由唯一执行器跑到终态的申请类型。网页拿不到执行器要求的安装包，
+     * 批量升级与系统升级也没有执行器，一律在入队前拒绝，避免占住全局队列。
+     */
+    private const WEB_EXECUTABLE_KINDS = ['plugin_uninstall'];
+
     public function __construct(private readonly Connection $connection)
     {
     }
@@ -221,6 +227,10 @@ final class PackageOps
         if ($this->installedVersion($code) !== null) {
             return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_ALREADY_INSTALLED, '「' . $entry['name'] . '」已经装好了', [], $requestId);
         }
+        $unsupported = $this->rejectUnexecutable('plugin_install', $requestId);
+        if ($unsupported !== null) {
+            return $unsupported;
+        }
         $fileId = $this->storePackage($fileName, $bytes, $actor->userId);
 
         return $this->enqueue($actor, 'plugin_install', $code, 'upload', null, $entry['version'], false, null, $fileId, $requestId, hash('sha256', $bytes));
@@ -272,7 +282,8 @@ final class PackageOps
             return ApiOutcome::fail(403, $update ? ErrorCodeRegistry::SYSTEM_UPDATE_OPERATION_FORBIDDEN : ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, $message, [], $requestId);
         }
         $busy = $this->connection->fetchOne(
-            'SELECT 1 FROM sand_system_lifecycle_request WHERE state IN (\'queued\', \'running\') LIMIT 1',
+            'SELECT 1 FROM sand_system_lifecycle_request WHERE state = \'running\''
+            . ' OR (state = \'queued\' AND kind NOT IN (\'plugin_upgrade_batch\', \'system_upgrade\')) LIMIT 1',
         );
         if ($busy !== false && $busy !== null) {
             return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_BUSY, '刚才已经有别的安装或升级开始了，做完后再试', [], $requestId);
@@ -349,6 +360,10 @@ final class PackageOps
         string $requestId,
         ?string $packageSha256 = null,
     ): array {
+        $unsupported = $this->rejectUnexecutable($kind, $requestId);
+        if ($unsupported !== null) {
+            return $unsupported;
+        }
         // 网页与 CLI 都登记同一种统一生命周期申请；网页进程绝不在这里直接执行包。
         $clientKey = 'pkg_' . bin2hex(random_bytes(16));
         $payload = [
@@ -397,6 +412,23 @@ final class PackageOps
             'request_id' => $task->publicId,
             'state' => 'queued',
         ], $requestId);
+    }
+
+    /** @return array{status: int, body: array<string, mixed>}|null */
+    private function rejectUnexecutable(string $kind, string $requestId): ?array
+    {
+        if (in_array($kind, self::WEB_EXECUTABLE_KINDS, true)) {
+            return null;
+        }
+        $system = $kind === 'system_upgrade';
+
+        return ApiOutcome::fail(
+            403,
+            $system ? ErrorCodeRegistry::SYSTEM_UPDATE_OPERATION_FORBIDDEN : ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN,
+            ErrorText::detail($system ? 'system_update_web_unsupported' : 'package_web_unsupported'),
+            [],
+            $requestId,
+        );
     }
 
     /** 只把上传字节存成安装包文件，不解析成可执行代码。 */

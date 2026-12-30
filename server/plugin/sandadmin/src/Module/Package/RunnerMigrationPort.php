@@ -10,6 +10,7 @@ namespace Sandadmin\Module\Package;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
+use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationLedger;
@@ -106,6 +107,7 @@ final class RunnerMigrationPort implements MigrationPort
         }
         $held = $this->locks[$connectionName];
         $conn = $held['conn'];
+        $versionsBefore = null;
         try {
             $dialect = MigrationDialect::fromConnection($conn);
             $migrationDir = $this->resolveMigrationDirectory($pluginPath, $driver, $namespace);
@@ -119,6 +121,8 @@ final class RunnerMigrationPort implements MigrationPort
                 throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['migration directory contains no migration files']);
             }
             $before = $this->appliedBoundary($schema, $namespace, $conn, $dialect);
+            $ledger = new MigrationLedger($conn);
+            $versionsBefore = $ledger->exists() ? $this->appliedUpVersions($ledger, $namespace) : [];
             $runner = new MigrationRunner(
                 $conn,
                 $catalog,
@@ -160,25 +164,71 @@ final class RunnerMigrationPort implements MigrationPort
                 unconfirmedResidue: false,
             );
         } catch (\Throwable $error) {
-            $unconfirmed = $dialectMaybe = null;
             try {
-                $dialectMaybe = MigrationDialect::fromConnection($conn);
-                $unconfirmed = $dialectMaybe === MigrationDialect::Mysql;
+                $transactionalDdl = MigrationDialect::fromConnection($conn) === MigrationDialect::Postgres;
             } catch (\Throwable) {
-                $unconfirmed = true;
+                $transactionalDdl = false;
             }
+            $settled = self::settleFailure(
+                $transactionalDdl,
+                $error,
+                $versionsBefore,
+                $versionsBefore === null ? null : $this->inspectAppliedMigrations($namespace, $connectionName),
+            );
+            $unconfirmed = $settled['unconfirmed'];
 
             return new MigrationReceipt(
                 namespace: $namespace,
                 batchId: '',
                 driver: $driver,
                 succeeded: false,
+                appliedVersions: $settled['applied'],
                 rolledBack: !$unconfirmed,
                 unconfirmedResidue: $unconfirmed,
                 errorCode: $unconfirmed ? ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED : ErrorCodeRegistry::INTERNAL_ERROR,
                 detail: $error->getMessage(),
             );
         }
+    }
+
+    /**
+     * 迁移失败后的结算：逐份迁移独立提交，事务性 DDL 只回滚失败的那一份。
+     * 只有账本可读、本次没有新增已提交版本且提交结果确定时，才允许声称已回滚。
+     *
+     * @param list<string>|null $versionsBefore 执行前账本已应用版本；null 表示尚未开始执行任何迁移
+     * @param array{committed: ?bool, versions: list<string>, problems: list<string>}|null $after 失败后经独立连接读到的账本
+     * @return array{applied: list<string>, unconfirmed: bool}
+     */
+    public static function settleFailure(bool $transactionalDdl, \Throwable $error, ?array $versionsBefore, ?array $after): array
+    {
+        $commitUnknown = false;
+        for ($cause = $error; $cause !== null; $cause = $cause->getPrevious()) {
+            if ($cause instanceof MigrationFailedException && $cause->commitUnknown) {
+                $commitUnknown = true;
+            }
+        }
+        $readable = $after === null || $after['committed'] !== null;
+        $applied = $versionsBefore === null || $after === null
+            ? []
+            : array_values(array_diff($after['versions'], $versionsBefore));
+
+        return [
+            'applied' => $applied,
+            'unconfirmed' => !$transactionalDdl || $commitUnknown || !$readable || $applied !== [],
+        ];
+    }
+
+    /** @return list<string> */
+    private function appliedUpVersions(MigrationLedger $ledger, string $namespace): array
+    {
+        $versions = [];
+        foreach ($ledger->rows() as $row) {
+            if ($row->namespace === $namespace && $row->direction === 'up' && $row->status === 'applied') {
+                $versions[] = $row->version;
+            }
+        }
+
+        return $versions;
     }
 
     /**
@@ -191,12 +241,7 @@ final class RunnerMigrationPort implements MigrationPort
         try {
             $conn = $this->connectionFactory->connect($connectionName);
             try {
-                $versions = [];
-                foreach ((new MigrationLedger($conn))->rows() as $row) {
-                    if ($row->namespace === $namespace && $row->direction === 'up' && $row->status === 'applied') {
-                        $versions[] = $row->version;
-                    }
-                }
+                $versions = $this->appliedUpVersions(new MigrationLedger($conn), $namespace);
 
                 return ['committed' => $versions !== [], 'versions' => $versions, 'problems' => []];
             } finally {

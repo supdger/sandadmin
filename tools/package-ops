@@ -463,6 +463,8 @@ if ($options['registry'] === 'memory') {
     $leasePort = new DbalLeasePort(
         new DatabaseLeaseLock($dbConn, $lockRegistry, $ownerId),
         $lockRegistry->resource(LifecycleLease::RESOURCE_KEY),
+        // 续租走独立连接：长迁移阻塞主连接期间租约仍持续有效
+        static fn (): DatabaseLeaseLock => new DatabaseLeaseLock(DriverManager::getConnection($dbParams), $lockRegistry, $ownerId),
     );
     $registry = new DbalPluginRegistry($dbConn, $leasePort);
     $queue = new DbalLifecycleQueue($dbConn);
@@ -491,7 +493,7 @@ if ($options['registry'] === 'memory') {
         new ManualRecoveryPoint($recoveryRef),
         PackageTrustAudit::resolveCliActor(),
     );
-    $assemblyPort = FileAssemblyPort::forWorkDir($workDir);
+    $assemblyPort = FileAssemblyPort::forWorkDir($workDir, $repoRoot);
     $compatGate = new PackageCompatGate($dbDriver, $capabilities['version'], $capabilities['extensions']);
 }
 if (!in_array($dbDriver, ['pgsql', 'mysql'], true)) {

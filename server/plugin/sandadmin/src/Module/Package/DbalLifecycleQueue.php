@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
+use Doctrine\DBAL\Platforms\SQLitePlatform;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 
@@ -19,9 +20,13 @@ use Sandadmin\Infra\Id\LegacyIdPolicy;
  */
 final class DbalLifecycleQueue implements LifecycleQueue
 {
+    private const CLAIMABLE_KINDS = '\'plugin_install\',\'plugin_upgrade\',\'plugin_uninstall\',\'plugin_enable\',\'plugin_disable\',\'plugin_recover\'';
+
     private ?bool $extendedSchema = null;
 
     private ?bool $payloadColumn = null;
+
+    private ?bool $lockTable = null;
 
     public function __construct(
         private readonly Connection $connection,
@@ -51,6 +56,7 @@ final class DbalLifecycleQueue implements LifecycleQueue
 
             return $existing;
         }
+        $this->settleUnclaimable($this->connection);
         $activeCount = $this->connection->fetchOne(
             'SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE state IN (\'queued\', \'running\')',
         );
@@ -185,23 +191,25 @@ final class DbalLifecycleQueue implements LifecycleQueue
             if ($this->hasExtendedSchema()) {
                 $connection->executeStatement(
                     'UPDATE sand_system_lifecycle_request SET state = \'recovering\', recovery_required = TRUE,'
-                    . ' error_code = :error_code, error_message = :error_message, finish_time = CURRENT_TIMESTAMP'
+                    . ' fence_token = :taken_fence, error_code = :error_code, error_message = :error_message, finish_time = CURRENT_TIMESTAMP'
                     . ' WHERE state = \'running\' AND (fence_token IS NULL OR fence_token < :fence)',
                     [
                         'error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
                         'error_message' => 'executor lost contact or lease was overtaken; recovery required',
                         'fence' => $fenceToken,
+                        'taken_fence' => $fenceToken,
                     ],
                 );
             }
+            $this->settleUnclaimable($connection);
             if ($publicId !== null) {
                 $row = $connection->fetchAssociative(
-                    $this->selectSql() . ' FROM sand_system_lifecycle_request WHERE public_id = ? AND state = \'queued\' AND kind IN (\'plugin_install\',\'plugin_upgrade\',\'plugin_uninstall\',\'plugin_enable\',\'plugin_disable\',\'plugin_recover\')',
+                    $this->selectSql() . ' FROM sand_system_lifecycle_request WHERE public_id = ? AND state = \'queued\' AND kind IN (' . self::CLAIMABLE_KINDS . ')',
                     [$publicId],
                 );
             } else {
                 $row = $connection->fetchAssociative(
-                    $this->selectSql() . ' FROM sand_system_lifecycle_request WHERE state = \'queued\' AND kind IN (\'plugin_install\',\'plugin_upgrade\',\'plugin_uninstall\',\'plugin_enable\',\'plugin_disable\',\'plugin_recover\') ORDER BY id ASC LIMIT 1',
+                    $this->selectSql() . ' FROM sand_system_lifecycle_request WHERE state = \'queued\' AND kind IN (' . self::CLAIMABLE_KINDS . ') ORDER BY id ASC LIMIT 1',
                 );
             }
             if (!is_array($row)) {
@@ -278,16 +286,22 @@ final class DbalLifecycleQueue implements LifecycleQueue
             $sets[] = 'finish_time = CURRENT_TIMESTAMP';
         }
 
-        $where = 'WHERE public_id = :pid';
+        $where = 'WHERE public_id = :pid AND state = \'running\'';
         if ($this->hasExtendedSchema()) {
             $where .= ' AND fence_token = :fence';
             $params['fence'] = $fenceToken;
         }
-        $affected = $this->connection->executeStatement(
-            'UPDATE sand_system_lifecycle_request SET ' . implode(', ', $sets) . ' ' . $where,
-            $params,
-        );
-        if ($affected === 0) {
+        // 表结构探测须在事务外完成
+        $hasLockTable = $this->hasLockTable();
+        $sql = 'UPDATE sand_system_lifecycle_request SET ' . implode(', ', $sets) . ' ' . $where;
+        $affected = $this->connection->transactional(function (Connection $connection) use ($sql, $params, $publicId, $fenceToken, $hasLockTable): int|string {
+            if ($hasLockTable) {
+                $this->assertFenceCurrent($connection, $publicId, $fenceToken);
+            }
+
+            return $connection->executeStatement($sql, $params);
+        });
+        if ($affected === 0 || $affected === '0') {
             $exists = $this->find($publicId);
             if ($exists === null) {
                 throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_REQUEST_NOT_FOUND, 'progress', [$publicId]);
@@ -309,6 +323,42 @@ final class DbalLifecycleQueue implements LifecycleQueue
         $patch['state'] = $state;
 
         return $this->updateProgress($publicId, $fenceToken, $patch);
+    }
+
+    /** 历史版本受理过没有执行器的类型；它们永远不会被认领，直接结为失败以释放单飞。 */
+    private function settleUnclaimable(Connection $connection): void
+    {
+        $connection->executeStatement(
+            'UPDATE sand_system_lifecycle_request SET state = \'failed\', error_code = ?, finish_time = CURRENT_TIMESTAMP'
+            . ' WHERE state = \'queued\' AND kind NOT IN (' . self::CLAIMABLE_KINDS . ')',
+            [ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN],
+        );
+    }
+
+    /** 锁住租约行再写：任何后继领取都会推进 fence，旧执行器的进度与终态随即被拒。 */
+    private function assertFenceCurrent(Connection $connection, string $publicId, int $fenceToken): void
+    {
+        $forUpdate = $connection->getDatabasePlatform() instanceof SQLitePlatform ? '' : ' FOR UPDATE';
+        $current = $connection->fetchOne(
+            'SELECT fence_token FROM sand_system_lock WHERE lock_key = ?' . $forUpdate,
+            [LifecycleLease::RESOURCE_KEY],
+        );
+        if (is_numeric($current) && (int) $current !== $fenceToken) {
+            throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, 'progress', [$publicId]);
+        }
+    }
+
+    private function hasLockTable(): bool
+    {
+        if ($this->lockTable === null) {
+            try {
+                $this->lockTable = $this->connection->createSchemaManager()->tablesExist(['sand_system_lock']);
+            } catch (\Throwable) {
+                $this->lockTable = false;
+            }
+        }
+
+        return $this->lockTable;
     }
 
     private function findByRequestId(string $requestId): ?LifecycleTask

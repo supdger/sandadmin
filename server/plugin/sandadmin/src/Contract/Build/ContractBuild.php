@@ -377,6 +377,12 @@ final class ContractBuild
             }
         }
 
+        // 内核路由入口必须排第一：它定义装载标记，排在它前面的插件路由表会直接返回空
+        $kernelEntry = 'plugin/sandadmin/config/route.php';
+        if (in_array($kernelEntry, $routeEntries, true)) {
+            $routeEntries = array_values(array_unique(array_merge([$kernelEntry], $routeEntries)));
+        }
+
         $sources = SourceHash::sourcesOf($repoRoot, $serverRoot);
         // 只把解析到的片段计入哈希；目录存在但无 openapi.yaml 的目录不入参
         $kept = [];

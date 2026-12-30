@@ -508,9 +508,11 @@ final class PackageExecutor
         } catch (LifecycleException $error) {
             if ($task !== null) {
                 try {
-                    $task = $this->queue->finish($task->publicId, $lease->fenceToken, LifecycleTask::STATE_FAILED, [
+                    // 失租时只留「待恢复」，不写失败终态；已被接管的旧执行器会被队列拒绝
+                    $leaseLost = $error->errorCode === ErrorCodeRegistry::LIFECYCLE_LEASE_LOST;
+                    $task = $this->queue->finish($task->publicId, $lease->fenceToken, $leaseLost ? LifecycleTask::STATE_RECOVERING : LifecycleTask::STATE_FAILED, [
                         'stage' => $error->stage,
-                        'recovery_required' => $error->recoveryRequired,
+                        'recovery_required' => $leaseLost || $error->recoveryRequired,
                         'error_code' => $error->errorCode,
                         'error_message' => $error->getMessage(),
                     ]);
@@ -910,7 +912,7 @@ final class PackageExecutor
                     throw new LifecycleException($candidate->errorCode ?? ErrorCodeRegistry::ASSEMBLY_INTEGRITY_FAILED, 'collect', array_merge($candidate->problems, ['插件契约收集未通过']));
                 }
                 $guard->assertLeaseValid();
-                $activated = $this->assemblyPort->activate($candidate->releaseId, $previousRelease);
+                $activated = $this->activateFenced($guard, $candidate->releaseId, $previousRelease);
                 $journal->recordAssembly($id, $activated);
                 if (!$activated->succeeded) {
                     $pending = $activated->problems;
@@ -933,7 +935,8 @@ final class PackageExecutor
         } catch (\Throwable $error) {
             $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
             $errorCode = $error instanceof LifecycleException ? $error->errorCode : null;
-            $leaseLost = $error instanceof LifecycleException && $error->errorCode === ErrorCodeRegistry::LIFECYCLE_LEASE_LOST;
+            $leaseLost = ($error instanceof LifecycleException && $error->errorCode === ErrorCodeRegistry::LIFECYCLE_LEASE_LOST)
+                || !$this->leasePort->verify($lease);
             if ($leaseLost) {
                 $journal->markUnconfirmed($id, 'lease-lost:' . $app);
                 $failed = $this->fail($app, $current, $stage, $problems, false, ErrorCodeRegistry::LIFECYCLE_LEASE_LOST);
@@ -962,9 +965,9 @@ final class PackageExecutor
 
                 return $failed;
             }
-            $this->assemblyPort->rollbackTo($previousRelease);
+            $this->leasePort->fenced($lease, fn (): AssemblyReceipt => $this->assemblyPort->rollbackTo($previousRelease));
             if ($unregistered) {
-                $this->revertRegistry($app, $current, $pluginPath, $problems, $previousRecord);
+                $this->revertRegistry($app, $current, $pluginPath, $problems, $previousRecord, $lease);
             } elseif ($this->registry instanceof LifecycleRegistry && $previousRecord !== null) {
                 $this->registry->saveRecord($previousRecord, $guard->currentLease());
             }
@@ -1083,7 +1086,7 @@ final class PackageExecutor
             }
         }
 
-        if (is_file($this->repoRoot . '/contract/openapi.yaml')) {
+        if (!$recoveryRequired && is_file($this->repoRoot . '/contract/openapi.yaml')) {
             $guard->enterPublish();
             try {
                 $previous = $this->assemblyPort->currentReleaseId();
@@ -1092,7 +1095,7 @@ final class PackageExecutor
                     $problems = array_merge($problems, $candidate->problems);
                 } else {
                     $guard->assertLeaseValid();
-                    $activated = $this->assemblyPort->activate($candidate->releaseId, $previous);
+                    $activated = $this->activateFenced($guard, $candidate->releaseId, $previous);
                     if (!$activated->succeeded) {
                         $problems = array_merge($problems, $activated->problems);
                     }
@@ -1119,6 +1122,14 @@ final class PackageExecutor
             'error_code' => $errorCode,
             'recovery_required' => $recoveryRequired,
         ];
+    }
+
+    private function activateFenced(LifecycleLockGuard $guard, string $releaseId, ?string $expectedPrevious): AssemblyReceipt
+    {
+        $lease = $guard->currentLease()
+            ?? throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, 'lease', ['L2_LOST']);
+
+        return $this->leasePort->fenced($lease, fn (): AssemblyReceipt => $this->assemblyPort->activate($releaseId, $expectedPrevious));
     }
 
     /** @param array<string, mixed> $entry */
@@ -1462,6 +1473,7 @@ final class PackageExecutor
         $registered = false;
         $unconfirmedResidue = false;
         $migrationCommitted = false;
+        $migrationDirty = false;
         $stage = 'extract';
         $pending = [];
         try {
@@ -1553,6 +1565,7 @@ final class PackageExecutor
                     }
                     if (!$migReceipt->succeeded) {
                         $unconfirmedResidue = $migReceipt->unconfirmedResidue;
+                        $migrationDirty = $unconfirmedResidue;
                         if ($unconfirmedResidue) {
                             $journal->markUnconfirmed($id, 'migration-unconfirmed:' . $migReceipt->batchId);
                         }
@@ -1597,7 +1610,7 @@ final class PackageExecutor
                 }
                 // 激活前强制复核 L2 租约：租约丢失绝不得激活新制品
                 $guard->assertLeaseValid();
-                $activated = $this->assemblyPort->activate($candidate->releaseId, $previousRelease);
+                $activated = $this->activateFenced($guard, $candidate->releaseId, $previousRelease);
                 $journal->recordAssembly($id, $activated);
                 if (!$activated->succeeded) {
                     $pending = $activated->problems;
@@ -1658,6 +1671,7 @@ final class PackageExecutor
                 // 迁移账本已经提交后，任何后续失败都不能自称整体已回滚；
                 // 保留 journal 与现场证据，交给恢复流程按账本/装配指针权威核对。
                 $unconfirmedResidue = true;
+                $migrationDirty = true;
                 $journal->markUnconfirmed($id, 'migration-committed-terminal-incomplete:' . $app);
             }
             if (!$leaseLost && !$this->leasePort->verify($lease)) {
@@ -1667,8 +1681,11 @@ final class PackageExecutor
                 // 失租后禁止任何共享回写/回滚；只保留本地证据，等待新 fence 执行器接管。
                 $unconfirmedResidue = true;
                 $journal->markUnconfirmed($id, 'lease-lost:' . $app);
+            } elseif ($migrationDirty) {
+                // 库结构已经部分前进（或结果不明）：保留现场、备份与 journal，绝不恢复成可执行的旧态。
+                $this->markPluginBrokenSafely($app, ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $lease);
             } else {
-                $this->assemblyPort->rollbackTo($previousRelease);
+                $this->leasePort->fenced($lease, fn (): AssemblyReceipt => $this->assemblyPort->rollbackTo($previousRelease));
                 $this->undoPlace($id, $app, $pluginPath, $registered, $current, $previousRecord, $unconfirmedResidue, $problems, $lease);
             }
 
@@ -1799,7 +1816,7 @@ final class PackageExecutor
 
         if ($unconfirmedResidue) {
             if ($this->registry instanceof LifecycleRegistry) {
-                $this->markPluginBrokenSafely($app, ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED);
+                $this->markPluginBrokenSafely($app, ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $lease);
             }
 
             return;
@@ -1832,11 +1849,11 @@ final class PackageExecutor
     }
 
     /** @param list<string> $problems */
-    private function revertRegistry(string $app, string $current, string $pluginPath, array &$problems, ?PluginRecord $previousRecord = null): void
+    private function revertRegistry(string $app, string $current, string $pluginPath, array &$problems, ?PluginRecord $previousRecord = null, ?LifecycleLease $lease = null): void
     {
         try {
             if ($this->registry instanceof LifecycleRegistry && $previousRecord !== null) {
-                $this->registry->saveRecord($previousRecord);
+                $this->registry->saveRecord($previousRecord, $lease);
 
                 return;
             }

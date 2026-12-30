@@ -676,6 +676,7 @@ final class MigrationRunner
         $sql = $direction === 'up' ? $file->sql() : $file->downSql();
         $status = $direction === 'up' ? 'applied' : 'rolled_back';
         $protectedTable = $this->protectedDownTable($file, $direction);
+        $committing = false;
         $this->conn->beginTransaction();
         try {
             if ($protectedTable !== null && $this->tableExists($protectedTable)) {
@@ -703,6 +704,7 @@ final class MigrationRunner
                 null,
             );
             $this->assertProtectedSession();
+            $committing = true;
             $this->conn->commit();
 
             return $elapsed;
@@ -718,6 +720,7 @@ final class MigrationRunner
                 "迁移 {$filename} 执行失败或提交结果未知，开放意图已保留，禁止自动重放",
                 0,
                 $error,
+                $committing,
             );
         }
     }

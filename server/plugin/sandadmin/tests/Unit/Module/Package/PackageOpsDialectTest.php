@@ -22,6 +22,8 @@ use Sandadmin\Tests\Support\FakeNodeCommand;
 use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 use Sandadmin\Tests\Support\IdTestFactory;
 use Sandadmin\Module\Org\OrgActor;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Task\SystemClock;
 
@@ -68,52 +70,51 @@ final class PackageOpsDialectTest extends TestCase
         SnowflakeRuntime::mount(FakeSnowflakeFactory::create());
     }
 
-    public function testInstallRegistersUnifiedLifecycleRequest(): void
+    /** @return iterable<string, array{string, string}> */
+    public static function unexecutableWebRequests(): iterable
     {
-        $connection = $this->sqliteConnection();
-
-        $accepted = (new PackageOps($connection))->install('flow', $this->actor(), 'req-pg');
-
-        self::assertSame(200, $accepted['status']);
-        $data = $accepted['body']['data'] ?? null;
-        self::assertIsArray($data);
-        $publicId = $data['request_id'] ?? null;
-        self::assertIsString($publicId);
-        self::assertNotSame('', $publicId);
-        $row = $connection->fetchAssociative('SELECT * FROM sand_system_lifecycle_request WHERE public_id = ?', [$publicId]);
-        self::assertIsArray($row);
-        self::assertSame('plugin_install', $row['kind']);
-        self::assertSame('official', $row['source']);
-        self::assertSame('user', $row['actor_type']);
-        self::assertSame('user:7', $row['actor_ref']);
-        $requestHash = $row['request_hash'] ?? null;
-        self::assertIsString($requestHash);
-        self::assertMatchesRegularExpression('/^[a-f0-9]{64}$/', $requestHash);
+        yield 'install' => ['install', ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN];
+        yield 'upgrade' => ['upgrade', ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN];
+        yield 'upgrade all' => ['upgradeAll', ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN];
+        yield 'upload' => ['upload', ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN];
     }
 
-    public function testUpgradeAllPayloadPersistsInUnifiedQueue(): void
+    #[DataProvider('unexecutableWebRequests')]
+    public function testUnexecutableWebRequestIsRejectedBeforeEnqueue(string $operation, string $errorCode): void
+    {
+        $connection = $this->sqliteConnection();
+        if (in_array($operation, ['upgrade', 'upgradeAll'], true)) {
+            $connection->insert('sand_system_plugin', ['code' => 'flow', 'name' => '流程审批', 'version' => '1.0.0', 'state' => 'enabled']);
+        }
+        $ops = new PackageOps($connection);
+
+        $denied = match ($operation) {
+            'install' => $ops->install('flow', $this->actor(), 'req'),
+            'upgrade' => $ops->upgrade('flow', $this->actor(), 'req'),
+            'upgradeAll' => $ops->upgradeAll($this->actor(), 'req'),
+            default => $ops->upload('pack.json', '{"code":"flow"}', $this->actor(), 'req'),
+        };
+
+        self::assertSame(403, $denied['status']);
+        self::assertSame($errorCode, $denied['body']['code'] ?? null);
+        self::assertEquals(0, $connection->fetchOne('SELECT COUNT(*) FROM sand_system_lifecycle_request'));
+    }
+
+    public function testStrandedUnexecutableRequestDoesNotHoldTheQueue(): void
     {
         $connection = $this->sqliteConnection();
         $connection->insert('sand_system_plugin', ['code' => 'flow', 'name' => '流程审批', 'version' => '1.0.0', 'state' => 'enabled']);
+        $connection->insert('sand_system_lifecycle_request', [
+            'public_id' => '33333333-3333-4333-8333-333333333333', 'kind' => 'system_upgrade', 'target_code' => 'host',
+            'source' => 'official', 'state' => 'queued', 'request_id' => 'stranded', 'request_hash' => hash('sha256', 'stranded'),
+        ]);
 
-        $accepted = (new PackageOps($connection))->upgradeAll($this->actor(), 'req-batch');
+        $accepted = (new PackageOps($connection))->uninstall('flow', false, $this->actor(), 'req');
 
         self::assertSame(200, $accepted['status']);
-        $data = $accepted['body']['data'] ?? null;
-        self::assertIsArray($data);
-        $publicId = $data['request_id'] ?? null;
-        self::assertIsString($publicId);
-        $row = $connection->fetchAssociative('SELECT * FROM sand_system_lifecycle_request WHERE public_id = ?', [$publicId]);
-        self::assertIsArray($row);
-        self::assertSame('plugin_upgrade_batch', $row['kind']);
-        $rawPayload = $row['payload'] ?? null;
-        self::assertIsString($rawPayload);
-        $payload = json_decode($rawPayload, true);
-        self::assertIsArray($payload);
-        self::assertSame(
-            '[{"code":"flow","from_version":"1.0.0","to_version":"1.1.0","state":"queued"}]',
-            $payload['items'] ?? null,
-        );
+        self::assertSame('failed', $connection->fetchOne("SELECT state FROM sand_system_lifecycle_request WHERE request_id = 'stranded'"));
+        $claimed = (new DbalLifecycleQueue($connection))->claim('executor', 1);
+        self::assertSame('plugin_uninstall', $claimed?->kind);
     }
 
     public function testUninstallPersistsRequestedPurgeWithoutExecutingInWeb(): void

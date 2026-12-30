@@ -16,6 +16,16 @@ use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Package\PackageGate;
 use Sandadmin\Module\Package\PackageOps;
+use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Domain\Auth\SessionCookie;
+use Sandadmin\Http\PackageController;
+use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Module\Package\DbalLifecycleQueue;
+use Sandadmin\Module\Package\LifecycleTask;
+use Psr\Container\ContainerInterface;
+use Webman\Config;
+use Webman\Context;
+use support\Request;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Support\JsonCanonical;
 use Sandadmin\Tests\Support\LifecycleFixture;
@@ -74,11 +84,11 @@ final class PackageOpsTest extends TestCase
         $this->super = new OrgActor(self::$superId, '超管', null, true, ['*'], $sessionId);
     }
 
-    private function addSudoSession(int $userId): int
+    private function addSudoSession(int $userId, ?string $token = null): int
     {
         self::$conn->insert('sand_system_session', [
             'user_id' => $userId,
-            'token_hash' => hash('sha256', bin2hex(random_bytes(32))),
+            'token_hash' => hash('sha256', $token ?? bin2hex(random_bytes(32))),
             'auth_method' => 'password',
             'ip' => '127.0.0.1',
             'expire_time' => gmdate('Y-m-d H:i:s', time() + 86400),
@@ -221,22 +231,10 @@ final class PackageOpsTest extends TestCase
         self::assertSame(ErrorCodeRegistry::PLUGIN_NOT_FOUND, $missing['body']['code']);
     }
 
-    public function testInstallEnqueuesRequest(): void
+    public function testInstallIsRejectedBeforeEnqueue(): void
     {
         $this->opsOn();
-        $accepted = $this->ops->install('flow', $this->super, 'req-7');
-
-        self::assertSame(200, $accepted['status']);
-        $data = $accepted['body']['data'] ?? null;
-        self::assertIsArray($data);
-        self::assertSame('queued', $data['state']);
-        $publicId = $data['request_id'] ?? null;
-        self::assertIsString($publicId);
-        $row = $this->requestRow($publicId);
-        self::assertSame('plugin_install', $row['kind']);
-        self::assertSame('flow', $row['target_code']);
-        self::assertSame('queued', $row['state']);
-        self::assertNull($row['executor_id'], '网页只登记申请，executor_id 必须由独立执行器认领时写入');
+        $this->assertRejectedBeforeEnqueue($this->ops->install('flow', $this->super, 'req-7'));
     }
 
     public function testInstallBusyWhenAnotherRequestRunning(): void
@@ -279,19 +277,11 @@ final class PackageOpsTest extends TestCase
         self::assertSame(ErrorCodeRegistry::PLUGIN_VERSION_INCOMPATIBLE, $denied['body']['code']);
     }
 
-    public function testUpgradeEnqueuesRequest(): void
+    public function testUpgradeIsRejectedBeforeEnqueue(): void
     {
         $this->opsOn();
         $this->installPlugin('flow', '1.0.0');
-        $accepted = $this->ops->upgrade('flow', $this->super, 'req-11');
-
-        self::assertSame(200, $accepted['status']);
-        $data = $accepted['body']['data'] ?? null;
-        self::assertIsArray($data);
-        $row = $this->requestRow(OrgSql::str($data['request_id'] ?? null));
-        self::assertSame('plugin_upgrade', $row['kind']);
-        self::assertSame('1.0.0', $row['from_version']);
-        self::assertSame('1.1.0', $row['to_version']);
+        $this->assertRejectedBeforeEnqueue($this->ops->upgrade('flow', $this->super, 'req-11'));
     }
 
     public function testUninstallRequiresInstalled(): void
@@ -332,23 +322,110 @@ final class PackageOpsTest extends TestCase
         self::assertSame(409, $denied['status'], '已是最新同样算无可升级');
     }
 
-    public function testUpgradeAllEnqueuesBatchWithItems(): void
+    public function testUpgradeAllIsRejectedBeforeEnqueue(): void
     {
         $this->opsOn();
         $this->installPlugin('flow', '1.0.0');
-        $accepted = $this->ops->upgradeAll($this->super, 'req-15');
+        $this->assertRejectedBeforeEnqueue($this->ops->upgradeAll($this->super, 'req-15'));
+    }
 
-        self::assertSame(200, $accepted['status']);
-        $data = $accepted['body']['data'] ?? null;
-        self::assertIsArray($data);
-        $row = $this->requestRow(OrgSql::str($data['request_id'] ?? null));
-        self::assertSame('plugin_upgrade_batch', $row['kind']);
-        self::assertSame('*', $row['target_code']);
-        $items = json_decode(OrgSql::str($row['items'] ?? null), true);
-        self::assertSame(
-            JsonCanonical::canonicalize([['code' => 'flow', 'from_version' => '1.0.0', 'to_version' => '1.1.0', 'state' => 'queued']]),
-            JsonCanonical::canonicalize($items),
-        );
+    /** 走真实控制器入口：受理的请求能被唯一执行器认领到终态，未支持的请求不入队。 */
+    public function testHttpEntryRejectsUnsupportedAndAcceptedRequestReleasesQueue(): void
+    {
+        $this->opsOn();
+        $userId = UserFixture::ensureUser(self::$conn, '13900002008', '网页超管', '插件操作部');
+        self::$conn->executeStatement('UPDATE sand_system_user SET is_super = TRUE WHERE id = ?', [$userId]);
+        $token = bin2hex(random_bytes(32));
+        $this->addSudoSession($userId, $token);
+        $dir = sys_get_temp_dir() . '/sand-package-http-' . bin2hex(random_bytes(4));
+        self::assertTrue(mkdir($dir, 0700));
+        file_put_contents($dir . '/container.php', "<?php\nreturn \$GLOBALS['sandPackageContainer'];\n");
+        $GLOBALS['sandPackageContainer'] = new class (self::connectionRegistry()) implements ContainerInterface {
+            public function __construct(private readonly ConnectionRegistry $registry)
+            {
+            }
+
+            public function get(string $id): ConnectionRegistry
+            {
+                return $this->registry;
+            }
+
+            public function has(string $id): bool
+            {
+                return $id === ConnectionRegistry::class;
+            }
+        };
+        Config::clear();
+        Config::load($dir);
+        try {
+            $controller = new PackageController();
+            $post = static fn (string $path): Request => new Request(
+                "POST {$path} HTTP/1.1\r\nHost: example.test\r\nCookie: " . SessionCookie::NAME . "={$token}\r\n\r\n",
+            );
+
+            $denied = $controller->install($post('/api/admin/v1/plugins/flow/install'), 'flow');
+            self::assertSame(403, $denied->getStatusCode());
+            self::assertStringContainsString(ErrorText::detail('package_web_unsupported'), $denied->rawBody());
+            $denied = $controller->startUpdate($post('/api/admin/v1/system/update/start'));
+            self::assertSame(403, $denied->getStatusCode());
+            self::assertStringContainsString(ErrorText::detail('system_update_web_unsupported'), $denied->rawBody());
+            $this->installPlugin('flow', '1.0.0');
+            self::assertSame(403, $controller->upgrade($post('/api/admin/v1/plugins/flow/upgrade'), 'flow')->getStatusCode());
+            self::assertSame(403, $controller->upgradeAll($post('/api/admin/v1/plugins/upgrade-all'))->getStatusCode());
+            self::assertSame(0, OrgSql::int(self::$conn->fetchOne('SELECT COUNT(*) FROM sand_system_lifecycle_request')));
+
+            self::assertSame(200, $controller->uninstall($post('/api/admin/v1/plugins/flow/uninstall'), 'flow')->getStatusCode());
+            $queue = new DbalLifecycleQueue(self::$conn);
+            $claimed = $queue->claim('executor-http', PHP_INT_MAX - 1);
+            self::assertNotNull($claimed);
+            // 本用例直接用队列收尾，不持真实租约；清掉别的用例留下的租约行
+            self::$conn->executeStatement("DELETE FROM sand_system_lock WHERE lock_key = 'host.plugin.lifecycle'");
+            $queue->finish($claimed->publicId, PHP_INT_MAX - 1, LifecycleTask::STATE_SUCCEEDED);
+            self::assertSame([], $queue->listActive());
+        } finally {
+            Config::clear();
+            Context::destroy();
+            unset($GLOBALS['sandPackageContainer']);
+            unlink($dir . '/container.php');
+            rmdir($dir);
+        }
+    }
+
+    private static function connectionRegistry(): ConnectionRegistry
+    {
+        $url = (string) getenv('SAND_TEST_DB_URL');
+        $params = DatabaseUrlParser::parse($url);
+        $driver = (string) ($params['driver'] ?? '');
+        $scheme = $driver === 'pdo_mysql' ? 'mysql' : 'pgsql';
+
+        return ConnectionRegistry::fromDatabaseConfig([
+            'connections' => ['default' => ['write' => ['url' => $url]]],
+            'connection_definitions' => [[
+                'name' => 'default',
+                'owner' => 'host',
+                'owner_plugin' => null,
+                'driver' => $driver,
+                'usage' => 'runtime_write',
+                'runtime_config_key' => 'database.connections.default.write',
+                'migration_config_key' => null,
+                'migration_target_key' => sprintf(
+                    '%s://%s:%d/%s',
+                    $scheme,
+                    strtolower((string) ($params['host'] ?? '')),
+                    (int) ($params['port'] ?? ($driver === 'pdo_mysql' ? 3306 : 5432)),
+                    (string) ($params['dbname'] ?? ''),
+                ),
+                'connections_per_process' => 1,
+            ]],
+        ]);
+    }
+
+    /** @param array{status: int, body: array<string, mixed>} $response */
+    private function assertRejectedBeforeEnqueue(array $response): void
+    {
+        self::assertSame(403, $response['status']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, $response['body']['code']);
+        self::assertSame(0, OrgSql::int(self::$conn->fetchOne('SELECT COUNT(*) FROM sand_system_lifecycle_request')));
     }
 
     public function testUploadRejectsCompiledArtifacts(): void
@@ -478,7 +555,8 @@ final class PackageOpsTest extends TestCase
         $backup = LegacyIdFixture::enableLeased();
         try {
             $this->opsOn();
-            $accepted = $this->ops->install('flow', $this->super, 'legacy-numbering');
+            $this->installPlugin('flow');
+            $accepted = $this->ops->uninstall('flow', false, $this->super, 'legacy-numbering');
             self::assertSame(200, $accepted['status']);
             $data = $accepted['body']['data'] ?? null;
             self::assertIsArray($data);
@@ -486,7 +564,7 @@ final class PackageOpsTest extends TestCase
             self::assertIsString($publicId);
             $row = $this->requestRow($publicId);
             LegacyIdFixture::assertSnowflakeId($row['id'] ?? null);
-            self::assertSame('plugin_install', $row['kind']);
+            self::assertSame('plugin_uninstall', $row['kind']);
         } finally {
             LegacyIdFixture::restoreEnv($backup);
         }

@@ -26,5 +26,14 @@ interface LifecycleLeasePort
      */
     public function guard(LifecycleLease $lease, object $transaction): void;
 
+    /**
+     * 库外发布动作（装配激活、回退）的 fencing：租约仍归本持有人才执行，执行期间不可被接管。
+     *
+     * @template T
+     * @param \Closure(): T $write
+     * @return T
+     */
+    public function fenced(LifecycleLease $lease, \Closure $write): mixed;
+
     public function release(LifecycleLease $lease): void;
 }
