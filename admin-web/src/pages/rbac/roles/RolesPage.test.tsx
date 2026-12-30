@@ -127,6 +127,30 @@ describe('RolesPage', () => {
     finishCreate();
   });
 
+  it('does not reopen a local confirmation after sudo is required', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    let createCalls = 0;
+    server.use(
+      http.post('/api/admin/v1/roles', () => {
+        createCalls += 1;
+        return HttpResponse.json(
+          { code: 'SUDO_REQUIRED', message: '这项高危操作需要先完成二次验证', request_id: 'test' },
+          { status: 403 },
+        );
+      }),
+    );
+    renderPage();
+
+    await screen.findByText('系统管理员');
+    await user.click(screen.getByRole('button', { name: /添加角色/ }));
+    await user.type(await screen.findByPlaceholderText('例如“财务”“部门主管”'), '高权限角色');
+    await user.click(screen.getByRole('button', { name: '先保存，以后再设' }));
+
+    await waitFor(() => expect(createCalls).toBe(1));
+    expect(screen.queryByText('确认改写高权限角色吗？')).not.toBeInTheDocument();
+  });
+
   it('creates a role through the side sheet and lists it afterwards', async () => {
     setToken('mock-admin-token');
     renderPage();
@@ -149,6 +173,26 @@ describe('RolesPage', () => {
     await waitFor(() => {
       expect(within(table as HTMLElement).getByText('测试角色')).toBeInTheDocument();
     });
+  });
+
+  it('only offers enabled roles when choosing a replacement before delete', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    const opsRow = (await screen.findByText('运营专员')).closest('tr')!;
+    await userEvent.click(within(opsRow).getByRole('button', { name: '更多' }));
+    await userEvent.click(await screen.findByText('删除'));
+
+    expect(await screen.findByText('还有 4 个人在用这个角色，先给他们换一个：')).toBeInTheDocument();
+    const select = document.querySelector('.semi-modal .semi-select');
+    expect(select).not.toBeNull();
+    await userEvent.click(select as HTMLElement);
+    await waitFor(() => {
+      expect(document.querySelector('.semi-select-option')).not.toBeNull();
+    });
+    const options = Array.from(document.querySelectorAll('.semi-select-option')).map((node) => node.textContent ?? '');
+    expect(options.some((text) => text.includes('技术负责人'))).toBe(true);
+    expect(options.some((text) => text.includes('只读访客'))).toBe(false);
   });
 
   it('shows the unified system notice when the list request fails', async () => {

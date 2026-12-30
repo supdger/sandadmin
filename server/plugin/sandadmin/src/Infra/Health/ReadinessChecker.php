@@ -18,6 +18,7 @@ use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationLedger;
+use Sandadmin\Infra\Migration\MigrationRetirement;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
 
@@ -230,7 +231,7 @@ final class ReadinessChecker
     }
 
     /**
-     * 宿主迁移版本就绪：账本形状/校验和/序列无违例，且目录中每个版本
+     * 宿主迁移版本就绪：账本形状/校验和/序列无违例，且目录中每个未退役版本
      * 都有 direction=up、status=applied 的账本行。
      *
      * @return array{ok: bool, applied: int, pending: int, current: ?string, expected: ?string}
@@ -243,6 +244,7 @@ final class ReadinessChecker
             static fn (LedgerRow $row): bool => $row->namespace === 'host',
         ));
         $consistent = LedgerConsistency::problems($files, $rows) === [];
+        $activeFiles = MigrationRetirement::sequence($files);
         $rowsByVersion = [];
         foreach ($rows as $row) {
             $rowsByVersion[$row->version] = $row;
@@ -251,7 +253,7 @@ final class ReadinessChecker
         $pending = 0;
         $current = null;
         $expected = null;
-        foreach ($files as $file) {
+        foreach ($activeFiles as $file) {
             $expected = $file->version;
             $row = $rowsByVersion[$file->version] ?? null;
             if ($row instanceof LedgerRow && $row->direction === 'up' && $row->status === 'applied') {

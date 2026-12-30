@@ -158,6 +158,7 @@ describe('AppShell', () => {
                     icon: null,
                     path: '/data/dict',
                     url: null,
+                    permission: 'system:dict:index',
                   },
                   {
                     key: 'system:file',
@@ -166,6 +167,7 @@ describe('AppShell', () => {
                     icon: null,
                     path: '/data/file',
                     url: null,
+                    permission: 'system:file:index',
                   },
                 ],
               },

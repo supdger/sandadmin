@@ -47,6 +47,12 @@ PHP
 file_put_contents(getenv('UPGRADE_TEST_LOG'), ($argv[1] ?? 'none') . "\n", FILE_APPEND);
 exit(0);
 PHP
+  cat > "$pkg/server/webman" <<'PHP'
+<?php
+file_put_contents(getenv('UPGRADE_TEST_LOG'), "reconcile\n", FILE_APPEND);
+exit(0);
+PHP
+
   cat > "$pkg/server/plugin/sandadmin/bin/migrate.php" <<'PHP'
 <?php
 file_put_contents(getenv('UPGRADE_TEST_LOG'), "migrate\n", FILE_APPEND);
@@ -147,7 +153,7 @@ set -e
   exit 1
 }
 assert_file_contains '已阻断升级' "$TMP/notready.out" 'ready 失败阻断提示'
-[ "$(cat "$UPGRADE_TEST_LOG")" = $'stop\nmigrate\nstop\nmigrate\nstart\nready\nready\nstop' ] || {
+[ "$(cat "$UPGRADE_TEST_LOG")" = $'stop\nmigrate\nstop\nmigrate\nreconcile\nstart\nready\nready\nstop' ] || {
   echo 'FAIL ready 失败时动作顺序错误' >&2
   cat "$UPGRADE_TEST_LOG" >&2
   exit 1
@@ -157,7 +163,7 @@ assert_file_contains '已阻断升级' "$TMP/notready.out" 'ready 失败阻断�
 export UPGRADE_TEST_HEALTH_EXIT=0
 bash deploy/release-artifact.sh upgrade "$TMP/sandadmin-v2.tar.gz" "$BASE" --recovery-point=test-backup-1 >"$TMP/success.out" 2>&1
 assert_file_contains '升级完成' "$TMP/success.out" '升级成功提示'
-[ "$(cat "$UPGRADE_TEST_LOG")" = $'stop\nmigrate\nstop\nmigrate\nstart\nready\nready\nstop\nstop\nmigrate\nstart\nready' ] || {
+[ "$(cat "$UPGRADE_TEST_LOG")" = $'stop\nmigrate\nstop\nmigrate\nreconcile\nstart\nready\nready\nstop\nstop\nmigrate\nreconcile\nstart\nready' ] || {
   echo 'FAIL 最终升级动作顺序错误' >&2
   cat "$UPGRADE_TEST_LOG" >&2
   exit 1
@@ -203,6 +209,7 @@ PATH="$TMP/bin:$PATH" bash deploy/release-artifact.sh upgrade "$TMP/sandadmin-v2
 assert_file_contains '升级完成' "$TMP/supervisor.out" 'supervisor 升级成功提示'
 [ "$(cat "$UPGRADE_TEST_LOG")" = $'supervisorctl-stop
 migrate
+reconcile
 supervisorctl-start
 ready' ] || {
   echo 'FAIL supervisor 升级动作顺序错误' >&2

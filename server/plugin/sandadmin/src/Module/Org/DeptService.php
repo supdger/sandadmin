@@ -80,6 +80,7 @@ final class DeptService
         $this->assertLeader($draft['leader_id']);
         try {
             return $this->keys->storeOnce($this->connection, $actor->userId, $idempotencyKey, 'dept.create', $body, function () use ($draft, $actor, $requestId, $ip, $device): array {
+                OrgWriteLock::acquire($this->connection);
                 $inserted = $this->dialect()->insertAndReturn(
                     $this->connection,
                     'INSERT INTO sand_system_dept (parent_id, name, leader_id, phone, sort, status, created_by, updated_by)'
@@ -121,6 +122,7 @@ final class DeptService
         $draft['status'] = OrgInput::keptStatus($body, OrgSql::int($before['status'] ?? 1));
         try {
             $this->connection->transactional(function () use ($id, $base, $expectedVersion, $draft, $actor, $requestId, $ip, $device): void {
+                OrgWriteLock::acquire($this->connection);
                 $locked = $this->connection->fetchAssociative('SELECT id, name, status, version FROM sand_system_dept WHERE id = :id FOR UPDATE', ['id' => $id]);
                 if ($locked === false) {
                     throw OrgException::deptNotFound();

@@ -295,6 +295,15 @@ export function DictPage() {
         ),
     },
     {
+      title: t('table.value'),
+      width: 160,
+      render: (_text, record) => (
+        <Typography.Text size="small" copyable={{ content: record.value }}>
+          {record.value}
+        </Typography.Text>
+      ),
+    },
+    {
       title: t('table.color'),
       width: 90,
       render: (_text, record) =>
@@ -547,11 +556,16 @@ export function DictPage() {
                       </Tag>
                     )}
                   </div>
-                  {currentType.remark ? (
-                    <Typography.Text type="secondary" size="small">
-                      {t('detail.remark')}：{currentType.remark}
+                  <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+                    <Typography.Text type="secondary" size="small" copyable={{ content: currentType.code }}>
+                      {t('typeModal.code')}：{currentType.code}
                     </Typography.Text>
-                  ) : null}
+                    {currentType.remark ? (
+                      <Typography.Text type="secondary" size="small">
+                        {t('detail.remark')}：{currentType.remark}
+                      </Typography.Text>
+                    ) : null}
+                  </div>
                 </div>
                 <div className="flex items-center gap-2">
                   {canUpdate ? (
@@ -664,7 +678,6 @@ export function DictPage() {
         key={itemModal.open ? `item-${itemModal.item?.id ?? 'new'}` : 'item-closed'}
         visible={itemModal.open}
         typeId={selectedTypeId ?? ''}
-        items={items}
         item={itemModal.item}
         onClose={() => setItemModal({ open: false, item: null })}
         onSaved={() => undefined}

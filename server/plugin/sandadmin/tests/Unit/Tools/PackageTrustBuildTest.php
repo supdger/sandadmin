@@ -63,6 +63,17 @@ final class PackageTrustBuildTest extends TestCase
         self::assertLessThan($restorePosition, $installPosition, '恢复必须在 composer install 之后');
     }
 
+    public function testReleaseSelfCheckMetadataCannotOverwritePublishedFiles(): void
+    {
+        $root = dirname(__DIR__, 6);
+        $content = file_get_contents($root . '/tools/build-release.sh');
+        self::assertIsString($content);
+        self::assertStringContainsString('SELF_CHECK_DIR="$DIST/self-check"', $content);
+        self::assertStringContainsString('--dist "$SELF_CHECK_DIR"', $content);
+        self::assertStringNotContainsString('--version "$VERSION-self-check"', $content);
+        self::assertStringNotContainsString('cp "$RELEASE_MANIFEST" "$DIST/$PKG.release-manifest.json"', $content);
+    }
+
     public function testTrustRootCheckerAcceptsOfficialAndRejectsTestKey(): void
     {
         $root = dirname(__DIR__, 6);

@@ -12,6 +12,8 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\HealthController;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Health\ReadinessChecker;
+use Sandadmin\Infra\Migration\MigrationFile;
+use Sandadmin\Infra\Migration\MigrationRetirement;
 use support\Request;
 
 /** 隔离 MySQL 上的迁移版本与可写状态就绪判定；改坏账本的用例全程在事务内并回滚。 */
@@ -31,7 +33,7 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $database = self::database();
         $database->beginUse();
         $catalog = ReadinessChecker::loadHostCatalog($database);
-        $files = $catalog->forNamespace('host');
+        $files = self::activeHostFiles($catalog->forNamespace('host'));
         $expectedVersion = $files === [] ? null : $files[array_key_last($files)]->version;
         $status = ReadinessChecker::migrationStatus($database, $catalog);
 
@@ -55,7 +57,7 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $database = self::database();
         $database->beginUse();
         $catalog = ReadinessChecker::loadHostCatalog($database);
-        $files = $catalog->forNamespace('host');
+        $files = self::activeHostFiles($catalog->forNamespace('host'));
         $expectedVersion = $files === [] ? null : $files[array_key_last($files)]->version;
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
@@ -110,7 +112,7 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $dbal->beginTransaction();
         try {
             $catalog = ReadinessChecker::loadHostCatalog($database);
-            $files = $catalog->forNamespace('host');
+            $files = self::activeHostFiles($catalog->forNamespace('host'));
             $expectedVersion = $files === [] ? null : $files[array_key_last($files)]->version;
             self::assertIsString($expectedVersion);
             $changed = $dbal->executeStatement(
@@ -127,6 +129,19 @@ final class ReadinessCheckerMysqlTest extends TestCase
         self::assertTrue(
             ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database))['ok'],
         );
+    }
+
+    /**
+     * @param list<MigrationFile> $files
+     *
+     * @return list<MigrationFile>
+     */
+    private static function activeHostFiles(array $files): array
+    {
+        return array_values(array_filter(
+            $files,
+            static fn (MigrationFile $file): bool => !MigrationRetirement::isRetired($file),
+        ));
     }
 
     private static function database(): ProcessDatabase

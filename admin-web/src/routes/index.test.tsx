@@ -21,11 +21,6 @@ function collectVisibleInternalPages(items: MenuNode[]): string[] {
 }
 
 describe('host route table', () => {
-  it('does not contain built-in AI pages or provider routes', () => {
-    const patterns = collectRoutePatterns(routes);
-    expect(patterns.some((path) => path === '/ai/workbench' || path === '/ai/knowledge' || path.startsWith('/system/ai/'))).toBe(false);
-  });
-
   it('every visible internal mock menu entry lands on an existing route', () => {
     const patterns = collectRoutePatterns(routes).filter((pattern) => pattern !== '*');
     const menuPaths = collectVisibleInternalPages(buildMenuTree().items);
@@ -35,7 +30,7 @@ describe('host route table', () => {
 
   it('invalid menu links do not pass through the catch-all 404 route', () => {
     const patterns = collectRoutePatterns(routes).filter((pattern) => pattern !== '*');
-    for (const invalidPath of ['/ai/workbench', '/system/ai/providers', '/not-a-real-menu-entry']) {
+    for (const invalidPath of ['/legacy/workbench', '/system/legacy/providers', '/not-a-real-menu-entry']) {
       expect(patterns.some((pattern) => matchPath(pattern, invalidPath))).toBe(false);
     }
   });

@@ -20,6 +20,9 @@ final class ConnectionBudget
 {
     public const DEFAULT_LIMIT_RATIO = 0.70;
 
+    /** 默认 Web 进程上限：PostgreSQL 默认 max_connections=100，红线 70、每进程 4 条、预留 4 个辅助进程。 */
+    public const DEFAULT_WEB_WORKER_CAP = 13;
+
     private int $active = 0;
 
     public function __construct(
@@ -29,6 +32,12 @@ final class ConnectionBudget
         if ($capacity < 1) {
             throw new \InvalidArgumentException('单进程连接预算上限必须是正整数');
         }
+    }
+
+    /** 未显式配置时的 Web 进程数；多核机器不能让默认值撑破默认数据库的连接红线。 */
+    public static function defaultWebWorkers(int $cpuCount): int
+    {
+        return max(1, min($cpuCount * 4, self::DEFAULT_WEB_WORKER_CAP));
     }
 
     /**

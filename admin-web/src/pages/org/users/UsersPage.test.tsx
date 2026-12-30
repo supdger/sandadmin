@@ -1,13 +1,15 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, within } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
 import { MemoryRouter } from 'react-router';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import '@/i18n/i18n';
 import { clearToken, setToken } from '@/lib/authToken';
+import { server } from '@/mocks/server';
 import { UsersPage } from './UsersPage';
 
 function renderPage(initialEntry = '/system/user') {
@@ -63,6 +65,63 @@ describe('UsersPage', () => {
 
     expect(await screen.findByText('张伟')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /添加用户/ })).not.toBeInTheDocument();
+  });
+
+  it('does not reopen a local confirmation after sudo is required', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    let updateCalls = 0;
+    server.use(
+      http.put('/api/admin/v1/users/:userId', () => {
+        updateCalls += 1;
+        return HttpResponse.json(
+          { code: 'SUDO_REQUIRED', message: '这项高危操作需要先完成二次验证', request_id: 'test' },
+          { status: 403 },
+        );
+      }),
+    );
+    renderPage();
+
+    const row = (await screen.findByText('张伟')).closest('tr')!;
+    await user.click(within(row).getByRole('button', { name: '编辑' }));
+    await screen.findByDisplayValue('张伟');
+    await user.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(updateCalls).toBe(1));
+    expect(screen.queryByText('确认调整高权限角色吗？')).not.toBeInTheDocument();
+  });
+
+  it('新建用户要先确认授权，再携带确认标记', async () => {
+    setToken('mock-admin-token');
+    const user = userEvent.setup();
+    let body: Record<string, unknown> | undefined;
+    let createCalls = 0;
+    server.use(
+      http.post('/api/admin/v1/users', async ({ request }) => {
+        createCalls += 1;
+        body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json(
+          { code: 'SUDO_REQUIRED', message: '这项高危操作需要先完成二次验证', request_id: 'test' },
+          { status: 403 },
+        );
+      }),
+    );
+    renderPage('/system/user?dept_id=dept-2');
+
+    await user.click(await screen.findByRole('button', { name: /添加用户/ }));
+    const sheet = await screen.findByRole('dialog');
+    await user.type(within(sheet).getByRole('textbox', { name: /姓名/ }), '新同事');
+    await user.type(within(sheet).getByRole('textbox', { name: /手机号/ }), '13900000001');
+    await user.type(sheet.querySelector('input[type="password"]') as HTMLInputElement, 'temp-pass-1');
+    await user.click(within(sheet).getByText('角色', { selector: 'label *, label' }).closest('.semi-form-field')!.querySelector('.semi-select')!);
+    await user.click((await screen.findAllByText('超级管理员')).at(-1)!);
+    await user.click(within(sheet).getByRole('button', { name: /创\s?建/ }));
+
+    expect(await screen.findByText('确认创建并授予角色吗？')).toBeInTheDocument();
+    expect(createCalls).toBe(0);
+    await user.click(screen.getByText('确认创建'));
+    await waitFor(() => expect(body?.confirm).toBe(true));
+    expect(createCalls).toBe(1);
   });
 
   it('当前登录的超管不能被勾选批量操作', async () => {

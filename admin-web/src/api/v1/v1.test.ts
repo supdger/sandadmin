@@ -146,7 +146,7 @@ describe('v1 depts/posts/roles APIs', () => {
     );
     expect(codes).toContain('system:user:create');
     expect(codes).toContain('system:menu:reset');
-    expect(codes.some((code) => code.startsWith('ai:'))).toBe(false);
+    expect(codes.every((code) => code.startsWith('system:'))).toBe(true);
   });
 
   it('returns SYSTEM_ROLE_READONLY when editing a built-in role', async () => {
@@ -159,7 +159,7 @@ describe('v1 depts/posts/roles APIs', () => {
     mockRolePermissions.set('role-ops', {
       data_scope: 'dept',
       dept_ids: [],
-      permission_codes: ['system:user:index', 'ai:provider:index', 'sand_old:page:read'],
+      permission_codes: ['system:user:index', 'legacy_provider:page:read', 'sand_old:page:read'],
       base_version: 1,
     });
 
@@ -172,7 +172,7 @@ describe('v1 depts/posts/roles APIs', () => {
 
     const after = await getRolePermissions('role-ops');
     expect(after.permission_codes).toContain('system:user:create');
-    expect(after.permission_codes).toContain('ai:provider:index');
+    expect(after.permission_codes).toContain('legacy_provider:page:read');
     expect(after.permission_codes).toContain('sand_old:page:read');
   });
 

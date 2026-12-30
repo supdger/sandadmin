@@ -62,6 +62,7 @@ abstract class OrgCase extends TestCase
         // 测试清场先把自引用与负责人引用断开，再按外键方向删行。
         $this->conn->executeStatement('UPDATE sand_system_dept SET parent_id = NULL, leader_id = NULL');
         $this->conn->executeStatement('DELETE FROM sand_system_user');
+        $this->conn->executeStatement('DELETE FROM sand_system_post');
         $this->conn->executeStatement('DELETE FROM sand_system_dept');
         $this->conn->executeStatement('DELETE FROM sand_system_role');
     }

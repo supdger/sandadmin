@@ -6,17 +6,18 @@
 # 元信息，autoload 覆盖路径豁免）→ admin-web/ 前端构建并把 dist 并入
 # server/public → 自检 → 打 tar.gz。
 #
-#   tools/build-release.sh [版本号] [--self-check] [--package-trust-root <path>]
+#   tools/build-release.sh [版本号] [--self-check] [--package-trust-root <path>] [--dist <dir>]
 #
 # --self-check 跑完整剔除链与全部自检断言但不打 tar.gz、不产出制品，
 # 供 CI 快档复用本脚本做发布门禁。
 # 打出的包追加登记进 dist/releases.txt（版本号、包名、sha256、构建时间，
-# 一行一版），并维护 dist/previous 记录上一版版本号，供
+# 一行一版），并配套发布权威文件清单（全量文件 + sha256 + 开发期 CRUD MCP
+# 零残留校验声明）；同时维护 dist/previous 记录上一版版本号，供
 # tools/rollback-release.sh 取回退目标；旧包不清理，至少保留上一版。
 # 版本号默认取 git describe --tags --always（在标签上即纯版本号）。
 # vendor 打进包里：发布形态是开箱即用的编译制品（skill：生产环境不安装、
 # 不编译），--no-dev 保证 phpunit/phpstan 等开发依赖不进包。
-# 可重复执行：每次重建 dist/build-* 临时目录并覆盖同名 tar 包。
+# 可重复且可并发执行：每次在隔离临时目录构建，由 tools/publish-release.php 持锁串行提交整套制品与登记。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -38,6 +39,14 @@ while [ "$#" -gt 0 ]; do
             TRUST_ROOT="$2"
             shift 2
             ;;
+        --dist)
+            if [ "$#" -lt 2 ]; then
+                echo "FAIL --dist 缺少目录路径" >&2
+                exit 2
+            fi
+            DIST="$2"
+            shift 2
+            ;;
         *)
             VERSION="$1"
             shift
@@ -46,12 +55,37 @@ while [ "$#" -gt 0 ]; do
 done
 VERSION="${VERSION:-$(git -C "$ROOT" describe --tags --always 2>/dev/null || date +%Y%m%d)}"
 PKG="sandadmin-$VERSION"
-WORK="$DIST/build-$PKG"
+mkdir -p "$DIST"
+WORK="$(mktemp -d "$DIST/.build-$PKG.XXXXXX")"
 OUT="$DIST/$PKG.tar.gz"
+TMP_RELEASE_DIR=""
+PUBLISH_PID=""
+cleanup_build_dirs() {
+    if [ -n "${TMP_RELEASE_DIR:-}" ] && [ -d "$TMP_RELEASE_DIR" ]; then
+        rm -rf "$TMP_RELEASE_DIR"
+    fi
+    if [ -n "${WORK:-}" ] && [ -d "$WORK" ]; then
+        rm -rf "$WORK"
+    fi
+}
+handle_build_signal() {
+    local status="$1"
+    if [ -n "${PUBLISH_PID:-}" ] && kill -0 "$PUBLISH_PID" 2>/dev/null; then
+        # 非交互 shell 后台子进程默认忽略 SIGINT；统一向发布子进程发送 SIGTERM，
+        # 确保无论处于启动窗口、排队等锁还是提交阶段都能立即中止并回滚。
+        kill -s TERM "$PUBLISH_PID" 2>/dev/null || true
+        wait "$PUBLISH_PID" 2>/dev/null || true
+        PUBLISH_PID=""
+    fi
+    cleanup_build_dirs
+    exit "$status"
+}
+trap 'cleanup_build_dirs' EXIT
+trap 'handle_build_signal 130' INT
+trap 'handle_build_signal 143' TERM
+trap 'handle_build_signal 129' HUP
 
 echo "== 1/8 导出 HEAD 到 $WORK"
-rm -rf "$WORK"
-mkdir -p "$WORK"
 git -C "$ROOT" archive --format=tar "--prefix=$PKG/" HEAD | tar -x -C "$WORK"
 SRC="$WORK/$PKG"
 
@@ -80,6 +114,11 @@ cp -p "$WORK/sand-start.php" "$SRC/server/start.php"
 rm -f "$WORK/sand-webman" "$WORK/sand-start.php"
 
 # 骨架发布脚本会回填 windows.php、插件前端测试文件等，需按清单宽容复剔
+php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
+# 契约内的独立 dev MCP 工具与 mcp:dev scope 已由哨兵从 openapi.yaml 剔除；
+# vendor 就绪后在制品内重跑契约构建，让 PHP/TS 注册表按生产契约重生成。
+( cd "$SRC" && php tools/contract-build )
+# contract-build 会按开发态全量产物重新铺测试骨架；复剔后再进 vendor/前端剔除链。
 php "$ROOT/tools/strip-dev.php" "$SRC" --reapply
 
 echo "== 4/8 剔除第三方测试文件与 vendor 非运行文件"
@@ -198,6 +237,25 @@ fi
 php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --verify
 php "$ROOT/tools/strip-vendor-extra.php" "$SRC" --check-classmap
 
+# 权威发行清单必须由发包链现场生成：全量文件 + sha256 + 软链接目标 +
+# 开发期 CRUD MCP 零残留校验声明。清单缺失、形状非法、文件漂移或 hash
+# 不符都会让发行制品门禁非零退出，发包直接失败。
+echo "== 6.1/8 生成权威发行清单"
+RELEASE_MANIFEST="$WORK/$PKG.release-manifest.json"
+php "$ROOT/tools/build-release-manifest.php" --src="$SRC" --out="$RELEASE_MANIFEST" --package="$PKG"
+if [ ! -s "$RELEASE_MANIFEST" ]; then
+    echo "FAIL 权威发行清单未生成或为空" >&2
+    exit 1
+fi
+
+# 发行制品门禁先检查实际待发目录：开发 MCP/dev 链、密钥、测试夹具、
+# 实际安装依赖载荷、Webman 目录契约、剔除清单与权威发行清单交叉比对，任一违例直接阻断出包。
+echo "== 6.2/8 发行制品门禁（归档前实际待发目录）"
+php "$ROOT/tools/check-release-artifact.php" \
+    --artifact="$SRC" \
+    --strip-manifest="$ROOT/tools/dev-only-paths.txt" \
+    --release-manifest="$RELEASE_MANIFEST"
+
 echo "== 7/8 自检：PHP 语法与 dev-only 引用扫描"
 find "$SRC" -name '*.php' -not -path '*/vendor/*' -not -path '*/node_modules/*' -print0 \
     | xargs -0 -n 50 php -l > /dev/null
@@ -240,28 +298,61 @@ echo "PASS 生产启动守卫自检通过\n";
 ' "$SRC"
 
 if [ "$SELF_CHECK" = "1" ]; then
-    # --self-check 也产出 SBOM 与 provenance（subjects 只含 sbom），
-    # 供 dependency-audit job 上传 artifact 验证元数据链可用
-    php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION"
+    # --self-check 输出到独立子目录 $DIST/self-check/，与正式发行根目录完全隔离，
+    # 绝不覆盖任何合法正式版本（包括带 -self-check 后缀的版本）的归档、登记或元数据。
+    SELF_CHECK_DIR="$DIST/self-check"
+    mkdir -p "$SELF_CHECK_DIR"
+    SELF_CHECK_MANIFEST="$SELF_CHECK_DIR/$PKG.release-manifest.json"
+    cp "$RELEASE_MANIFEST" "$SELF_CHECK_MANIFEST"
+    php "$ROOT/tools/build-release-metadata.php" \
+        --src "$SRC" \
+        --dist "$SELF_CHECK_DIR" \
+        --version "$VERSION" \
+        --manifest "$SELF_CHECK_MANIFEST"
     rm -rf "$WORK"
     # $ 变量名后紧跟全角字符时必须加大括号，否则 bash 把多字节首字节并进变量名
-    echo "OK 自检通过（${PKG}，未产出制品）"
+    echo "OK 自检通过（${PKG}，未产出制品，元数据目录：${SELF_CHECK_DIR}）"
     exit 0
 fi
 
-rm -f "$OUT"
-COPYFILE_DISABLE=1 tar -czf "$OUT" -C "$WORK" "$PKG"
-# subjects 含 tar.gz 与 sbom 的 sha256，须在 $WORK 清理前生成
+TMP_RELEASE_DIR="$(mktemp -d "$DIST/.release-$PKG.XXXXXX")"
+# 临时归档沿用正式 basename，provenance subject 与最终制品同名；
+# 门禁与元数据都先在隔离暂存目录完成，再由 tools/publish-release.php
+# 持排他锁串行提交整套制品与登记，并在提交完成前保留可恢复旧版本。
+TMP_OUT="$TMP_RELEASE_DIR/$PKG.tar.gz"
+COPYFILE_DISABLE=1 tar -czf "$TMP_OUT" -C "$WORK" "$PKG"
+php "$ROOT/tools/check-release-artifact.php" \
+    --artifact="$TMP_OUT" \
+    --strip-manifest="$ROOT/tools/dev-only-paths.txt" \
+    --release-manifest="$RELEASE_MANIFEST"
+TMP_MANIFEST="$TMP_RELEASE_DIR/$PKG.release-manifest.json"
+cp "$RELEASE_MANIFEST" "$TMP_MANIFEST"
+# subjects 含 tar.gz、sbom 与 release-manifest 的 sha256，须在 $WORK 清理前生成
 # （SBOM 读剥离副本内的 lockfile，口径与制品内容一致）
-php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION" --artifact "$OUT"
-rm -rf "$WORK"
+php "$ROOT/tools/build-release-metadata.php" \
+    --src "$SRC" \
+    --dist "$TMP_RELEASE_DIR" \
+    --version "$VERSION" \
+    --artifact "$TMP_OUT" \
+    --manifest "$TMP_MANIFEST"
 
-# 制品登记：追加不覆盖；previous 写本版之前的最后一版，回退脚本据此取目标
-PKG_SHA256="$(shasum -a 256 "$OUT" | awk '{print $1}')"
-PREV_VERSION="$(awk -v v="$VERSION" '$1 != v {last = $1} END {print last}' "$DIST/releases.txt" 2>/dev/null || true)"
-if [ -n "$PREV_VERSION" ]; then
-    printf '%s\n' "$PREV_VERSION" > "$DIST/previous"
+PUBLISH_ARGS=(--dist "$DIST" --stage "$TMP_RELEASE_DIR" --version "$VERSION")
+if [ -n "${SAND_RELEASE_PUBLISH_FAIL_AFTER:-}" ]; then
+    PUBLISH_ARGS+=(--fail-after "$SAND_RELEASE_PUBLISH_FAIL_AFTER")
 fi
-printf '%s\t%s\t%s\t%s\n' "$VERSION" "$PKG.tar.gz" "$PKG_SHA256" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$DIST/releases.txt"
+if [ -n "${SAND_RELEASE_PUBLISH_CRASH_AFTER:-}" ]; then
+    PUBLISH_ARGS+=(--crash-after "$SAND_RELEASE_PUBLISH_CRASH_AFTER")
+fi
+if [ -n "${SAND_RELEASE_PUBLISH_HOLD_LOCK_MS:-}" ]; then
+    PUBLISH_ARGS+=(--hold-lock-ms "$SAND_RELEASE_PUBLISH_HOLD_LOCK_MS")
+fi
+php "$ROOT/tools/publish-release.php" "${PUBLISH_ARGS[@]}" &
+PUBLISH_PID=$!
+PUBLISH_CODE=0
+wait "$PUBLISH_PID" || PUBLISH_CODE=$?
+PUBLISH_PID=""
+if [ "$PUBLISH_CODE" -ne 0 ]; then
+    exit "$PUBLISH_CODE"
+fi
 
 echo "OK $OUT"
