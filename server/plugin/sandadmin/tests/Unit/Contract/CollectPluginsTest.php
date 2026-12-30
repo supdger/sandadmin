@@ -138,6 +138,21 @@ final class CollectPluginsTest extends TestCase
         self::assertStringContainsString('NOT_FOUND', $detail);
     }
 
+    public function testPluginsThatDifferOnlyByHyphenAreRejectedBeforeAnyArtifact(): void
+    {
+        $repo = $this->makeRepo();
+        foreach (['sand-twin', 'sandtwin'] as $app) {
+            self::assertTrue(mkdir($repo . '/server/plugin/' . $app, 0755, true));
+            file_put_contents($repo . '/server/plugin/' . $app . '/manifest.json', '{}');
+        }
+
+        foreach ([ContractBuild::check($repo), ContractBuild::collectPlugins($repo)] as $report) {
+            self::assertSame('failed', $report['result']);
+            self::assertStringContainsString('sand-twin、sandtwin', implode("\n", $report['problems']));
+        }
+        self::assertFileDoesNotExist($repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
+    }
+
     public function testConnectionBudgetArtifactWritten(): void
     {
         $repo = $this->makeRepo();

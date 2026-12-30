@@ -7,6 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package;
 
+use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
+use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Infra\BuildKind;
 use Sandadmin\Infra\File\SafeFs;
@@ -16,7 +19,6 @@ use Sandadmin\Infra\File\SafeFs;
  * → 检查 zip → 安装闸 → journal → 解包暂存 → 落位 → 契约预检 → 迁移执行 → 记账本 → 契约收集。
  * 验签在解包前，拒绝零副作用；失败回滚，进程中断由 journal 恢复。
  * 迁移一旦改过库就不再回退文件：保留新版与 journal，由 recover 前滚，结案前拒绝其他包操作。
- * 安装、升级、卸载与恢复在同一工作目录内互斥。
  * signature_verified 真验签通过才为 true，未签名放行（仅未编译版 +
  * 显式 allowUnsigned）为 false。buildManifest 是构建清单路径，缺失或
  * 非 development 都按编译制品拒绝。
@@ -40,6 +42,17 @@ final class PackageExecutor
         $this->trustStore = $trustStore ?? PackageTrustStore::forRepo($repoRoot, $buildManifest);
     }
 
+    /** 插件兼容性按账本实际连接的数据库判断；不是 PostgreSQL 或 MySQL 返回 null。 */
+    public static function databaseDriver(Connection $connection): ?string
+    {
+        $platform = $connection->getDatabasePlatform();
+        if ($platform instanceof AbstractMySQLPlatform) {
+            return 'mysql';
+        }
+
+        return $platform instanceof PostgreSQLPlatform ? 'pgsql' : null;
+    }
+
     /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
     public function install(
         string $zipFile,
@@ -60,15 +73,98 @@ final class PackageExecutor
         return $this->applyPackage($zipFile, $sha256, $signatureFile, $allowUnsigned, 'upgrade');
     }
 
+    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
+    public function enable(string $app): array
+    {
+        if (preg_match('/^[a-z0-9]+(-[a-z0-9]+)*$/', $app) !== 1) {
+            return $this->fail($app, null, 'gate', [PackageText::message('executor_enable_invalid_app')], false);
+        }
+        try {
+            $lock = PackageLifecycleLock::acquire($this->workDir);
+        } catch (\Throwable $error) {
+            return $this->fail($app, null, 'journal', [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])], false);
+        }
+        $version = null;
+        $stage = 'gate';
+        try {
+            $blocked = $this->pendingBlock($app);
+            if ($blocked !== null) {
+                return $this->fail($app, null, $blocked['stage'], $blocked['stage'] === 'journal'
+                    ? [PackageText::message('executor_enable_pending_journal')]
+                    : $blocked['problems'], false);
+            }
+            $snapshot = $this->registry->snapshot($app);
+            if ($snapshot === null || $snapshot->state === 'uninstalled') {
+                return $this->fail($app, null, 'gate', [PackageText::message('executor_plugin_not_installed', ['app' => $app])], false);
+            }
+            $version = $snapshot->version;
+            if (!in_array($snapshot->state, ['disabled', 'enabled', 'installed'], true)) {
+                return $this->fail($app, $version, 'gate', [PackageText::message('executor_enable_state_invalid', ['app' => $app])], false);
+            }
+            if (!is_dir($this->pluginDir)) {
+                return $this->fail($app, $version, 'gate', [PackageText::message('executor_enable_plugin_dir_missing', ['app' => $app])], false);
+            }
+            $manifestPath = SafeFs::open($this->pluginDir)->resolve($app . '/manifest.json');
+            $raw = is_file($manifestPath) ? file_get_contents($manifestPath) : false;
+            $parsed = is_string($raw) ? PluginPackageManifest::parse($raw) : null;
+            $manifest = $parsed['manifest'] ?? null;
+            if (!$manifest instanceof PluginPackageManifest
+                || $manifest->app !== $app || $manifest->version !== $version
+                || !hash_equals($snapshot->manifestSha256, hash('sha256', is_string($raw) ? $raw : ''))) {
+                return $this->fail($app, $version, 'gate', [PackageText::message('executor_enable_manifest_mismatch', ['app' => $app])], false);
+            }
+            $problems = $this->gateProblems('enable', $manifest, $version, dirname($manifestPath));
+            foreach ($manifest->requires as $dependency => $range) {
+                if ($this->registry->enabledVersion($dependency) === null) {
+                    $problems[] = PackageText::message('executor_enable_dependency_disabled', ['app' => $dependency]);
+                }
+            }
+            if ($problems !== []) {
+                return $this->fail($app, $version, 'gate', $problems, false);
+            }
+            $stage = 'collect';
+            $report = ContractBuild::check($this->repoRoot, $this->pluginDir);
+            if ($report['result'] !== 'ok') {
+                return $this->fail($app, $version, 'collect', array_merge($report['problems'], $report['mismatches']), false);
+            }
+            $stage = 'enable';
+            $this->registry->recordEnable($app, $snapshot->stateVersion);
+            if ($this->registry->enabledVersion($app) !== $version) {
+                return $this->fail($app, $version, 'enable', [PackageText::message('executor_enable_state_changed', ['app' => $app])], false);
+            }
+
+            return $this->report('ok', $app, $version, 'done', [], false, false, false);
+        } catch (\Throwable $error) {
+            return $this->fail($app, $version, $stage, [PackageText::message('executor_enable_failed', ['message' => $error->getMessage()])], false);
+        } finally {
+            $lock->release();
+        }
+    }
+
     /**
-     * backup 路径先于 rename 写进 journal：进程死在挪文件前后，恢复都能
-     * 按 backup 目录是否存在区分「账本未卸+文件该挪回去」与
-     * 「账本已卸+文件待删」两种状态。
+     * 动作前账本快照与 backup 路径先于 rename 写进 journal：契约收集通过并
+     * 落盘 committed 之前，失败或进程中断一律回滚目录与动作前启停状态；
+     * committed 之后只向前清备份，未结案一律报失败。
      * dataPolicy 只影响结果报告：删数据要连库，留给迁移执行器另行执行。
      *
      * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
      */
     public function uninstall(string $app, string $dataPolicy = 'keep'): array
+    {
+        try {
+            $lock = PackageLifecycleLock::acquire($this->workDir);
+        } catch (\Throwable $error) {
+            return $this->fail($app, null, 'journal', [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])], false);
+        }
+        try {
+            return $this->uninstallLocked($app, $dataPolicy);
+        } finally {
+            $lock->release();
+        }
+    }
+
+    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
+    private function uninstallLocked(string $app, string $dataPolicy): array
     {
         if ($this->isLocked()) {
             return $this->fail($app, null, 'gate', ['编译版或生产宿主不执行插件卸载'], false);
@@ -76,24 +172,9 @@ final class PackageExecutor
         if (!in_array($dataPolicy, self::DATA_POLICIES, true)) {
             return $this->fail($app, null, 'gate', ['数据处理口径必须是 keep|export-delete|delete'], false);
         }
-
-        $stage = $problem = '';
-        $lock = $this->acquireLock($stage, $problem);
-        if ($lock === null) {
-            return $this->fail($app, null, $stage, [$problem], false);
-        }
-        try {
-            return $this->uninstallExclusive($app, $dataPolicy);
-        } finally {
-            fclose($lock);
-        }
-    }
-
-    /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
-    private function uninstallExclusive(string $app, string $dataPolicy): array
-    {
-        if ($this->journal()->pendingIds() !== []) {
-            return $this->fail($app, null, 'recover', [PackageText::message('operation_pending')], false);
+        $blocked = $this->pendingBlock($app);
+        if ($blocked !== null) {
+            return $this->fail($app, null, $blocked['stage'], $blocked['problems'], false);
         }
         $current = $this->registry->installedVersion($app);
         if ($current === null) {
@@ -103,6 +184,7 @@ final class PackageExecutor
         if (!is_dir($pluginPath)) {
             return $this->fail($app, $current, 'gate', ['插件有安装记录但运行目录缺失：' . $pluginPath], false);
         }
+
         $installedRequires = PluginInstalledManifests::requires($this->pluginDir, $this->registry->installedVersions());
         if ($installedRequires === null) {
             return $this->fail($app, $current, 'gate', [PackageText::message('installed_requires_unavailable')], false);
@@ -112,15 +194,19 @@ final class PackageExecutor
             return $this->fail($app, $current, 'gate', $reverseCheck['problems'], false);
         }
 
+        $snapshot = $this->registry->snapshot($app);
+        if ($snapshot === null) {
+            return $this->fail($app, $current, 'gate', [PackageText::message('executor_registry_row_missing', ['app' => $app])], false);
+        }
         $journal = $this->journal();
         try {
-            $id = $journal->begin('uninstall', $app, $dataPolicy, $pluginPath, $current);
+            $id = $journal->begin('uninstall', $app, $dataPolicy, $pluginPath, $snapshot);
         } catch (\Throwable $error) {
             // journal 写不进时按失败报告返回，不把未捕获异常抛给调用方
             return $this->fail($app, $current, 'journal', ['操作中断：' . $error->getMessage()], false);
         }
         $backup = $this->workDir . '/backup-' . $app . '-' . $id;
-        $unregistered = false;
+        $committed = false;
         $stage = 'remove';
         $pending = [];
         try {
@@ -129,17 +215,21 @@ final class PackageExecutor
             SafeFs::moveGuarded($pluginPath, $backup, [$this->pluginDir], [$this->workDir]);
             $journal->mark($id, 'removed');
             $this->registry->recordUninstall($app, false);
-            $unregistered = true;
-            $journal->mark($id, 'unregistered');
             $stage = 'collect';
-            $report = ContractBuild::collectPlugins($this->repoRoot);
+            $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
             if ($report['result'] !== 'ok') {
                 $pending = array_merge($report['problems'], $report['conflicts']);
                 throw new \RuntimeException(PackageText::message('contract_collect_failed'));
             }
+            $stage = 'commit';
+            $journal->mark($id, 'committed');
+            $committed = true;
             SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             $journal->mark($id, 'purged');
             $journal->finish($id);
+            if ($journal->isPending($id)) {
+                throw new \RuntimeException(PackageText::message('journal_not_closed'));
+            }
 
             $problems = [];
             if ($dataPolicy !== 'keep') {
@@ -149,28 +239,32 @@ final class PackageExecutor
             return $this->report('ok', $app, $current, 'done', $problems, false, false, false);
         } catch (\Throwable $error) {
             $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
-            $restored = true;
-            if (is_dir($backup)) {
+            if (!$committed) {
                 try {
-                    SafeFs::moveGuarded($backup, $pluginPath, [$this->workDir], [$this->pluginDir]);
-                } catch (\Throwable) {
-                    $restored = false;
+                    // 回滚方向落盘后才许动目录和账本；写不进就原样留给 recover
+                    $journal->mark($id, 'rollback');
+                    $note = $journal->rollback($id);
+                    if ($journal->isPending($id) && $note !== null) {
+                        $problems[] = $note;
+                    }
+                } catch (\Throwable $journalError) {
+                    $problems[] = PackageText::message('journal_rollback_mark_failed', ['message' => $journalError->getMessage()]);
+                }
+                // 收集通过后才失败的，生成物里已没有本插件，按恢复后的目录重收
+                if ($stage === 'commit') {
+                    ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
                 }
             }
-            if (!$restored) {
-                $problems[] = '插件目录未能恢复，需人工核查 ' . $pluginPath;
+            if ($journal->isPending($id)) {
+                $problems[] = PackageText::message('journal_retained', ['id' => $id]);
             }
-            if ($unregistered) {
-                $this->revertRegistry($app, $current, $pluginPath, $problems);
-            }
-            $journal->finish($id);
 
-            return $this->fail($app, $current, $stage, $problems, false);
+            return $this->fail($app, $current, $stage, array_values(array_unique($problems)), false);
         }
     }
 
     /**
-     * 恢复被中断的操作：库没被改过的回退文件与登记，改过的前滚到新版；
+     * 恢复被中断的操作：库没被改过的回滚目录与账本，改过的前滚到新版；
      * 清掉无 journal 的暂存与备份残留，再重跑契约收集让生成物与目录现状一致。
      * 有任一操作无法结案即返回 failed，journal 与材料保留。
      *
@@ -178,31 +272,43 @@ final class PackageExecutor
      */
     public function recover(): array
     {
-        $stage = $problem = '';
-        $lock = $this->acquireLock($stage, $problem);
-        if ($lock === null) {
-            return $this->recoveryReport([$problem], []);
+        try {
+            $lock = PackageLifecycleLock::acquire($this->workDir);
+        } catch (\Throwable $error) {
+            return [
+                'result' => 'failed',
+                'app' => null,
+                'version' => null,
+                'stage' => 'recover',
+                'problems' => [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])],
+                'notes' => [],
+                'sha256_verified' => false,
+                'signature_verified' => false,
+                'data_removed' => false,
+                'error_code' => null,
+            ];
         }
         try {
-            return $this->recoverExclusive();
+            return $this->recoverLocked();
         } finally {
-            fclose($lock);
+            $lock->release();
         }
     }
 
     /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, notes: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
-    private function recoverExclusive(): array
+    private function recoverLocked(): array
     {
+        // 有宿主契约时，安装/升级日志要等契约也回到同一代才结案
+        $collect = is_file($this->repoRoot . '/contract/openapi.yaml')
+            ? fn (): bool => ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir)['result'] === 'ok'
+            : null;
+        $journal = new PackageJournal($this->workDir, $this->pluginDir, $this->registry, $collect);
         $notes = [];
-        $journal = $this->journal();
         foreach ($journal->pendingIds() as $id) {
-            try {
-                if (!$this->settle($id, true, $notes)) {
-                    $notes[] = PackageText::message('operation_journal_kept', ['id' => $id]);
-                }
-            } catch (\Throwable $error) {
-                $notes[] = PackageText::message('operation_recover_error', ['id' => $id, 'message' => $error->getMessage()]);
-            }
+            $migration = $journal->undecidedMigration($id);
+            $notes[] = $migration === null
+                ? $journal->recoverEntry($id)
+                : $this->settleMigration($journal, $id, $migration, true);
         }
         $leftovers = glob($this->workDir . '/staged-*');
         if ($leftovers !== false) {
@@ -234,24 +340,17 @@ final class PackageExecutor
             }
         }
         $this->recoverOrphanBackups($notes);
-        $problems = $journal->pendingIds() === [] ? [] : [PackageText::message('operation_recover_incomplete')];
+        $problems = array_map(
+            static fn (string $id): string => PackageText::message('journal_retained', ['id' => $id]),
+            $journal->pendingIds(),
+        );
         if (is_file($this->repoRoot . '/contract/openapi.yaml')) {
-            $report = ContractBuild::collectPlugins($this->repoRoot);
+            $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
             if ($report['result'] !== 'ok') {
                 $problems = array_merge($problems, $report['problems'], $report['conflicts']);
             }
         }
 
-        return $this->recoveryReport($problems, $notes);
-    }
-
-    /**
-     * @param list<string> $problems
-     * @param list<string> $notes
-     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, notes: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string}
-     */
-    private function recoveryReport(array $problems, array $notes): array
-    {
         return [
             'result' => $problems === [] ? 'ok' : 'failed',
             'app' => null,
@@ -267,108 +366,84 @@ final class PackageExecutor
     }
 
     /**
-     * 结掉一个未完结操作。$forward=false（操作进程内失败）时只做回退，库已改过的留给 recover。
+     * 同名未结案操作先按日志收敛，收不掉就拦；任何插件的迁移改过库还没结案时，
+     * 新版文件先于库结构落位，其他包操作一并拦住。
      *
-     * @param list<string> $notes
-     * @return bool 是否已结案
+     * @return ?array{stage: string, problems: list<string>}
      */
-    private function settle(string $id, bool $forward, array &$notes): bool
+    private function pendingBlock(string $app): ?array
     {
         $journal = $this->journal();
-        $data = $journal->read($id);
-        if ($data === null) {
-            $notes[] = PackageText::message('operation_journal_lost', ['id' => $id]);
-
-            return false;
-        }
-        $app = $data['app'];
-        $committed = in_array('committed', $data['steps'], true);
-        if (!$committed && $data['baseline'] !== null) {
-            if ($this->migrationExecutor === null) {
-                $notes[] = PackageText::message('operation_executor_required', ['app' => $app]);
-
-                return false;
-            }
-            try {
-                $state = $this->migrationExecutor->ledgerState($app);
-            } catch (\Throwable $error) {
-                $notes[] = PackageText::message('operation_state_unreadable', ['app' => $app, 'message' => $error->getMessage()]);
-
-                return false;
-            }
-            if ($state['open'] || $state['applied'] !== $data['baseline']) {
-                if ($forward) {
-                    return $this->rollForward($id, $app, (string) $data['digest'], (string) $data['backup'], $notes);
-                }
-                $notes[] = PackageText::message('operation_retained', ['app' => $app]);
-
-                return false;
+        $pending = $journal->settleApp($app);
+        foreach ($journal->pendingIds() as $id) {
+            if ($journal->undecidedMigration($id) !== null) {
+                return ['stage' => 'recover', 'problems' => [PackageText::message('operation_pending')]];
             }
         }
-        // 卸载进程可能死在账本写入与记 unregistered 之间
-        if ($data['kind'] === 'uninstall' && $data['previous'] !== null
-            && !in_array('unregistered', $data['steps'], true) && $this->registry->installedVersion($app) === null) {
-            $journal->mark($id, 'unregistered');
-        }
-        if ($journal->restoreFiles($id, $notes) !== true) {
-            return false;
-        }
-        $previous = $data['previous'];
-        if (!$committed && $data['kind'] !== 'uninstall' && $previous !== null
-            && ($this->registry->installedVersion($app) ?? '') !== $previous) {
-            try {
-                if ($previous === '') {
-                    // 从未装过的安装回滚记回 uninstalled，行保留与 keep 口径一致
-                    $this->registry->recordUninstall($app, false);
-                } else {
-                    $this->registry->recordInstall($app, $app, $previous, $this->manifestDigest($this->pluginDir . '/' . $app));
-                }
-            } catch (\Throwable $error) {
-                $notes[] = '账本回写失败：' . $error->getMessage();
 
-                return false;
-            }
-        }
-        $journal->finish($id);
+        return $pending === [] ? null : ['stage' => 'journal', 'problems' => array_map(
+            static fn (string $id): string => PackageText::message('journal_retained', ['id' => $id]),
+            $pending,
+        )];
+    }
 
-        return true;
+    /**
+     * 迁移已开跑的操作按数据库事实定方向：库没动过就回滚，动过只能前滚到新版；
+     * $forward=false（操作进程内失败）时原样留给 recover。
+     *
+     * @param array{app: string, digest: string, baseline: list<string>, backup: ?string} $migration
+     */
+    private function settleMigration(PackageJournal $journal, string $id, array $migration, bool $forward): string
+    {
+        $app = $migration['app'];
+        if ($this->migrationExecutor === null) {
+            return PackageText::message('operation_executor_required', ['app' => $app]);
+        }
+        try {
+            $state = $this->migrationExecutor->ledgerState($app);
+        } catch (\Throwable $error) {
+            return PackageText::message('operation_state_unreadable', ['app' => $app, 'message' => $error->getMessage()]);
+        }
+        if (!$state['open'] && $state['applied'] === $migration['baseline']) {
+            return $journal->rollback($id) ?? PackageText::message('operation_journal_lost', ['id' => $id]);
+        }
+
+        return $forward
+            ? $this->rollForward($journal, $id, $migration, $this->migrationExecutor)
+            : PackageText::message('operation_retained', ['app' => $app]);
     }
 
     /**
      * 迁移已改过库：用保留的新版材料补齐迁移、登记与契约产物。
      *
-     * @param list<string> $notes
+     * @param array{app: string, digest: string, baseline: list<string>, backup: ?string} $migration
      */
-    private function rollForward(string $id, string $app, string $digest, string $backup, array &$notes): bool
+    private function rollForward(PackageJournal $journal, string $id, array $migration, PluginMigrationExecutor $executor): string
     {
+        $app = $migration['app'];
         $pluginPath = $this->pluginDir . '/' . $app;
         $raw = is_file($pluginPath . '/manifest.json') ? file_get_contents($pluginPath . '/manifest.json') : false;
-        $manifest = is_string($raw) && hash('sha256', $raw) === $digest ? PluginPackageManifest::parse($raw)['manifest'] : null;
-        if ($manifest === null || $this->migrationExecutor === null) {
-            $notes[] = PackageText::message('operation_material_missing', ['app' => $app]);
-
-            return false;
+        $manifest = is_string($raw) && hash('sha256', $raw) === $migration['digest'] ? PluginPackageManifest::parse($raw)['manifest'] : null;
+        if ($manifest === null) {
+            return PackageText::message('operation_material_missing', ['app' => $app]);
         }
         try {
-            $this->migrationExecutor->apply($manifest, $pluginPath);
-            $this->registry->recordInstall($app, $app, $manifest->version, $digest);
-            $report = ContractBuild::collectPlugins($this->repoRoot);
+            $executor->apply($manifest, $pluginPath);
+            $this->registry->recordInstall($app, $app, $manifest->version, $migration['digest']);
+            $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
             if ($report['result'] !== 'ok') {
                 throw new \RuntimeException(implode('；', array_merge($report['problems'], $report['conflicts'])));
             }
-            $this->journal()->mark($id, 'committed');
-            if (is_dir($backup)) {
-                SafeFs::removeTreeGuarded($backup, [$this->workDir]);
+            $journal->mark($id, 'committed');
+            if ($migration['backup'] !== null && is_dir($migration['backup'])) {
+                SafeFs::removeTreeGuarded($migration['backup'], [$this->workDir]);
             }
         } catch (\Throwable $error) {
-            $notes[] = PackageText::message('operation_forward_failed', ['app' => $app, 'message' => $error->getMessage()]);
-
-            return false;
+            return PackageText::message('operation_forward_failed', ['app' => $app, 'message' => $error->getMessage()]);
         }
-        $this->journal()->finish($id);
-        $notes[] = PackageText::message('operation_forwarded', ['app' => $app, 'version' => $manifest->version]);
+        $journal->finish($id);
 
-        return true;
+        return PackageText::message('operation_forwarded', ['app' => $app, 'version' => $manifest->version]);
     }
 
     private function manifestDigest(string $pluginPath): string
@@ -376,38 +451,6 @@ final class PackageExecutor
         $digest = is_file($pluginPath . '/manifest.json') ? hash_file('sha256', $pluginPath . '/manifest.json') : false;
 
         return is_string($digest) ? $digest : '';
-    }
-
-    /**
-     * 同一工作目录内的包操作互斥；进程退出时系统自动放锁。
-     * 拿不到返回 null，并带回失败阶段与原因。
-     *
-     * @return resource|null
-     */
-    private function acquireLock(string &$stage, string &$problem)
-    {
-        $stage = 'journal';
-        try {
-            $lock = fopen(SafeFs::open($this->workDir)->root() . '/.package.lock', 'c');
-        } catch (\Throwable $error) {
-            $problem = PackageText::message('operation_lock_unavailable', ['message' => $error->getMessage()]);
-
-            return null;
-        }
-        if ($lock === false) {
-            $problem = PackageText::message('operation_lock_unavailable', ['message' => $this->workDir]);
-
-            return null;
-        }
-        if (!flock($lock, LOCK_EX | LOCK_NB)) {
-            fclose($lock);
-            $stage = 'lock';
-            $problem = PackageText::message('operation_busy');
-
-            return null;
-        }
-
-        return $lock;
     }
 
     /**
@@ -469,33 +512,29 @@ final class PackageExecutor
         bool $allowUnsigned,
         string $kind,
     ): array {
-        if ($this->isLocked()) {
-            return $this->fail(null, null, 'gate', ['编译版或生产宿主不执行插件安装与升级'], false);
-        }
-
-        $stage = $problem = '';
-        $lock = $this->acquireLock($stage, $problem);
-        if ($lock === null) {
-            // 工作目录不可用时沿用隔离阶段的口径
-            return $this->fail(null, null, $stage === 'journal' ? 'isolate' : $stage, [$problem], false);
+        try {
+            $lock = PackageLifecycleLock::acquire($this->workDir);
+        } catch (\Throwable $error) {
+            return $this->fail(null, null, 'journal', [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])], false);
         }
         try {
-            return $this->journal()->pendingIds() === []
-                ? $this->applyInIsolation($zipFile, $sha256, $signatureFile, $allowUnsigned, $kind)
-                : $this->fail(null, null, 'recover', [PackageText::message('operation_pending')], false);
+            return $this->applyPackageLocked($zipFile, $sha256, $signatureFile, $allowUnsigned, $kind);
         } finally {
-            fclose($lock);
+            $lock->release();
         }
     }
 
     /** @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string} */
-    private function applyInIsolation(
+    private function applyPackageLocked(
         string $zipFile,
         ?string $sha256,
         ?string $signatureFile,
         bool $allowUnsigned,
         string $kind,
     ): array {
+        if ($this->isLocked()) {
+            return $this->fail(null, null, 'gate', ['编译版或生产宿主不执行插件安装与升级'], false);
+        }
         try {
             $isolation = $this->isolatePackage($zipFile);
         } catch (\Throwable $error) {
@@ -564,6 +603,10 @@ final class PackageExecutor
         $manifest = $seen['manifest'];
         $app = $manifest->app;
         $pluginPath = $this->pluginDir . '/' . $app;
+        $blocked = $this->pendingBlock($app);
+        if ($blocked !== null) {
+            return $this->fail($app, $manifest->version, $blocked['stage'], $blocked['problems'], $shaOk);
+        }
         $current = $this->registry->installedVersion($app);
         $problems = $this->gateProblems($kind, $manifest, $current, $pluginPath);
         if ($problems !== []) {
@@ -572,12 +615,13 @@ final class PackageExecutor
 
         $journal = $this->journal();
         try {
-            $id = $journal->begin($kind, $app, 'keep', $pluginPath, $current ?? '');
+            $id = $journal->begin($kind, $app, 'keep', $pluginPath, $this->registry->snapshot($app));
         } catch (\Throwable $error) {
             return $this->fail($app, $manifest->version, 'journal', ['操作中断：' . $error->getMessage()], $shaOk);
         }
         $staged = $this->workDir . '/staged-' . $id;
         $backup = $this->workDir . '/backup-' . $app . '-' . $id;
+        $collected = false;
         $stage = 'extract';
         $pending = [];
         try {
@@ -595,7 +639,7 @@ final class PackageExecutor
             SafeFs::moveGuarded($staged, $pluginPath, [$this->workDir], [$this->pluginDir]);
             $journal->mark($id, 'placed');
             $stage = 'collect';
-            $precheck = ContractBuild::validatePlugins($this->repoRoot);
+            $precheck = ContractBuild::validatePlugins($this->repoRoot, $this->pluginDir);
             if ($precheck['result'] !== 'ok') {
                 $pending = array_merge($precheck['problems'], $precheck['conflicts']);
                 throw new \RuntimeException(PackageText::message('contract_collect_failed'));
@@ -610,33 +654,37 @@ final class PackageExecutor
             $this->registry->recordInstall($app, $app, $manifest->version, $this->manifestDigest($pluginPath));
             $journal->mark($id, 'registered');
             $stage = 'collect';
-            $report = ContractBuild::collectPlugins($this->repoRoot);
+            $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
             if ($report['result'] !== 'ok') {
                 $pending = array_merge($report['problems'], $report['conflicts']);
                 throw new \RuntimeException(PackageText::message('contract_collect_failed'));
             }
+            $collected = true;
+            // 提交决定落盘后只向前清备份，中断恢复不得再回滚
             $journal->mark($id, 'committed');
         } catch (\Throwable $error) {
             $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
-            $notes = [];
-            if (!$this->settle($id, false, $notes)) {
-                $problems = array_merge($problems, $notes);
+            $this->undoPlace($id, $pluginPath, $problems);
+            if ($collected) {
+                $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
+                $problems = array_merge($problems, $report['problems'], $report['conflicts']);
             }
 
             return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
         }
-        // 已提交：清理失败只留给 recover 收尾，不再回退
-        $problems = [];
         try {
             if (is_dir($backup)) {
                 SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             }
             $journal->finish($id);
         } catch (\Throwable $error) {
-            $problems[] = PackageText::message('operation_cleanup_pending', ['message' => $error->getMessage()]);
+            return $this->fail($app, $manifest->version, 'cleanup', [
+                PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()]),
+                PackageText::message('journal_retained', ['id' => $id]),
+            ], $shaOk);
         }
 
-        return $this->report('ok', $app, $manifest->version, 'done', $problems, $shaOk, $signature['verified'], false);
+        return $this->report('ok', $app, $manifest->version, 'done', [], $shaOk, $signature['verified'], false);
     }
 
     private function ensurePluginDir(): void
@@ -667,7 +715,7 @@ final class PackageExecutor
         } else {
             if ($current === null) {
                 $problems[] = '插件未安装，无法升级：' . $app;
-            } elseif ($current === $manifest->version) {
+            } elseif ($kind === 'upgrade' && $current === $manifest->version) {
                 $problems[] = '目标版本与已装版本相同，不算升级：' . $current;
             }
             if ($current !== null && !is_dir($pluginPath)) {
@@ -684,7 +732,8 @@ final class PackageExecutor
                 $installedRequires = $loadedRequires;
             }
         }
-        if ($manifest->migrations !== null) {
+        // 启用不执行迁移：结构在安装/升级时已补齐，未结案的在前面已拦下
+        if ($kind !== 'enable' && $manifest->migrations !== null) {
             if ($this->migrationExecutor === null) {
                 $problems[] = PackageText::message('migration_executor_unavailable');
             } else {
@@ -701,7 +750,7 @@ final class PackageExecutor
                 $this->databaseFacts->extensions,
                 $installedVersions,
                 $this->registry->occupiedApps(),
-                $current,
+                $kind === 'enable' ? null : $current,
                 $installedRequires,
             );
             if (!$compatibility['ok']) {
@@ -712,16 +761,19 @@ final class PackageExecutor
         return array_values(array_unique($problems));
     }
 
-    /** @param list<string> $problems */
-    private function revertRegistry(string $app, string $current, string $pluginPath, array &$problems): void
+    /**
+     * 安装/升级失败后的原地回滚，与中断恢复走同一条 journal 路径；迁移已改过库的不回滚。
+     * @param list<string> $problems
+     */
+    private function undoPlace(string $id, string $pluginPath, array &$problems): void
     {
-        try {
-            $digest = is_file($pluginPath . '/manifest.json')
-                ? hash_file('sha256', $pluginPath . '/manifest.json')
-                : false;
-            $this->registry->recordInstall($app, $app, $current, is_string($digest) ? $digest : '');
-        } catch (\Throwable $error) {
-            $problems[] = '账本回写失败：' . $error->getMessage();
+        $journal = $this->journal();
+        $migration = $journal->undecidedMigration($id);
+        $note = $migration === null ? $journal->rollback($id) : $this->settleMigration($journal, $id, $migration, false);
+        if ($note === null) {
+            $problems[] = 'journal 缺失，文件回滚未完成，需人工核查 ' . $pluginPath;
+        } elseif ($journal->isPending($id)) {
+            $problems[] = $note;
         }
     }
 
@@ -743,7 +795,7 @@ final class PackageExecutor
 
     private function journal(): PackageJournal
     {
-        return new PackageJournal($this->workDir, $this->pluginDir);
+        return new PackageJournal($this->workDir, $this->pluginDir, $this->registry);
     }
 
     /**

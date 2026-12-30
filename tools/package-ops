@@ -10,6 +10,7 @@ declare(strict_types=1);
 //   php tools/package-ops check <zip> [--sha256 X]           只校验不解包
 //   php tools/package-ops install <zip> [--sha256 X] [--recovery-point R]
 //   php tools/package-ops upgrade <zip> [--sha256 X] [--recovery-point R]
+//   php tools/package-ops enable <app>
 //   php tools/package-ops uninstall <app> [--data keep|export-delete|delete]
 //   php tools/package-ops trust-add <kid> <pubkey-file>
 //   php tools/package-ops trust-list
@@ -19,17 +20,20 @@ declare(strict_types=1);
 //       development 测试钥与本地白名单按 kid 选择，不再接受逐次传入公钥。
 //       缺签名默认拒绝，仅本地演练可显式 --allow-unsigned（无值旗标；
 //       编译版闸在前，此口子进不了生产）。
-// 可选项：--repo-root/--plugin-dir/--work-dir/--trust-dir 覆盖默认路径
-// 账本：install/upgrade/uninstall 默认要连库，从 SAND_DB_URL 建 DBAL 连接；
-//       真实驱动、服务端版本与扩展能力只从这条目标连接实测，不再接受独立 --db 指定。
+// 可选项：--db pgsql|mysql（只作核对：与实际连接不一致即拒绝，不替代实测；内存账本按本项取驱动，缺省 pgsql）
+//         --repo-root/--plugin-dir/--work-dir/--trust-dir 覆盖默认路径
+// 账本：install/upgrade/enable/uninstall 默认要连库，从 SAND_DB_URL 建 DBAL 连接；
+//       驱动、服务端版本与扩展能力只从这条目标连接实测。recover 有未结案日志时同样要连库。
 //       未配置如实报错退出，不假造内存账本——除非显式 --registry memory
-//       （仅供本地无库演练；因缺真实数据库事实，安装闸 fail-closed）。trust-add 必须写审计，
+//       （仅供本地无库演练，账本落 work-dir 下 registry.state；没有真实库，
+//       按宿主最低版本、无扩展判定，带迁移的包一律拒绝）。trust-add 必须写审计，
 //       不接受 memory 账本，也没有无库绕过口。
 
 require __DIR__ . '/../server/vendor/autoload.php';
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Dotenv\Dotenv;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
@@ -47,6 +51,7 @@ use Sandadmin\Module\Package\PackageTrustKey;
 use Sandadmin\Module\Package\PackageTrustStore;
 use Sandadmin\Module\Package\PluginCompatibility;
 use Sandadmin\Module\Package\PluginDatabaseFacts;
+use Sandadmin\Module\Package\PluginDatabaseRequirement;
 use Sandadmin\Module\Package\PluginInstalledManifests;
 
 function hasPackageDbEnv(): bool
@@ -162,6 +167,20 @@ function openPackageDb(bool $memoryHint, bool $mountLegacyPolicy = true): Connec
     return $connection;
 }
 
+/** 不是 PostgreSQL/MySQL，或与 --db 指定的不一致，就写错退出。 */
+function assertRequestedDriver(Connection $connection, ?string $requested): void
+{
+    $actual = PackageExecutor::databaseDriver($connection);
+    if ($actual === null) {
+        fwrite(STDERR, PackageText::message('cli_db_platform_unsupported') . "\n");
+        exit(2);
+    }
+    if ($requested !== null && $requested !== $actual) {
+        fwrite(STDERR, PackageText::message('cli_db_mismatch', ['requested' => $requested, 'actual' => $actual]) . "\n");
+        exit(2);
+    }
+}
+
 /** 检包同样先隔离复制；返回 [隔离目录, 隔离副本路径]，调用方负责回收目录。 */
 function isolatePackageForCheck(string $zipFile, string $workDir): array
 {
@@ -215,6 +234,7 @@ $options = [
     'trust-dir' => null,
     'registry' => null,
     'recovery-point' => null,
+    'db' => null,
 ];
 // 无值旗标：出现即置 true，不吃下一个参数
 $flags = ['allow-unsigned'];
@@ -238,7 +258,7 @@ for ($i = 0; $i < count($args); $i++) {
 
 $usage = PackageText::message('cli_usage');
 
-if ($command === null || !in_array($command, ['check', 'install', 'upgrade', 'uninstall', 'recover', 'trust-add', 'trust-list'], true)) {
+if ($command === null || !in_array($command, ['check', 'install', 'upgrade', 'enable', 'uninstall', 'recover', 'trust-add', 'trust-list'], true)) {
     fwrite(STDERR, $usage);
     exit(2);
 }
@@ -248,7 +268,15 @@ $serverRoot = $repoRoot . '/server';
 if (class_exists(\Dotenv\Dotenv::class) && is_file($serverRoot . '/.env')) {
     \Dotenv\Dotenv::createUnsafeImmutable($serverRoot)->load();
 }
-$pluginDir = is_string($options['plugin-dir']) ? $options['plugin-dir'] : $repoRoot . '/server/plugin';
+// 缺省与宿主启动同一插件根：SAND_PLUGIN_DIR（进程环境优先，其次宿主 .env）
+$hostRoot = $repoRoot . '/server';
+$hostEnv = is_file($hostRoot . '/.env') ? Dotenv::parse((string) file_get_contents($hostRoot . '/.env')) : [];
+$envPluginDir = getenv('SAND_PLUGIN_DIR');
+$envPluginDir = is_string($envPluginDir) && $envPluginDir !== '' ? $envPluginDir : (string) ($hostEnv['SAND_PLUGIN_DIR'] ?? '');
+if ($envPluginDir !== '' && preg_match('/^([\/\\\\]|[A-Za-z]:)/', $envPluginDir) !== 1) {
+    $envPluginDir = $hostRoot . '/' . $envPluginDir;
+}
+$pluginDir = is_string($options['plugin-dir']) ? $options['plugin-dir'] : ($envPluginDir !== '' ? $envPluginDir : $hostRoot . '/plugin');
 $workDir = is_string($options['work-dir']) ? $options['work-dir'] : $repoRoot . '/server/runtime/package-ops';
 $trustDir = is_string($options['trust-dir']) ? $options['trust-dir'] : $repoRoot . '/server/runtime/package-trust';
 $buildManifest = $repoRoot . '/server/build-manifest.json';
@@ -309,6 +337,12 @@ if ($command === 'trust-add') {
     exit(0);
 }
 
+$requestedDriver = is_string($options['db']) ? $options['db'] : null;
+if ($requestedDriver !== null && !in_array($requestedDriver, ['pgsql', 'mysql'], true)) {
+    fwrite(STDERR, PackageText::message('cli_db_invalid') . "\n");
+    exit(2);
+}
+
 if ($command === 'check') {
     $zipFile = $operands[0] ?? null;
     if (!is_string($zipFile)) {
@@ -359,6 +393,7 @@ if ($command === 'check') {
     }
 
     $connection = openPackageDb(false, false);
+    assertRequestedDriver($connection, $requestedDriver);
     try {
         $facts = PluginDatabaseFacts::probe($connection);
     } catch (\RuntimeException $error) {
@@ -412,18 +447,17 @@ if ($command === 'check') {
     exit(0);
 }
 
-// 装/升/卸总是需要真实登记口与数据库，驱动、版本与扩展能力只从同一个目标连接实测；
-// --registry memory 是本地演练，因缺少真实事实会在安装闸 fail-closed。
 // recover 只有结案才需要动账：库有配置就接真账本（惰性连接，连不上不拦——
 // 孤儿备份挪回、暂存回收都是纯文件判断不查账，真到结案时连接失败会如实进 notes、
 // journal 保留）；完全没配置且无任何 journal 时才退回内存账本做纯文件恢复。
-$registry = null;
 $databaseFacts = null;
 $migrationExecutor = null;
 if ($options['registry'] === 'memory') {
     // 仅供本地无库演练：账本落 work-dir 下 registry.state（刻意不叫
     // .json，免得被 recoverPending 当成 journal 扫描），跨命令进程的
-    // 装/升/卸才读到同一状态；不产生真实登记
+    // 装/升/卸/恢复读到同一状态；不产生真实登记
+    $dbDriver = $requestedDriver ?? 'pgsql';
+    $databaseFacts = PluginDatabaseFacts::of($dbDriver, PluginDatabaseRequirement::driverFloor($dbDriver));
     try {
         $registry = new MemoryPluginRegistry($workDir . '/registry.state');
     } catch (\RuntimeException $error) {
@@ -465,6 +499,7 @@ if ($options['registry'] === 'memory') {
     }
 } else {
     $connection = openPackageDb(true);
+    assertRequestedDriver($connection, $requestedDriver);
     try {
         $databaseFacts = PluginDatabaseFacts::probe($connection);
     } catch (\RuntimeException $error) {
@@ -504,7 +539,15 @@ if ($command === 'recover') {
     exit($result['result'] === 'ok' ? 0 : 1);
 }
 
-if ($command === 'uninstall') {
+if ($command === 'enable') {
+    $app = $operands[0] ?? null;
+    if (!is_string($app)) {
+        fwrite(STDERR, $usage);
+        exit(2);
+    }
+    echo '检查插件文件、兼容性与契约，准备启用 ' . $app . "\n";
+    $result = $executor->enable($app);
+} elseif ($command === 'uninstall') {
     $app = $operands[0] ?? null;
     if (!is_string($app)) {
         fwrite(STDERR, $usage);
@@ -534,6 +577,12 @@ if ($result['result'] === 'ok') {
     echo 'PASS ' . $command . ' ' . (string) $result['app']
         . ($result['version'] !== null ? ' ' . $result['version'] : '')
         . $signatureNote . "\n";
+    if ($command === 'install') {
+        echo '插件已安装并保持停用；运行 php tools/package-ops enable ' . (string) $result['app'] . ' 启用（沿用本次账本和路径选项）' . "\n";
+    }
+    if ($command === 'enable') {
+        echo PackageText::message('cli_enable_reload') . "\n";
+    }
     exit(0);
 }
 fwrite(STDERR, PackageText::message('cli_stage_failed', ['command' => $command, 'stage' => $result['stage']]) . "\n");

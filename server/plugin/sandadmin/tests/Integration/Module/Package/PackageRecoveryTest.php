@@ -25,6 +25,7 @@ use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PluginDatabaseFacts;
 use Sandadmin\Module\Package\PluginMigrationExecutor;
 use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Module\Package\PluginSnapshot;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\HookedMigrationExecutor;
 use Sandadmin\Tests\Support\MigrationDatabaseReset;
@@ -101,15 +102,16 @@ final class PackageRecoveryTest extends TestCase
         $blocked = $this->executor()->upgrade($zip, null, allowUnsigned: true);
         self::assertSame('recover', $blocked['stage']);
 
-        // 恢复进行中的第二个 recover 与安装类操作一律拒绝，不碰现场
-        $concurrent = [];
-        $recovered = $this->executor(null, function () use (&$concurrent, $zip): void {
-            $concurrent[] = $this->executor()->recover();
-            $concurrent[] = $this->executor()->upgrade($zip, null, allowUnsigned: true);
+        // 恢复期间占住生命周期锁，第二个 recover 与安装类操作只能排队，不碰现场
+        $lockFree = null;
+        $recovered = $this->executor(null, function () use (&$lockFree): void {
+            $handle = fopen($this->repoDir . '/work/.lifecycle.lock', 'c');
+            self::assertIsResource($handle);
+            $lockFree = flock($handle, LOCK_EX | LOCK_NB);
+            fclose($handle);
         })->recover();
 
-        self::assertSame(['failed', 'failed'], array_column($concurrent, 'result'));
-        self::assertSame('lock', $concurrent[1]['stage']);
+        self::assertFalse($lockFree);
         self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
         $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
         self::assertSame('ok', $this->executor()->recover()['result']);
@@ -255,14 +257,44 @@ final class PackageRecoveryTest extends TestCase
                 return $this->inner->occupiedApps();
             }
 
+            public function enabledVersion(string $app): ?string
+            {
+                return $this->inner->enabledVersion($app);
+            }
+
+            public function isExecutable(string $app): bool
+            {
+                return $this->inner->isExecutable($app);
+            }
+
             public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
             {
                 throw new \RuntimeException('登记写入失败');
             }
 
+            public function recordEnable(string $app, ?int $expectedStateVersion = null): void
+            {
+                $this->inner->recordEnable($app, $expectedStateVersion);
+            }
+
+            public function recordDisable(string $app): void
+            {
+                $this->inner->recordDisable($app);
+            }
+
             public function recordUninstall(string $app, bool $purge): void
             {
                 $this->inner->recordUninstall($app, $purge);
+            }
+
+            public function snapshot(string $app): ?PluginSnapshot
+            {
+                return $this->inner->snapshot($app);
+            }
+
+            public function restore(string $app, PluginSnapshot $snapshot, ?int $expectedStateVersion = null): void
+            {
+                $this->inner->restore($app, $snapshot, $expectedStateVersion);
             }
         };
     }
