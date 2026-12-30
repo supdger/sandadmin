@@ -217,7 +217,7 @@ final class ContractBuild
 
     /**
      * 仅在内存中渲染运行期契约产物，不改写任何现役磁盘文件。
-     * 用于装配候选构建与签名阶段，彻底避免切指针前污染现役代次。
+     * 装配候选构建与签名阶段调用，彻底避免切指针前污染现役代次。
      *
      * @param list<string>|null $managedPlugins
      * @return array{

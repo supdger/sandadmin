@@ -158,7 +158,7 @@ final class SetupService
         try {
             $dialect = MigrationDialect::fromConnection($dbal);
             $driver = $dialect === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
-            self::bootstrapBundledPluginsInConnection($dbal, $driver, $serverRoot, $manifest);
+            self::bootstrapBundledPluginSet($dbal, $driver, $serverRoot, $manifest);
         } finally {
             $dbal->close();
         }
@@ -170,7 +170,7 @@ final class SetupService
      * @param 'mysql'|'pgsql' $driver
      * @param array<string, mixed> $manifest
      */
-    public static function bootstrapBundledPluginsInConnection(
+    public static function bootstrapBundledPluginSet(
         \Doctrine\DBAL\Connection $dbal,
         string $driver,
         string $serverRoot,

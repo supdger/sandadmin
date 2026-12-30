@@ -503,7 +503,7 @@ final class SetupServiceTest extends TestCase
                 . 'update_time TEXT NULL)',
             );
 
-            SetupService::bootstrapBundledPluginsInConnection($dbal, $driver, $this->root, $assemblyManifest);
+            SetupService::bootstrapBundledPluginSet($dbal, $driver, $this->root, $assemblyManifest);
             $installed = \Sandadmin\Contract\Build\AssemblyPluginSetProvider::installedPluginsInConnection($dbal);
             self::assertSame(['sand-hello'], $installed, $driver);
             $dbal->close();
@@ -524,7 +524,7 @@ final class SetupServiceTest extends TestCase
         file_put_contents($pgOnlyDir . '/manifest.json', $pgOnlyJson);
         $dbal = \Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         try {
-            SetupService::bootstrapBundledPluginsInConnection($dbal, 'mysql', $this->root, [
+            SetupService::bootstrapBundledPluginSet($dbal, 'mysql', $this->root, [
                 'plugin_versions' => ['sand-pg-only' => '1.0.0'],
                 'plugin_manifest_sha256' => ['sand-pg-only' => hash('sha256', $pgOnlyJson)],
             ]);
@@ -577,7 +577,7 @@ final class SetupServiceTest extends TestCase
                 $dbal = \Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
                 $dbal->executeStatement('CREATE TABLE sand_system_plugin (code TEXT NOT NULL, version TEXT NOT NULL, state TEXT NOT NULL)');
                 try {
-                    SetupService::bootstrapBundledPluginsInConnection($dbal, 'mysql', $this->root, [
+                    SetupService::bootstrapBundledPluginSet($dbal, 'mysql', $this->root, [
                         'plugin_versions' => [$app => '1.0.0'],
                         'plugin_manifest_sha256' => [$app => hash('sha256', $manifestJson)],
                     ]);
