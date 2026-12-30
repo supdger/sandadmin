@@ -526,7 +526,7 @@ TMP_RELEASE_DIR="$(mktemp -d "$DIST/.release-$PKG.XXXXXX")"
 # 门禁与元数据都先在隔离暂存目录完成，再由 tools/publish-release.php
 # 持排他锁串行提交整套制品与登记，并在提交完成前保留可恢复旧版本。
 TMP_OUT="$TMP_RELEASE_DIR/$PKG.tar.gz"
-COPYFILE_DISABLE=1 tar -czf "$TMP_OUT" -C "$WORK" "$PKG"
+COPYFILE_DISABLE=1 tar --exclude='*/.publish' -czf "$TMP_OUT" -C "$WORK" "$PKG"
 php "$ROOT/tools/check-release-artifact.php" \
     --artifact="$TMP_OUT" \
     --strip-manifest="$ROOT/tools/dev-only-paths.txt" \

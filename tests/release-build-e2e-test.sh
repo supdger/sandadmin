@@ -11,17 +11,51 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP_DIST="$(mktemp -d -t sandadmin-release-e2e.XXXXXX)"
 trap 'rm -rf "$TMP_DIST"' EXIT
 
+# 编译装配正式出包 fail-closed 要求显式签名接口；测试用一次性 Ed25519 密钥
+# 走同一外部签名命令路径，密钥只留在临时目录，不进制品。
+php -r '
+require $argv[3];
+$pair = sodium_crypto_sign_keypair();
+$public = sodium_crypto_sign_publickey($pair);
+file_put_contents($argv[1], base64_encode(sodium_crypto_sign_secretkey($pair)));
+file_put_contents($argv[2], json_encode(["version" => 1, "keys" => [["kid" => "release-e2e", "alg" => "Ed25519",
+    "public_key" => base64_encode($public), "fingerprint" => Sandadmin\Module\Package\PackageTrustKey::fingerprintFor($public)]],
+    "revoked_kids" => []]));
+' "$TMP_DIST/sign.key" "$TMP_DIST/trust.json" "$ROOT/server/plugin/sandadmin/src/Module/Package/PackageTrustKey.php"
+cat >"$TMP_DIST/assembly-signer" <<'PHP'
+#!/usr/bin/env php
+<?php
+
+declare(strict_types=1);
+
+$payload = file_get_contents($argv[1]);
+$key = file_get_contents('__KEY_FILE__');
+if (!is_string($payload) || !is_string($key)) {
+    exit(2);
+}
+$secret = base64_decode(trim($key), true);
+if (!is_string($secret)) {
+    exit(2);
+}
+$signature = sodium_crypto_sign_detached($payload, $secret);
+echo json_encode(['alg' => 'Ed25519', 'kid' => $argv[2], 'sig' => base64_encode($signature)], JSON_UNESCAPED_SLASHES);
+PHP
+sed -i "s|__KEY_FILE__|$TMP_DIST/sign.key|g" "$TMP_DIST/assembly-signer"
+chmod 0700 "$TMP_DIST/assembly-signer"
+SIGN_ARGS=(--package-trust-root "$TMP_DIST/trust.json" \
+    --assembly-signing-command "$TMP_DIST/assembly-signer" --assembly-signing-key-id release-e2e)
+
 echo "== [1/3] 正式出包基线版本 v1.0.0"
-bash "$ROOT/tools/build-release.sh" v1.0.0 --dist "$TMP_DIST"
+bash "$ROOT/tools/build-release.sh" v1.0.0 --dist "$TMP_DIST" "${SIGN_ARGS[@]}"
 V1_ARCHIVE_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0.tar.gz" | awk '{print $1}')"
 V1_SBOM_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0.sbom.json" | awk '{print $1}')"
 
 echo "== [2/3] 同版本 v1.1.0 并发正式出包"
 LOG_A="$TMP_DIST/build-a.log"
 LOG_B="$TMP_DIST/build-b.log"
-SAND_RELEASE_PUBLISH_HOLD_LOCK_MS=200 bash "$ROOT/tools/build-release.sh" v1.1.0 --dist "$TMP_DIST" >"$LOG_A" 2>&1 &
+SAND_RELEASE_PUBLISH_HOLD_LOCK_MS=200 bash "$ROOT/tools/build-release.sh" v1.1.0 --dist "$TMP_DIST" "${SIGN_ARGS[@]}" >"$LOG_A" 2>&1 &
 PID_A=$!
-SAND_RELEASE_PUBLISH_HOLD_LOCK_MS=50 bash "$ROOT/tools/build-release.sh" v1.1.0 --dist "$TMP_DIST" >"$LOG_B" 2>&1 &
+SAND_RELEASE_PUBLISH_HOLD_LOCK_MS=50 bash "$ROOT/tools/build-release.sh" v1.1.0 --dist "$TMP_DIST" "${SIGN_ARGS[@]}" >"$LOG_B" 2>&1 &
 PID_B=$!
 
 CODE_A=0
@@ -74,7 +108,7 @@ bash "$ROOT/tools/rollback-release.sh" --dist "$TMP_DIST"
 
 echo "== [3/3] 模拟更新校验和登记前发布中断，验证旧版与回退有效"
 set +e
-SAND_RELEASE_PUBLISH_FAIL_AFTER=after-manifest bash "$ROOT/tools/build-release.sh" v1.0.0 --dist "$TMP_DIST" >"$TMP_DIST/interrupt.log" 2>&1
+SAND_RELEASE_PUBLISH_FAIL_AFTER=after-manifest bash "$ROOT/tools/build-release.sh" v1.0.0 --dist "$TMP_DIST" "${SIGN_ARGS[@]}" >"$TMP_DIST/interrupt.log" 2>&1
 INT_CODE=$?
 set -e
 if [ "$INT_CODE" -eq 0 ]; then
@@ -100,14 +134,14 @@ php "$ROOT/tools/check-release-artifact.php" \
     --release-manifest="$TMP_DIST/sandadmin-v1.0.0.release-manifest.json"
 
 echo "== [4/5] 隔离自检输出，确保不覆盖合法版本 v1.0.0-self-check 的正式元数据"
-bash "$ROOT/tools/build-release.sh" v1.0.0-self-check --dist "$TMP_DIST"
+bash "$ROOT/tools/build-release.sh" v1.0.0-self-check --dist "$TMP_DIST" "${SIGN_ARGS[@]}"
 SC_ARCHIVE_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.tar.gz" | awk '{print $1}')"
 SC_SBOM_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.sbom.json" | awk '{print $1}')"
 SC_PROV_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.provenance.json" | awk '{print $1}')"
 SC_MANIFEST_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.release-manifest.json" | awk '{print $1}')"
 SC_RELEASES_SHA="$(shasum -a 256 "$TMP_DIST/releases.txt" | awk '{print $1}')"
 
-bash "$ROOT/tools/build-release.sh" v1.0.0 --self-check --dist "$TMP_DIST"
+bash "$ROOT/tools/build-release.sh" v1.0.0 --self-check --dist "$TMP_DIST" "${SIGN_ARGS[@]}"
 
 if [ ! -s "$TMP_DIST/self-check/sandadmin-v1.0.0.sbom.json" ] \
     || [ ! -s "$TMP_DIST/self-check/sandadmin-v1.0.0.provenance.json" ] \
@@ -146,7 +180,7 @@ if [ ! -f "$TMP_DIST/.lock-held" ]; then
 fi
 
 TERM_LOG="$TMP_DIST/cancel-term.log"
-bash "$ROOT/tools/build-release.sh" v3.0.0 --dist "$TMP_DIST" >"$TERM_LOG" 2>&1 &
+bash "$ROOT/tools/build-release.sh" v3.0.0 --dist "$TMP_DIST" "${SIGN_ARGS[@]}" >"$TERM_LOG" 2>&1 &
 TERM_PID=$!
 TERM_PUBLISH_PID=""
 for _ in $(seq 1 360); do
@@ -189,7 +223,7 @@ if [ -e "$TMP_DIST/sandadmin-v3.0.0.tar.gz" ] || grep -q '^v3\.0\.0[[:space:]]' 
 fi
 
 CANCEL_LOG="$TMP_DIST/cancel.log"
-SAND_RELEASE_PUBLISH_HOLD_LOCK_MS=2000 bash "$ROOT/tools/build-release.sh" v3.1.0 --dist "$TMP_DIST" >"$CANCEL_LOG" 2>&1 &
+SAND_RELEASE_PUBLISH_HOLD_LOCK_MS=2000 bash "$ROOT/tools/build-release.sh" v3.1.0 --dist "$TMP_DIST" "${SIGN_ARGS[@]}" >"$CANCEL_LOG" 2>&1 &
 CANCEL_PID=$!
 PUBLISH_READY=0
 for _ in $(seq 1 360); do
