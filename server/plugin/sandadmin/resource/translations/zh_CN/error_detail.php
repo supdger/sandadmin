@@ -242,5 +242,8 @@ return [
     'setup_bundled_plugin_manifest_invalid' => '随包插件 {{plugin}} 清单校验未通过，无法完成安装',
     'setup_bundled_plugin_db_unsupported' => '随包插件 {{plugin}} 不支持当前选择的数据库类型（{{driver}}）',
     'setup_bundled_plugin_requirements_unmet' => '随包插件 {{plugin}} 的安装条件未满足：{{reason}}',
+    'setup_bundled_plugin_kernel_api_incompatible' => '插件要求 kernel_api {{min}}~{{max}}，当前宿主 {{current}}',
+    'setup_bundled_plugin_dependency_missing' => '依赖插件未安装：{{dependency}}（要求 {{range}}）',
+    'setup_bundled_plugin_dependency_version_mismatch' => '依赖插件 {{dependency}} 版本 {{version}} 不在区间 {{range}}',
     'setup_bundled_plugin_migration_failed' => '随包插件 {{plugin}} 数据库初始化失败，请检查数据库后重试',
 ];

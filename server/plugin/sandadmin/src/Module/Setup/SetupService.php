@@ -323,8 +323,11 @@ final class SetupService
     {
         $problems = [];
         if (!KernelApiVersion::satisfies($manifest->kernelApiMin, $manifest->kernelApiMax)) {
-            $problems[] = '插件要求 kernel_api ' . $manifest->kernelApiMin . '~' . $manifest->kernelApiMax
-                . '，当前宿主 ' . KernelApiVersion::CURRENT;
+            $problems[] = ErrorText::detail('setup_bundled_plugin_kernel_api_incompatible', [
+                'min' => $manifest->kernelApiMin,
+                'max' => $manifest->kernelApiMax,
+                'current' => KernelApiVersion::CURRENT,
+            ]);
         }
         foreach ($manifest->requires as $dep => $range) {
             $ends = explode(',', $range);
@@ -332,11 +335,18 @@ final class SetupService
             $depMax = trim($ends[1] ?? '');
             $depVersion = $availableVersions[$dep] ?? null;
             if ($depVersion === null) {
-                $problems[] = '依赖插件未安装：' . $dep . '（要求 ' . $range . '）';
+                $problems[] = ErrorText::detail('setup_bundled_plugin_dependency_missing', [
+                    'dependency' => $dep,
+                    'range' => $range,
+                ]);
             } elseif (!KernelApiVersion::isSemver($depVersion)
                 || KernelApiVersion::compare($depVersion, $depMin) < 0
                 || KernelApiVersion::compare($depVersion, $depMax) > 0) {
-                $problems[] = '依赖插件 ' . $dep . ' 版本 ' . $depVersion . ' 不在区间 ' . $range;
+                $problems[] = ErrorText::detail('setup_bundled_plugin_dependency_version_mismatch', [
+                    'dependency' => $dep,
+                    'version' => $depVersion,
+                    'range' => $range,
+                ]);
             }
         }
 
@@ -357,28 +367,28 @@ final class SetupService
         $hostDir = $driver === 'mysql' ? $hostBase . '/mysql' : $hostBase;
         $hostSchemaFile = $hostDir . '/schema-contract.json';
         if (!is_dir($hostDir) || is_link($hostDir) || !is_file($hostSchemaFile) || is_link($hostSchemaFile)) {
-            throw new \RuntimeException('宿主迁移目录或结构清单缺失');
+            throw new \RuntimeException('host migration directory or schema contract missing');
         }
 
         $hostSchema = MigrationSchema::fromFile($hostSchemaFile, $dialect);
         $mergedDocument = $hostSchema->document();
         if (!is_array($mergedDocument['namespaces'] ?? null)) {
-            throw new \RuntimeException('宿主迁移结构清单缺少 namespaces');
+            throw new \RuntimeException('host migration schema contract missing namespaces');
         }
         foreach ($pluginMigrationDirs as $app => $migrationDir) {
             $schemaFile = $migrationDir . '/schema-contract.json';
             if (!is_file($schemaFile) || is_link($schemaFile)) {
-                throw new \RuntimeException('随包插件迁移缺少结构清单：' . $app);
+                throw new \RuntimeException('bundled plugin migration schema contract missing: ' . $app);
             }
             $pluginSchema = MigrationSchema::fromFile($schemaFile, $dialect);
             $pluginDocument = $pluginSchema->document();
             $pluginNamespaces = $pluginDocument['namespaces'] ?? null;
             if (!is_array($pluginNamespaces)) {
-                throw new \RuntimeException('随包插件迁移结构清单缺少 namespaces：' . $app);
+                throw new \RuntimeException('bundled plugin migration schema contract missing namespaces: ' . $app);
             }
             $namespace = $pluginNamespaces[$app] ?? null;
             if (!is_array($namespace)) {
-                throw new \RuntimeException('随包插件迁移结构清单缺少命名空间：' . $app);
+                throw new \RuntimeException('bundled plugin migration schema contract missing namespace: ' . $app);
             }
             $mergedDocument['namespaces'][$app] = $namespace;
         }
