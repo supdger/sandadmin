@@ -307,7 +307,25 @@ final class PackageExecutor
             : null;
         $journal = new PackageJournal($this->workDir, $this->pluginDir, $this->registry, $collect);
         $notes = [];
-        foreach ($journal->pendingIds() as $id) {
+        $pendingIds = $journal->pendingIds();
+        if ($pendingIds !== []
+            && $this->registry instanceof MemoryPluginRegistry
+            && !$this->registry->isPersistent()) {
+            // 无库占位账本不能证明真实登记状态；锁内再确认到 journal 时只保留现场。
+            return [
+                'result' => 'failed',
+                'app' => null,
+                'version' => null,
+                'stage' => 'config',
+                'problems' => [PackageText::message('operation_ledger_unavailable')],
+                'notes' => $notes,
+                'sha256_verified' => false,
+                'signature_verified' => false,
+                'data_removed' => false,
+                'error_code' => null,
+            ];
+        }
+        foreach ($pendingIds as $id) {
             $migration = $journal->pendingMigration($id);
             $notes[] = $migration === null
                 ? $journal->recoverEntry($id)
@@ -400,6 +418,9 @@ final class PackageExecutor
     private function settleMigration(PackageJournal $journal, string $id, array $migration, bool $forward): string
     {
         $app = $migration['app'];
+        if ($this->isLocked()) {
+            return PackageText::message('operation_compiled_recovery_retained', ['app' => $app]);
+        }
         if ($this->migrationExecutor === null) {
             return PackageText::message('operation_executor_required', ['app' => $app]);
         }

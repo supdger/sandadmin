@@ -449,7 +449,8 @@ if ($command === 'check') {
 
 // recover 只有结案才需要动账：库有配置就接真账本（惰性连接，连不上不拦——
 // 孤儿备份挪回、暂存回收都是纯文件判断不查账，真到结案时连接失败会如实进 notes、
-// journal 保留）；完全没配置且无任何 journal 时才退回内存账本做纯文件恢复。
+// journal 保留）；完全没配置时只给进程内占位账本，是否有 journal 由执行器
+// 取得生命周期锁后再确认，等待锁期间出现的现场不会被空账本误结案。
 $databaseFacts = null;
 $migrationExecutor = null;
 if ($options['registry'] === 'memory') {
@@ -468,12 +469,8 @@ if ($options['registry'] === 'memory') {
 } elseif ($command === 'recover') {
     $params = probePackageDbParams();
     if ($params === null) {
-        // 未配置或配置有误都建不了连接：有 journal 必须如实报缺库退出，
-        // 否则内存账本会误结案；没有任何 journal 时纯文件清理不需要库
-        if ((glob($workDir . '/*.json') ?: []) !== []) {
-            fwrite(STDERR, PackageText::message('cli_db_missing', ['hint' => '']) . "\n");
-            exit(2);
-        }
+        // 未配置或配置有误都建不了连接：这里不预先扫 journal；占位账本只用于
+        // 锁内确认无 journal 后的纯文件清理，发现 journal 会保留现场并报失败。
         $registry = new MemoryPluginRegistry();
     } else {
         $connection = DriverManager::getConnection($params);
@@ -536,7 +533,7 @@ if ($command === 'recover') {
     foreach ($result['problems'] as $problem) {
         fwrite(STDERR, '  ' . $problem . "\n");
     }
-    exit($result['result'] === 'ok' ? 0 : 1);
+    exit($result['result'] === 'ok' ? 0 : ($result['stage'] === 'config' ? 2 : 1));
 }
 
 if ($command === 'enable') {

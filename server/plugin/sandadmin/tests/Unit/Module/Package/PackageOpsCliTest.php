@@ -8,6 +8,8 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Package;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Module\Package\MemoryPluginRegistry;
+use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
 
@@ -162,6 +164,44 @@ final class PackageOpsCliTest extends TestCase
         self::assertSame(2, $code, $stderr);
         self::assertStringContainsString('不接受 --registry memory', $stderr);
     }
+
+    public function testRecoverWithoutDatabaseKeepsJournalAndPluginDirectory(): void
+    {
+        $root = $this->lifecycleCheckout();
+        try {
+            $work = $root . '/work';
+            self::assertTrue(mkdir($work, 0755, true));
+            $plugin = $root . '/server/plugin/sand-hello';
+            self::assertTrue(mkdir($plugin, 0755, true));
+            file_put_contents($plugin . '/manifest.json', PackageKit::fixtureManifest('sand-hello'));
+            $writer = new PackageJournal($work, $root . '/server/plugin', new MemoryPluginRegistry());
+            $id = $writer->begin('install', 'sand-hello', 'keep', $plugin);
+            $writer->setPaths($id, staged: $work . '/staged-' . $id);
+            $writer->mark($id, 'staged');
+            $journalFile = $work . '/' . $id . '.json';
+            $journal = file_get_contents($journalFile);
+            self::assertIsString($journal);
+
+            $script = PackageKit::repoRoot() . '/tools/package-ops';
+            $command = 'env -u SAND_DB_URL -u DB_TYPE -u DB_HOST -u DB_PORT -u DB_NAME -u DB_USER -u DB_PASSWORD -u SAND_PLUGIN_DIR '
+                . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script)
+                . ' recover --repo-root ' . escapeshellarg($root)
+                . ' --work-dir ' . escapeshellarg($work)
+                . ' --plugin-dir ' . escapeshellarg($root . '/server/plugin')
+                . ' --trust-dir ' . escapeshellarg($root . '/trust') . ' 2>&1';
+
+            exec($command, $output, $code);
+
+            $text = implode("\n", $output);
+            self::assertSame(2, $code, $text);
+            self::assertStringContainsString('没有可用账本', $text);
+            self::assertSame($journal, file_get_contents($journalFile));
+            self::assertFileExists($plugin . '/manifest.json');
+        } finally {
+            FileKit::removeTree($root);
+        }
+    }
+
     public function testMemoryLifecycleRequiresExplicitEnableAfterInstallAndReinstall(): void
     {
         $root = $this->lifecycleCheckout();

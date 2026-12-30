@@ -193,6 +193,12 @@ final class MemoryPluginRegistry implements PluginRegistry
         }
     }
 
+    /** 是否跨进程落盘；无落盘的进程内账本不能用来判定真实恢复现场。 */
+    public function isPersistent(): bool
+    {
+        return $this->stateFile !== null;
+    }
+
     /** 先写临时文件再原子改名：进程死在半途也不会留下半个账本；写失败要抛出来。 */
     private function save(): void
     {

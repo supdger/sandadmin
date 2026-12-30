@@ -237,6 +237,8 @@ return [
     'operation_forward_failed' => '插件 {{app}} 补齐未成功，新版文件与操作日志已保留。有未结案迁移时先用 migrate reconcile 结案，或把数据库恢复到恢复点，再运行 recover。原因：{{message}}',
     'operation_material_missing' => '插件 {{app}} 的新版文件缺失或被改过，无法补齐，需要按原安装包恢复插件目录',
     'operation_executor_required' => '插件 {{app}} 的操作改过数据库，恢复时必须连接原数据库',
+    'operation_ledger_unavailable' => '有未完成的插件操作，但当前没有可用账本，已保留插件目录与操作日志；请配置原数据库或改用明确的演练账本后再运行 recover',
+    'operation_compiled_recovery_retained' => '编译制品不执行插件 {{app}} 的迁移恢复，新版文件、备份与操作日志已保留；请在开发构建完成恢复后重新制作制品',
     'operation_target_unverified' => '无法确认插件 {{app}} 的原迁移目标，已保留现场。请核对数据库实例、库名、模式和迁移账号，再运行 recover。旧日志缺少目标信息时需要人工核查。',
     'operation_ledger_unconfirmed' => '插件 {{app}} 的迁移账本与原记录不符，已保留现场。请核对原数据库和恢复点后再运行 recover。',
     'operation_migration_open' => '插件 {{app}} 有未结案的迁移，已保留现场。请先用 migrate reconcile 结案或把数据库恢复到原恢复点，再重试本次操作。',

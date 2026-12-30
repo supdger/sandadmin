@@ -12,9 +12,11 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageArchive;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PackageJournal;
+use Sandadmin\Module\Package\PackageLifecycleLock;
 use Sandadmin\Module\Package\PluginDatabaseFacts;
 use Sandadmin\Module\Package\PluginMigrationExecutor;
 use Sandadmin\Module\Package\PluginPackageManifest;
@@ -876,6 +878,76 @@ final class PackageExecutorTest extends TestCase
         }
     }
 
+    public function testRecoverRechecksJournalAfterWaitingForLifecycleLock(): void
+    {
+        // 并发回归：recover 启动时还没有 journal，等锁期间并发安装写出 journal；
+        // 无库占位账本不得在取锁后把目录与日志误判成可结案。
+        $work = $this->dir . '/work';
+        $log = $this->dir . '/recover-order.log';
+        $releaseFile = $this->dir . '/release-holder';
+        $children = [];
+        try {
+            $holderPid = pcntl_fork();
+            self::assertGreaterThanOrEqual(0, $holderPid);
+            if ($holderPid === 0) {
+                $lock = PackageLifecycleLock::acquire($work);
+                file_put_contents($log, "holder-ready\n", FILE_APPEND);
+                $deadline = microtime(true) + 5.0;
+                while (!is_file($releaseFile) && microtime(true) < $deadline) {
+                    usleep(10000);
+                }
+                $lock->release();
+                file_put_contents($log, "holder-done\n", FILE_APPEND);
+                exit(0);
+            }
+            $children[] = $holderPid;
+            self::assertTrue($this->waitForText($log, 'holder-ready'), '占锁进程没有启动');
+
+            $recoverPid = pcntl_fork();
+            self::assertGreaterThanOrEqual(0, $recoverPid);
+            if ($recoverPid === 0) {
+                file_put_contents($log, "recover-start\n", FILE_APPEND);
+                $executor = new PackageExecutor(
+                    new MemoryPluginRegistry(),
+                    $this->repoDir,
+                    $this->repoDir . '/server/plugin',
+                    $work,
+                    PluginDatabaseFacts::of('pgsql', '15.8'),
+                    $this->manifestPath(),
+                );
+                $result = $executor->recover();
+                file_put_contents($log, 'recover-done:' . $result['result'] . "\n", FILE_APPEND);
+                exit(0);
+            }
+            $children[] = $recoverPid;
+            self::assertTrue($this->waitForText($log, 'recover-start'), '恢复进程没有启动');
+
+            $plugin = $this->pluginPath('sand-hello');
+            self::assertTrue(mkdir($plugin, 0755, true));
+            file_put_contents($plugin . '/manifest.json', PackageKit::fixtureManifest('sand-hello'));
+            $writer = new PackageJournal($work, $this->repoDir . '/server/plugin', new MemoryPluginRegistry());
+            $id = $writer->begin('install', 'sand-hello', 'keep', $plugin);
+            $writer->setPaths($id, staged: $work . '/staged-' . $id);
+            $writer->mark($id, 'staged');
+            $journalFile = $work . '/' . $id . '.json';
+
+            file_put_contents($releaseFile, '1');
+            self::assertTrue($this->waitForText($log, 'recover-done:'), '恢复进程没有结束');
+            $finished = file_get_contents($log);
+            self::assertIsString($finished);
+            self::assertStringContainsString('recover-done:failed', $finished);
+            self::assertFileExists($journalFile);
+            self::assertFileExists($plugin . '/manifest.json');
+        } finally {
+            if (!is_file($releaseFile)) {
+                file_put_contents($releaseFile, '1');
+            }
+            foreach ($children as $pid) {
+                $this->reapChild($pid);
+            }
+        }
+    }
+
     public function testUninstallDeletePolicyReportsPendingDataRemoval(): void
     {
         $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
@@ -1689,6 +1761,54 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('failed', $result['result']);
         self::assertSame('0.1.0', $this->pluginVersion());
         self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+    }
+
+    /** @return iterable<string, array{?string}> */
+    public static function lockedBuildManifests(): iterable
+    {
+        yield '编译制品' => ['{"build_kind":"compiled"}'];
+        yield '清单缺失' => [null];
+        yield '清单损坏' => ['{broken'];
+    }
+
+    #[DataProvider('lockedBuildManifests')]
+    public function testLockedBuildKeepsMigrationRecoveryMaterial(?string $content): void
+    {
+        $migrations = $this->pendingMigrationUpgrade();
+        $appliedRoots = $migrations->appliedPayloadRoots;
+        $snapshot = $this->registry->snapshot('sand-hello');
+        self::assertNotNull($snapshot);
+        $stateVersion = $snapshot->stateVersion;
+        $journals = glob($this->dir . '/work/*.json') ?: [];
+        $backups = glob($this->dir . '/work/backup-*') ?: [];
+        self::assertCount(1, $journals);
+        self::assertCount(1, $backups);
+        $journal = file_get_contents($journals[0]);
+        $backupManifest = file_get_contents($backups[0] . '/manifest.json');
+        if ($content === null) {
+            self::assertTrue(unlink($this->manifestPath()));
+        } else {
+            self::assertNotFalse(file_put_contents($this->manifestPath(), $content));
+        }
+
+        $blocked = $this->executor(migrationExecutor: $migrations)->recover();
+
+        self::assertSame('failed', $blocked['result']);
+        self::assertStringContainsString('编译制品', implode("\n", array_merge($blocked['problems'], $blocked['notes'])));
+        self::assertSame($appliedRoots, $migrations->appliedPayloadRoots, '编译形态不得继续执行迁移 SQL');
+        $after = $this->registry->snapshot('sand-hello');
+        self::assertNotNull($after);
+        self::assertSame($stateVersion, $after->stateVersion, '编译形态不得写插件登记');
+        self::assertSame($journal, file_get_contents($journals[0]));
+        self::assertSame($backupManifest, file_get_contents($backups[0] . '/manifest.json'));
+        self::assertSame('0.2.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+
+        $this->writeBuildKind('development');
+        $recovered = $this->executor(migrationExecutor: $migrations)->recover();
+
+        self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+        self::assertSame('0.2.0', $this->registry->installedVersion('sand-hello'));
     }
 
     public function testRecoveryWithDifferentDatabaseTargetKeepsNewFilesBackupAndJournal(): void
