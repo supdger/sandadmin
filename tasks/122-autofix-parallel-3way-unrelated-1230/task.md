@@ -1,0 +1,1 @@
+Increase auto-fix.sh concurrency from 2 to 3 parallel PRs and prioritize pairing unrelated modules (e.g. plugin-engine PR + independent core PRs #278/#261/#276) so they never conflict and run simultaneously across Devin Local Sonnet 5.6 and Antigravity.
