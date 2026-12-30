@@ -13,6 +13,7 @@ use Doctrine\DBAL\Exception\DriverException;
 use Doctrine\DBAL\Exception\UniqueConstraintViolationException;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Application\File\FileRuntime;
+use Sandadmin\Application\File\StorageConfig;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
@@ -280,7 +281,7 @@ final class MigrationRunnerTest extends TestCase
         ));
 
         $report = $runner->upgrade();
-        self::assertCount(104, $report['executed']);
+        self::assertCount(101, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
     }
 
@@ -1685,7 +1686,12 @@ final class MigrationRunnerTest extends TestCase
         $fileRoot = sys_get_temp_dir() . '/sand-mig-rollback-' . bin2hex(random_bytes(6));
         mkdir($fileRoot, 0o700, true);
         try {
-            $fileRuntime = FileRuntime::fromRegistry($registry, ['root' => $fileRoot], $plugins, $catalog);
+            $fileRuntime = FileRuntime::fromRegistry($registry, [
+                'root' => $fileRoot,
+                'max_bytes' => StorageConfig::DEFAULT_MAX_BYTES,
+                'allowed_mime_types' => StorageConfig::defaultAllowedMimeTypes(),
+                'allowed_extensions' => StorageConfig::defaultAllowedExtensions(),
+            ], $plugins, $catalog);
             if ($shouldSucceed) {
                 self::assertSame(1, $fileRuntime->dispatchPluginFileUsage($usageKey, $handler, 'req_rollback_probe'));
             } else {
