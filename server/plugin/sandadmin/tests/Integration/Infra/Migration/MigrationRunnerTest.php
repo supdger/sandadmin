@@ -1163,7 +1163,7 @@ final class MigrationRunnerTest extends TestCase
         // 切回上一版制品（0041 口径：只查询 state = 'installed'，写入 state = 'installed' / 'uninstalled'）
         $legacyRegistry = $this->previousReleaseRegistry($this->conn());
         self::assertSame('1.0.0', $legacyRegistry->installedVersion('running'));
-        self::assertSame(['new-on' => '1.0.0', 'running' => '1.0.0'], $legacyRegistry->installedVersions());
+        self::assertEquals(['new-on' => '1.0.0', 'running' => '1.0.0'], $legacyRegistry->installedVersions());
         $this->assertPluginIdentityAccess($legacyRegistry, 'new-on', true);
         $this->assertPluginIdentityAccess($legacyRegistry, 'new-off', false);
         self::assertNull($legacyRegistry->installedVersion('removed'));

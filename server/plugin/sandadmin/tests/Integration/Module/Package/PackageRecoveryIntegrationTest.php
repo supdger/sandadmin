@@ -28,6 +28,12 @@ final class PackageRecoveryIntegrationTest extends PackageRecoveryTest
         return $conn;
     }
 
+    protected function tearDown(): void
+    {
+        $this->conn->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [self::APP]);
+        parent::tearDown();
+    }
+
     public function testDialectComesFromTheConnectedDatabase(): void
     {
         $expected = str_starts_with((string) getenv('SAND_TEST_DB_URL'), 'mysql') ? 'mysql' : 'pgsql';
