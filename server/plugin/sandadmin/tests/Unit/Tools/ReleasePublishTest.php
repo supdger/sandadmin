@@ -38,19 +38,19 @@ final class ReleasePublishTest extends TestCase
     public function testSequentialPublishUpdatesPreviousAndPassesRollbackCheck(): void
     {
         $dist = $this->dir . '/dist-seq';
-        $stage1 = $this->makeStage('v1.0.0', 'build-v1-a');
-        $stage2 = $this->makeStage('v1.1.0', 'build-v11-a');
+        $firstStage = $this->makeStage('v1.0.0', 'build-v1-a');
+        $secondStage = $this->makeStage('v1.1.0', 'build-v11-a');
 
-        $res1 = $this->runPublisher(['--dist', $dist, '--stage', $stage1['dir'], '--version', 'v1.0.0']);
-        self::assertSame(0, $res1['code'], $res1['output']);
+        $firstResult = $this->runPublisher(['--dist', $dist, '--stage', $firstStage['dir'], '--version', 'v1.0.0']);
+        self::assertSame(0, $firstResult['code'], $firstResult['output']);
         self::assertFileDoesNotExist($dist . '/previous');
 
-        $res2 = $this->runPublisher(['--dist', $dist, '--stage', $stage2['dir'], '--version', 'v1.1.0']);
-        self::assertSame(0, $res2['code'], $res2['output']);
+        $secondResult = $this->runPublisher(['--dist', $dist, '--stage', $secondStage['dir'], '--version', 'v1.1.0']);
+        self::assertSame(0, $secondResult['code'], $secondResult['output']);
         self::assertSame("v1.0.0\n", file_get_contents($dist . '/previous'));
 
-        $this->assertDistPaired($dist, 'v1.0.0', $stage1['archive_sha256'], $stage1['sbom_sha256']);
-        $this->assertDistPaired($dist, 'v1.1.0', $stage2['archive_sha256'], $stage2['sbom_sha256']);
+        $this->assertDistPaired($dist, 'v1.0.0', $firstStage['archive_sha256'], $firstStage['sbom_sha256']);
+        $this->assertDistPaired($dist, 'v1.1.0', $secondStage['archive_sha256'], $secondStage['sbom_sha256']);
 
         $rb = $this->runRollbackDist($dist);
         self::assertSame(0, $rb['code'], $rb['output']);
@@ -95,12 +95,12 @@ final class ReleasePublishTest extends TestCase
         }
 
         // 盘上最终的 4 个文件必须严格来自 4 次构建中的某同一次，绝不能混搭
-        $actualArchiveSha = hash_file('sha256', $dist . '/sandadmin-v2.0.0.tar.gz');
-        self::assertIsString($actualArchiveSha);
+        $publishedArchiveSha = hash_file('sha256', $dist . '/sandadmin-v2.0.0.tar.gz');
+        self::assertIsString($publishedArchiveSha);
 
         $matched = null;
         foreach ($builds as $stage) {
-            if ($stage['archive_sha256'] === $actualArchiveSha) {
+            if ($stage['archive_sha256'] === $publishedArchiveSha) {
                 $matched = $stage;
                 break;
             }
@@ -250,14 +250,14 @@ final class ReleasePublishTest extends TestCase
         self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v2['dir'], '--version', 'v2.0.0'])['code']);
 
         // 持锁重发 v1.0.0 的同时并发运行 rollback-release.sh --dist
-        $v1New = $this->makeStage('v1.0.0', 'v1-lock-rebuilt');
+        $v1Rebuilt = $this->makeStage('v1.0.0', 'v1-lock-rebuilt');
         $pubProc = $this->spawnProcess([
             PHP_BINARY,
             $this->publisher,
             '--dist',
             $dist,
             '--stage',
-            $v1New['dir'],
+            $v1Rebuilt['dir'],
             '--version',
             'v1.0.0',
             '--hold-lock-ms',
@@ -357,9 +357,9 @@ final class ReleasePublishTest extends TestCase
         $rawSubjects = $prov['subjects'] ?? null;
         self::assertIsArray($rawSubjects);
         $subjects = [];
-        foreach ($rawSubjects as $s) {
-            if (is_array($s) && is_string($s['name'] ?? null) && is_array($s['digest'] ?? null) && is_string($s['digest']['sha256'] ?? null)) {
-                $subjects[$s['name']] = $s['digest']['sha256'];
+        foreach ($rawSubjects as $subject) {
+            if (is_array($subject) && is_string($subject['name'] ?? null) && is_array($subject['digest'] ?? null) && is_string($subject['digest']['sha256'] ?? null)) {
+                $subjects[$subject['name']] = $subject['digest']['sha256'];
             }
         }
         self::assertSame($expectedArchiveSha, $subjects[$pkg . '.tar.gz'] ?? null);

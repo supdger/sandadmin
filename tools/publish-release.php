@@ -314,10 +314,10 @@ final class ReleasePublisher
             throw new \RuntimeException('无法编码发行事务状态');
         }
 
-        $stateTmp = $txnDir . '/' . self::TXN_STATE . '.tmp';
+        $stateStaging = $txnDir . '/' . self::TXN_STATE . '.staging';
         $statePath = $txnDir . '/' . self::TXN_STATE;
-        $this->writeFileExact($stateTmp, $encoded . "\n");
-        if (!rename($stateTmp, $statePath)) {
+        $this->writeFileExact($stateStaging, $encoded . "\n");
+        if (!rename($stateStaging, $statePath)) {
             throw new \RuntimeException("无法落盘发行事务状态：{$statePath}");
         }
     }
@@ -385,14 +385,14 @@ final class ReleasePublisher
             return;
         }
 
-        // 跨文件系统时先复制到目标同目录临时文件，再原子 rename 覆盖
-        $tmpDest = $dest . '.tmp.' . getmypid() . '.' . bin2hex(random_bytes(4));
-        if (!copy($src, $tmpDest)) {
-            @unlink($tmpDest);
+        // 跨文件系统时先复制到目标同目录暂存文件，再原子 rename 覆盖
+        $stagedDest = $dest . '.staging.' . getmypid() . '.' . bin2hex(random_bytes(4));
+        if (!copy($src, $stagedDest)) {
+            @unlink($stagedDest);
             throw new \RuntimeException("无法复制发行文件到目标目录：{$dest}");
         }
-        if (!rename($tmpDest, $dest)) {
-            @unlink($tmpDest);
+        if (!rename($stagedDest, $dest)) {
+            @unlink($stagedDest);
             throw new \RuntimeException("无法原子替换发行文件：{$dest}");
         }
         @unlink($src);
