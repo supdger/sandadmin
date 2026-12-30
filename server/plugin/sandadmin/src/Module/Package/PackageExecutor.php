@@ -668,10 +668,17 @@ final class PackageExecutor
         }
 
         // 在替换文件前取基线。锁忙、连接异常或已有未结案意图时，运行目录保持原样。
+        // 账本快照必须在同一个核验过目标库的迁移锁会话内读取：迁移锁释放会断开
+        // 连接，快照若在会话外读，重连可能落到另一个库，异库快照会在恢复时覆写原库账本。
         $state = null;
+        $snapshotted = false;
+        $snapshot = null;
         if ($manifest->migrations !== null && $this->migrationExecutor !== null) {
             try {
-                $state = $this->migrationExecutor->ledgerState($app);
+                $state = $this->migrationExecutor->ledgerState($app, function () use ($app, &$snapshot, &$snapshotted): void {
+                    $snapshot = $this->registry->snapshot($app);
+                    $snapshotted = true;
+                });
             } catch (\Throwable $error) {
                 return $this->fail($app, $manifest->version, 'migrate', [
                     PackageText::message('operation_state_unreadable', ['app' => $app, 'message' => $error->getMessage()]),
@@ -686,7 +693,7 @@ final class PackageExecutor
 
         $journal = $this->journal();
         try {
-            $id = $journal->begin($kind, $app, 'keep', $pluginPath, $this->registry->snapshot($app));
+            $id = $journal->begin($kind, $app, 'keep', $pluginPath, $snapshotted ? $snapshot : $this->registry->snapshot($app));
         } catch (\Throwable $error) {
             return $this->fail($app, $manifest->version, 'journal', ['操作中断：' . $error->getMessage()], $shaOk);
         }

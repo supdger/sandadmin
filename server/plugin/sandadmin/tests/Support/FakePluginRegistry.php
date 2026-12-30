@@ -21,6 +21,9 @@ final class FakePluginRegistry implements PluginRegistry
     /** 账本记完卸载后立即回调，故障注入用。 */
     public ?\Closure $onUninstall = null;
 
+    /** 读快照时回调：验证快照是否落在迁移锁会话内。 */
+    public ?\Closure $onSnapshot = null;
+
     public function installedVersion(string $app): ?string
     {
         $row = $this->rows[$app] ?? null;
@@ -107,6 +110,9 @@ final class FakePluginRegistry implements PluginRegistry
 
     public function snapshot(string $app): ?PluginSnapshot
     {
+        if ($this->onSnapshot !== null) {
+            ($this->onSnapshot)($app);
+        }
         $row = $this->rows[$app] ?? null;
 
         return $row === null ? null : new PluginSnapshot(

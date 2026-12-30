@@ -347,6 +347,22 @@ final class PackageExecutorTest extends TestCase
         self::assertFileExists($this->pluginPath('sand-hello') . '/database/migrations/0001_create_item.sql');
     }
 
+    /** 回归：账本快照必须落在与迁移基线同一个核验过目标库的会话内读取，
+     * 否则重连落到另一个库时，异库快照会在恢复时覆写原库的版本与启停状态。 */
+    public function testMigrationSnapshotIsCapturedInsideTheVerifiedSession(): void
+    {
+        $migrations = new FakeMigrationExecutor();
+        $insideLock = null;
+        $this->registry->onSnapshot = static function () use ($migrations, &$insideLock): void {
+            $insideLock = $migrations->inspecting;
+        };
+
+        $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('hello-inspect'), null, allowUnsigned: true);
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        self::assertTrue($insideLock, '账本快照没有在迁移锁会话内读取');
+    }
+
     public function testInstallWithDeclaredMigrationsFailsClosedWithoutExecutor(): void
     {
         $result = $this->executor()->install($this->controlledMigrationZip('hello-no-executor'), null, allowUnsigned: true);
