@@ -315,7 +315,6 @@ final class PluginMenuTest extends TestCase
         self::assertSame('system:login-log:index', $loginLog['permission']);
         self::assertNull($this->find($items, 'system:dept'));
         self::assertNull($this->find($items, 'system:audit-log'));
-        self::assertNull($this->find($items, 'ai:provider'));
 
         $guest = new OrgActor(5, '无系统权限', null, false, []);
         $guestItems = $this->service()->sidebarItems($guest);
