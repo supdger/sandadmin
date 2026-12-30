@@ -9,7 +9,7 @@ namespace Sandadmin\Module\Package;
 
 /**
  * 插件 7 态持久生命周期状态机（N00/N01 冻结契约）。
- * 历史账本中的 installed 在读取时映射为 Enabled，新代码禁止再写入 installed。
+ * Expand 版本内启用态在数据库里仍写作 installed，免 down 切回上一版制品时插件不下线；读取时统一映射为 Enabled。
  */
 enum PluginState: string
 {
@@ -31,6 +31,18 @@ enum PluginState: string
         return self::from($raw);
     }
 
+    /** 落库取值；改写 enabled 要等 Contract 版本执行独立回填脚本。 */
+    public function storageValue(): string
+    {
+        return $this === self::Enabled ? 'installed' : $this->value;
+    }
+
+    /** @return non-empty-list<string> 该状态在库里可能的写法 */
+    public function storageValues(): array
+    {
+        return $this === self::Enabled ? ['installed', 'enabled'] : [$this->value];
+    }
+
     /** 尝试解析存储值，未知值返回 null。 */
     public static function tryFromStorage(string $raw): ?self
     {
@@ -41,12 +53,12 @@ enum PluginState: string
         return self::tryFrom($raw);
     }
 
-    /** 是否已安装（含停用/升级中/卸载中，不含已卸载/安装中/损坏）。 */
+    /** 插件实体是否仍存在（含停用、升级中、卸载中、损坏；不含已卸载与首装途中）。 */
     public function isInstalled(): bool
     {
         return match ($this) {
-            self::Disabled, self::Enabled, self::Upgrading, self::Uninstalling => true,
-            self::Installing, self::Uninstalled, self::Broken => false,
+            self::Disabled, self::Enabled, self::Upgrading, self::Uninstalling, self::Broken => true,
+            self::Installing, self::Uninstalled => false,
         };
     }
 

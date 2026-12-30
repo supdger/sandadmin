@@ -52,6 +52,83 @@ final readonly class PluginRecord
         return $this->state->isExecutable();
     }
 
+    /**
+     * 换到目标状态并套用列补丁；代次加一。
+     *
+     * @param array<string, mixed> $patch
+     */
+    public function patched(PluginState $target, array $patch): self
+    {
+        $resume = array_key_exists('resume_state', $patch)
+            ? ($patch['resume_state'] instanceof PluginState
+                ? $patch['resume_state']
+                : (is_string($patch['resume_state']) ? PluginState::tryFromStorage($patch['resume_state']) : null))
+            : $this->resumeState;
+        $desired = array_key_exists('desired_state', $patch)
+            ? ($patch['desired_state'] instanceof PluginState
+                ? $patch['desired_state']
+                : (is_string($patch['desired_state']) ? (PluginState::tryFromStorage($patch['desired_state']) ?? $this->desiredState) : $this->desiredState))
+            : $this->desiredState;
+        $dbReqs = $this->dbRequirements;
+        if (is_array($patch['database_requirements'] ?? null)) {
+            $dbReqs = [];
+            foreach ($patch['database_requirements'] as $k => $v) {
+                $dbReqs[(string) $k] = $v;
+            }
+        }
+        $residue = $this->residue;
+        if (array_key_exists('residue', $patch)) {
+            if (is_array($patch['residue'])) {
+                $residue = [];
+                foreach ($patch['residue'] as $k => $v) {
+                    $residue[(string) $k] = $v;
+                }
+            } else {
+                $residue = null;
+            }
+        }
+
+        return new self(
+            code: $this->code,
+            name: is_string($patch['name'] ?? null) ? $patch['name'] : $this->name,
+            version: is_string($patch['version'] ?? null) ? $patch['version'] : $this->version,
+            state: $target,
+            resumeState: $resume,
+            desiredState: $desired,
+            stateVersion: $this->stateVersion + 1,
+            activeReleaseId: array_key_exists('active_release_id', $patch)
+                ? (is_string($patch['active_release_id']) ? $patch['active_release_id'] : null)
+                : $this->activeReleaseId,
+            pendingReleaseId: array_key_exists('pending_release_id', $patch)
+                ? (is_string($patch['pending_release_id']) ? $patch['pending_release_id'] : null)
+                : $this->pendingReleaseId,
+            manifestSha256: is_string($patch['manifest_sha256'] ?? null) ? $patch['manifest_sha256'] : $this->manifestSha256,
+            packageSha256: array_key_exists('package_sha256', $patch)
+                ? (is_string($patch['package_sha256']) ? $patch['package_sha256'] : null)
+                : $this->packageSha256,
+            publisherKeyId: array_key_exists('publisher_key_id', $patch)
+                ? (is_string($patch['publisher_key_id']) ? $patch['publisher_key_id'] : null)
+                : $this->publisherKeyId,
+            dbRequirements: $dbReqs,
+            migrationNamespace: array_key_exists('migration_namespace', $patch)
+                ? (is_string($patch['migration_namespace']) ? $patch['migration_namespace'] : null)
+                : $this->migrationNamespace,
+            lastRequestId: array_key_exists('last_request_id', $patch)
+                ? (is_numeric($patch['last_request_id']) ? (int) $patch['last_request_id'] : null)
+                : $this->lastRequestId,
+            residue: $residue,
+            lastErrorCode: array_key_exists('last_error_code', $patch)
+                ? (is_string($patch['last_error_code']) ? $patch['last_error_code'] : null)
+                : $this->lastErrorCode,
+        );
+    }
+
+    /** 写入账本并得到确定代次后的副本。 */
+    public function withStateVersion(int $stateVersion): self
+    {
+        return self::fromArray($this->code, ['state_version' => $stateVersion] + $this->toArray());
+    }
+
     /** @return array<string, mixed> */
     public function toArray(): array
     {

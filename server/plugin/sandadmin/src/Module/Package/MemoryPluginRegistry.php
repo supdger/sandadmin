@@ -10,9 +10,9 @@ namespace Sandadmin\Module\Package;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 
 /**
- * 内存版 7 态账本：不传 stateFile 时进程退出即丢，只作占位；
+ * 内存版账本：不传 stateFile 时进程退出即丢，只作占位；
  * 传入 stateFile 后按 JSON 落盘，tools/package-ops --registry memory
- * 的无库演练靠它把装/升/启/停/卸的状态跨命令进程连起来，不能当真实登记用。
+ * 的无库演练靠它把装/升/启/停/卸/恢复的状态跨命令进程连起来，不能当真实登记用。
  * 共享同一 stateFile 的进程间靠旁路锁文件串行化：后到命令排队，
  * 读到的都是前一个命令写完的最新状态。
  */
@@ -110,31 +110,35 @@ final class MemoryPluginRegistry implements LifecycleRegistry
 
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
+        $columns = ['name' => $name, 'version' => $version, 'manifest_sha256' => $manifestSha256, 'migration_namespace' => $app];
         $existing = $this->records[$app] ?? null;
-        $nextVer = $existing !== null ? $existing->stateVersion + 1 : 1;
-        $this->records[$app] = new PluginRecord(
-            code: $app,
-            name: $name,
-            version: $version,
-            state: PluginState::Enabled,
-            resumeState: null,
-            desiredState: PluginState::Enabled,
-            stateVersion: $nextVer,
-            activeReleaseId: $existing?->activeReleaseId,
-            pendingReleaseId: null,
-            manifestSha256: $manifestSha256,
-            packageSha256: $existing?->packageSha256,
-            publisherKeyId: $existing?->publisherKeyId,
-            dbRequirements: $existing !== null ? $existing->dbRequirements : [],
-            migrationNamespace: $existing?->migrationNamespace,
-            lastRequestId: $existing?->lastRequestId,
-            residue: null,
-            lastErrorCode: null,
-        );
-        $this->save();
+        if ($existing === null) {
+            $this->store(PluginRecord::fromArray($app, $columns + ['state' => PluginState::Disabled->value]));
+        } elseif ($existing->state === PluginState::Uninstalled) {
+            $this->store($existing->patched(PluginState::Disabled, ['desired_state' => PluginState::Disabled] + $columns));
+        } else {
+            $this->store($existing->patched($existing->state, $columns));
+        }
     }
 
-    public function recordUninstall(string $app, bool $purge): void
+    public function recordEnable(string $app, ?int $expectedStateVersion = null): void
+    {
+        $existing = $this->records[$app] ?? null;
+        if ($existing?->state === PluginState::Disabled
+            && ($expectedStateVersion === null || $existing->stateVersion === $expectedStateVersion)) {
+            $this->store($existing->patched(PluginState::Enabled, ['desired_state' => PluginState::Enabled]));
+        }
+    }
+
+    public function recordDisable(string $app): void
+    {
+        $existing = $this->records[$app] ?? null;
+        if ($existing?->state === PluginState::Enabled) {
+            $this->store($existing->patched(PluginState::Disabled, ['desired_state' => PluginState::Disabled]));
+        }
+    }
+
+    public function recordUninstall(string $app, bool $purge, ?LifecycleLease $lease = null): void
     {
         if ($purge) {
             unset($this->records[$app]);
@@ -144,57 +148,66 @@ final class MemoryPluginRegistry implements LifecycleRegistry
         }
         $existing = $this->records[$app] ?? null;
         if ($existing !== null) {
-            $this->records[$app] = new PluginRecord(
-                code: $existing->code,
-                name: $existing->name,
-                version: $existing->version,
-                state: PluginState::Uninstalled,
-                resumeState: null,
-                desiredState: PluginState::Disabled,
-                stateVersion: $existing->stateVersion + 1,
-                activeReleaseId: null,
-                pendingReleaseId: null,
-                manifestSha256: $existing->manifestSha256,
-                packageSha256: $existing->packageSha256,
-                publisherKeyId: $existing->publisherKeyId,
-                dbRequirements: $existing->dbRequirements,
-                migrationNamespace: $existing->migrationNamespace,
-                lastRequestId: $existing->lastRequestId,
-                residue: $existing->residue,
-                lastErrorCode: null,
-            );
+            $this->store($existing->patched(PluginState::Uninstalled, [
+                'resume_state' => null,
+                'desired_state' => PluginState::Disabled,
+                'active_release_id' => null,
+                'pending_release_id' => null,
+                'last_error_code' => null,
+            ]));
             $this->markObjectsState($app, OwnershipRecord::STATE_RETAINED);
-            $this->save();
         }
+    }
+
+    public function snapshot(string $app): ?PluginSnapshot
+    {
+        $record = $this->records[$app] ?? null;
+
+        return $record === null ? null : new PluginSnapshot(
+            $record->name,
+            $record->version,
+            $record->manifestSha256,
+            $record->state->value,
+            $record->desiredState->value,
+            null,
+            $record->stateVersion,
+            $record,
+        );
+    }
+
+    public function restore(string $app, PluginSnapshot $snapshot, ?int $expectedStateVersion = null, ?LifecycleLease $lease = null): void
+    {
+        $existing = $this->records[$app] ?? null;
+        if ($existing === null) {
+            return;
+        }
+        if ($expectedStateVersion !== null && $existing->stateVersion !== $expectedStateVersion) {
+            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+        $restored = PluginRecord::fromArray($app, [
+            'name' => $snapshot->name,
+            'version' => $snapshot->version,
+            'manifest_sha256' => $snapshot->manifestSha256,
+            'state' => $snapshot->state,
+            'desired_state' => $snapshot->desiredState,
+        ] + ($snapshot->record ?? $existing)->toArray());
+        $this->store($restored->withStateVersion($existing->stateVersion + 1));
+        $this->markObjectsState($app, $restored->state === PluginState::Uninstalled ? OwnershipRecord::STATE_RETAINED : OwnershipRecord::STATE_ACTIVE);
     }
 
     public function saveRecord(PluginRecord $record, ?LifecycleLease $lease = null, ?int $expectedStateVersion = null, ?PluginState $expectedState = null): PluginRecord
     {
         $existing = $this->records[$record->code] ?? null;
-        $nextVer = $existing !== null ? max($existing->stateVersion + 1, $record->stateVersion) : max(1, $record->stateVersion);
-        $stored = new PluginRecord(
-            code: $record->code,
-            name: $record->name,
-            version: $record->version,
-            state: $record->state,
-            resumeState: $record->resumeState,
-            desiredState: $record->desiredState,
-            stateVersion: $nextVer,
-            activeReleaseId: $record->activeReleaseId,
-            pendingReleaseId: $record->pendingReleaseId,
-            manifestSha256: $record->manifestSha256,
-            packageSha256: $record->packageSha256,
-            publisherKeyId: $record->publisherKeyId,
-            dbRequirements: $record->dbRequirements,
-            migrationNamespace: $record->migrationNamespace,
-            lastRequestId: $record->lastRequestId,
-            residue: $record->residue,
-            lastErrorCode: $record->lastErrorCode,
-        );
-        $this->records[$record->code] = $stored;
+
+        return $this->store($record->withStateVersion(max(($existing->stateVersion ?? 0) + 1, $record->stateVersion)));
+    }
+
+    private function store(PluginRecord $record): PluginRecord
+    {
+        $this->records[$record->code] = $record;
         $this->save();
 
-        return $stored;
+        return $record;
     }
 
     /** @param array<string, mixed> $patch */
@@ -215,7 +228,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
                 manifestSha256: is_string($patch['manifest_sha256'] ?? null) ? $patch['manifest_sha256'] : '',
             );
 
-            return $this->saveRecord($this->applyPatch($base, $target, $patch));
+            return $this->saveRecord($base->patched($target, $patch));
         }
 
         if ($existing->state !== $target && !$existing->state->canTransitionTo($target)) {
@@ -226,7 +239,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
             );
         }
 
-        return $this->saveRecord($this->applyPatch($existing, $target, $patch));
+        return $this->saveRecord($existing->patched($target, $patch));
     }
 
     /** @param list<OwnershipRecord> $entries */
@@ -272,7 +285,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
     public function markObjectsState(string $app, string $ownershipState, ?LifecycleLease $lease = null): void
     {
         foreach ($this->ownership as $key => $entry) {
-            if ($entry->pluginCode === $app) {
+            if ($entry->pluginCode === $app && $entry->ownershipState !== OwnershipRecord::STATE_PURGED) {
                 $this->ownership[$key] = $entry->withState($ownershipState);
             }
         }
@@ -286,111 +299,27 @@ final class MemoryPluginRegistry implements LifecycleRegistry
         $this->save();
     }
 
-    /** @param array<string, mixed> $patch */
-    private function applyPatch(PluginRecord $base, PluginState $target, array $patch): PluginRecord
-    {
-        $resume = array_key_exists('resume_state', $patch)
-            ? ($patch['resume_state'] instanceof PluginState
-                ? $patch['resume_state']
-                : (is_string($patch['resume_state']) ? PluginState::tryFromStorage($patch['resume_state']) : null))
-            : $base->resumeState;
-        $desired = array_key_exists('desired_state', $patch)
-            ? ($patch['desired_state'] instanceof PluginState
-                ? $patch['desired_state']
-                : (is_string($patch['desired_state']) ? (PluginState::tryFromStorage($patch['desired_state']) ?? $base->desiredState) : $base->desiredState))
-            : $base->desiredState;
-        $dbReqs = $base->dbRequirements;
-        if (is_array($patch['database_requirements'] ?? null)) {
-            $dbReqs = [];
-            foreach ($patch['database_requirements'] as $k => $v) {
-                $dbReqs[(string) $k] = $v;
-            }
-        }
-        $residue = $base->residue;
-        if (array_key_exists('residue', $patch)) {
-            if (is_array($patch['residue'])) {
-                $residue = [];
-                foreach ($patch['residue'] as $k => $v) {
-                    $residue[(string) $k] = $v;
-                }
-            } else {
-                $residue = null;
-            }
-        }
-
-        return new PluginRecord(
-            code: $base->code,
-            name: is_string($patch['name'] ?? null) ? $patch['name'] : $base->name,
-            version: is_string($patch['version'] ?? null) ? $patch['version'] : $base->version,
-            state: $target,
-            resumeState: $resume,
-            desiredState: $desired,
-            stateVersion: $base->stateVersion + 1,
-            activeReleaseId: array_key_exists('active_release_id', $patch)
-                ? (is_string($patch['active_release_id']) ? $patch['active_release_id'] : null)
-                : $base->activeReleaseId,
-            pendingReleaseId: array_key_exists('pending_release_id', $patch)
-                ? (is_string($patch['pending_release_id']) ? $patch['pending_release_id'] : null)
-                : $base->pendingReleaseId,
-            manifestSha256: is_string($patch['manifest_sha256'] ?? null) ? $patch['manifest_sha256'] : $base->manifestSha256,
-            packageSha256: array_key_exists('package_sha256', $patch)
-                ? (is_string($patch['package_sha256']) ? $patch['package_sha256'] : null)
-                : $base->packageSha256,
-            publisherKeyId: array_key_exists('publisher_key_id', $patch)
-                ? (is_string($patch['publisher_key_id']) ? $patch['publisher_key_id'] : null)
-                : $base->publisherKeyId,
-            dbRequirements: $dbReqs,
-            migrationNamespace: array_key_exists('migration_namespace', $patch)
-                ? (is_string($patch['migration_namespace']) ? $patch['migration_namespace'] : null)
-                : $base->migrationNamespace,
-            lastRequestId: array_key_exists('last_request_id', $patch)
-                ? (is_numeric($patch['last_request_id']) ? (int) $patch['last_request_id'] : null)
-                : $base->lastRequestId,
-            residue: $residue,
-            lastErrorCode: array_key_exists('last_error_code', $patch)
-                ? (is_string($patch['last_error_code']) ? $patch['last_error_code'] : null)
-                : $base->lastErrorCode,
-        );
-    }
-
     /** @param array<array-key, mixed> $decoded */
     private function hydrateFromJson(array $decoded): void
     {
-        if (isset($decoded['plugins']) && is_array($decoded['plugins'])) {
-            foreach ($decoded['plugins'] as $app => $row) {
-                if (is_array($row)) {
-                    $map = [];
-                    foreach ($row as $k => $v) {
-                        $map[(string) $k] = $v;
-                    }
-                    $this->records[(string) $app] = PluginRecord::fromArray((string) $app, $map);
-                }
-            }
-            if (isset($decoded['ownership']) && is_array($decoded['ownership'])) {
-                foreach ($decoded['ownership'] as $row) {
-                    if (is_array($row)) {
-                        $map = [];
-                        foreach ($row as $k => $v) {
-                            $map[(string) $k] = $v;
-                        }
-                        $entry = OwnershipRecord::fromArray($map);
-                        if ($entry->objectName !== '') {
-                            $this->ownership[$entry->uniqueKey()] = $entry;
-                        }
-                    }
-                }
-            }
-
-            return;
-        }
-        // 兼容旧格式：{app: {version, state}}
         foreach ($decoded as $app => $row) {
-            if (is_array($row) && is_string($row['version'] ?? null) && is_string($row['state'] ?? null)) {
-                $map = [];
-                foreach ($row as $k => $v) {
-                    $map[(string) $k] = $v;
+            if (!is_array($row) || !is_string($row['version'] ?? null) || !is_string($row['state'] ?? null)) {
+                continue;
+            }
+            $columns = ['manifest_sha256' => $row['sha256'] ?? ''];
+            foreach ($row as $key => $value) {
+                $columns[(string) $key] = $value;
+            }
+            $this->records[(string) $app] = PluginRecord::fromArray((string) $app, $columns);
+            foreach (is_array($row['objects'] ?? null) ? $row['objects'] : [] as $object) {
+                $columns = [];
+                foreach (is_array($object) ? $object : [] as $key => $value) {
+                    $columns[(string) $key] = $value;
                 }
-                $this->records[(string) $app] = PluginRecord::fromArray((string) $app, $map);
+                $entry = OwnershipRecord::fromArray($columns);
+                if ($entry->objectName !== '') {
+                    $this->ownership[$entry->uniqueKey()] = $entry;
+                }
             }
         }
     }
@@ -401,15 +330,15 @@ final class MemoryPluginRegistry implements LifecycleRegistry
         if ($this->stateFile === null) {
             return;
         }
-        $plugins = [];
+        $rows = [];
         foreach ($this->records as $app => $record) {
-            $plugins[$app] = $record->toArray();
+            $row = $record->toArray();
+            $row['sha256'] = $record->manifestSha256;
+            unset($row['manifest_sha256']);
+            $row['objects'] = array_map(static fn (OwnershipRecord $entry): array => $entry->toArray(), $this->ownedObjects($app));
+            $rows[$app] = $row;
         }
-        $ownership = [];
-        foreach ($this->ownership as $entry) {
-            $ownership[] = $entry->toArray();
-        }
-        $encoded = json_encode(['plugins' => $plugins, 'ownership' => $ownership], JSON_UNESCAPED_SLASHES);
+        $encoded = json_encode($rows, JSON_UNESCAPED_SLASHES);
         if (!is_string($encoded)) {
             throw new \RuntimeException('无法编码演练账本');
         }

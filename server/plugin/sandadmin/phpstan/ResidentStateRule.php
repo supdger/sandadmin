@@ -52,10 +52,6 @@ final class ResidentStateRule implements Rule
         'Sandadmin\\Module\\DemoNote\\SseDemoController' => [
             'sharedChannel' => 'dev-only 演示通道，生产制品不含此目录',
         ],
-        // 契约生成物代次：启动入口固定一次，生成类载入后不再更换，防止发布期间读到混合文件
-        'Sandadmin\\Contract\\HostGeneration' => [
-            'pinned' => '启动期固定的已提交契约代次',
-        ],
         // 演练账本的 flock 资源登记：跨实例共享同一把锁，防不可重入自锁
         'Sandadmin\\Module\\Package\\MemoryPluginRegistry' => [
             'locks' => '进程级文件锁资源登记',

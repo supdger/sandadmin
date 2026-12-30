@@ -24,6 +24,8 @@ use Sandadmin\Tests\Support\IdTestFactory;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Package\DbalLifecycleQueue;
+use Sandadmin\Module\Package\LifecycleAuthorization;
+use Sandadmin\Module\Package\LifecycleTask;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Task\SystemClock;
 
@@ -109,7 +111,7 @@ final class PackageOpsDialectTest extends TestCase
             'source' => 'official', 'state' => 'queued', 'request_id' => 'stranded', 'request_hash' => hash('sha256', 'stranded'),
         ]);
 
-        $accepted = (new PackageOps($connection))->uninstall('flow', false, $this->actor(), 'req');
+        $accepted = (new PackageOps($connection, $this->standingAuthorization()))->uninstall('flow', false, $this->actor(), 'req');
 
         self::assertSame(200, $accepted['status']);
         self::assertSame('failed', $connection->fetchOne("SELECT state FROM sand_system_lifecycle_request WHERE request_id = 'stranded'"));
@@ -122,7 +124,7 @@ final class PackageOpsDialectTest extends TestCase
         $connection = $this->sqliteConnection();
         $connection->insert('sand_system_plugin', ['code' => 'flow', 'name' => '流程审批', 'version' => '1.0.0', 'state' => 'enabled']);
 
-        $accepted = (new PackageOps($connection))->uninstall('flow', true, $this->actor(), 'req-mysql');
+        $accepted = (new PackageOps($connection, $this->standingAuthorization()))->uninstall('flow', true, $this->actor(), 'req-mysql');
 
         self::assertSame(200, $accepted['status']);
         $data = $accepted['body']['data'] ?? null;
@@ -250,17 +252,24 @@ final class PackageOpsDialectTest extends TestCase
         $connection->method('getDriver')->willReturn($mysql ? new MysqlDriver() : new PostgresqlDriver());
         $connection->method('getParams')->willReturn(['serverVersion' => $mysql ? '8.4.0' : '15.0']);
 
-        $connection->executeStatement('CREATE TABLE sand_system_session ('
-            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,'
-            . ' revoked_time DATETIME NULL, sudo_until_time DATETIME NULL)');
-        $connection->insert('sand_system_session', [
-            'id' => 99,
-            'user_id' => 7,
-            'revoked_time' => null,
-            'sudo_until_time' => '2099-01-01 00:00:00',
-        ]);
-
         return $connection;
+    }
+
+    /** 会话有效性判定只有两库方言写法，由集成套件覆盖；这里固定为授权仍然有效。 */
+    private function standingAuthorization(): LifecycleAuthorization
+    {
+        return new class implements LifecycleAuthorization {
+            /** @return array{user_id: int, session_id: int, authz_version: int} */
+            public function snapshot(int $userId, int $sessionId): array
+            {
+                return ['user_id' => $userId, 'session_id' => $sessionId, 'authz_version' => 1];
+            }
+
+            public function permits(LifecycleTask $task): bool
+            {
+                return true;
+            }
+        };
     }
 
     private function actor(): OrgActor

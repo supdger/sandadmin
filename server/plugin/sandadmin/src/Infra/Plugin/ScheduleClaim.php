@@ -8,11 +8,12 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Plugin;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\ParameterType;
 use Doctrine\DBAL\Types\Types;
 
 /**
  * 到点可认领的定时任务。
- * 只认 enabled、尚未因卸载停用、且所属插件当前已启用的行（installed 是已启用的历史写法）；
+ * 只认 enabled、尚未因卸载停用、且所属插件处于 enabled 的行；
  * 宿主任务没有 plugin_code。漏写 suspend_time 时，已卸载插件也不会被选中。
  */
 final readonly class ScheduleClaim
@@ -34,10 +35,10 @@ final readonly class ScheduleClaim
             . ' AND s.suspend_time IS NULL'
             . ' AND s.next_run_time IS NOT NULL'
             . ' AND s.next_run_time <= ?'
-            . ' AND (s.plugin_code IS NULL OR p.state IN (\'installed\', \'enabled\'))'
+            . ' AND (s.plugin_code IS NULL OR p.state IN (?, ?))'
             . ' ORDER BY s.next_run_time, s.code',
-            [$now],
-            [Types::DATETIME_IMMUTABLE],
+            [$now, 'enabled', 'installed'],
+            [Types::DATETIME_IMMUTABLE, ParameterType::STRING, ParameterType::STRING],
         );
 
         $codes = [];

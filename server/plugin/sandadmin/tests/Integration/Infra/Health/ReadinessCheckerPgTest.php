@@ -113,7 +113,7 @@ final class ReadinessCheckerPgTest extends TestCase
             $expectedVersion = $files === [] ? null : $files[array_key_last($files)]->version;
             self::assertIsString($expectedVersion);
             $changed = $dbal->executeStatement(
-                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = :version",
+                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace IN ('host', 'host:expand') AND version = :version",
                 ['version' => $expectedVersion],
             );
             self::assertSame(1, $changed);

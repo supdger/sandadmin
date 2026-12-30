@@ -43,7 +43,7 @@ final class AuditModuleOptionsTest extends TestCase
         $this->conn->close();
     }
 
-    private function addPlugin(string $code, string $name, string $state = 'installed'): void
+    private function addPlugin(string $code, string $name, string $state = 'enabled'): void
     {
         $this->conn->executeStatement(
             'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'

@@ -96,14 +96,33 @@ const DEV_REF_AUDIT_METADATA = [
 /** @return list<string> 命中说明，形如 "<pattern>@<行号>" */
 function findDevRefs(string $content): array
 {
+    $matchedPatterns = [];
+    foreach (DEV_REF_PATTERNS as $pattern) {
+        if (str_contains($content, $pattern)) {
+            $matchedPatterns[] = $pattern;
+        }
+    }
+    if ($matchedPatterns === []) {
+        return [];
+    }
+
     $hits = [];
-    $lines = explode("\n", $content);
-    foreach ($lines as $number => $line) {
-        foreach (DEV_REF_PATTERNS as $pattern) {
+    $offset = 0;
+    $lineNumber = 1;
+    $length = strlen($content);
+    while ($offset <= $length) {
+        $newline = strpos($content, "\n", $offset);
+        $line = $newline === false ? substr($content, $offset) : substr($content, $offset, $newline - $offset);
+        foreach ($matchedPatterns as $pattern) {
             if (str_contains($line, $pattern)) {
-                $hits[] = $pattern . '@' . ($number + 1);
+                $hits[] = $pattern . '@' . $lineNumber;
             }
         }
+        if ($newline === false) {
+            break;
+        }
+        $offset = $newline + 1;
+        $lineNumber++;
     }
 
     return $hits;

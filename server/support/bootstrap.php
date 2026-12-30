@@ -17,7 +17,6 @@ use support\Log;
 use Webman\Bootstrap;
 use Webman\Config;
 use Webman\Middleware;
-use Webman\Route;
 use Webman\Util;
 use Workerman\Events\Select;
 use Workerman\Worker;
@@ -71,7 +70,7 @@ $kernelPaths = \Sandadmin\Bootstrap\KernelLocationGuard::assert(base_path());
 $assemblySnapshot = \Sandadmin\Infra\AssemblyConfig::snapshot()
     ?? \Sandadmin\Infra\AssemblyIntegrityGuard::verify($kernelPaths);
 // 未启用签名装配时，契约生成物一律从同一个已提交代次读取；插件发布中途重启也不会读到混合文件。
-$hostGeneration = $assemblySnapshot === null ? \Sandadmin\Contract\HostGeneration::pin(base_path()) : null;
+$hostGeneration = $assemblySnapshot === null ? \Sandadmin\Contract\HostGeneration::pin(base_path(), $kernelPaths->pluginDir()) : null;
 
 Config::clear();
 if ($assemblySnapshot !== null) {
@@ -96,6 +95,8 @@ if ($assemblySnapshot !== null) {
         }
     }
 }
+// 停用插件不得执行任何启动代码：下面各装载段跳过账本未启用的插件包。
+$blockedPlugins = \Sandadmin\Bootstrap\PluginActivation::blocked($kernelPaths);
 if ($timezone = config('app.default_timezone')) {
     date_default_timezone_set($timezone);
 }
@@ -108,6 +109,9 @@ foreach (config('autoload.files', []) as $file) {
     include_once $file;
 }
 foreach (config('plugin', []) as $firm => $projects) {
+    if (isset($blockedPlugins[$firm])) {
+        continue;
+    }
     foreach ($projects as $name => $project) {
         if (!is_array($project)) {
             continue;
@@ -131,6 +135,9 @@ foreach (config('plugin', []) as $firm => $projects) {
 
 Middleware::load(config('middleware', []));
 foreach (config('plugin', []) as $firm => $projects) {
+    if (isset($blockedPlugins[$firm])) {
+        continue;
+    }
     foreach ($projects as $name => $project) {
         if (!is_array($project) || $name === 'static') {
             continue;
@@ -156,6 +163,9 @@ foreach (config('bootstrap', []) as $className) {
 }
 
 foreach (config('plugin', []) as $firm => $projects) {
+    if (isset($blockedPlugins[$firm])) {
+        continue;
+    }
     foreach ($projects as $name => $project) {
         if (!is_array($project)) {
             continue;
@@ -193,6 +203,7 @@ if ($assemblySnapshot !== null) {
 
 // 插件路由入口走契约构建期 JSON 清单，不用 require 变量路径，避免触碰 TypePHP 动态加载禁令。
 $paths = [config_path()];
+$committedPaths = [];
 $pluginRouteManifest = $hostGeneration?->file('server/plugin/sandadmin/config/plugin-routes.generated.json')
     ?? $kernelPaths->kernelConfigDir('plugin-routes.generated.json');
 if (is_file($pluginRouteManifest)) {
@@ -206,7 +217,7 @@ if (is_file($pluginRouteManifest)) {
         if (!is_string($entry)) {
             continue;
         }
-        $committedRoute = $hostGeneration?->file('server/' . $entry);
+        $committedRoute = $hostGeneration?->routeFile(base_path(), $entry);
         $dir = match (true) {
             $entry === 'plugin/sandadmin/config/route.php' => $kernelPaths->kernelConfigDir(),
             $committedRoute !== null => dirname($committedRoute),
@@ -214,6 +225,9 @@ if (is_file($pluginRouteManifest)) {
         };
         if (is_dir($dir)) {
             $paths[] = $dir;
+            if ($committedRoute !== null) {
+                $committedPaths[$dir] = true;
+            }
         }
     }
 } else {
@@ -232,4 +246,9 @@ if (is_file($pluginRouteManifest)) {
         }
     }
 }
-Route::load($paths);
+\Sandadmin\Infra\HostRoute::load(array_values(array_filter(
+    $paths,
+    // 代次目录里只有契约插件的生成路由，停用时照常登记，由业务内核返回 PLUGIN_DISABLED
+    static fn (string $path): bool => isset($committedPaths[$path])
+        || !\Sandadmin\Bootstrap\PluginActivation::skipsRouteFile($path . '/route.php', $blockedPlugins),
+)));

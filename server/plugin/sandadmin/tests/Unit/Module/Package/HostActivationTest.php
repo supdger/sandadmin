@@ -89,6 +89,11 @@ final class HostActivationTest extends TestCase
             {
                 return $this->inner->rollbackTo($previousReleaseId);
             }
+
+            public function verifyCurrent(string $repoRoot): array
+            {
+                return $this->inner->verifyCurrent($repoRoot);
+            }
         };
         $executor = new PackageExecutor(
             registry: new MemoryPluginRegistry(),
@@ -115,7 +120,7 @@ final class HostActivationTest extends TestCase
         $installed = $executor->install($zip, null, allowUnsigned: true);
         self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
         $release = $port->currentReleaseId();
-        self::assertSame($installed['release_id'], $release);
+        self::assertSame($installed['release_id'] ?? null, $release);
         self::assertContains(self::PLUGIN_ROUTE, $this->restartHost());
         self::assertNotSame(PluginRuntimeState::AssemblyMismatch->value, $executor->status('sand-hello')[0]['runtime_state']);
 
@@ -149,9 +154,10 @@ final class HostActivationTest extends TestCase
     /** 发布逐个替换宿主文件；替换到任何一步时重启，读到的都必须是同一个已提交代次。 */
     public function testRestartAtEveryPublishStepLoadsOneCommittedRelease(): void
     {
-        $seen = [];
-        $port = FileAssemblyPort::forWorkDir($this->dir . '/work', $this->repo, function () use (&$seen): void {
-            $seen[] = $this->startHost();
+        /** @var \ArrayObject<int, array{release: ?string, permissions_file: string, routes: list<string>}> $seen */
+        $seen = new \ArrayObject();
+        $port = FileAssemblyPort::forWorkDir($this->dir . '/work', $this->repo, function () use ($seen): void {
+            $seen->append($this->startHost());
         });
         $executor = $this->executor($port);
         $zip = $this->dir . '/sand-hello.zip';
@@ -160,7 +166,7 @@ final class HostActivationTest extends TestCase
         $installed = $executor->install($zip, null, allowUnsigned: true);
         self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
         self::assertGreaterThan(5, count($seen));
-        $baseline = $seen[0]['release'];
+        $baseline = $seen->offsetGet(0)['release'];
         self::assertNotNull($baseline, '动插件目录前必须已有可启动的完整代次');
         foreach ($seen as $boot) {
             self::assertSame($baseline, $boot['release']);
@@ -168,14 +174,14 @@ final class HostActivationTest extends TestCase
             self::assertNotContains(self::PLUGIN_ROUTE, $boot['routes']);
         }
         $after = $this->startHost();
-        self::assertSame($installed['release_id'], $after['release']);
+        self::assertSame($installed['release_id'] ?? null, $after['release']);
         self::assertContains(self::PLUGIN_ROUTE, $after['routes']);
 
-        $seen = [];
+        $seen->exchangeArray([]);
         self::assertSame('ok', $executor->uninstall('sand-hello')['result']);
-        self::assertNotSame([], $seen);
+        self::assertNotCount(0, $seen);
         foreach ($seen as $boot) {
-            self::assertSame($installed['release_id'], $boot['release'], '卸载发布完成前仍是上一个完整代次');
+            self::assertSame($installed['release_id'] ?? null, $boot['release'], '卸载发布完成前仍是上一个完整代次');
         }
         self::assertNotContains(self::PLUGIN_ROUTE, $this->restartHost());
     }

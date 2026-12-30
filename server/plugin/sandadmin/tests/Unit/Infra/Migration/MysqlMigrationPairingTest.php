@@ -33,7 +33,8 @@ final class MysqlMigrationPairingTest extends TestCase
     public function testMysqlDirCoversAllReleasedVersions(): void
     {
         $mysqlNames = $this->sqlNames(self::DIR . '/mysql');
-        foreach ($this->releasedVersions() as $version) {
+        for ($i = 1; $i <= 103; ++$i) {
+            $version = sprintf('%04d', $i);
             $found = array_filter(
                 $mysqlNames,
                 static fn (string $name): bool => str_starts_with($name, $version . '_')
@@ -46,7 +47,7 @@ final class MysqlMigrationPairingTest extends TestCase
     public function testMysqlDirLoadsAsCatalog(): void
     {
         $catalog = MigrationCatalog::load(['host' => self::DIR . '/mysql']);
-        self::assertCount(count($this->releasedVersions()), $catalog->all());
+        self::assertCount(103, $catalog->all());
     }
 
     public function testMysqlBaselineIntegerColumnsMirrorPostgresWidthAndAutoIncrement(): void
@@ -190,25 +191,6 @@ final class MysqlMigrationPairingTest extends TestCase
      *
      * @return array<string, array{type: string, auto: bool, unsigned: bool}>
      */
-    /** @return list<string> */
-    private function releasedVersions(): array
-    {
-        $versions = [];
-        foreach ($this->sqlNames(self::DIR . '/mysql') as $name) {
-            if (str_ends_with($name, '.down.sql')) {
-                continue;
-            }
-            $prefix = substr($name, 0, 4);
-            if (preg_match('/^\d{4}$/', $prefix) === 1) {
-                $versions[$prefix] = $prefix;
-            }
-        }
-        sort($versions, SORT_STRING);
-
-        return $versions;
-    }
-
-    /** @return array<string, array{type: string, auto: bool, unsigned: bool}> */
     private function integerColumns(string $path): array
     {
         $sql = (string) file_get_contents($path);

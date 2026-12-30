@@ -231,4 +231,107 @@ final class MigrationSchemaTest extends TestCase
             $this->assertSame("\n}\n", $tail, $path);
         }
     }
+
+    public function testHostManifestsParseAndVerifyWithin128MiBMemoryBudget(): void
+    {
+        $pgDir = dirname(__DIR__, 4) . '/database/migrations';
+        $mysqlDir = $pgDir . '/mysql';
+
+        foreach ([
+            [\Sandadmin\Infra\Migration\MigrationDialect::Postgres, $pgDir, 'table:public.'],
+            [\Sandadmin\Infra\Migration\MigrationDialect::Mysql, $mysqlDir, 'table:mysql.'],
+        ] as [$dialect, $dir, $prefix]) {
+            $path = $dir . '/schema-contract.json';
+            $before = memory_get_usage(false);
+            $catalog = MigrationCatalog::load(['host' => $dir]);
+            $schema = MigrationSchema::fromFile($path, $dialect);
+            $afterLoad = memory_get_usage(false);
+
+            self::assertSame(hash_file('sha256', $path), $schema->manifestHash());
+            self::assertSame([], $schema->catalogProblems($catalog));
+            self::assertLessThan(
+                16 * 1024 * 1024,
+                $afterLoad - $before,
+                "{$dialect->value} 流式加载结构清单常驻内存增量必须远低于 128 MiB",
+            );
+
+            $v41 = $schema->expectedObjects('host', '0041');
+            $v102 = $schema->expectedObjects('host', '0102');
+            foreach ([$v41, $v102] as $snapshot) {
+                $session = $snapshot[$prefix . 'sand_system_session'] ?? null;
+                self::assertIsArray($session);
+                $columns = $session['columns'] ?? null;
+                self::assertIsArray($columns);
+                self::assertArrayHasKey('sudo_until_time', $columns);
+            }
+            self::assertArrayHasKey($prefix . 'sand_system_plugin_object', $v102);
+            self::assertContains($prefix . 'sand_system_plugin_object', $schema->managedObjectKeys('host'));
+        }
+    }
+
+    public function testStreamParserKeepsStringsThatCrossReadChunkBoundaries(): void
+    {
+        $path = (string) tempnam(sys_get_temp_dir(), 'sand_schema_chunk_');
+        try {
+            // 长字符串让历史变体跨过 64 KiB 缓冲块，块首字符不得被当成转义序列吞掉
+            $variants = ['d01_retired' => ['managed_objects' => [str_repeat('a', 70_000) . '"b']]];
+            file_put_contents($path, (string) json_encode([
+                'format_version' => 1,
+                'dialect' => 'postgres',
+                'namespaces' => ['host' => ['historical_variants' => $variants]],
+            ]));
+
+            $parsed = \Sandadmin\Infra\Migration\SchemaStreamParser::parseFile($path);
+
+            self::assertSame($variants, $parsed['namespaces']['host']['historical_variants'] ?? null);
+        } finally {
+            unlink($path);
+        }
+    }
+
+    public function testStreamParserRejectsMalformedAndIncompleteManifests(): void
+    {
+        $dir = sys_get_temp_dir() . '/sand_schema_stream_' . bin2hex(random_bytes(6));
+        mkdir($dir, 0o700, true);
+        try {
+            $cases = [
+                'truncated.json' => '{"format_version":1,"dialect":"postgres","namespaces":{"host":{"versions":{"0001":{"complete":true,"objects":{"a":1}',
+                'trailing.json' => '{"format_version":1,"dialect":"postgres","namespaces":{}} trailing',
+                'bad_version.json' => '{"format_version":2,"dialect":"postgres","namespaces":{}}',
+                'bad_dialect.json' => '{"format_version":1,"dialect":"sqlite","namespaces":{}}',
+            ];
+            foreach ($cases as $name => $content) {
+                $file = $dir . '/' . $name;
+                file_put_contents($file, $content);
+                try {
+                    MigrationSchema::fromFile($file);
+                    self::fail("{$name} 必须被流式解析器拒绝");
+                } catch (\Sandadmin\Infra\Migration\Exception\MigrationException) {
+                    $this->addToAssertionCount(1);
+                }
+            }
+
+            $unreviewed = $dir . '/unreviewed.json';
+            file_put_contents($unreviewed, MigrationSchema::encodeCanonical([
+                'format_version' => 1,
+                'dialect' => 'postgres',
+                'namespaces' => [
+                    'host' => [
+                        'managed_objects' => ['table:public.alpha'],
+                        'versions' => [
+                            '0001' => ['complete' => false, 'objects' => ['table:public.alpha' => ['type' => 'table']]],
+                        ],
+                    ],
+                ],
+            ]));
+            $schema = MigrationSchema::fromFile($unreviewed, \Sandadmin\Infra\Migration\MigrationDialect::Postgres);
+            $this->expectException(\Sandadmin\Infra\Migration\Exception\MigrationException::class);
+            $schema->expectedObjects('host', '0001');
+        } finally {
+            foreach (glob($dir . '/*') ?: [] as $path) {
+                unlink($path);
+            }
+            rmdir($dir);
+        }
+    }
 }

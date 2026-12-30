@@ -28,6 +28,13 @@ interface AssemblyPort
     /** 校验 expectedPreviousReleaseId 与当前激活代次一致后原子切换激活指针。 */
     public function activate(string $releaseId, ?string $expectedPrevious): AssemblyReceipt;
 
-    /** 发布失败或回滚时切回上一版不可变 assembly。 */
+    /** 插件目录恢复后调用：切回上一版不可变 assembly。 */
     public function rollbackTo(?string $previousReleaseId): AssemblyReceipt;
+
+    /**
+     * 当前激活代次是否仍与契约和插件目录现状一致，启用插件前核对。
+     *
+     * @return list<string> 对不上的产物或原因；空表示一致
+     */
+    public function verifyCurrent(string $repoRoot): array;
 }

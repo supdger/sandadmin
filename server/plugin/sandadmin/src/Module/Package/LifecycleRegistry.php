@@ -8,13 +8,14 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 /**
- * 插件 7 态持久注册表与对象所有权契约（扩展 PluginRegistry 保持向后兼容）。
- * 显式区分 installedVersion() / enabledVersion() / isExecutable()，满足 P0-06 0 延迟停用底线。
+ * 唯一执行器使用的插件账本：在 PluginRegistry 之上提供受控状态迁移、
+ * 租约核验写入与数据库对象所有权登记。
  */
 interface LifecycleRegistry extends PluginRegistry
 {
-    /** 当前处于 enabled 状态的可运行版本号，停用或未装返回 null。 */
-    public function enabledVersion(string $app): ?string;
+    public function recordUninstall(string $app, bool $purge, ?LifecycleLease $lease = null): void;
+
+    public function restore(string $app, PluginSnapshot $snapshot, ?int $expectedStateVersion = null, ?LifecycleLease $lease = null): void;
 
     /** 读取完整插件记录（含 uninstalled/broken 等全部 7 态）。 */
     public function pluginRecord(string $app): ?PluginRecord;

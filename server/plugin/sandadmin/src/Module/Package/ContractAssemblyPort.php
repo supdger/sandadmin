@@ -22,7 +22,10 @@ final class ContractAssemblyPort implements AssemblyPort
 
     private ?string $pendingSha = null;
 
-    public function __construct(?string $initialRelease = null)
+    /** 本次操作已把候选产物写进宿主的仓库；回滚时要按恢复后的目录重收 */
+    private ?string $collectedRepo = null;
+
+    public function __construct(?string $initialRelease = null, private readonly ?string $pluginRoot = null)
     {
         $this->activeRelease = $initialRelease;
     }
@@ -34,7 +37,8 @@ final class ContractAssemblyPort implements AssemblyPort
 
     public function sealCurrent(string $repoRoot): void
     {
-        // 内存态端口不参与宿主启动，没有可固定的代次
+        // 不参与宿主启动，没有可固定的代次
+        $this->collectedRepo = null;
     }
 
     public function buildCandidate(string $repoRoot): AssemblyReceipt
@@ -47,7 +51,7 @@ final class ContractAssemblyPort implements AssemblyPort
                 errorCode: ErrorCodeRegistry::ASSEMBLY_INTEGRITY_FAILED,
             );
         }
-        $report = ContractBuild::collectPlugins($repoRoot);
+        $report = ContractBuild::collectPlugins($repoRoot, $this->pluginRoot);
         if ($report['result'] !== 'ok') {
             $problems = array_merge($report['problems'], $report['conflicts']);
 
@@ -60,6 +64,7 @@ final class ContractAssemblyPort implements AssemblyPort
                     : ErrorCodeRegistry::ASSEMBLY_INTEGRITY_FAILED,
             );
         }
+        $this->collectedRepo = $repoRoot;
         $digest = hash('sha256', (string) json_encode($report, JSON_UNESCAPED_SLASHES));
         $releaseId = 'rel-' . substr($digest, 0, 16);
         $this->pendingRelease = $releaseId;
@@ -111,12 +116,25 @@ final class ContractAssemblyPort implements AssemblyPort
     {
         $this->activeRelease = $previousReleaseId;
         $this->pendingRelease = null;
+        $problems = [];
+        if ($this->collectedRepo !== null) {
+            $report = ContractBuild::collectPlugins($this->collectedRepo, $this->pluginRoot);
+            $problems = array_merge($report['problems'], $report['conflicts']);
+        }
 
         return new AssemblyReceipt(
-            succeeded: true,
+            succeeded: $problems === [],
             releaseId: $previousReleaseId,
             previousReleaseId: $previousReleaseId,
             activated: true,
+            problems: $problems,
         );
+    }
+
+    public function verifyCurrent(string $repoRoot): array
+    {
+        $report = ContractBuild::check($repoRoot, $this->pluginRoot);
+
+        return array_merge($report['problems'], $report['mismatches']);
     }
 }

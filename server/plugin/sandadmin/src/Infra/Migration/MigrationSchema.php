@@ -13,46 +13,44 @@ use Sandadmin\Infra\Migration\Exception\MigrationException;
 /**
  * 结构清单与差异核验。清单是随制品分发的只读期望，不在运行时从目标库学习；
  * 导出器和执行器共用同一套规范化探针，保证候选清单与线上核验口径一致。
+ *
+ * @phpstan-import-type NamespaceIndex from SchemaStreamParser
  */
 final class MigrationSchema
 {
-    /** @param array<string, mixed> $document */
+    /**
+     * @param array<string, mixed>|null $document 内存文档模式（fromDocument）持有完整数组；文件模式为 null
+     * @param array<string, NamespaceIndex|null> $namespaceIndex 文件模式持有的流式元数据索引
+     */
     private function __construct(
-        private readonly array $document,
-        private readonly string $rawBytes,
+        private readonly ?array $document,
+        private readonly string $manifestHash,
         private readonly MigrationDialect $dialect,
+        private readonly ?string $sourcePath = null,
+        private readonly array $namespaceIndex = [],
     ) {
     }
 
     public static function fromFile(string $path, ?MigrationDialect $dialect = null): self
     {
-        $raw = file_get_contents($path);
-        if ($raw === false) {
+        if (!is_file($path) || !is_readable($path)) {
             throw new MigrationException("结构清单不可读：{$path}");
         }
-        $decoded = json_decode($raw, true);
-        if (!is_array($decoded)) {
-            throw new MigrationException("结构清单不是合法 JSON：{$path}");
+        $manifestHash = hash_file('sha256', $path);
+        if (!is_string($manifestHash)) {
+            throw new MigrationException("结构清单不可读：{$path}");
         }
-        $dialectValue = $decoded['dialect'] ?? null;
+        $parsed = SchemaStreamParser::parseFile($path);
+        $dialectValue = $parsed['dialect'];
         $fileDialect = is_string($dialectValue) ? MigrationDialect::tryFrom($dialectValue) : null;
-        if (($decoded['format_version'] ?? null) !== 1
+        if ($parsed['format_version'] !== 1
             || !$fileDialect instanceof MigrationDialect
             || ($dialect instanceof MigrationDialect && $fileDialect !== $dialect)
-            || !isset($decoded['namespaces']) || !is_array($decoded['namespaces'])) {
+            || !is_array($parsed['namespaces'])) {
             throw new MigrationException('结构清单格式、方言或命名空间根键不符合 format_version=1');
         }
-        $dialect = $fileDialect;
 
-        $document = [];
-        foreach ($decoded as $key => $value) {
-            if (!is_string($key)) {
-                throw new MigrationException('结构清单根键必须是字符串');
-            }
-            $document[$key] = $value;
-        }
-
-        return new self($document, $raw, $dialect);
+        return new self(null, $manifestHash, $fileDialect, $path, $parsed['namespaces']);
     }
 
     /** @param array<string, mixed> $document */
@@ -67,12 +65,12 @@ final class MigrationSchema
             throw new MigrationException('结构清单 dialect 不受支持');
         }
 
-        return new self($document, self::encodeCanonical($document), $dialect);
+        return new self($document, hash('sha256', self::encodeCanonical($document)), $dialect);
     }
 
     public function manifestHash(): string
     {
-        return hash('sha256', $this->rawBytes);
+        return $this->manifestHash;
     }
 
     public function dialect(): MigrationDialect
@@ -83,7 +81,28 @@ final class MigrationSchema
     /** @return array<string, mixed> */
     public function document(): array
     {
-        return $this->document;
+        if ($this->document !== null) {
+            return $this->document;
+        }
+        if ($this->sourcePath === null) {
+            return [];
+        }
+        $raw = file_get_contents($this->sourcePath);
+        if ($raw === false) {
+            throw new MigrationException("结构清单不可读：{$this->sourcePath}");
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            throw new MigrationException("结构清单不是合法 JSON：{$this->sourcePath}");
+        }
+        $document = [];
+        foreach ($decoded as $key => $value) {
+            if (is_string($key)) {
+                $document[$key] = $value;
+            }
+        }
+
+        return $document;
     }
 
     /**
@@ -93,6 +112,9 @@ final class MigrationSchema
      */
     public function catalogProblems(MigrationCatalog $catalog): array
     {
+        if ($this->document === null) {
+            return $this->catalogProblemsFromIndex($catalog);
+        }
         $problems = [];
         $namespaces = $this->document['namespaces'] ?? null;
         if (!is_array($namespaces)) {
@@ -114,55 +136,128 @@ final class MigrationSchema
             } elseif (($versions[$file->version]['complete'] ?? false) !== true) {
                 $problems[] = "结构清单 {$file->namespace}/{$file->version} 未经参考库审定";
             }
-            if (MigrationRetirement::isRetired($file)) {
-                $historicalVariants = $namespace['historical_variants'] ?? null;
-                $retiredVariant = is_array($historicalVariants) ? ($historicalVariants['d01_retired'] ?? null) : null;
-                $retiredManaged = is_array($retiredVariant) ? ($retiredVariant['managed_objects'] ?? null) : null;
-                $retiredVersions = is_array($retiredVariant) ? ($retiredVariant['versions'] ?? null) : null;
-                if (!is_array($retiredManaged) || $retiredManaged === []) {
-                    $problems[] = "结构清单缺少 {$file->namespace} 的历史受管对象清单";
-                }
-                if (!is_array($retiredVersions) || !isset($retiredVersions[$file->version]) || !is_array($retiredVersions[$file->version])) {
-                    $problems[] = "结构清单缺少历史 {$file->namespace}/{$file->version} 的期望结构";
-                } elseif (($retiredVersions[$file->version]['complete'] ?? false) !== true
-                    || !isset($retiredVersions[$file->version]['added_objects'])
-                    || !is_array($retiredVersions[$file->version]['added_objects'])) {
-                    $problems[] = "结构清单历史 {$file->namespace}/{$file->version} 未经参考库审定";
-                }
-            }
-            $files = $namespace['files'] ?? null;
-            $entry = is_array($files) ? ($files[$file->version] ?? null) : null;
-            if (!is_array($entry)) {
-                $problems[] = "结构清单缺少 {$file->namespace}/{$file->version} 的文件摘要";
-                continue;
-            }
-            $up = $entry['up'] ?? null;
-            if (!is_array($up)
-                || ($up['name'] ?? null) !== $file->name
-                || ($up['sha256'] ?? null) !== $file->checksum) {
-                $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 up 文件摘要不符";
-            } elseif (!is_array($up['steps'] ?? null) || self::canonicalize($up['steps']) !== self::canonicalize(self::stepsForSql($file->sql(), $file->version, 'up', $this->dialect))) {
-                $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 up 步骤清单不符";
-            }
-            $down = $entry['down'] ?? null;
-            if ($file->hasDown()) {
-                if (!is_array($down)
-                    || ($down['name'] ?? null) !== $file->downName
-                    || ($down['sha256'] ?? null) !== $file->downChecksum()) {
-                    $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 down 文件摘要不符";
-                } elseif (!is_array($down['steps'] ?? null) || self::canonicalize($down['steps']) !== self::canonicalize(self::stepsForSql($file->downSql(), $file->version, 'down', $this->dialect))) {
-                    $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 down 步骤清单不符";
-                }
-                $downTerminal = $namespace['down_terminal'] ?? null;
-                if (!is_array($downTerminal) || ($downTerminal[$file->version] ?? null) !== self::previousVersion($file->version)) {
-                    $problems[] = "结构清单缺少 {$file->namespace}/{$file->version} 的期望 down 终态";
-                }
-            } elseif ($down !== null) {
-                $problems[] = "结构清单 {$file->namespace}/{$file->version} 登记了不存在的 down 文件";
-            }
+            $this->checkRetiredHistory($file, $namespace['historical_variants'] ?? null, $problems);
+            $this->checkFileManifestEntries(
+                $file,
+                $namespace['files'] ?? null,
+                $namespace['down_terminal'] ?? null,
+                $problems,
+            );
         }
 
         return $problems;
+    }
+
+    /** @return list<string> */
+    private function catalogProblemsFromIndex(MigrationCatalog $catalog): array
+    {
+        $problems = [];
+        foreach ($catalog->all() as $file) {
+            $namespace = $this->namespaceIndex[$file->namespace] ?? null;
+            if (!is_array($namespace)) {
+                $problems[] = "结构清单缺少命名空间 {$file->namespace}";
+                continue;
+            }
+            $managedObjects = $namespace['managed_objects'];
+            if (!is_array($managedObjects) || $managedObjects === []) {
+                $problems[] = "结构清单缺少 {$file->namespace} 的受管对象清单";
+            }
+            $versionEntry = $namespace['versions_valid'] ? ($namespace['versions'][$file->version] ?? null) : null;
+            if (!is_array($versionEntry)) {
+                $problems[] = "结构清单缺少 {$file->namespace}/{$file->version} 的期望结构";
+            } elseif (!$versionEntry['complete']) {
+                $problems[] = "结构清单 {$file->namespace}/{$file->version} 未经参考库审定";
+            }
+            $this->checkRetiredHistory($file, $namespace['historical_variants'], $problems);
+            $this->checkFileManifestEntries(
+                $file,
+                $namespace['files'],
+                $namespace['down_terminal'],
+                $problems,
+            );
+        }
+
+        return $problems;
+    }
+
+    /** @param list<string> $problems */
+    private function checkRetiredHistory(MigrationFile $file, mixed $historicalVariants, array &$problems): void
+    {
+        if (!MigrationRetirement::isRetired($file)) {
+            return;
+        }
+        $retiredVariant = is_array($historicalVariants) ? ($historicalVariants['d01_retired'] ?? null) : null;
+        $retiredManaged = is_array($retiredVariant) ? ($retiredVariant['managed_objects'] ?? null) : null;
+        $retiredVersions = is_array($retiredVariant) ? ($retiredVariant['versions'] ?? null) : null;
+        if (!is_array($retiredManaged) || $retiredManaged === []) {
+            $problems[] = "结构清单缺少 {$file->namespace} 的历史受管对象清单";
+        }
+        if (!is_array($retiredVersions) || !isset($retiredVersions[$file->version]) || !is_array($retiredVersions[$file->version])) {
+            $problems[] = "结构清单缺少历史 {$file->namespace}/{$file->version} 的期望结构";
+        } elseif (($retiredVersions[$file->version]['complete'] ?? false) !== true
+            || !isset($retiredVersions[$file->version]['added_objects'])
+            || !is_array($retiredVersions[$file->version]['added_objects'])) {
+            $problems[] = "结构清单历史 {$file->namespace}/{$file->version} 未经参考库审定";
+        }
+    }
+
+    private function retiredVariant(string $namespace): mixed
+    {
+        if ($this->document === null) {
+            $historicalVariants = $this->namespaceIndex[$namespace]['historical_variants'] ?? null;
+        } else {
+            $namespaces = $this->document['namespaces'] ?? null;
+            $entry = is_array($namespaces) ? ($namespaces[$namespace] ?? null) : null;
+            $historicalVariants = is_array($entry) ? ($entry['historical_variants'] ?? null) : null;
+        }
+
+        return is_array($historicalVariants) ? ($historicalVariants['d01_retired'] ?? null) : null;
+    }
+
+    /** @param list<string> $problems */
+    private function checkFileManifestEntries(MigrationFile $file, mixed $files, mixed $downTerminal, array &$problems): void
+    {
+        $entry = is_array($files) ? ($files[$file->version] ?? null) : null;
+        if (!is_array($entry)) {
+            $problems[] = "结构清单缺少 {$file->namespace}/{$file->version} 的文件摘要";
+
+            return;
+        }
+        $up = $entry['up'] ?? null;
+        if (!is_array($up)
+            || ($up['name'] ?? null) !== $file->name
+            || ($up['sha256'] ?? null) !== $file->checksum) {
+            $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 up 文件摘要不符";
+        } elseif (!is_array($up['steps'] ?? null) || self::canonicalize($up['steps']) !== self::canonicalize(self::stepsForSql($file->sql(), $file->version, 'up', $this->dialect))) {
+            $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 up 步骤清单不符";
+        }
+        $down = $entry['down'] ?? null;
+        if ($file->hasDown()) {
+            if (!is_array($down)
+                || ($down['name'] ?? null) !== $file->downName
+                || ($down['sha256'] ?? null) !== $file->downChecksum()) {
+                $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 down 文件摘要不符";
+            } elseif (!is_array($down['steps'] ?? null) || self::canonicalize($down['steps']) !== self::canonicalize(self::stepsForSql($file->downSql(), $file->version, 'down', $this->dialect))) {
+                $problems[] = "结构清单 {$file->namespace}/{$file->version} 的 down 步骤清单不符";
+            }
+            if (!is_array($downTerminal) || ($downTerminal[$file->version] ?? null) !== self::previousVersion($file->version)) {
+                $problems[] = "结构清单缺少 {$file->namespace}/{$file->version} 的期望 down 终态";
+            }
+        } elseif ($down !== null) {
+            $problems[] = "结构清单 {$file->namespace}/{$file->version} 登记了不存在的 down 文件";
+        }
+        $backfill = $entry['backfill'] ?? null;
+        if ($file->hasBackfill()) {
+            if (!is_array($backfill)
+                || ($backfill['name'] ?? null) !== $file->backfillName
+                || ($backfill['sha256'] ?? null) !== $file->backfillChecksum()) {
+                $problems[] = "结构清单 {$file->namespace}/{$file->version} 的回填文件摘要不符";
+            } elseif (!is_array($backfill['steps'] ?? null) || self::canonicalize($backfill['steps']) !== self::canonicalize(self::stepsForSql($file->backfillSql(), $file->version, $file->backfillDirection ?? 'up', $this->dialect, true))) {
+                $problems[] = "结构清单 {$file->namespace}/{$file->version} 的回填步骤清单不符";
+            }
+        } elseif ($backfill !== null) {
+            $problems[] = "结构清单 {$file->namespace}/{$file->version} 登记了不存在的回填文件";
+        }
     }
 
     /**
@@ -170,6 +265,34 @@ final class MigrationSchema
      */
     public function expectedObjects(string $namespace, string $version): array
     {
+        if ($this->document === null) {
+            $namespaceEntry = $this->namespaceIndex[$namespace] ?? null;
+            if (!is_array($namespaceEntry)) {
+                throw new MigrationException("结构清单缺少命名空间 {$namespace}");
+            }
+            $entry = $namespaceEntry['versions_valid'] ? ($namespaceEntry['versions'][$version] ?? null) : null;
+            if (!is_array($entry)
+                || !$entry['complete']
+                || !$entry['has_objects']
+                || $entry['objects_offset'] === null
+                || $entry['objects_length'] === null
+                || $this->sourcePath === null) {
+                throw new MigrationException("结构清单缺少已审定的 {$namespace}/{$version} 期望结构");
+            }
+            $rawObjects = SchemaStreamParser::readObjectsSlice(
+                $this->sourcePath,
+                $entry['objects_offset'],
+                $entry['objects_length'],
+            );
+            $objects = [];
+            foreach ($rawObjects as $key => $object) {
+                if (is_string($key) && !self::isControlObjectKey($key)) {
+                    $objects[$key] = $object;
+                }
+            }
+
+            return $objects;
+        }
         $namespaces = $this->document['namespaces'] ?? null;
         if (!is_array($namespaces)) {
             throw new MigrationException('结构清单 namespaces 不是对象');
@@ -204,16 +327,7 @@ final class MigrationSchema
         if (!MigrationRetirement::isRetiredHostVersion($namespace, $version)) {
             return $this->expectedObjects($namespace, $version);
         }
-        $namespaces = $this->document['namespaces'] ?? null;
-        if (!is_array($namespaces)) {
-            throw new MigrationException('结构清单 namespaces 不是对象');
-        }
-        $namespaceEntry = $namespaces[$namespace] ?? null;
-        if (!is_array($namespaceEntry)) {
-            throw new MigrationException("结构清单缺少命名空间 {$namespace}");
-        }
-        $historicalVariants = $namespaceEntry['historical_variants'] ?? null;
-        $retiredVariant = is_array($historicalVariants) ? ($historicalVariants['d01_retired'] ?? null) : null;
+        $retiredVariant = $this->retiredVariant($namespace);
         $versions = is_array($retiredVariant) ? ($retiredVariant['versions'] ?? null) : null;
         $entry = is_array($versions) ? ($versions[$version] ?? null) : null;
         if (!is_array($entry)
@@ -240,10 +354,7 @@ final class MigrationSchema
      */
     public function historicalManagedObjectKeys(string $namespace): array
     {
-        $namespaces = $this->document['namespaces'] ?? null;
-        $entry = is_array($namespaces) ? ($namespaces[$namespace] ?? null) : null;
-        $historicalVariants = is_array($entry) ? ($entry['historical_variants'] ?? null) : null;
-        $retiredVariant = is_array($historicalVariants) ? ($historicalVariants['d01_retired'] ?? null) : null;
+        $retiredVariant = $this->retiredVariant($namespace);
         $retiredManaged = is_array($retiredVariant) ? ($retiredVariant['managed_objects'] ?? null) : null;
         if (!is_array($retiredManaged) || $retiredManaged === []) {
             throw new MigrationException("结构清单缺少 {$namespace} 的历史受管对象清单");
@@ -265,6 +376,46 @@ final class MigrationSchema
      */
     public function managedObjectKeys(string $namespace): array
     {
+        if ($this->document === null) {
+            $entry = $this->namespaceIndex[$namespace] ?? null;
+            if (!is_array($entry)) {
+                return [];
+            }
+            $managed = $entry['managed_objects'];
+            if (is_array($managed) && $managed !== []) {
+                $keys = [];
+                foreach ($managed as $key) {
+                    if (is_string($key) && !self::isControlObjectKey($key)) {
+                        $keys[] = $key;
+                    }
+                }
+
+                return array_values(array_unique($keys));
+            }
+            $keys = [];
+            if ($entry['versions_valid'] && $this->sourcePath !== null) {
+                foreach ($entry['versions'] as $versionEntry) {
+                    if (!is_array($versionEntry)
+                        || !$versionEntry['has_objects']
+                        || $versionEntry['objects_offset'] === null
+                        || $versionEntry['objects_length'] === null) {
+                        continue;
+                    }
+                    $rawObjects = SchemaStreamParser::readObjectsSlice(
+                        $this->sourcePath,
+                        $versionEntry['objects_offset'],
+                        $versionEntry['objects_length'],
+                    );
+                    foreach (array_keys($rawObjects) as $key) {
+                        if (is_string($key) && !self::isControlObjectKey($key)) {
+                            $keys[] = $key;
+                        }
+                    }
+                }
+            }
+
+            return array_values(array_unique($keys));
+        }
         $namespaces = $this->document['namespaces'] ?? null;
         $entry = is_array($namespaces) ? ($namespaces[$namespace] ?? null) : null;
         if (!is_array($entry)) {
@@ -417,18 +568,18 @@ final class MigrationSchema
 
     /**
      * 生成文件步骤清单。每步记录顺序、类型与规范化语句摘要；历史 0007 的
-     * MySQL UPDATE 是唯一允许的数据步骤，其它显式事务、动态 SQL、会话切换均拒绝。
+     * MySQL UPDATE 与 0042 down 配套逆回填的 plugin UPDATE 是仅有的数据步骤，其它显式事务、动态 SQL、会话切换均拒绝。
      *
      * @param 'up'|'down' $direction
      * @return list<array{seq: int, kind: string, sha256: string}>
      */
-    public static function stepsForSql(string $sql, string $version, string $direction, MigrationDialect $dialect): array
+    public static function stepsForSql(string $sql, string $version, string $direction, MigrationDialect $dialect, bool $allowPluginBackfill = false): array
     {
         $steps = [];
         foreach (SqlStatementSplitter::split($sql) as $index => $statement) {
             $steps[] = [
                 'seq' => $index + 1,
-                'kind' => self::statementKind($statement, $version, $direction, $dialect),
+                'kind' => self::statementKind($statement, $version, $direction, $dialect, $allowPluginBackfill),
                 'sha256' => hash('sha256', self::normalizeStatementBytes($statement)),
             ];
         }
@@ -437,7 +588,7 @@ final class MigrationSchema
     }
 
     /** @param 'up'|'down' $direction */
-    private static function statementKind(string $statement, string $version, string $direction, MigrationDialect $dialect): string
+    private static function statementKind(string $statement, string $version, string $direction, MigrationDialect $dialect, bool $allowPluginBackfill): string
     {
         $normalized = self::stripLeadingComments($statement);
         $upper = strtoupper(preg_replace('/\s+/', ' ', trim($normalized)) ?? trim($normalized));
@@ -466,6 +617,12 @@ final class MigrationSchema
             && $version === '0007'
             && preg_match('/^UPDATE\s+sand_system_metric_sample\b/i', $normalized) === 1) {
             return $direction === 'up' ? 'data_update_up' : 'data_update_down';
+        }
+        if ($allowPluginBackfill
+            && $direction === 'down'
+            && $version === '0042'
+            && preg_match('/^UPDATE\s+sand_system_plugin\b/i', $normalized) === 1) {
+            return 'data_update_down';
         }
 
         throw new MigrationException('迁移 SQL 包含未编目或不支持的语句类型：' . substr($upper, 0, 48));

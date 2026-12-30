@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Contract;
 
 use Composer\Autoload\ClassLoader;
+use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Infra\BuildKind;
 
 /**
@@ -30,9 +31,10 @@ final class HostGeneration
 
     private const CLASS_PREFIX = 'Sandadmin\\Contract\\Generated\\';
 
-    private static ?self $pinned = null;
+    /** 每个代次都含此类；它登记在哪个代次目录，本进程就固定在哪个代次。 */
+    private const PINNED_CLASS = self::CLASS_PREFIX . 'ErrorCodeRegistry';
 
-    /** @param array<string, string> $artifacts 仓内相对路径 => sha256 */
+    /** @param array<string, string> $artifacts 产物路径（仓内相对、仓外插件根为绝对）=> sha256 */
     private function __construct(
         public readonly string $releaseId,
         private readonly string $artifactRoot,
@@ -49,19 +51,18 @@ final class HostGeneration
      * 启动入口调用：把本进程固定到当前已提交代次。生成类一旦载入就不能更换，
      * 所以此后的重复调用（含 fork 出的 Worker）沿用同一代次。
      */
-    public static function pin(string $serverRoot): ?self
+    public static function pin(string $serverRoot, ?string $pluginRoot = null): ?self
     {
         $live = self::generatedClasses(dirname($serverRoot));
         foreach (array_keys($live) as $class) {
             if (class_exists($class, false)) {
-                return self::$pinned;
+                return self::pinned();
             }
         }
-        $next = self::resolve($serverRoot);
-        if ($next === null && self::$pinned === null) {
+        $next = self::resolve($serverRoot, $pluginRoot);
+        if ($next === null && self::pinned() === null) {
             return null;
         }
-        self::$pinned = $next;
         $map = $live;
         foreach (array_keys($next->artifacts ?? []) as $rel) {
             $class = self::classOf($rel);
@@ -77,20 +78,33 @@ final class HostGeneration
         return $next;
     }
 
-    /** 本进程已固定的代次。 */
+    /** 本进程已固定的代次；以类加载表为准，不另存进程状态。摘要在固定时已核过，这里只读清单。 */
     public static function pinned(): ?self
     {
-        return self::$pinned;
+        foreach (ClassLoader::getRegisteredLoaders() as $loader) {
+            $file = $loader->getClassMap()[self::PINNED_CLASS] ?? '';
+            if (preg_match('#^(.+/releases/(rel-[a-f0-9]{32}))/artifacts/#', $file, $match) === 1) {
+                $manifest = self::manifestOf($match[1]);
+
+                return $manifest === null ? null : new self($match[2], $match[1] . '/artifacts', self::artifactsOf($manifest));
+            }
+        }
+
+        return null;
     }
 
     /** 已固定代次里的文件；未固定代次时返回宿主自己的文件。 */
     public static function path(string $rel, string $liveFile): string
     {
-        return self::$pinned?->file($rel) ?? $liveFile;
+        return self::pinned()?->file($rel) ?? $liveFile;
     }
 
-    /** 读取并核验当前已提交代次；指针缺失、代次损坏或不属于当前宿主时返回 null。 */
-    public static function resolve(string $serverRoot): ?self
+    /**
+     * 读取并核验当前已提交代次；指针缺失、代次损坏或不属于当前宿主时返回 null。
+     *
+     * @phpstan-impure
+     */
+    public static function resolve(string $serverRoot, ?string $pluginRoot = null): ?self
     {
         if (BuildKind::compiledForHost($serverRoot)) {
             return null;
@@ -98,7 +112,7 @@ final class HostGeneration
         foreach ([self::ACTIVE_POINTER, self::BASELINE_POINTER] as $pointer) {
             $file = self::directory($serverRoot) . '/' . $pointer;
             $raw = is_file($file) ? file_get_contents($file) : false;
-            $generation = is_string($raw) ? self::load($serverRoot, trim($raw)) : null;
+            $generation = is_string($raw) ? self::load($serverRoot, trim($raw), $pluginRoot ?? $serverRoot . '/plugin') : null;
             if ($generation !== null) {
                 return $generation;
             }
@@ -133,30 +147,54 @@ final class HostGeneration
     /** @return string|null 代次内文件绝对路径；该代次没有此产物时为 null */
     public function file(string $rel): ?string
     {
-        return isset($this->artifacts[$rel]) ? $this->artifactRoot . '/' . $rel : null;
+        return isset($this->artifacts[$rel]) ? $this->artifactRoot . '/' . self::storagePath($rel) : null;
     }
 
-    private static function load(string $serverRoot, string $releaseId): ?self
+    /** 路由清单条目（相对 server 根，自定义插件根时含 ../）对应的代次内文件。 */
+    public function routeFile(string $serverRoot, string $entry): ?string
+    {
+        $parts = [];
+        foreach (explode('/', str_replace('\\', '/', $serverRoot . '/' . $entry)) as $index => $part) {
+            if ($part === '..') {
+                array_pop($parts);
+            } elseif ($part !== '.' && ($part !== '' || $index === 0)) {
+                $parts[] = $part;
+            }
+        }
+
+        return $this->file(ContractBuild::artifactKey(dirname($serverRoot), implode('/', $parts)));
+    }
+
+    /** 产物在代次目录内的存放位置；仓外插件根的绝对路径归入 external/。 */
+    public static function storagePath(string $rel): string
+    {
+        $clean = str_replace('\\', '/', $rel);
+        if ($clean === '' || in_array('..', explode('/', $clean), true)) {
+            throw new \InvalidArgumentException('invalid assembly artifact path: ' . $rel);
+        }
+
+        return str_starts_with($clean, '/') ? 'external' . $clean : $clean;
+    }
+
+    private static function load(string $serverRoot, string $releaseId, string $pluginRoot): ?self
     {
         if (preg_match('/^rel-[a-f0-9]{32}$/', $releaseId) !== 1) {
             return null;
         }
         $dir = self::directory($serverRoot) . '/releases/' . $releaseId;
-        $raw = is_file($dir . '/assembly-manifest.json') ? file_get_contents($dir . '/assembly-manifest.json') : false;
-        $manifest = is_string($raw) ? json_decode($raw, true) : null;
-        if (!is_array($manifest)
+        $manifest = self::manifestOf($dir);
+        if ($manifest === null
             || self::releaseIdOf($manifest) !== $releaseId
-            || ($manifest['generator_hash'] ?? null) !== self::generatorHash($serverRoot)) {
+            || ($manifest['generator_hash'] ?? null) !== self::generatorHash($serverRoot)
+            || ($manifest['plugin_root'] ?? null) !== ContractBuild::artifactKey(dirname($serverRoot), $pluginRoot)) {
             return null;
         }
-        $artifacts = [];
-        foreach (is_array($manifest['artifacts'] ?? null) ? $manifest['artifacts'] : [] as $rel => $sha) {
-            $file = $dir . '/artifacts/' . $rel;
-            if (!is_string($sha) || str_contains((string) $rel, '..')
-                || !is_file($file) || !hash_equals($sha, (string) hash_file('sha256', $file))) {
+        $artifacts = self::artifactsOf($manifest);
+        foreach ($artifacts as $rel => $sha) {
+            $file = $dir . '/artifacts/' . self::storagePath($rel);
+            if (!is_file($file) || !hash_equals($sha, (string) hash_file('sha256', $file))) {
                 return null;
             }
-            $artifacts[(string) $rel] = $sha;
         }
         $repoContract = dirname($serverRoot) . '/contract/openapi.yaml';
         $contract = is_file($repoContract) ? $repoContract : dirname($serverRoot) . '/' . self::EMBEDDED_CONTRACT;
@@ -177,9 +215,36 @@ final class HostGeneration
             'generator_hash' => $manifest['generator_hash'] ?? '',
             'artifacts' => $manifest['artifacts'] ?? [],
             'plugins' => $manifest['plugins'] ?? [],
+            'plugin_root' => $manifest['plugin_root'] ?? '',
         ];
 
         return 'rel-' . substr(hash('sha256', (string) json_encode($identity, JSON_UNESCAPED_SLASHES)), 0, 32);
+    }
+
+    /** @return array<array-key, mixed>|null */
+    private static function manifestOf(string $releaseDir): ?array
+    {
+        $file = $releaseDir . '/assembly-manifest.json';
+        $raw = is_file($file) ? file_get_contents($file) : false;
+        $manifest = is_string($raw) ? json_decode($raw, true) : null;
+
+        return is_array($manifest) ? $manifest : null;
+    }
+
+    /**
+     * @param array<array-key, mixed> $manifest
+     * @return array<string, string>
+     */
+    private static function artifactsOf(array $manifest): array
+    {
+        $artifacts = [];
+        foreach (is_array($manifest['artifacts'] ?? null) ? $manifest['artifacts'] : [] as $rel => $sha) {
+            if (is_string($sha)) {
+                $artifacts[(string) $rel] = $sha;
+            }
+        }
+
+        return $artifacts;
     }
 
     /** @return array<string, string> 类名 => 宿主文件 */

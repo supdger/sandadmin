@@ -212,9 +212,9 @@ final class PluginExecutionScope
         return $this->plugins === $registry;
     }
 
-    public function isExecutable(string $pluginCode): bool
+    public function enabledVersion(string $pluginCode): ?string
     {
-        return $this->plugins->isExecutable($pluginCode);
+        return $this->plugins->enabledVersion($pluginCode);
     }
 
     private function assertExecutable(string $pluginCode): void
@@ -222,8 +222,8 @@ final class PluginExecutionScope
         if (preg_match('/^[a-z][a-z0-9\-]{0,63}$/', $pluginCode) !== 1) {
             throw new ConnectionAccessException("插件标识 {$pluginCode} 非法");
         }
-        if (!$this->plugins->isExecutable($pluginCode)) {
-            throw new ConnectionAccessException("插件 {$pluginCode} 未处于内核已启用状态，不能签发连接身份");
+        if ($this->plugins->enabledVersion($pluginCode) === null) {
+            throw new ConnectionAccessException("插件 {$pluginCode} 未处于 enabled 状态，不能签发连接身份");
         }
     }
 

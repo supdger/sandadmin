@@ -27,20 +27,22 @@ final class FileAssemblyPort implements AssemblyPort
         private readonly ?string $liveRoot = null,
         /** @var (\Closure(string): void)|null 每写回一个宿主文件后的同步钩子（仅用于测试协调发布中途的重启与中断，生产默认 null） */
         private readonly ?\Closure $onLiveWrite = null,
+        /** 插件根，须与宿主启动时的 SAND_PLUGIN_DIR 一致；缺省为仓内 server/plugin */
+        private readonly ?string $pluginRoot = null,
     ) {
     }
 
-    public static function forWorkDir(string $workDir, ?string $liveRoot = null, ?\Closure $onLiveWrite = null): self
+    public static function forWorkDir(string $workDir, ?string $liveRoot = null, ?\Closure $onLiveWrite = null, ?string $pluginRoot = null): self
     {
         // 宿主启动只认固定位置的指针，自定义工作目录不能把代次带到它找不到的地方
         $assemblyDir = $liveRoot === null ? $workDir . '/assembly' : HostGeneration::directory($liveRoot . '/server');
 
-        return new self($assemblyDir, $liveRoot, $onLiveWrite);
+        return new self($assemblyDir, $liveRoot, $onLiveWrite, $pluginRoot);
     }
 
     public function sealCurrent(string $repoRoot): void
     {
-        if ($this->liveRoot === null || HostGeneration::resolve($this->liveRoot . '/server') !== null) {
+        if ($this->liveRoot === null || HostGeneration::resolve($this->liveRoot . '/server', $this->pluginRoot) !== null) {
             return;
         }
         $lock = $this->acquirePublisherLock();
@@ -77,7 +79,7 @@ final class FileAssemblyPort implements AssemblyPort
             // 启用签名装配的宿主只认随包签名代次，这里发布的产物它不会读，不能报成功
             return new AssemblyReceipt(false, null, $this->currentReleaseId(), null, false, ['host has signed assembly enabled; package activation here would not be loaded by it'], ErrorCodeRegistry::ASSEMBLY_MISMATCH);
         }
-        $render = ContractBuild::build($repoRoot, write: false, compareExisting: false);
+        $render = ContractBuild::build($repoRoot, write: false, pluginRoot: $this->pluginRoot($repoRoot), compareExisting: false);
         if ($render['result'] !== 'ok') {
             return new AssemblyReceipt(
                 false,
@@ -94,7 +96,7 @@ final class FileAssemblyPort implements AssemblyPort
             return new AssemblyReceipt(false, null, $this->currentReleaseId(), null, false, ['contract artifact render is empty'], ErrorCodeRegistry::ASSEMBLY_INTEGRITY_FAILED);
         }
 
-        $plugins = $this->pluginMembers($repoRoot . '/server/plugin');
+        $plugins = $this->pluginMembers($this->pluginRoot($repoRoot));
         $artifactHashes = [];
         foreach ($contents as $rel => $content) {
             $artifactHashes[$rel] = hash('sha256', $content);
@@ -107,6 +109,7 @@ final class FileAssemblyPort implements AssemblyPort
             'generator_hash' => HostGeneration::generatorHash($repoRoot . '/server'),
             'artifacts' => $artifactHashes,
             'plugins' => $plugins,
+            'plugin_root' => ContractBuild::artifactKey($repoRoot, $this->pluginRoot($repoRoot)),
         ];
         $releaseId = HostGeneration::releaseIdOf($manifestDraft);
         $manifest = ['release_id' => $releaseId] + $manifestDraft;
@@ -179,6 +182,42 @@ final class FileAssemblyPort implements AssemblyPort
         }
     }
 
+    public function verifyCurrent(string $repoRoot): array
+    {
+        $current = $this->currentReleaseId();
+        // 宿主升级或契约重建后启动读的是宿主文件，不是旧代次
+        if ($current === null
+            || ($this->liveRoot !== null && HostGeneration::resolve($this->liveRoot . '/server', $this->pluginRoot)?->releaseId !== $current)) {
+            $report = ContractBuild::check($repoRoot, $this->pluginRoot);
+
+            return array_merge($report['problems'], $report['mismatches']);
+        }
+        $problems = $this->verifyRelease($current);
+        if ($problems !== []) {
+            return $problems;
+        }
+        $render = ContractBuild::build($repoRoot, write: false, pluginRoot: $this->pluginRoot($repoRoot), compareExisting: false);
+        if ($render['result'] !== 'ok') {
+            return array_merge($render['problems'], $render['conflicts']);
+        }
+        $manifest = $this->readManifest($current);
+        $released = is_array($manifest['artifacts'] ?? null) ? $manifest['artifacts'] : [];
+        $expected = [];
+        foreach ($render['artifact_contents'] ?? [] as $rel => $content) {
+            $expected[$rel] = hash('sha256', $content);
+            if (($released[$rel] ?? null) !== $expected[$rel]) {
+                $problems[] = $rel;
+            }
+        }
+
+        return array_merge($problems, array_map(strval(...), array_keys(array_diff_key($released, $expected))));
+    }
+
+    private function pluginRoot(string $repoRoot): string
+    {
+        return $this->pluginRoot ?? $repoRoot . '/server/plugin';
+    }
+
     /**
      * 读取 release 中某插件的成员与内容身份；不存在返回 null。
      *
@@ -220,7 +259,7 @@ final class FileAssemblyPort implements AssemblyPort
             return false;
         }
         foreach ($contents as $rel => $content) {
-            $target = $tmp . '/artifacts/' . $this->safeRelativePath($rel);
+            $target = $tmp . '/artifacts/' . HostGeneration::storagePath($rel);
             $parent = dirname($target);
             if (!is_dir($parent) && !mkdir($parent, 0755, true) && !is_dir($parent)) {
                 $problems[] = 'cannot create assembly artifact directory: ' . $parent;
@@ -273,7 +312,7 @@ final class FileAssemblyPort implements AssemblyPort
 
                 continue;
             }
-            $file = $dir . '/artifacts/' . $this->safeRelativePath($rel);
+            $file = $dir . '/artifacts/' . HostGeneration::storagePath($rel);
             $actual = is_file($file) ? hash_file('sha256', $file) : false;
             if (!is_string($actual) || !hash_equals($sha, $actual)) {
                 $problems[] = 'assembly artifact integrity failed: ' . $rel;
@@ -385,15 +424,15 @@ final class FileAssemblyPort implements AssemblyPort
         $manifest = $this->readManifest($releaseId);
         $artifacts = is_array($manifest['artifacts'] ?? null) ? $manifest['artifacts'] : [];
         foreach (array_keys($artifacts) as $rel) {
-            $rel = $this->safeRelativePath((string) $rel);
+            $rel = (string) $rel;
             if (!$this->publishable($rel)) {
                 continue;
             }
-            $content = file_get_contents($this->assemblyDir . '/releases/' . $releaseId . '/artifacts/' . $rel);
+            $content = file_get_contents($this->assemblyDir . '/releases/' . $releaseId . '/artifacts/' . HostGeneration::storagePath($rel));
             if (!is_string($content)) {
                 throw new \RuntimeException('cannot read assembly artifact: ' . $rel);
             }
-            $this->writeAtomic($this->liveRoot . '/' . $rel, $content);
+            $this->writeAtomic($this->liveFile($rel), $content);
             $this->onLiveWrite?->__invoke($rel);
         }
     }
@@ -401,10 +440,19 @@ final class FileAssemblyPort implements AssemblyPort
     /** 只写宿主里已经存在的部分：已移除插件的目录不重建，未随部署携带的前端目录不创建。 */
     private function publishable(string $rel): bool
     {
-        $segments = explode('/', $rel);
-        $anchor = str_starts_with($rel, 'server/plugin/') ? implode('/', array_slice($segments, 0, 3)) : $segments[0];
+        $liveRoot = (string) $this->liveRoot;
+        $pluginRoot = ContractBuild::artifactAbsolute($liveRoot, ContractBuild::artifactKey($liveRoot, $this->pluginRoot($liveRoot)));
+        $target = $this->liveFile($rel);
+        $root = str_starts_with($target, $pluginRoot . '/') ? $pluginRoot : $liveRoot;
 
-        return is_dir($this->liveRoot . '/' . $anchor);
+        return is_dir($root . '/' . explode('/', substr($target, strlen($root) + 1))[0]);
+    }
+
+    private function liveFile(string $rel): string
+    {
+        HostGeneration::storagePath($rel);
+
+        return ContractBuild::artifactAbsolute((string) $this->liveRoot, $rel);
     }
 
     private function captureBaseline(string $releaseId): void
@@ -413,8 +461,8 @@ final class FileAssemblyPort implements AssemblyPort
         $artifacts = is_array($manifest['artifacts'] ?? null) ? $manifest['artifacts'] : [];
         $baseline = [];
         foreach (array_keys($artifacts) as $rel) {
-            $rel = $this->safeRelativePath((string) $rel);
-            $file = $this->liveRoot . '/' . $rel;
+            $rel = (string) $rel;
+            $file = $this->liveFile($rel);
             $content = is_file($file) ? file_get_contents($file) : false;
             $baseline[$rel] = is_string($content) ? base64_encode($content) : null;
         }
@@ -437,8 +485,8 @@ final class FileAssemblyPort implements AssemblyPort
             throw new \RuntimeException('assembly baseline is unreadable');
         }
         foreach ($baseline as $rel => $encoded) {
-            $rel = $this->safeRelativePath((string) $rel);
-            $target = $this->liveRoot . '/' . $rel;
+            $rel = (string) $rel;
+            $target = $this->liveFile($rel);
             if (is_string($encoded)) {
                 if ($this->publishable($rel)) {
                     $this->writeAtomic($target, (string) base64_decode($encoded, true));
@@ -460,16 +508,6 @@ final class FileAssemblyPort implements AssemblyPort
             @unlink($tmp);
             throw new \RuntimeException('cannot publish file: ' . $target);
         }
-    }
-
-    private function safeRelativePath(string $rel): string
-    {
-        $clean = str_replace('\\', '/', $rel);
-        if ($clean === '' || str_starts_with($clean, '/') || str_contains($clean, '..')) {
-            throw new \RuntimeException('invalid assembly artifact path: ' . $rel);
-        }
-
-        return $clean;
     }
 
     private function writePointer(string $pointer, string $releaseId): void

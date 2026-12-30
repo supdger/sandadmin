@@ -19,6 +19,17 @@ declare(strict_types=1);
 //   php tools/package-ops recover                            连接真实账本对账并恢复
 //   php tools/package-ops trust-add <kid> <pubkey-file>
 //   php tools/package-ops trust-list
+// 验签：check/install/upgrade 用 --signature 指定 JSON 侧车；信任根、
+//       development 测试钥与本地白名单按 kid 选择，不再接受逐次传入公钥。
+//       缺签名默认拒绝，仅本地演练可显式 --allow-unsigned（无值旗标；
+//       编译版闸在前，此口子进不了生产）。
+// 可选项：--db pgsql|mysql（真实账本以实际连接为准，指定不一致即拒绝；仅内存账本按本项取值，缺省 pgsql）
+//         --repo-root/--plugin-dir/--work-dir/--trust-dir 覆盖默认路径
+//         --recovery-point 迁移前已核对的恢复点引用（或环境变量 SAND_PACKAGE_RECOVERY_POINT）
+// 账本：生命周期命令默认要连库，从 SAND_DB_URL 建 DBAL 连接；
+//       未配置如实报错退出，不假造内存账本——除非显式 --registry memory
+//       （仅供本地无库演练，账本落 work-dir 下 registry.state）。trust-add 必须写审计，
+//       不接受 memory 账本，也没有无库绕过口。
 
 require __DIR__ . '/../server/vendor/autoload.php';
 
@@ -106,11 +117,9 @@ function packageDbParams(bool $memoryHint): ?array
     return $params;
 }
 
-/** @param array<string, mixed> $params @return array{driver: string, version: ?string, extensions: list<string>} */
-function detectDatabaseCapabilities(Connection $connection, array $params): array
+/** @return array{version: ?string, extensions: list<string>} */
+function detectDatabaseCapabilities(Connection $connection, string $driver): array
 {
-    $driverParam = is_string($params['driver'] ?? null) ? $params['driver'] : '';
-    $driver = str_contains($driverParam, 'mysql') || str_contains($driverParam, 'mysqli') ? 'mysql' : 'pgsql';
     $version = null;
     $extensions = [];
     try {
@@ -129,7 +138,7 @@ function detectDatabaseCapabilities(Connection $connection, array $params): arra
         // 版本或扩展不可判定时保持 unknown；PackageCompatGate 对声明最低版本 fail-closed
     }
 
-    return ['driver' => $driver, 'version' => $version, 'extensions' => $extensions];
+    return ['version' => $version, 'extensions' => $extensions];
 }
 
 function openPackageDb(bool $memoryHint): Connection
@@ -327,7 +336,12 @@ $serverRoot = $repoRoot . '/server';
 if (class_exists(\Dotenv\Dotenv::class) && is_file($serverRoot . '/.env')) {
     \Dotenv\Dotenv::createUnsafeImmutable($serverRoot)->load();
 }
-$pluginDir = is_string($options['plugin-dir']) ? $options['plugin-dir'] : $repoRoot . '/server/plugin';
+// 缺省与宿主启动同一插件根：SAND_PLUGIN_DIR（进程环境优先，其次上面载入的宿主 .env）
+$envPluginDir = (string) getenv('SAND_PLUGIN_DIR');
+if ($envPluginDir !== '' && preg_match('/^([\/\\\\]|[A-Za-z]:)/', $envPluginDir) !== 1) {
+    $envPluginDir = $serverRoot . '/' . $envPluginDir;
+}
+$pluginDir = is_string($options['plugin-dir']) ? $options['plugin-dir'] : ($envPluginDir !== '' ? $envPluginDir : $serverRoot . '/plugin');
 $workDir = is_string($options['work-dir']) ? $options['work-dir'] : $repoRoot . '/server/runtime/package-ops';
 $trustDir = is_string($options['trust-dir']) ? $options['trust-dir'] : $repoRoot . '/server/runtime/package-trust';
 $buildManifest = $repoRoot . '/server/build-manifest.json';
@@ -428,6 +442,11 @@ if ($command === 'check') {
 
 // 全部生命周期命令（含 recover / status / claim）默认连接真实数据库账本，
 // 仅在显式 --registry memory 时使用演练态状态文件。
+$requestedDriver = is_string($options['db']) ? $options['db'] : null;
+if ($requestedDriver !== null && !in_array($requestedDriver, ['pgsql', 'mysql'], true)) {
+    fwrite(STDERR, PackageText::message('cli_db_invalid') . "\n");
+    exit(2);
+}
 $queue = null;
 $dbConn = null;
 $dbParams = null;
@@ -440,10 +459,7 @@ if ($options['registry'] === 'memory') {
         fwrite(STDERR, PackageText::message('trust_add_memory_rejected') . "\n");
         exit(2);
     }
-    if (!is_string($options['db']) || !in_array($options['db'], ['pgsql', 'mysql'], true)) {
-        fwrite(STDERR, PackageText::message('cli_db_invalid') . "\n");
-        exit(2);
-    }
+    // 账本文件刻意不叫 .json，免得被 recoverPending 当成 journal 扫描；不产生真实登记
     try {
         $registry = new MemoryPluginRegistry($workDir . '/registry.state');
     } catch (\RuntimeException $error) {
@@ -451,7 +467,7 @@ if ($options['registry'] === 'memory') {
         exit(1);
     }
     $queue = new MemoryLifecycleQueue();
-    $dbDriver = $options['db'];
+    $dbDriver = $requestedDriver ?? 'pgsql';
     $compatGate = new PackageCompatGate($dbDriver);
 } else {
     $dbConn = openPackageDb(true);
@@ -459,8 +475,16 @@ if ($options['registry'] === 'memory') {
     if ($dbParams === null) {
         exit(2);
     }
-    $capabilities = detectDatabaseCapabilities($dbConn, $dbParams);
-    $dbDriver = $capabilities['driver'];
+    $dbDriver = PackageExecutor::databaseDriver($dbConn);
+    if ($dbDriver === null) {
+        fwrite(STDERR, PackageText::message('cli_db_platform_unsupported') . "\n");
+        exit(2);
+    }
+    if ($requestedDriver !== null && $requestedDriver !== $dbDriver) {
+        fwrite(STDERR, PackageText::message('cli_db_mismatch', ['requested' => $requestedDriver, 'actual' => $dbDriver]) . "\n");
+        exit(2);
+    }
+    $capabilities = detectDatabaseCapabilities($dbConn, $dbDriver);
     $lockConfig = require $serverRoot . '/plugin/sandadmin/config/locks.php';
     if (!is_array($lockConfig) || !is_array($lockConfig['resources'] ?? null)) {
         fwrite(STDERR, "  锁资源登记缺失\n");
@@ -501,12 +525,8 @@ if ($options['registry'] === 'memory') {
         new ManualRecoveryPoint($recoveryRef),
         PackageTrustAudit::resolveCliActor(),
     );
-    $assemblyPort = FileAssemblyPort::forWorkDir($workDir, $repoRoot);
+    $assemblyPort = FileAssemblyPort::forWorkDir($workDir, $repoRoot, pluginRoot: $pluginDir);
     $compatGate = new PackageCompatGate($dbDriver, $capabilities['version'], $capabilities['extensions']);
-}
-if (!in_array($dbDriver, ['pgsql', 'mysql'], true)) {
-    fwrite(STDERR, PackageText::message('cli_db_invalid') . "\n");
-    exit(2);
 }
 
 try {
@@ -598,7 +618,7 @@ if ($command === 'enable' || $command === 'disable') {
         $queue,
         $command === 'enable' ? 'plugin_enable' : 'plugin_disable',
         $app,
-        'official',
+        'cli',
     );
 } elseif ($command === 'uninstall') {
     $app = $operands[0] ?? null;
@@ -625,7 +645,7 @@ if ($command === 'enable' || $command === 'disable') {
             $queue,
             'plugin_uninstall',
             $app,
-            'official',
+            'cli',
             ['data_policy' => $dataPolicy],
             $registry->installedVersion($app),
             null,
@@ -679,7 +699,7 @@ if ($command === 'enable' || $command === 'disable') {
             $queue,
             $operationKind,
             $manifest->app,
-            'upload',
+            'cli',
             $payload,
             $command === 'upgrade' ? $registry->installedVersion($manifest->app) : null,
             $manifest->version,
@@ -690,7 +710,7 @@ if ($command === 'enable' || $command === 'disable') {
                 $queue,
                 'plugin_enable',
                 $manifest->app,
-                'official',
+                'cli',
             );
             $enableResult['installed'] = true;
             $enableResult['enabled'] = ($enableResult['result'] ?? 'failed') === 'ok';
@@ -713,6 +733,11 @@ if ($result['result'] === 'ok') {
     echo 'PASS ' . $command . ' ' . (string) $result['app']
         . ($result['version'] !== null ? ' ' . $result['version'] : '')
         . $signatureNote . "\n";
+    if ($command === 'install') {
+        echo PackageText::message('cli_install_disabled', ['app' => (string) $result['app']]) . "\n";
+    } elseif ($command === 'enable' || $command === 'install-enable') {
+        echo PackageText::message('cli_enable_reload') . "\n";
+    }
     exit(0);
 }
 fwrite(STDERR, PackageText::message('cli_stage_failed', ['command' => $command, 'stage' => $result['stage']]) . "\n");

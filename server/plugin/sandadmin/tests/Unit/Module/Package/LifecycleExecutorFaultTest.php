@@ -8,7 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Package;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\DriverManager;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Package\AssemblyPort;
@@ -33,7 +33,9 @@ use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Module\Package\PluginState;
 use Sandadmin\Module\Package\PurgeApproval;
 use Sandadmin\Tests\Support\FileKit;
+use Sandadmin\Tests\Support\NoopMigrationPort;
 use Sandadmin\Tests\Support\PackageKit;
+use Sandadmin\Tests\Support\PluginLedgerSchema;
 
 /**
  * N07 唯一生命周期执行器全链路与故障注入测试：
@@ -237,6 +239,11 @@ final class LifecycleExecutorFaultTest extends TestCase
             public function rollbackTo(?string $previousReleaseId): AssemblyReceipt
             {
                 return new AssemblyReceipt(true, $previousReleaseId, $previousReleaseId, null, true);
+            }
+
+            public function verifyCurrent(string $repoRoot): array
+            {
+                return [];
             }
         };
 
@@ -490,27 +497,50 @@ final class LifecycleExecutorFaultTest extends TestCase
         }
     }
 
-    public function testRecoverCommittedTerminalOnlyCleansEvidenceAndNeverDeletesPlugin(): void
+    /** @return iterable<string, array{bool}> */
+    public static function committedTerminals(): iterable
+    {
+        yield '提交标记已落盘' => [true];
+        yield '终态已写账本、提交标记未落盘' => [false];
+    }
+
+    #[DataProvider('committedTerminals')]
+    public function testRecoverCommittedTerminalOnlyCleansEvidenceAndNeverDeletesPlugin(bool $marked): void
     {
         $registry = new MemoryPluginRegistry();
         $work = $this->dir . '/work';
         $plugin = $this->repoDir . '/server/plugin/sand-committed';
+        $backup = $work . '/backup-sand-committed-upgrade-000000000000';
         mkdir($plugin, 0755, true);
+        mkdir($backup, 0755, true);
         file_put_contents($plugin . '/manifest.json', '{"app":"sand-committed"}');
         $sha = hash_file('sha256', $plugin . '/manifest.json');
         self::assertIsString($sha);
-        $registry->recordInstall('sand-committed', 'sand-committed', '1.0.0', $sha);
+        $registry->recordInstall('sand-committed', 'sand-committed', '0.9.0', 'old');
+        $snapshot = $registry->snapshot('sand-committed');
 
         $journal = new PackageJournal($work);
-        $id = $journal->begin('install', 'sand-committed', 'keep', $plugin);
+        $id = $journal->begin('upgrade', 'sand-committed', 'keep', $plugin, $snapshot);
+        $journal->bindRequest($id, null, 1);
+        $journal->setPaths($id, backup: $backup);
+        $journal->mark($id, 'backup');
         $journal->recordFileStep($id, 'place', $plugin, 'committed', $sha);
         $journal->mark($id, 'placed');
-        $journal->mark($id, 'registered');
+        $journal->recordAssembly($id, new AssemblyReceipt(true, 'rel-new', null, null, true));
+        $registry->transitionState('sand-committed', PluginState::Upgrading);
+        $registry->transitionState('sand-committed', PluginState::Disabled, [
+            'version' => '1.0.0', 'manifest_sha256' => $sha, 'active_release_id' => 'rel-new',
+        ]);
+        if ($marked) {
+            $journal->mark($id, 'committed');
+        }
 
         $result = $this->makeExecutor($registry)->recover();
 
-        self::assertSame('ok', $result['result']);
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
         self::assertDirectoryExists($plugin, '终态已提交时恢复绝不按 placed 反删当前插件目录');
+        self::assertDirectoryDoesNotExist($backup);
+        self::assertSame('1.0.0', $registry->installedVersion('sand-committed'));
         self::assertSame([], $journal->pendingIds(), '无残留的终态 journal 收尾后应删除');
     }
 
@@ -564,6 +594,11 @@ final class LifecycleExecutorFaultTest extends TestCase
             public function rollbackTo(?string $previousReleaseId): AssemblyReceipt
             {
                 return new AssemblyReceipt(true, $previousReleaseId, null, null, true);
+            }
+
+            public function verifyCurrent(string $repoRoot): array
+            {
+                return [];
             }
         };
         $registry = new MemoryPluginRegistry();
@@ -782,30 +817,7 @@ final class LifecycleExecutorFaultTest extends TestCase
             buildManifest: $this->manifestPath(),
             queue: $queue,
             leasePort: $leasePort ?? new MemoryLeasePort(),
-            migrationPort: $migrationPort ?? new class implements MigrationPort {
-                public function acquireLock(string $connectionName): void
-                {
-                }
-
-                public function releaseLock(string $connectionName): void
-                {
-                }
-
-                public function migrate(string $app, string $namespace, string $pluginPath, string $driver, array $context = []): MigrationReceipt
-                {
-                    return new MigrationReceipt($namespace, '', $driver, true);
-                }
-
-                public function verifyOwnership(string $app, string $databaseIdentity, array $entries): array
-                {
-                    return ['verified' => true, 'unconfirmed' => false, 'missing' => [], 'problems' => []];
-                }
-
-                public function dropOwnedObject(OwnershipRecord $entry): bool
-                {
-                    return true;
-                }
-            },
+            migrationPort: $migrationPort ?? new NoopMigrationPort(),
             assemblyPort: $assemblyPort ?? new ContractAssemblyPort(),
             compatGate: $compatGate,
         );
@@ -887,45 +899,8 @@ final class LifecycleExecutorFaultTest extends TestCase
 
     private function openExtendedSqliteDb(): Connection
     {
-        $conn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-        foreach ([
-            'CREATE TABLE sand_system_plugin ('
-            . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
-            . ' code VARCHAR(64) NOT NULL UNIQUE,'
-            . ' name VARCHAR(64) NOT NULL,'
-            . ' version VARCHAR(32) NOT NULL,'
-            . ' host_constraint VARCHAR(32),'
-            . ' manifest_sha256 VARCHAR(64),'
-            . ' state VARCHAR(16) NOT NULL,'
-            . ' resume_state VARCHAR(16),'
-            . ' desired_state VARCHAR(16),'
-            . ' state_version INTEGER NOT NULL DEFAULT 1,'
-            . ' active_release_id VARCHAR(64),'
-            . ' pending_release_id VARCHAR(64),'
-            . ' package_sha256 VARCHAR(64),'
-            . ' publisher_key_id VARCHAR(64),'
-            . ' database_requirements TEXT,'
-            . ' migration_namespace VARCHAR(64),'
-            . ' last_request_id INTEGER,'
-            . ' residue TEXT,'
-            . ' last_error_code VARCHAR(64),'
-            . ' uninstall_time DATETIME,'
-            . ' update_time DATETIME)',
-            'CREATE TABLE sand_system_plugin_object ('
-            . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
-            . ' plugin_code VARCHAR(64) NOT NULL,'
-            . ' connection_name VARCHAR(64) NOT NULL,'
-            . ' database_identity VARCHAR(128) NOT NULL,'
-            . ' schema_name VARCHAR(64) NOT NULL,'
-            . ' object_type VARCHAR(24) NOT NULL,'
-            . ' object_name VARCHAR(128) NOT NULL,'
-            . ' migration_namespace VARCHAR(64) NOT NULL,'
-            . ' migration_version VARCHAR(4) NOT NULL,'
-            . ' definition_hash VARCHAR(64) NOT NULL,'
-            . ' created_request_id INTEGER,'
-            . ' ownership_state VARCHAR(16) NOT NULL,'
-            . ' update_time DATETIME,'
-            . ' UNIQUE(database_identity, schema_name, object_type, object_name))',
+        $conn = PluginLedgerSchema::open();
+        $conn->executeStatement(
             'CREATE TABLE sand_system_lifecycle_request ('
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
             . ' public_id VARCHAR(36) NOT NULL UNIQUE,'
@@ -963,20 +938,7 @@ final class LifecycleExecutorFaultTest extends TestCase
             . ' start_time DATETIME,'
             . ' heartbeat_time DATETIME,'
             . ' finish_time DATETIME)',
-            'CREATE TABLE sand_system_schedule ('
-            . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
-            . ' code VARCHAR(128) NOT NULL,'
-            . ' plugin_code VARCHAR(64),'
-            . ' suspend_time DATETIME,'
-            . ' update_time DATETIME)',
-            'CREATE TABLE sand_system_plugin_extension ('
-            . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
-            . ' plugin_code VARCHAR(64),'
-            . ' suspend_time DATETIME,'
-            . ' update_time DATETIME)',
-        ] as $sql) {
-            $conn->executeStatement($sql);
-        }
+        );
 
         return $conn;
     }

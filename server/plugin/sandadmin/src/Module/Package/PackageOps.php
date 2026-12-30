@@ -44,8 +44,11 @@ final class PackageOps
      */
     private const WEB_EXECUTABLE_KINDS = ['plugin_uninstall'];
 
-    public function __construct(private readonly Connection $connection)
+    private readonly LifecycleAuthorization $authorization;
+
+    public function __construct(private readonly Connection $connection, ?LifecycleAuthorization $authorization = null)
     {
+        $this->authorization = $authorization ?? new SessionLifecycleAuthorization($connection);
     }
 
     private ?SqlDialect $dialect = null;
@@ -366,7 +369,7 @@ final class PackageOps
         }
         $authorization = $actor->sessionId === null
             ? null
-            : (new SessionLifecycleAuthorization($this->connection))->snapshot($actor->userId, $actor->sessionId);
+            : $this->authorization->snapshot($actor->userId, $actor->sessionId);
         if ($authorization === null) {
             return ApiOutcome::fail(403, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, ErrorText::detail('package_request_revoked'), [], $requestId);
         }
@@ -631,7 +634,7 @@ final class PackageOps
     private function installedVersion(string $code): ?string
     {
         $version = $this->connection->fetchOne(
-            'SELECT version FROM sand_system_plugin WHERE code = ? AND state IN (\'installed\', \'enabled\', \'disabled\')',
+            'SELECT version FROM sand_system_plugin WHERE code = ? AND state <> \'uninstalled\'',
             [$code],
         );
 

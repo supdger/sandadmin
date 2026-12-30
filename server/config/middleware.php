@@ -30,7 +30,7 @@ use Sandadmin\Http\Middleware\SecurityHeadersMiddleware;
 // 保证其下游（含限流/CSRF 短路拒绝）都有 request_id；
 // RateLimit 在 Cors/CSRF 前计数公开认证端点，OPTIONS 预检在其内直接放行；
 // Cors 在 Csrf 之前，OPTIONS 预检独立应答、不进入 CSRF 校验。
-// '@' 键 = 对宿主与全部插件路由都生效：停用插件的自带路由在这里立即拒绝。
+// '@' 键 = 宿主与全部插件应用：只挂插件启停闸，宿主请求直接放行。
 return [
     '@' => [
         PluginStateMiddleware::class,

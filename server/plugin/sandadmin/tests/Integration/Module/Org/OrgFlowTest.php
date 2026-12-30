@@ -19,7 +19,9 @@ use Sandadmin\Module\Dict\DictException;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PackageOps;
+use Sandadmin\Module\Package\PluginState;
 use Sandadmin\Task\StoredExportResolver;
 use Sandadmin\Task\TaskRun;
 use Sandadmin\Task\TaskState;
@@ -813,6 +815,52 @@ final class OrgFlowTest extends TestCase
                 putenv('SAND_FILE_ROOT');
             }
         }
+    }
+
+    public function testReinstallKeepsPluginRowAndExtension(): void
+    {
+        self::$conn->executeStatement("DELETE FROM sand_system_plugin_extension WHERE plugin_code = 'flow'");
+        self::$conn->executeStatement("DELETE FROM sand_system_plugin WHERE code = 'flow'");
+        $registry = new DbalPluginRegistry(self::$conn);
+        $registry->recordInstall('flow', '流程审批', '1.0.0', hash('sha256', 'flow-1.0.0'));
+        $pluginId = self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow'");
+        $this->assertNotFalse($pluginId);
+        self::$conn->executeStatement(
+            "INSERT INTO sand_system_plugin_extension (plugin_code, kind, extension_key, enabled, sort)"
+            . " VALUES ('flow', 'workbench_card', 'flow.pending', false, 3)",
+        );
+        self::$conn->executeStatement(
+            "INSERT INTO sand_system_schedule (code, plugin_code, enabled, next_run_time)"
+            . " VALUES ('flow.tick', 'flow', true, CURRENT_TIMESTAMP)",
+        );
+        $suspended = fn (): int => $this->rowsMatching(
+            "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND suspend_time IS NOT NULL",
+        ) + $this->rowsMatching("SELECT COUNT(*) FROM sand_system_schedule WHERE code = 'flow.tick' AND suspend_time IS NOT NULL");
+
+        // 与唯一执行器相同的逐步迁移：卸载挂起扩展位和任务，重装保持停用，独立启用后才恢复
+        $registry->transitionState('flow', PluginState::Enabled);
+        $registry->transitionState('flow', PluginState::Disabled);
+        $registry->transitionState('flow', PluginState::Uninstalling);
+        $registry->transitionState('flow', PluginState::Uninstalled);
+        $this->assertSame('uninstalled', self::$conn->fetchOne('SELECT state FROM sand_system_plugin WHERE id = ?', [$pluginId]));
+        $this->assertSame(2, $suspended());
+
+        $registry->transitionState('flow', PluginState::Installing);
+        $registry->transitionState('flow', PluginState::Disabled);
+        $this->assertSame($pluginId, self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow'"));
+        $this->assertSame(2, $suspended());
+        $this->assertFalse($registry->isExecutable('flow'));
+
+        $registry->transitionState('flow', PluginState::Enabled, ['desired_state' => PluginState::Enabled]);
+        $this->assertSame(0, $suspended());
+        $this->assertSame(1, $this->rowsMatching(
+            "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND extension_key = 'flow.pending' AND enabled = false AND sort = 3",
+        ));
+        $this->assertSame(1, $this->rowsMatching(
+            "SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow' AND state = 'installed' AND desired_state = 'enabled'",
+        ));
+        self::$conn->executeStatement("DELETE FROM sand_system_schedule WHERE code = 'flow.tick'");
+        self::$conn->executeStatement("DELETE FROM sand_system_plugin WHERE code = 'flow'");
     }
 
     private function insertInstalledFlow(): void

@@ -123,9 +123,12 @@ final class LegacyIdWriteTest extends PgFileCase
 
         $enqueue = new \ReflectionMethod(PackageOps::class, 'enqueue');
         $enqueue->setAccessible(true);
+        // 网页申请只认有效会话中的超级管理员
+        $connection->executeStatement('UPDATE sand_system_user SET is_super = TRUE WHERE id = ?', [self::$userId]);
+        self::assertIsNumeric($sessionId);
         $accepted = $enqueue->invoke(
             $ops,
-            new OrgActor(self::$userId, '测试用户', null, true, ['*']),
+            new OrgActor(self::$userId, '测试用户', null, true, ['*'], (int) $sessionId),
             'plugin_uninstall',
             'flow',
             'official',

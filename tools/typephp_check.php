@@ -295,11 +295,11 @@ function typephpAddedLines(string $root): array
     $dirs = implode(' ', array_map('escapeshellarg', TYPEPHP_SCAN_DIRS));
     // diff 不裁路径：只有全量diff才能让 git 识别 server/src → plugin/sandadmin/src 的纯搬家改名；
     // 扫描范围在 typephpCollect 统一过滤。
-    $added = typephpParseDiff(typephpGit($root, "diff -M -U0 HEAD"));
+    $added = typephpParseDiff(typephpGit($root, "diff -M -U0 HEAD -- '*.php'"));
     $base = trim(typephpGit($root, 'rev-parse --verify main'))
         ?: trim(typephpGit($root, 'rev-parse --verify origin/main'));
     if ($base !== '') {
-        foreach (typephpParseDiff(typephpGit($root, "diff -M -U0 {$base}...HEAD")) as $path => $lines) {
+        foreach (typephpParseDiff(typephpGit($root, "diff -M -U0 {$base}...HEAD -- '*.php'")) as $path => $lines) {
             $added[$path] = ($added[$path] ?? []) + $lines;
         }
     } else {

@@ -55,7 +55,11 @@ foreach (config('process', []) as $processName => $config) {
     $processFiles[] = write_process_file($runtimeProcessPath, $processName, '');
 }
 
+$blockedPlugins = \Sandadmin\Bootstrap\PluginActivation::blocked(\Sandadmin\Bootstrap\KernelLocationGuard::assert(base_path()));
 foreach (config('plugin', []) as $firm => $projects) {
+    if (isset($blockedPlugins[$firm])) {
+        continue;
+    }
     foreach ($projects as $name => $project) {
         if (!is_array($project)) {
             continue;
