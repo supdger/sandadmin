@@ -306,6 +306,63 @@ final class LifecycleExecutorFaultTest extends TestCase
         self::assertTrue($recoverResult['recovery_required'] ?? false);
     }
 
+    /** @return iterable<string, array{string, bool, bool, list<string>, bool}> */
+    public static function receiptWriteFailures(): iterable
+    {
+        yield 'PostgreSQL 迁移已提交' => ['pgsql', true, false, ['0002'], true];
+        yield 'MySQL 部分提交' => ['mysql', false, true, ['0002'], true];
+        yield 'MySQL 提交结果不明' => ['mysql', false, true, [], false];
+    }
+
+    /** @param list<string> $appliedVersions */
+    #[DataProvider('receiptWriteFailures')]
+    public function testMigrationReceiptWriteFailureNeverRestoresOldRunnableState(
+        string $driver,
+        bool $succeeded,
+        bool $unconfirmed,
+        array $appliedVersions,
+        bool $expectCommitted,
+    ): void {
+        $app = 'sand-receiptfail';
+        $registry = new MemoryPluginRegistry();
+        $first = $this->makeExecutor($registry, dbDriver: $driver, migrationPort: $this->makeFakeMigration($driver, 'db:' . $driver));
+        self::assertSame('ok', $first->install($this->zip('receipt-base', $app), null, allowUnsigned: true)['result']);
+        self::assertSame('ok', $first->enable($app)['result']);
+
+        $executor = $this->makeExecutor(
+            $registry,
+            dbDriver: $driver,
+            migrationPort: $this->makeFaultyReceiptMigration($driver, $succeeded, $unconfirmed, $appliedVersions),
+        );
+
+        $result = $executor->upgrade($this->zip('receipt-up', $app, ['version' => '0.2.0']), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $result['error_code']);
+        self::assertTrue($result['recovery_required'] ?? false);
+        self::assertSame($expectCommitted, $result['migration_committed'] ?? false);
+        self::assertFalse($result['rolled_back'] ?? true, '回执写失败后不得声称整体回滚');
+        self::assertSame(PluginState::Broken, $registry->pluginRecord($app)?->state);
+        self::assertFalse($registry->isExecutable($app));
+        self::assertSame('failed', $executor->enable($app)['result'], '结果不明时旧版不得重新启用执行');
+
+        $journal = new PackageJournal($this->dir . '/work');
+        $pending = $journal->pendingIds();
+        self::assertCount(1, $pending, '回执写失败必须保留 journal 证据');
+        $entry = $journal->readEntry($pending[0]);
+        self::assertNotNull($entry);
+        self::assertSame([], $entry['migration_receipts'], '注入点要求迁移回执确实未写入');
+        self::assertNotSame([], $entry['unconfirmed_residue']);
+        self::assertIsString($entry['backup']);
+        self::assertDirectoryExists($entry['backup'], '旧版备份必须保留作人工核对证据');
+        $manifest = (string) file_get_contents($this->repoDir . '/server/plugin/' . $app . '/manifest.json');
+        self::assertStringContainsString('0.2.0', $manifest, '不得把新库结构现场回滚成旧版文件');
+        $recovered = $executor->recover();
+        self::assertSame('failed', $recovered['result']);
+        self::assertTrue($recovered['recovery_required'] ?? false);
+        self::assertSame([$pending[0]], $journal->pendingIds());
+    }
+
     public function testPartiallyCommittedPostgresUpgradeIsNeverRestoredToTheOldRunnableState(): void
     {
         $registry = new MemoryPluginRegistry();
@@ -821,6 +878,59 @@ final class LifecycleExecutorFaultTest extends TestCase
             assemblyPort: $assemblyPort ?? new ContractAssemblyPort(),
             compatGate: $compatGate,
         );
+    }
+
+    /** @param list<string> $appliedVersions */
+    private function makeFaultyReceiptMigration(
+        string $driver,
+        bool $succeeded,
+        bool $unconfirmed,
+        array $appliedVersions,
+    ): MigrationPort {
+        return new class ($driver, $succeeded, $unconfirmed, $appliedVersions) implements MigrationPort {
+            /** @param list<string> $appliedVersions */
+            public function __construct(
+                private readonly string $driver,
+                private readonly bool $succeeded,
+                private readonly bool $unconfirmed,
+                private readonly array $appliedVersions,
+            ) {
+            }
+
+            public function acquireLock(string $connectionName): void
+            {
+            }
+
+            public function releaseLock(string $connectionName): void
+            {
+            }
+
+            public function migrate(string $app, string $namespace, string $pluginPath, string $driver, array $context = []): MigrationReceipt
+            {
+                return new MigrationReceipt(
+                    namespace: $namespace,
+                    batchId: 'batch-receipt-write-failure',
+                    driver: $this->driver,
+                    succeeded: $this->succeeded,
+                    appliedVersions: $this->appliedVersions,
+                    rolledBack: !$this->unconfirmed,
+                    unconfirmedResidue: $this->unconfirmed,
+                    errorCode: $this->succeeded ? null : ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
+                    // 非法 UTF-8 让 journal JSON 编码在写回执时确定性失败；后续重写 journal 不受影响
+                    detail: "receipt-write-failure-\xB1\x31",
+                );
+            }
+
+            public function verifyOwnership(string $app, string $databaseIdentity, array $entries): array
+            {
+                return ['verified' => true, 'unconfirmed' => false, 'missing' => [], 'problems' => []];
+            }
+
+            public function dropOwnedObject(OwnershipRecord $entry): bool
+            {
+                return true;
+            }
+        };
     }
 
     private function makeFakeMigration(

@@ -1567,13 +1567,12 @@ final class PackageExecutor
                         'request_id' => $task?->id,
                         'connection' => $connectionName,
                     ]);
+                    // 回执落盘可能失败；先在内存固定迁移结局，异常路径不得按未迁移回滚。
+                    $migrationCommitted = $migReceipt->appliedVersions !== [];
+                    $migrationDirty = $migReceipt->unconfirmedResidue;
                     $journal->recordMigration($id, $migReceipt);
-                    if ($migReceipt->appliedVersions !== []) {
-                        $migrationCommitted = true;
-                    }
                     if (!$migReceipt->succeeded) {
                         // 回执带未确认残留时，journal 已自动登记，恢复不会再动现场
-                        $migrationDirty = $migReceipt->unconfirmedResidue;
                         throw new LifecycleException(
                             $migReceipt->errorCode ?? ($migrationDirty ? ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED : ErrorCodeRegistry::INTERNAL_ERROR),
                             'migrate',
