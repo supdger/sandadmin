@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Bootstrap;
 
 use Psr\Container\ContainerInterface;
+use Sandadmin\Contract\PluginName;
 use Sandadmin\Http\Middleware\PluginStateMiddleware;
 use Sandadmin\Http\PluginHttpEntry;
 use Sandadmin\Infra\AssemblyFileStream;
@@ -18,6 +19,7 @@ use Sandadmin\Infra\KernelPaths;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
 use support\Container;
+use Webman\App;
 use Webman\Container as WebmanContainer;
 use Webman\Http\Request;
 use Webman\Route;
@@ -32,7 +34,7 @@ use Webman\Route\Route as RouteItem;
 final readonly class PluginActivation
 {
     /**
-     * @param array<string, string> $packaged 请求侧去连字符插件名 => 插件目录名
+     * @param list<string>          $packaged 插件目录名
      * @param array<string, string> $routes   路由键 => 插件目录名
      */
     public function __construct(
@@ -41,10 +43,18 @@ final readonly class PluginActivation
     ) {
     }
 
-    /** @return array<string, true> 本进程不得装载启动项的插件目录名 */
+    /**
+     * 去掉连字符后同名的插件包无法区分归属，直接拒绝启动。
+     *
+     * @return array<string, true> 本进程不得装载启动项的插件目录名
+     */
     public static function blocked(KernelPaths $paths): array
     {
-        $apps = array_values(self::diskPackaged($paths));
+        $apps = PluginName::packaged($paths->pluginDir());
+        $conflicts = PluginName::conflicts($apps);
+        if ($conflicts !== []) {
+            throw new \RuntimeException(implode('；', $conflicts) . '，处理后再启动。');
+        }
         if ($apps === []) {
             return [];
         }
@@ -95,14 +105,12 @@ final readonly class PluginActivation
 
     /**
      * 路由装载完毕后把插件包与路由归属固化进当前进程容器，插件目录移走后仍能识别驻留路由。
-     * 没有命中路由的插件兜底处理器不经过全局中间件，单独挂启停闸。
      *
-     * @param array<string, string> $sources   路由键 => 注册该路由的插件目录名
-     * @param array<RouteItem>      $fallbacks 请求侧插件名 => 兜底路由
+     * @param array<string, string> $sources 路由键 => 注册该路由的插件目录名
      */
-    public static function mountRoutes(KernelPaths $paths, array $sources, array $fallbacks): void
+    public static function mountRoutes(KernelPaths $paths, array $sources): void
     {
-        $packaged = self::diskPackaged($paths);
+        $packaged = PluginName::packaged($paths->pluginDir());
         if ($packaged === []) {
             return;
         }
@@ -119,12 +127,6 @@ final readonly class PluginActivation
                 $routes[$key] = $app;
             }
         }
-        foreach ($fallbacks as $plugin => $route) {
-            $app = self::callbackApp($route->getCallback(), $roots) ?? $packaged[str_replace('-', '', (string) $plugin)] ?? null;
-            if ($app !== null) {
-                $route->middleware(new PluginStateMiddleware($app));
-            }
-        }
         $container = Container::instance();
         if (!$container instanceof WebmanContainer) {
             throw new \RuntimeException('宿主容器不支持登记插件路由归属，拒绝启动');
@@ -134,8 +136,56 @@ final readonly class PluginActivation
     }
 
     /**
+     * 插件的兜底路由套一层启停闸，宿主的原样返回。归属依次看注册来源、处理器定义位置、指定的插件名。
+     * 原路由放在闸内执行：处理器类自带的中间件排在路由中间件之前，直接挂在原路由上拦不住。
+     *
+     * @param array<string, string> $roots 目录前缀 => 插件目录名
+     */
+    public static function gateFallback(string $plugin, RouteItem $route, array $roots): RouteItem
+    {
+        $app = self::callerApp($roots) ?? self::callbackApp($route->getCallback(), $roots);
+        foreach ($app === null ? $roots : [] as $candidate) {
+            if (PluginName::compact($candidate) === PluginName::compact($plugin)) {
+                $app = $candidate;
+            }
+        }
+        if ($app === null) {
+            return $route;
+        }
+        $gated = new RouteItem([], '', static fn (Request $request, int $status): mixed => App::getCallback(
+            $plugin,
+            '',
+            $route->getCallback(),
+            ['status' => $status],
+            false,
+            $route,
+        )($request));
+        $gated->middleware(new PluginStateMiddleware($app));
+
+        return $gated;
+    }
+
+    /**
+     * 当前调用栈里最近的插件文件属于哪个插件。
+     *
+     * @param array<string, string> $roots 目录前缀 => 插件目录名
+     */
+    public static function callerApp(array $roots): ?string
+    {
+        foreach ($roots === [] ? [] : debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
+            $app = self::fileApp($frame['file'] ?? '', $roots);
+            if ($app !== null) {
+                return $app;
+            }
+        }
+
+        return null;
+    }
+
+    /**
      * 运行期按启动期固化的路由归属判定；没有命中路由的请求（默认路由、静态文件）按请求侧插件名判定。
-     * 清单在盘与账本现态逐请求核对，停用提交或插件目录移走后的新请求立即拒绝。
+     * 清单在盘与账本现态逐请求核对，停用提交或插件目录移走后的新请求立即拒绝；
+     * 运行期间才落盘的重名插件包区分不出归属，任一未启用即拒绝。
      */
     public static function allowsHttpRequest(Request $request): bool
     {
@@ -150,10 +200,15 @@ final readonly class PluginActivation
         if (!is_string($plugin) || $plugin === '' || $plugin === 'sandadmin') {
             return true;
         }
-        $key = str_replace('-', '', $plugin);
-        $app = $mounted->packaged[$key] ?? self::diskPackaged(KernelLocationGuard::assert(base_path()))[$key] ?? null;
+        $name = PluginName::compact($plugin);
+        $packaged = PluginName::packaged(KernelLocationGuard::assert(base_path())->pluginDir());
+        foreach (array_unique(array_merge($mounted->packaged, $packaged)) as $app) {
+            if (PluginName::compact($app) === $name && !self::allowsApp($app)) {
+                return false;
+            }
+        }
 
-        return $app === null || self::allowsApp($app);
+        return true;
     }
 
     /** $app 是插件目录名。 */
@@ -178,7 +233,7 @@ final readonly class PluginActivation
     public static function pluginRoots(KernelPaths $paths): array
     {
         $roots = [];
-        foreach (self::diskPackaged($paths) as $app) {
+        foreach (PluginName::packaged($paths->pluginDir()) as $app) {
             $dir = $paths->pluginDir($app);
             foreach ([$dir, realpath($dir)] as $root) {
                 if (is_string($root)) {
@@ -227,21 +282,6 @@ final readonly class PluginActivation
     {
         return $callback instanceof \Closure
             && (new \ReflectionFunction($callback))->getClosureScopeClass()?->getName() === PluginHttpEntry::class;
-    }
-
-    /** @return array<string, string> 请求侧插件名 => 插件目录名 */
-    private static function diskPackaged(KernelPaths $paths): array
-    {
-        clearstatcache();
-        $apps = [];
-        foreach (glob($paths->pluginDir() . '/*/manifest.json') ?: [] as $manifest) {
-            $app = basename(dirname($manifest));
-            if ($app !== 'sandadmin') {
-                $apps[str_replace('-', '', $app)] = $app;
-            }
-        }
-
-        return $apps;
     }
 
     private static function hasManifest(KernelPaths $paths, string $app): bool

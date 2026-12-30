@@ -24,16 +24,15 @@ class HostRoute extends Route
         PluginActivation::mountRoutes(
             KernelLocationGuard::assert(base_path()),
             $collector instanceof SourceRouteCollector ? $collector->sources() : [],
-            self::$fallbackRoutes,
         );
     }
 
     #[\Override]
     public static function setCollector(RouteCollector $route): void
     {
-        parent::setCollector(new SourceRouteCollector(
-            $route,
-            PluginActivation::pluginRoots(KernelLocationGuard::assert(base_path())),
-        ));
+        $roots = PluginActivation::pluginRoots(KernelLocationGuard::assert(base_path()));
+        parent::setCollector(new SourceRouteCollector($route, $roots));
+        // 框架把该属性标注为数组，但只做下标读写；装载开始时会先清空，因此在此时换上
+        (new \ReflectionProperty(Route::class, 'fallbackRoutes'))->setValue(null, new SourceFallbackRoutes($roots));
     }
 }

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Contract\Build;
 
+use Sandadmin\Contract\PluginName;
 use Sandadmin\Contract\SourceHash;
 use Sandadmin\Contract\KernelApi\RuntimeCheck;
 
@@ -330,7 +331,7 @@ final class ContractBuild
         $docs = [];
         $stems = [];
         $warnings = [];
-        $problems = [];
+        $problems = PluginName::conflicts(PluginName::packaged($pluginRoot));
         $routeEntries = [];
 
         $hostFile = $repoRoot . '/contract/openapi.yaml';

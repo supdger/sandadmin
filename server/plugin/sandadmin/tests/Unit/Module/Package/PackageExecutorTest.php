@@ -323,6 +323,22 @@ final class PackageExecutorTest extends TestCase
         }
     }
 
+    public function testInstallRejectsAppThatDiffersFromInstalledOnlyByHyphen(): void
+    {
+        $twin = $this->pluginPath('sandhello');
+        self::assertTrue(mkdir($twin, 0755, true));
+        file_put_contents($twin . '/manifest.json', '{}');
+
+        $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('collect', $result['stage']);
+        self::assertStringContainsString('sand-hello、sandhello', implode("\n", $result['problems']));
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+        self::assertNull($this->registry->installedVersion('sand-hello'));
+        self::assertFileExists($twin . '/manifest.json');
+    }
+
     public function testUpgradeSwitchesVersion(): void
     {
         $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);

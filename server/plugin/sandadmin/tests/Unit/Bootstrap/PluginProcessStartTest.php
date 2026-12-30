@@ -41,6 +41,28 @@ final class PluginProcessStartTest extends TestCase
     public function testOnlyEnabledPluginProcessesRun(bool $assembly): void
     {
         $this->prepareHost($assembly);
+
+        self::assertSame(['active'], $this->startHost(), $this->startOutput());
+    }
+
+    /** 「act-ive」已停用，去掉连字符后与已启用的「active」同名：整机拒绝启动，两边的进程都不执行。 */
+    #[DataProvider('assemblyModes')]
+    public function testStartRefusesPluginsThatDifferOnlyByHyphen(bool $assembly): void
+    {
+        $this->prepareHost($assembly, ['act-ive']);
+
+        self::assertSame([], $this->startHost(), $this->startOutput());
+        self::assertStringContainsString('插件标识冲突：act-ive、active', $this->startOutput());
+    }
+
+    private function startOutput(): string
+    {
+        return (string) file_get_contents($this->host->root . '/start.out');
+    }
+
+    /** @return list<string> 已执行自定义进程的插件 */
+    private function startHost(): array
+    {
         $pipes = [];
         $process = proc_open(
             [PHP_BINARY, $this->host->root . '/start.php', 'start'],
@@ -52,7 +74,7 @@ final class PluginProcessStartTest extends TestCase
         $log = $this->host->root . '/process.log';
         try {
             $deadline = microtime(true) + 10;
-            while (!str_contains((string) @file_get_contents($log), 'active') && microtime(true) < $deadline) {
+            while (!str_contains((string) @file_get_contents($log), 'active') && proc_get_status($process)['running'] && microtime(true) < $deadline) {
                 usleep(20000);
             }
             // 已启用进程就绪后再留一段时间，让本不该启动的进程有机会露头
@@ -70,14 +92,11 @@ final class PluginProcessStartTest extends TestCase
             proc_close($process);
         }
 
-        self::assertSame(
-            ['active'],
-            is_file($log) ? file($log, FILE_IGNORE_NEW_LINES) : [],
-            (string) file_get_contents($this->host->root . '/start.out'),
-        );
+        return is_file($log) ? file($log, FILE_IGNORE_NEW_LINES) ?: [] : [];
     }
 
-    private function prepareHost(bool $assembly): void
+    /** @param list<string> $stopped 额外的停用插件 */
+    private function prepareHost(bool $assembly, array $stopped = []): void
     {
         $server = dirname(__DIR__, 5);
         $this->host->write('start.php', (string) file_get_contents($server . '/start.php'));
@@ -154,14 +173,16 @@ PHP);
 
         // 内存账本在写入进程内一直持锁，种子写在别名文件，复制后交给被测进程
         $ledger = new MemoryPluginRegistry($this->host->root . '/seed.state');
-        foreach (['pending', 'stopped', 'active'] as $plugin) {
+        foreach (['pending', 'stopped', 'active', ...$stopped] as $plugin) {
             $this->host->write("plugin/$plugin/manifest.json", '{}');
             $this->host->write("plugin/$plugin/config/app.php", "<?php\nreturn ['enable' => true];\n");
             $this->host->write("plugin/$plugin/config/process.php", "<?php\nreturn ['tick' => ['handler' => TraceProcess::class, 'constructor' => ['plugin' => '$plugin']]];\n");
             $ledger->recordInstall($plugin, $plugin, '1.0.0', str_repeat('a', 64));
         }
-        $ledger->recordEnable('stopped');
-        $ledger->recordDisable('stopped');
+        foreach (['stopped', ...$stopped] as $plugin) {
+            $ledger->recordEnable($plugin);
+            $ledger->recordDisable($plugin);
+        }
         $ledger->recordEnable('active');
         self::assertTrue(copy($this->host->root . '/seed.state', $this->host->root . '/ledger.state'));
         $this->host->signAssembly(['plugin/sandadmin/config/route.php']);

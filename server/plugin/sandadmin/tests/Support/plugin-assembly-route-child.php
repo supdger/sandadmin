@@ -91,10 +91,12 @@ $hitCount = static function (string $name) use ($host): int {
 $active = [
     'controller' => $requestOnce('/asm-legacy/ping'),
     'closure' => $requestOnce('/asm-legacy/closure'),
+    'fallback' => $requestOnce('/asm-missing'),
     'host' => $requestOnce('/asm-host/ping'),
     'hits' => [
         'controller' => $hitCount('controller'),
         'closure' => $hitCount('closure'),
+        'fallback' => $hitCount('fallback'),
         'host' => $hitCount('host'),
     ],
 ];
@@ -103,10 +105,12 @@ $ledger->recordDisable('sand-legacy');
 $disabled = [
     'controller' => $requestOnce('/asm-legacy/ping'),
     'closure' => $requestOnce('/asm-legacy/closure'),
+    'fallback' => $requestOnce('/asm-missing'),
     'host' => $requestOnce('/asm-host/ping'),
     'hits' => [
         'controller' => $hitCount('controller'),
         'closure' => $hitCount('closure'),
+        'fallback' => $hitCount('fallback'),
         'host' => $hitCount('host'),
     ],
 ];
@@ -116,10 +120,12 @@ FileKit::removeTree($host . '/plugin/sand-legacy');
 $removed = [
     'controller' => $requestOnce('/asm-legacy/ping'),
     'closure' => $requestOnce('/asm-legacy/closure'),
+    'fallback' => $requestOnce('/asm-missing'),
     'host' => $requestOnce('/asm-host/ping'),
     'hits' => [
         'controller' => $hitCount('controller'),
         'closure' => $hitCount('closure'),
+        'fallback' => $hitCount('fallback'),
         'host' => $hitCount('host'),
     ],
 ];

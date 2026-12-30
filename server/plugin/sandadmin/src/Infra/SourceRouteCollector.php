@@ -38,16 +38,12 @@ final class SourceRouteCollector extends RouteCollector
     {
         $this->collector->addRoute($httpMethod, $route, $handler);
         $registered = is_array($handler) ? $handler['route'] ?? null : null;
-        if ($this->roots === [] || !$registered instanceof RouteItem) {
+        if (!$registered instanceof RouteItem) {
             return;
         }
-        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS) as $frame) {
-            $app = PluginActivation::fileApp($frame['file'] ?? '', $this->roots);
-            if ($app !== null) {
-                $this->sources[PluginActivation::routeKey($registered)] = $app;
-
-                return;
-            }
+        $app = PluginActivation::callerApp($this->roots);
+        if ($app !== null) {
+            $this->sources[PluginActivation::routeKey($registered)] = $app;
         }
     }
 

@@ -199,7 +199,9 @@ if ($mode === 'registration-forms') {
         'closure' => $requestOnce('/legacy/closure'),
         'shared' => $requestOnce('/legacy/shared/7'),
         'shared_head' => $requestOnce('/legacy/shared/7', 'HEAD'),
+        'default_route' => $requestOnce('/app/sand-legacy/home'),
         'fallback' => $requestOnce('/app/sand-legacy/missing'),
+        'host_fallback' => $requestOnce('/dashboard'),
         'host_shared' => $requestOnce('/host/shared'),
         'plain' => $requestOnce('/plain/ping'),
         'hits' => ['closure' => $hitCount('closure'), 'shared' => $hitCount('shared'), 'fallback' => $hitCount('fallback')],
@@ -215,6 +217,42 @@ if ($mode === 'registration-forms') {
     }
     $forms['removed'] = $probe();
     echo "\n" . json_encode($forms, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    exit(0);
+}
+
+if ($mode === 'default-fallback' || $mode === 'cold-default-fallback') {
+    $probe = static fn (string $stage): array => [
+        'hot' => $requestOnce('/missing'),
+        'cold' => $requestOnce('/missing-' . $stage),
+        'post' => $requestOnce('/missing', 'POST'),
+        'other_owner' => $requestOnce('/app/plainapp/missing'),
+        'host' => $requestOnce('/host/ping'),
+        'hits' => ['fallback' => $hitCount('fallback'), 'fallback_middleware' => $hitCount('fallback-middleware')],
+    ];
+    $stages = $mode === 'default-fallback' ? ['active' => $probe('active')] : [];
+    $ledger->recordDisable('sand-legacy');
+    $stages['disabled'] = $probe('disabled');
+    $ledger->recordEnable('sand-legacy');
+    if (!rename(getenv('SAND_PLUGIN_DIR') . '/sand-legacy', $root . '/sand-legacy-moved')) {
+        fwrite(STDERR, "无法移走插件目录\n");
+        exit(1);
+    }
+    $stages['removed'] = $probe('removed');
+    echo "\n" . json_encode($stages, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+    exit(0);
+}
+
+if ($mode === 'same-name-after-boot') {
+    $before = $requestOnce('/app/sand-legacy/home');
+    $twin = getenv('SAND_PLUGIN_DIR') . '/sandlegacy';
+    mkdir($twin);
+    file_put_contents($twin . '/manifest.json', '{}');
+    echo "\n" . json_encode([
+        'before' => $before,
+        'after' => $requestOnce('/app/sand-legacy/home'),
+        'cold' => $requestOnce('/app/sandlegacy/home/index'),
+        'hits' => $hitCount('home'),
+    ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     exit(0);
 }
 

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Bootstrap;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\GeneratedIntegrity;
@@ -51,7 +52,36 @@ final class HostSharedAction
         file_put_contents(dirname(BASE_PATH) . '/hits-shared', '1', FILE_APPEND);
         return new \support\Response(200, [], 'shared-ok');
     }
+
+    public static function missing(\Webman\Http\Request $request, int $status): string
+    {
+        file_put_contents(dirname(BASE_PATH) . '/hits-fallback', '1', FILE_APPEND);
+        return 'missing-' . $status;
+    }
 }
+function host_missing(\Webman\Http\Request $request, int $status): string
+{
+    return HostSharedAction::missing($request, $status);
+}
+final class HostFallbackMiddleware implements \Webman\MiddlewareInterface
+{
+    public function process(\Webman\Http\Request $request, callable $handler): \Webman\Http\Response
+    {
+        file_put_contents(dirname(BASE_PATH) . '/hits-fallback-middleware', '1', FILE_APPEND);
+        return $handler($request);
+    }
+}
+final class HostGuardedAction
+{
+    /** @var list<class-string> */
+    protected array $middleware = [HostFallbackMiddleware::class];
+
+    public static function missing(\Webman\Http\Request $request, int $status): string
+    {
+        return HostSharedAction::missing($request, $status);
+    }
+}
+\Webman\Route::fallback(static fn (): \support\Response => new \support\Response(200, [], 'plain-missing'), 'plainapp');
 \Webman\Route::get('/host/shared', [HostSharedAction::class, 'index']);
 \Webman\Route::get('/host/ping', static function (): \support\Response {
     file_put_contents(dirname(BASE_PATH) . '/hits-host', '1', FILE_APPEND);
@@ -186,7 +216,7 @@ PHP);
     public function testSameWorkerBlocksEveryPluginRegistrationForm(): void
     {
         $this->writeLedger('installed');
-        $this->assertRegistrationForms($this->boot('registration-forms'));
+        $this->assertRegistrationForms($this->bootWithSpa());
     }
 
     public function testSameWorkerBlocksSymlinkedPluginRoutes(): void
@@ -196,7 +226,117 @@ PHP);
         self::assertTrue(rename($this->pluginRoot() . '/sand-legacy', $linked));
         self::assertTrue(symlink($linked, $this->pluginRoot() . '/sand-legacy'));
 
-        $this->assertRegistrationForms($this->boot('registration-forms'));
+        $this->assertRegistrationForms($this->bootWithSpa());
+    }
+
+    /** @return iterable<string, array{string, int}> 注册语句、每次执行经过的中间件次数 */
+    public static function defaultFallbacks(): iterable
+    {
+        yield '宿主共享处理器' => ['\Webman\Route::fallback([\HostSharedAction::class, "missing"]);', 0];
+        yield '宿主公共函数' => ['\Webman\Route::fallback("host_missing");', 0];
+        yield '注册后追加中间件' => ['\Webman\Route::fallback([\HostSharedAction::class, "missing"])->middleware(\HostFallbackMiddleware::class);', 1];
+        yield '处理器类自带中间件' => ['\Webman\Route::fallback([\HostGuardedAction::class, "missing"]);', 1];
+    }
+
+    #[DataProvider('defaultFallbacks')]
+    public function testSameWorkerBlocksDefaultFallbackRegisteredByPlugin(string $register, int $middlewareRuns): void
+    {
+        $this->appendLegacyRoute($register);
+        $this->writeLedger('installed');
+        $served = static fn (string $body): array => ['status' => 200, 'code' => '', 'body' => $body];
+
+        $stages = $this->boot('default-fallback');
+
+        self::assertSame([
+            'hot' => $served('missing-404'),
+            'cold' => $served('missing-404'),
+            'post' => $served('missing-404'),
+            'other_owner' => $served('plain-missing'),
+            'host' => $served('host-ok'),
+            'hits' => ['fallback' => 3, 'fallback_middleware' => 3 * $middlewareRuns],
+        ], $stages['active'] ?? null);
+        $this->assertFallbackBlocked($stages, ['fallback' => 3, 'fallback_middleware' => 3 * $middlewareRuns]);
+
+        // 换新进程：兜底路由首次使用就发生在停用之后
+        array_map(unlink(...), glob($this->dir . '/hits-*') ?: []);
+        self::assertTrue(rename($this->dir . '/sand-legacy-moved', $this->pluginRoot() . '/sand-legacy'));
+        $this->writeLedger('installed');
+        $this->assertFallbackBlocked($this->boot('cold-default-fallback'), ['fallback' => 0, 'fallback_middleware' => 0]);
+    }
+
+    public function testHostDefaultFallbackReturnsAfterRestartWithPluginDisabled(): void
+    {
+        $this->appendLegacyRoute('\Webman\Route::fallback([\HostSharedAction::class, "missing"]);');
+        $this->writeLedger('disabled');
+
+        $forms = $this->bootWithSpa();
+
+        self::assertIsArray($forms['disabled'] ?? null);
+        self::assertSame(['status' => 302, 'code' => '', 'body' => ''], $forms['disabled']['host_fallback']);
+    }
+
+    /**
+     * @param array<mixed>       $stages
+     * @param array<string, int> $hits 停用前的累计执行次数，之后不得再增加
+     */
+    private function assertFallbackBlocked(array $stages, array $hits): void
+    {
+        foreach (['disabled', 'removed'] as $stage) {
+            $after = $stages[$stage] ?? null;
+            self::assertIsArray($after);
+            foreach (['hot', 'cold', 'post'] as $form) {
+                self::assertIsArray($after[$form]);
+                self::assertSame(403, $after[$form]['status'], "{$stage}：{$form}");
+                self::assertSame('PLUGIN_DISABLED', $after[$form]['code']);
+            }
+            self::assertSame(['status' => 200, 'code' => '', 'body' => 'plain-missing'], $after['other_owner']);
+            self::assertSame(['status' => 200, 'code' => '', 'body' => 'host-ok'], $after['host']);
+            self::assertSame($hits, $after['hits'], '停用后处理器及其中间件都不得执行');
+        }
+    }
+
+    /** @return iterable<string, array{string, string}> 已启用插件、停用插件 */
+    public static function sameNamePlugins(): iterable
+    {
+        yield '停用的不带连字符' => ['sand-legacy', 'sandlegacy'];
+        yield '停用的带连字符' => ['sandlegacy', 'sand-legacy'];
+    }
+
+    #[DataProvider('sameNamePlugins')]
+    public function testBootRefusesPluginsThatDifferOnlyByHyphen(string $enabled, string $disabled): void
+    {
+        $this->write('custom-plugins/sandlegacy/manifest.json', '{}');
+        $this->write('custom-plugins/sandlegacy/config/app.php', "<?php\nreturn ['enable' => true];\n");
+        $this->write('custom-plugins/sandlegacy/config/autoload.php', "<?php\nreturn ['files' => [dirname(__DIR__) . '/boot.php']];\n");
+        $this->write('custom-plugins/sandlegacy/boot.php', "<?php\nfile_put_contents(dirname(BASE_PATH) . '/legacy-booted', '1');\n");
+        $this->write('ledger.state', (string) json_encode([
+            $enabled => ['version' => '0.1.0', 'state' => 'enabled', 'state_version' => 1],
+            $disabled => ['version' => '0.1.0', 'state' => 'disabled', 'state_version' => 1],
+        ]));
+
+        exec($this->bootCommand('') . ' 2>&1', $output, $code);
+
+        self::assertNotSame(0, $code);
+        self::assertStringContainsString('插件标识冲突：sand-legacy、sandlegacy', implode("\n", $output));
+        self::assertFileDoesNotExist($this->dir . '/legacy-booted', '拒绝启动前不得执行任何插件启动项');
+    }
+
+    public function testRunningWorkerBlocksDefaultRouteOnceDisabledSameNamePluginAppears(): void
+    {
+        $this->write('ledger.state', (string) json_encode([
+            'sand-legacy' => ['version' => '0.1.0', 'state' => 'enabled', 'state_version' => 1],
+            'sandlegacy' => ['version' => '0.1.0', 'state' => 'disabled', 'state_version' => 1],
+        ]));
+
+        $result = $this->boot('same-name-after-boot');
+
+        self::assertSame(['status' => 200, 'code' => '', 'body' => 'home-ok'], $result['before'] ?? null);
+        foreach (['after', 'cold'] as $form) {
+            self::assertIsArray($result[$form]);
+            self::assertSame(403, $result[$form]['status']);
+            self::assertSame('PLUGIN_DISABLED', $result[$form]['code']);
+        }
+        self::assertSame(1, $result['hits']);
     }
 
     /** @param array<mixed> $forms */
@@ -207,7 +347,9 @@ PHP);
             'closure' => $served('closure-ok'),
             'shared' => $served('shared-ok'),
             'shared_head' => $served('shared-ok'),
+            'default_route' => $served('home-ok'),
             'fallback' => $served('fallback-ok'),
+            'host_fallback' => ['status' => 302, 'code' => '', 'body' => ''],
             'host_shared' => $served('shared-ok'),
             'plain' => $served('plain-ok'),
             'hits' => ['closure' => 1, 'shared' => 3, 'fallback' => 1],
@@ -216,11 +358,12 @@ PHP);
         foreach (['disabled', 'removed'] as $stage) {
             $after = $forms[$stage] ?? null;
             self::assertIsArray($after);
-            foreach (['closure', 'shared', 'shared_head', 'fallback'] as $form) {
+            foreach (['closure', 'shared', 'shared_head', 'default_route', 'fallback'] as $form) {
                 self::assertIsArray($after[$form]);
                 self::assertSame(403, $after[$form]['status'], "{$stage}：{$form}");
                 self::assertSame('PLUGIN_DISABLED', $after[$form]['code']);
             }
+            self::assertSame(['status' => 302, 'code' => '', 'body' => ''], $after['host_fallback'], '宿主自己的兜底路由不受插件停用影响');
             self::assertSame($served('shared-ok'), $after['host_shared']);
             self::assertSame($served('plain-ok'), $after['plain']);
             self::assertSame(
@@ -245,7 +388,11 @@ PHP);
             );
             $assemblyHost->write(
                 'config/container.php',
-                "<?php\n\$container = new Webman\\Container();\n"
+                "<?php\nfinal class AsmSharedAction\n{\n"
+                . "    public static function missing(): \\support\\Response\n    {\n"
+                . "        file_put_contents(BASE_PATH . '/hits-fallback', '1', FILE_APPEND);\n"
+                . "        return new \\support\\Response(200, [], 'asm-fallback-ok');\n    }\n}\n"
+                . "\$container = new Webman\\Container();\n"
                 . "\$container->addDefinitions([\\Sandadmin\\Module\\Package\\PluginRegistry::class => static fn () => "
                 . 'new \Sandadmin\Module\Package\MemoryPluginRegistry(' . var_export($assemblyHost->root . '/ledger.state', true) . ")]);\n"
                 . "return \$container;\n",
@@ -284,6 +431,7 @@ PHP);
     file_put_contents(BASE_PATH . '/hits-closure', '1', FILE_APPEND);
     return new \support\Response(200, [], 'asm-closure-ok');
 });
+\Webman\Route::fallback([\AsmSharedAction::class, 'missing']);
 PHP);
             $assemblyHost->writeJson('ledger.state', [
                 'sand-legacy' => ['version' => '0.1.0', 'state' => 'installed', 'state_version' => 1],
@@ -305,8 +453,9 @@ PHP);
             self::assertIsArray($active);
             self::assertSame(['status' => 200, 'code' => '', 'body' => 'asm-legacy-ok'], $active['controller']);
             self::assertSame(['status' => 200, 'code' => '', 'body' => 'asm-closure-ok'], $active['closure']);
+            self::assertSame(['status' => 200, 'code' => '', 'body' => 'asm-fallback-ok'], $active['fallback']);
             self::assertSame(['status' => 200, 'code' => '', 'body' => 'asm-host-ok'], $active['host']);
-            self::assertSame(['controller' => 1, 'closure' => 1, 'host' => 1], $active['hits']);
+            self::assertSame(['controller' => 1, 'closure' => 1, 'fallback' => 1, 'host' => 1], $active['hits']);
 
             $disabled = $result['disabled'] ?? null;
             self::assertIsArray($disabled);
@@ -316,8 +465,11 @@ PHP);
             self::assertSame('PLUGIN_DISABLED', $disabled['controller']['code']);
             self::assertSame(403, $disabled['closure']['status']);
             self::assertSame('PLUGIN_DISABLED', $disabled['closure']['code']);
+            self::assertIsArray($disabled['fallback']);
+            self::assertSame(403, $disabled['fallback']['status']);
+            self::assertSame('PLUGIN_DISABLED', $disabled['fallback']['code']);
             self::assertSame(['status' => 200, 'code' => '', 'body' => 'asm-host-ok'], $disabled['host']);
-            self::assertSame(['controller' => 1, 'closure' => 1, 'host' => 2], $disabled['hits']);
+            self::assertSame(['controller' => 1, 'closure' => 1, 'fallback' => 1, 'host' => 2], $disabled['hits']);
 
             $removed = $result['removed'] ?? null;
             self::assertIsArray($removed);
@@ -327,8 +479,11 @@ PHP);
             self::assertSame('PLUGIN_DISABLED', $removed['controller']['code']);
             self::assertSame(403, $removed['closure']['status']);
             self::assertSame('PLUGIN_DISABLED', $removed['closure']['code']);
+            self::assertIsArray($removed['fallback']);
+            self::assertSame(403, $removed['fallback']['status']);
+            self::assertSame('PLUGIN_DISABLED', $removed['fallback']['code']);
             self::assertSame(['status' => 200, 'code' => '', 'body' => 'asm-host-ok'], $removed['host']);
-            self::assertSame(['controller' => 1, 'closure' => 1, 'host' => 3], $removed['hits']);
+            self::assertSame(['controller' => 1, 'closure' => 1, 'fallback' => 1, 'host' => 3], $removed['hits']);
         } finally {
             $assemblyHost->remove();
         }
@@ -344,15 +499,36 @@ PHP);
     /** @return array<mixed> */
     private function boot(string $mode = ''): array
     {
-        $command = 'env APP_ENV=test SAND_PLUGIN_DIR=' . escapeshellarg($this->pluginRoot()) . ' '
-            . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__, 2) . '/Support/plugin-host-child.php')
-            . ' ' . escapeshellarg($this->host()) . ' ' . escapeshellarg($mode) . ' 2>&1';
-        exec($command, $output, $code);
+        exec($this->bootCommand($mode) . ' 2>&1', $output, $code);
         $result = json_decode((string) end($output), true);
         self::assertSame(0, $code, implode("\n", $output));
         self::assertIsArray($result, implode("\n", $output));
 
         return $result;
+    }
+
+    /**
+     * 放好前端入口文件，宿主自带的 SPA 兜底才会应答（未安装时跳转安装页）。
+     *
+     * @return array<mixed>
+     */
+    private function bootWithSpa(): array
+    {
+        $this->write('server/public/index.html', 'spa');
+
+        return $this->boot('registration-forms');
+    }
+
+    private function bootCommand(string $mode): string
+    {
+        return 'env APP_ENV=test SAND_PLUGIN_DIR=' . escapeshellarg($this->pluginRoot()) . ' '
+            . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(dirname(__DIR__, 2) . '/Support/plugin-host-child.php')
+            . ' ' . escapeshellarg($this->host()) . ' ' . escapeshellarg($mode);
+    }
+
+    private function appendLegacyRoute(string $statement): void
+    {
+        self::assertNotFalse(file_put_contents($this->pluginRoot() . '/sand-legacy/config/route.php', $statement . "\n", FILE_APPEND));
     }
 
     private function writeLegacyPlugin(): void
@@ -385,6 +561,16 @@ namespace plugin\sandlegacy\controller {
         {
             file_put_contents(dirname(BASE_PATH) . '/hits-cold', '1', FILE_APPEND);
             return new \support\Response(200, [], 'cold-controller-ok');
+        }
+    }
+}
+namespace plugin\sandlegacy\app\controller {
+    final class Home
+    {
+        public function index(\Webman\Http\Request $request): \support\Response
+        {
+            file_put_contents(dirname(BASE_PATH) . '/hits-home', '1', FILE_APPEND);
+            return new \support\Response(200, [], 'home-ok');
         }
     }
 }
