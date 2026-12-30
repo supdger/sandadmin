@@ -1038,7 +1038,12 @@ final class MigrationRunner
         foreach ($this->catalog->all() as $file) {
             $owned[$file->namespace] = true;
         }
-        $rows = array_values(array_filter($rows, static fn (LedgerRow $row): bool => isset($owned[$row->namespace])));
+        // 其他命名空间出现中断或非法状态时仍一律停下。
+        $rows = array_values(array_filter(
+            $rows,
+            static fn (LedgerRow $row): bool => isset($owned[$row->namespace])
+                || !in_array($row->status, ['applied', 'rolled_back'], true),
+        ));
         $problems = LedgerConsistency::problems($this->catalog->all(), $rows);
         if ($problems !== []) {
             throw new MigrationConsistencyException(LedgerConsistency::guidance($problems));

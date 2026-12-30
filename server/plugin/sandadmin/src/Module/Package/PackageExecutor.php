@@ -50,6 +50,7 @@ final class PackageExecutor
         ?AssemblyPort $assemblyPort = null,
         ?PackageCompatGate $compatGate = null,
         private readonly string $executorId = 'package-ops',
+        private readonly ?LifecycleAuthorization $authorization = null,
     ) {
         if ($registry instanceof DbalPluginRegistry
             && ($leasePort === null || $migrationPort === null || $assemblyPort === null)) {
@@ -680,6 +681,10 @@ final class PackageExecutor
             || preg_match('/^[a-f0-9]{64}$/', $task->requestHash) !== 1) {
             return $this->fail($task->targetCode, $task->toVersion, 'claim', ['request actor or digest missing; refusing execution'], false, ErrorCodeRegistry::VALIDATION_FAILED);
         }
+        // 申请登记后可能已撤权或退出登录；没有授权核对端口时同样拒绝网页申请
+        if ($task->actorType === 'user' && $this->authorization?->permits($task) !== true) {
+            return $this->fail($task->targetCode, $task->toVersion ?? $task->fromVersion, 'claim', [ErrorText::detail('package_request_revoked')], false, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN);
+        }
 
         if (in_array($task->kind, ['plugin_install', 'install', 'plugin_upgrade', 'upgrade'], true)) {
             $invalid = $this->validateQueuedPackageInput($task, $zip, $sha);
@@ -877,6 +882,7 @@ final class PackageExecutor
                     'last_request_id' => $task?->id,
                 ], $guard->currentLease());
             }
+            $this->assemblyPort->sealCurrent($this->repoRoot);
             $journal->setPaths($id, backup: $backup);
             SafeFs::moveGuarded($pluginPath, $backup, [$this->pluginDir], [$this->workDir]);
             $journal->recordFileStep($id, 'backup', $backup, 'committed');
@@ -986,6 +992,7 @@ final class PackageExecutor
         $notes = [];
         $problems = [];
         $recoveryRequired = false;
+        $this->queue?->settleInterrupted($lease->fenceToken);
 
         foreach ($journal->pendingIds() as $id) {
             $guard->assertLeaseValid();
@@ -993,13 +1000,13 @@ final class PackageExecutor
             if ($before !== null && $this->journalTerminalCommitted($before)) {
                 // 先核对权威终态：终态已提交的 journal 只允许清临时证据，绝不按 placed 反删当前插件目录。
                 $outcome = $journal->completeCommitted($id);
-            } elseif ($before !== null && $this->journalMigrationIncomplete($before)) {
-                // 迁移账本显示 DDL 已提交而终态未提交时，无法证明安全回滚（MySQL 8.4 更会隐式提交）；
-                // 保留 journal、标 recovery_required，等待持有效 fence 的执行器做权威前滚/人工核查。
+            } elseif ($before !== null && $this->journalMigrationIncomplete($before, $guard)) {
+                // 迁移账本显示 DDL 已提交而终态未提交，或迁移意图仍未结案（MySQL 8.4 的 DDL 先于账本隐式提交）时，
+                // 无法证明安全回滚；保留 journal、标 recovery_required，等待持有效 fence 的执行器做权威前滚/人工核查。
                 $outcome = [
                     'status' => 'recovery_required',
-                    'notes' => ['migration committed without terminal state: ' . $id],
-                    'problems' => ['migration committed without terminal state: ' . $id],
+                    'notes' => ['migration committed or undetermined without terminal state: ' . $id],
+                    'problems' => ['migration committed or undetermined without terminal state: ' . $id],
                     'entry' => $before,
                 ];
             } else {
@@ -1174,7 +1181,7 @@ final class PackageExecutor
     }
 
     /** @param array<string, mixed> $entry */
-    private function journalMigrationIncomplete(array $entry): bool
+    private function journalMigrationIncomplete(array $entry, LifecycleLockGuard $guard): bool
     {
         if ($this->journalTerminalCommitted($entry)) {
             return false;
@@ -1203,10 +1210,11 @@ final class PackageExecutor
         }
 
         // journal 只是线索，迁移账本才是权威：进程可能死在写完账本、写 journal 之前。
-        // 账本不可判定或确有 applied 行时，不能声称安全回滚；确定没有 applied 行才允许走文件回滚。
+        // 账本不可判定、意图未结案或确有 applied 行时，不能声称安全回滚；确定没有 applied 行才允许走文件回滚。
         if ($this->migrationPort instanceof RunnerMigrationPort) {
             [$namespace, $connectionName] = $this->journalMigrationContext($entry, $receiptNamespace);
             if ($namespace !== null) {
+                $this->abortRolledBackMigration($this->migrationPort, $guard, $entry, $namespace, $connectionName);
                 $inspection = $this->migrationPort->inspectAppliedMigrations($namespace, $connectionName);
                 if ($inspection['committed'] !== false) {
                     return true;
@@ -1220,21 +1228,40 @@ final class PackageExecutor
     }
 
     /**
+     * 进程死在 PostgreSQL 迁移事务内时库里已自动回滚，只剩未结案意图；在迁移锁内核实后结案，
+     * 否则它会挡住此后所有迁移。核实不了就保持原样，由调用方按结果不明处理。
+     *
+     * @param array<string, mixed> $entry
+     */
+    private function abortRolledBackMigration(RunnerMigrationPort $port, LifecycleLockGuard $guard, array $entry, string $namespace, string $connectionName): void
+    {
+        $pluginPath = is_string($entry['plugin'] ?? null) ? $entry['plugin'] : '';
+        try {
+            $guard->enterMigration($port, $connectionName);
+            $port->abortRolledBack($namespace, $pluginPath, $connectionName);
+        } catch (\Throwable $error) {
+            error_log('migration attempt left open: ' . $namespace . ' ' . $error->getMessage());
+        } finally {
+            $guard->leaveMigration($port, $connectionName);
+        }
+    }
+
+    /**
      * @param array<string, mixed> $entry
      * @return array{0:?string,1:string}
      */
     private function journalMigrationContext(array $entry, ?string $receiptNamespace): array
     {
-        if ($receiptNamespace !== null) {
-            return [$receiptNamespace, 'default'];
-        }
         $app = is_string($entry['app'] ?? null) ? $entry['app'] : '';
         $pluginPath = is_string($entry['plugin'] ?? null) ? $entry['plugin'] : ($app !== '' ? $this->pluginDir . '/' . $app : '');
         $rawManifest = $pluginPath !== '' ? $this->readRawManifest($pluginPath . '/manifest.json') : null;
+        $connectionName = is_string($rawManifest['connection'] ?? null) ? $rawManifest['connection'] : 'default';
+        if ($receiptNamespace !== null) {
+            return [$receiptNamespace, $connectionName];
+        }
         if ($app === '' || !is_array($rawManifest) || !is_array($rawManifest['migrations'] ?? null)) {
             return [null, 'default'];
         }
-        $connectionName = is_string($rawManifest['connection'] ?? null) ? $rawManifest['connection'] : 'default';
 
         return [$this->resolveMigrationNamespace($app, $rawManifest), $connectionName];
     }
@@ -1532,6 +1559,7 @@ final class PackageExecutor
             }
 
             $stage = 'place';
+            $this->assemblyPort->sealCurrent($this->repoRoot);
             if ($kind === 'upgrade' && is_dir($pluginPath)) {
                 $journal->setPaths($id, backup: $backup);
                 SafeFs::moveGuarded($pluginPath, $backup, [$this->pluginDir], [$this->workDir]);
@@ -1558,6 +1586,7 @@ final class PackageExecutor
                         'kind' => $kind,
                         'reinstall' => $reinstallRetained,
                         'request_id' => $task?->id,
+                        'connection' => $connectionName,
                     ]);
                     $journal->recordMigration($id, $migReceipt);
                     if ($migReceipt->appliedVersions !== []) {
@@ -1972,7 +2001,7 @@ final class PackageExecutor
             return $migrations['namespace'];
         }
 
-        return 'plugin:' . $app;
+        return $app;
     }
 
     /** 生命周期闸只看构建清单：development 之外的缺失、坏 JSON 与取值都按编译制品拒绝。 */

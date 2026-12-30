@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\Plugin;
 
+use Sandadmin\Contract\HostGeneration;
+
 /**
  * 宿主登记的插件执行主体与受信任处理器绑定表。
  * HTTP 绑定来自契约构建产物；任务与文件绑定由宿主装配时显式注入。
@@ -123,7 +125,10 @@ final readonly class PluginExecutionCatalog
      */
     public static function fromDefaultFile(array $fileUsageBindings = []): self
     {
-        return self::fromGeneratedFile(dirname(__DIR__, 3) . '/config/plugin-routes.generated.json', [], $fileUsageBindings);
+        return self::fromGeneratedFile(HostGeneration::path(
+            'server/plugin/sandadmin/config/plugin-routes.generated.json',
+            dirname(__DIR__, 3) . '/config/plugin-routes.generated.json',
+        ), [], $fileUsageBindings);
     }
 
     /**

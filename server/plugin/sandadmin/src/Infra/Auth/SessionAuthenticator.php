@@ -45,24 +45,12 @@ final readonly class SessionAuthenticator implements Authenticator
             throw new UnauthenticatedException();
         }
 
-        $dialect = SqlDialect::fromConnection($this->connection);
-        $adminIdle = $dialect->intervalExpression(SessionPolicy::adminIdleSeconds(), 'second');
-        $normalIdle = $dialect->intervalExpression(SessionPolicy::normalIdleSeconds(), 'second');
-        $absoluteLife = $dialect->intervalExpression(SessionPolicy::absoluteSeconds(), 'second');
         $row = $this->connection->fetchAssociative(
             'SELECT s.id AS session_id, u.id AS user_id, u.authz_version'
             . ' FROM sand_system_session s'
             . ' INNER JOIN sand_system_user u ON u.id = s.user_id'
             . ' WHERE s.token_hash = :token_hash'
-            . ' AND s.revoked_time IS NULL'
-            . ' AND s.expire_time > CURRENT_TIMESTAMP'
-            . ' AND s.create_time > CURRENT_TIMESTAMP - ' . $absoluteLife
-            . ' AND ('
-            . ' ((u.is_super OR u.is_admin) AND s.last_active_time > CURRENT_TIMESTAMP - ' . $adminIdle . ')'
-            . ' OR (NOT (u.is_super OR u.is_admin) AND s.last_active_time > CURRENT_TIMESTAMP - ' . $normalIdle . ')'
-            . ' )'
-            . ' AND u.status = 1'
-            . ' AND u.delete_time IS NULL'
+            . self::activeConditions(SqlDialect::fromConnection($this->connection))
             . ' LIMIT 1',
             ['token_hash' => $hash],
         );
@@ -94,6 +82,24 @@ final readonly class SessionAuthenticator implements Authenticator
         }
 
         return new AuthenticatedUser((string) $userId, $authzVersion, $sessionId);
+    }
+
+    /** 会话（别名 s）与账号（别名 u）当前有效的唯一判定口径，拼在 WHERE 之后。 */
+    public static function activeConditions(SqlDialect $dialect): string
+    {
+        $adminIdle = $dialect->intervalExpression(SessionPolicy::adminIdleSeconds(), 'second');
+        $normalIdle = $dialect->intervalExpression(SessionPolicy::normalIdleSeconds(), 'second');
+        $absoluteLife = $dialect->intervalExpression(SessionPolicy::absoluteSeconds(), 'second');
+
+        return ' AND s.revoked_time IS NULL'
+            . ' AND s.expire_time > CURRENT_TIMESTAMP'
+            . ' AND s.create_time > CURRENT_TIMESTAMP - ' . $absoluteLife
+            . ' AND ('
+            . ' ((u.is_super OR u.is_admin) AND s.last_active_time > CURRENT_TIMESTAMP - ' . $adminIdle . ')'
+            . ' OR (NOT (u.is_super OR u.is_admin) AND s.last_active_time > CURRENT_TIMESTAMP - ' . $normalIdle . ')'
+            . ' )'
+            . ' AND u.status = 1'
+            . ' AND u.delete_time IS NULL';
     }
 
     private static function positiveInt(mixed $value): ?int

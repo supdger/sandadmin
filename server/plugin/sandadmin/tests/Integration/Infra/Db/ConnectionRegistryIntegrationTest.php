@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Integration\Infra\Db;
 
+use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Application\File\FileRuntime;
 use Sandadmin\Application\File\StorageConfig;
@@ -17,6 +18,7 @@ use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\ConnectionUsage;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 use Sandadmin\Infra\Db\Connection\PluginExecutionEntrypoint;
+use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\Exception\TransactionResidueException;
 use Sandadmin\Infra\Db\Observation\SqlEvent;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
@@ -25,13 +27,16 @@ use Sandadmin\Infra\Log\RequestScope;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Application\Plugin\PluginHttpInvokerInterface;
 use Sandadmin\Module\Org\OrgActor;
+use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
+use Sandadmin\Module\Package\PluginState;
 use Sandadmin\Task\MappedTaskHandlerFactory;
 use Sandadmin\Task\PluginTaskHandler;
 use Sandadmin\Task\TaskProgress;
 use Sandadmin\Task\TaskRun;
 use Sandadmin\Task\TaskRuntime;
 use Sandadmin\Task\TaskState;
+use Sandadmin\Tests\Support\UserFixture;
 use Webman\Http\Request;
 use Webman\Http\Response;
 
@@ -411,6 +416,123 @@ final class ConnectionRegistryIntegrationTest extends TestCase
             if (is_dir($fileRoot)) {
                 @rmdir($fileRoot);
             }
+        }
+    }
+
+    /** 账本由另一条连接（等同独立的包命令进程）改写；宿主对象全程不重建，状态一变立即生效。 */
+    public function testPluginStateGatesEveryEntrypointWithoutHostRestart(): void
+    {
+        $url = getenv('SAND_TEST_DB_URL');
+        self::assertIsString($url);
+        $control = self::rawPdo($url);
+        $registry = self::registry(new IntegrationSqlObserver(), true);
+        $hostView = new DbalPluginRegistry(DriverManager::getConnection(DatabaseUrlParser::parse($url)));
+        $ledger = new DbalPluginRegistry(DriverManager::getConnection(DatabaseUrlParser::parse($url)));
+        $control->exec("DELETE FROM sand_system_plugin WHERE code = 'inventory'");
+        $fileEntered = 0;
+        $fileHandler = static function (PluginConnectionIdentity $identity) use (&$fileEntered): string {
+            $fileEntered++;
+
+            return $identity->code();
+        };
+        $catalog = new PluginExecutionCatalog(
+            [[
+                'method' => 'GET',
+                'path' => '/inventory/ping',
+                'handler' => self::INVENTORY_HANDLER,
+                'plugin' => 'inventory',
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:ping:read'],
+                'invoker' => IntegrationHttpInvoker::instance(),
+            ]],
+            [],
+            ['inventory.files' => ['plugin' => 'inventory', 'handler' => $fileHandler]],
+        );
+        $taskHandler = new class implements PluginTaskHandler {
+            public int $entered = 0;
+
+            public function handle(TaskRun $task, TaskProgress $progress): ?array
+            {
+                throw new \LogicException('插件任务必须经 handleForPlugin 注入身份执行');
+            }
+
+            public function handleForPlugin(TaskRun $task, TaskProgress $progress, PluginConnectionIdentity $plugin): array
+            {
+                $this->entered++;
+
+                return ['plugin' => $plugin->code()];
+            }
+        };
+        $userId = UserFixture::ensureUser(DriverManager::getConnection(DatabaseUrlParser::parse($url)), '13900002010', '停用回归用户', '插件操作部');
+        $fileRoot = sys_get_temp_dir() . '/sand-conn-state-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($fileRoot, 0o700, true));
+        $taskIds = [];
+
+        try {
+            $kernel = BizKernel::fromRegistry($registry, $hostView, $catalog, IntegrationFixedPrincipalProvider::authorized());
+            $tasks = TaskRuntime::fromRegistry(
+                $registry,
+                [],
+                'worker-plugin-state',
+                new MappedTaskHandlerFactory(['plugin.inventory.sync' => $taskHandler], ['plugin.inventory.sync' => 'inventory']),
+                $hostView,
+            );
+            $files = FileRuntime::fromRegistry($registry, [
+                'root' => $fileRoot,
+                'max_bytes' => StorageConfig::DEFAULT_MAX_BYTES,
+                'allowed_mime_types' => StorageConfig::defaultAllowedMimeTypes(),
+                'allowed_extensions' => StorageConfig::defaultAllowedExtensions(),
+            ], $hostView, $catalog);
+            $control->exec("DELETE FROM sand_system_task_run WHERE state = 'queued'");
+
+            $steps = [
+                [PluginState::Installing, false],
+                [PluginState::Disabled, false],
+                [PluginState::Enabled, true],
+                [PluginState::Disabled, false],
+                [PluginState::Enabled, true],
+                [PluginState::Upgrading, false],
+                [PluginState::Enabled, true],
+                [PluginState::Broken, false],
+            ];
+            foreach ($steps as $i => [$state, $allowed]) {
+                $ledger->transitionState('inventory', $state, ['version' => '1.0.0', 'manifest_sha256' => str_repeat('a', 64)]);
+                $label = "第 {$i} 步 {$state->value}";
+                InventoryOrderController::reset();
+                $control->exec('DELETE FROM sand_inventory_probe');
+                $fileBefore = $fileEntered;
+                $taskBefore = $taskHandler->entered;
+
+                $response = $kernel->dispatchPluginHttp('GET', '/inventory/ping', self::INVENTORY_HANDLER, self::request(), 'req_state_' . $i);
+                self::assertSame($allowed ? 200 : 403, $response->getStatusCode(), $label);
+                self::assertSame($allowed, InventoryOrderController::$entered, $label);
+                if (!$allowed) {
+                    self::assertStringContainsString('PLUGIN_DISABLED', $response->rawBody(), $label);
+                }
+
+                try {
+                    $files->dispatchPluginFileUsage('inventory.files', $fileHandler, 'req_state_file_' . $i);
+                    self::assertTrue($allowed, $label);
+                } catch (ConnectionAccessException) {
+                    self::assertFalse($allowed, $label);
+                }
+                self::assertSame($fileBefore + ($allowed ? 1 : 0), $fileEntered, $label);
+
+                $taskIds[] = $tasks->dispatcher->dispatch('plugin.inventory.sync', [], $userId, null, 'req_state_task_' . $i)->publicId;
+                $finished = $tasks->executor->tick();
+                self::assertNotNull($finished, $label);
+                self::assertSame($allowed, $finished->state === TaskState::Succeeded, $label . '：' . ($finished->errorMessage ?? ''));
+                self::assertSame($taskBefore + ($allowed ? 1 : 0), $taskHandler->entered, $label);
+                $control->exec("DELETE FROM sand_system_task_run WHERE state = 'queued'");
+            }
+        } finally {
+            foreach ($taskIds as $taskId) {
+                $control->prepare('DELETE FROM sand_system_task_run WHERE public_id = ?')->execute([$taskId]);
+            }
+            $control->exec("DELETE FROM sand_system_plugin WHERE code = 'inventory'");
+            $control->exec('DROP TABLE IF EXISTS sand_inventory_probe');
+            $control->exec('DROP TABLE IF EXISTS sand_tool_conn_probe');
+            @rmdir($fileRoot);
         }
     }
 

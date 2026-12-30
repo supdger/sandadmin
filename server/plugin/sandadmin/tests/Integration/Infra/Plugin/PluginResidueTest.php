@@ -123,6 +123,20 @@ final class PluginResidueTest extends TestCase
         self::assertSame(['host.residue'], $codes);
     }
 
+    public function testDueTaskFollowsPluginStateWithoutRestart(): void
+    {
+        $past = new \DateTimeImmutable('2026-11-11 12:00:00', new \DateTimeZone('UTC'));
+        $now = $past->modify('+1 hour');
+        $this->insertPlugin(self::PLUGIN, 'disabled');
+        $this->insertSchedule(self::PLUGIN . '.tick', self::PLUGIN, $past);
+        $claim = new ScheduleClaim($this->conn);
+
+        foreach (['disabled' => false, 'enabled' => true, 'upgrading' => false, 'installed' => true, 'broken' => false] as $state => $due) {
+            $this->conn->executeStatement('UPDATE sand_system_plugin SET state = ? WHERE code = ?', [$state, self::PLUGIN]);
+            self::assertSame($due ? [self::PLUGIN . '.tick'] : [], $this->ownedDue($claim, $now), $state);
+        }
+    }
+
     private function insertPlugin(string $code, string $state): void
     {
         $this->conn->executeStatement(

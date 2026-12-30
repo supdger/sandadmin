@@ -13,6 +13,7 @@ use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationJournal;
 use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
@@ -108,6 +109,7 @@ final class RunnerMigrationPort implements MigrationPort
         $held = $this->locks[$connectionName];
         $conn = $held['conn'];
         $versionsBefore = null;
+        $runner = null;
         try {
             $dialect = MigrationDialect::fromConnection($conn);
             $migrationDir = $this->resolveMigrationDirectory($pluginPath, $driver, $namespace);
@@ -123,17 +125,7 @@ final class RunnerMigrationPort implements MigrationPort
             $before = $this->appliedBoundary($schema, $namespace, $conn, $dialect);
             $ledger = new MigrationLedger($conn);
             $versionsBefore = $ledger->exists() ? $this->appliedUpVersions($ledger, $namespace) : [];
-            $runner = new MigrationRunner(
-                $conn,
-                $catalog,
-                $this->recoveryPoint,
-                $this->actor,
-                $schema,
-                MigrationDownPolicy::production(),
-                null,
-                $held['lock'],
-                false,
-            );
+            $runner = $this->runner($held, $catalog, $schema);
             $result = $runner->upgrade();
             $afterVersion = $this->highestExecutedVersion($result['executed'], $before);
             $owned = [];
@@ -169,12 +161,17 @@ final class RunnerMigrationPort implements MigrationPort
             } catch (\Throwable) {
                 $transactionalDdl = false;
             }
-            $settled = self::settleFailure(
-                $transactionalDdl,
-                $error,
-                $versionsBefore,
-                $versionsBefore === null ? null : $this->inspectAppliedMigrations($namespace, $connectionName),
-            );
+            if ($transactionalDdl && $runner !== null && !self::commitUnknown($error)) {
+                try {
+                    $this->abortOpenAttempts($runner, $conn, $namespace);
+                } catch (\Throwable) {
+                    // 意图仍开放，下面的账本读数会据此判为结果不明
+                }
+            }
+            $after = $versionsBefore === null ? null : $this->inspectAppliedMigrations($namespace, $connectionName);
+            // 意图先于任何迁移 SQL 落库：账本可读、没有本插件的开放意图且版本未变，说明一条语句都没执行
+            $nothingStarted = $after === null || ($after['committed'] !== null && $after['versions'] === $versionsBefore);
+            $settled = self::settleFailure($transactionalDdl || $nothingStarted, $error, $versionsBefore, $after);
             $unconfirmed = $settled['unconfirmed'];
 
             return new MigrationReceipt(
@@ -195,18 +192,13 @@ final class RunnerMigrationPort implements MigrationPort
      * 迁移失败后的结算：逐份迁移独立提交，事务性 DDL 只回滚失败的那一份。
      * 只有账本可读、本次没有新增已提交版本且提交结果确定时，才允许声称已回滚。
      *
+     * @param bool $transactionalDdl 失败的语句已随事务回滚，或可确认从未执行
      * @param list<string>|null $versionsBefore 执行前账本已应用版本；null 表示尚未开始执行任何迁移
      * @param array{committed: ?bool, versions: list<string>, problems: list<string>}|null $after 失败后经独立连接读到的账本
      * @return array{applied: list<string>, unconfirmed: bool}
      */
     public static function settleFailure(bool $transactionalDdl, \Throwable $error, ?array $versionsBefore, ?array $after): array
     {
-        $commitUnknown = false;
-        for ($cause = $error; $cause !== null; $cause = $cause->getPrevious()) {
-            if ($cause instanceof MigrationFailedException && $cause->commitUnknown) {
-                $commitUnknown = true;
-            }
-        }
         $readable = $after === null || $after['committed'] !== null;
         $applied = $versionsBefore === null || $after === null
             ? []
@@ -214,8 +206,68 @@ final class RunnerMigrationPort implements MigrationPort
 
         return [
             'applied' => $applied,
-            'unconfirmed' => !$transactionalDdl || $commitUnknown || !$readable || $applied !== [],
+            'unconfirmed' => !$transactionalDdl || self::commitUnknown($error) || !$readable || $applied !== [],
         ];
+    }
+
+    private static function commitUnknown(\Throwable $error): bool
+    {
+        for ($cause = $error; $cause !== null; $cause = $cause->getPrevious()) {
+            if ($cause instanceof MigrationFailedException && $cause->commitUnknown) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * 恢复时为 PostgreSQL 已随事务回滚的迁移结案；须先持有该连接的迁移锁。
+     * MySQL 的 DDL 会先于账本提交，这里不代为判断，意图保持开放。
+     */
+    public function abortRolledBack(string $namespace, string $pluginPath, string $connectionName): void
+    {
+        $this->acquireLock($connectionName);
+        $held = $this->locks[$connectionName];
+        $dialect = MigrationDialect::fromConnection($held['conn']);
+        if ($dialect !== MigrationDialect::Postgres) {
+            return;
+        }
+        $migrationDir = $this->resolveMigrationDirectory($pluginPath, 'pgsql', $namespace);
+        if ($migrationDir === null) {
+            return;
+        }
+        $this->abortOpenAttempts(
+            $this->runner($held, MigrationCatalog::load([$namespace => $migrationDir]), MigrationSchema::fromFile($migrationDir . '/schema-contract.json', $dialect)),
+            $held['conn'],
+            $namespace,
+        );
+    }
+
+    /** 结案前由 Runner 核对账本与实际结构都停在原边界，对不上即抛错并保留意图。 */
+    private function abortOpenAttempts(MigrationRunner $runner, Connection $conn, string $namespace): void
+    {
+        foreach ((new MigrationJournal($conn))->openAttempts() as $attempt) {
+            if ($attempt->namespace === $namespace) {
+                $runner->reconcile($attempt->id, 'abort', 'package-ops-rolled-back-' . $attempt->id);
+            }
+        }
+    }
+
+    /** @param array{conn: Connection, lock: MigrationLock} $held */
+    private function runner(array $held, MigrationCatalog $catalog, MigrationSchema $schema): MigrationRunner
+    {
+        return new MigrationRunner(
+            $held['conn'],
+            $catalog,
+            $this->recoveryPoint,
+            $this->actor,
+            $schema,
+            MigrationDownPolicy::production(),
+            null,
+            $held['lock'],
+            false,
+        );
     }
 
     /** @return list<string> */
@@ -232,7 +284,8 @@ final class RunnerMigrationPort implements MigrationPort
     }
 
     /**
-     * 恢复核对用的权威迁移账本读数；连接或账本不可判定时 committed=null，绝不猜成可回滚。
+     * 恢复核对用的权威迁移账本读数；连接或账本不可判定，或该命名空间还有未结案意图时
+     * committed=null：MySQL 的 DDL 可能已提交而账本还没来得及写，绝不猜成可回滚。
      *
      * @return array{committed: ?bool, versions: list<string>, problems: list<string>}
      */
@@ -242,6 +295,15 @@ final class RunnerMigrationPort implements MigrationPort
             $conn = $this->connectionFactory->connect($connectionName);
             try {
                 $versions = $this->appliedUpVersions(new MigrationLedger($conn), $namespace);
+                $open = [];
+                foreach ((new MigrationJournal($conn))->openAttempts() as $attempt) {
+                    if ($attempt->namespace === $namespace) {
+                        $open[] = 'migration attempt still open: ' . $attempt->id . ' ' . $attempt->version . ' ' . $attempt->state;
+                    }
+                }
+                if ($open !== []) {
+                    return ['committed' => null, 'versions' => $versions, 'problems' => $open];
+                }
 
                 return ['committed' => $versions !== [], 'versions' => $versions, 'problems' => []];
             } finally {

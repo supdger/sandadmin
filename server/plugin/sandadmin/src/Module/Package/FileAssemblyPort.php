@@ -9,6 +9,7 @@ namespace Sandadmin\Module\Package;
 
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Contract\HostGeneration;
 use Sandadmin\Infra\AssemblySwitch;
 
 /**
@@ -16,25 +17,47 @@ use Sandadmin\Infra\AssemblySwitch;
  * 候选 release 先完整落盘并逐项校验，激活只原子替换同目录指针文件；
  * 指针与发布锁都在共享文件系统中，进程退出后仍可恢复，不使用进程内存态。
  *
- * 给定 liveRoot 时，激活与回退同时把该代次的契约产物发布到宿主实际加载的位置
- * （未启用签名装配的宿主只读这些文件），指针只在发布成功后切换；重启宿主即生效。
+ * 给定 liveRoot 时，代次目录固定在宿主 runtime 下，宿主启动经 HostGeneration 跟随同一指针读取；
+ * 契约产物也会逐个写回宿主源码位置供工具使用，那里允许短暂混合，启动不依赖它。重启宿主即生效。
  */
 final class FileAssemblyPort implements AssemblyPort
 {
     public function __construct(
         private readonly string $assemblyDir,
         private readonly ?string $liveRoot = null,
+        /** @var (\Closure(string): void)|null 每写回一个宿主文件后的同步钩子（仅用于测试协调发布中途的重启与中断，生产默认 null） */
+        private readonly ?\Closure $onLiveWrite = null,
     ) {
     }
 
-    public static function forWorkDir(string $workDir, ?string $liveRoot = null): self
+    public static function forWorkDir(string $workDir, ?string $liveRoot = null, ?\Closure $onLiveWrite = null): self
     {
-        return new self($workDir . '/assembly', $liveRoot);
+        // 宿主启动只认固定位置的指针，自定义工作目录不能把代次带到它找不到的地方
+        $assemblyDir = $liveRoot === null ? $workDir . '/assembly' : HostGeneration::directory($liveRoot . '/server');
+
+        return new self($assemblyDir, $liveRoot, $onLiveWrite);
+    }
+
+    public function sealCurrent(string $repoRoot): void
+    {
+        if ($this->liveRoot === null || HostGeneration::resolve($this->liveRoot . '/server') !== null) {
+            return;
+        }
+        $lock = $this->acquirePublisherLock();
+        try {
+            $candidate = $this->buildCandidate($repoRoot);
+            // 现有契约本身就构建不出来时宿主原本也启动不了，留给后续发布步骤报出原因
+            if ($candidate->succeeded && $candidate->releaseId !== null) {
+                $this->writePointer(HostGeneration::BASELINE_POINTER, $candidate->releaseId);
+            }
+        } finally {
+            $this->releasePublisherLock($lock);
+        }
     }
 
     public function currentReleaseId(): ?string
     {
-        $file = $this->assemblyDir . '/active-release';
+        $file = $this->assemblyDir . '/' . HostGeneration::ACTIVE_POINTER;
         if (!is_file($file)) {
             return null;
         }
@@ -81,14 +104,11 @@ final class FileAssemblyPort implements AssemblyPort
         $manifestDraft = [
             'schema' => 1,
             'source_hash' => $render['source_hash'],
+            'generator_hash' => HostGeneration::generatorHash($repoRoot . '/server'),
             'artifacts' => $artifactHashes,
             'plugins' => $plugins,
         ];
-        $encodedDraft = json_encode($manifestDraft, JSON_UNESCAPED_SLASHES);
-        if (!is_string($encodedDraft)) {
-            return new AssemblyReceipt(false, null, $this->currentReleaseId(), null, false, ['assembly manifest encoding failed'], ErrorCodeRegistry::ASSEMBLY_INTEGRITY_FAILED);
-        }
-        $releaseId = 'rel-' . substr(hash('sha256', $encodedDraft), 0, 32);
+        $releaseId = HostGeneration::releaseIdOf($manifestDraft);
         $manifest = ['release_id' => $releaseId] + $manifestDraft;
         $encodedManifest = json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
         if (!is_string($encodedManifest)) {
@@ -125,7 +145,7 @@ final class FileAssemblyPort implements AssemblyPort
                     $this->captureBaseline($releaseId);
                 }
                 $this->publishLive($releaseId);
-                $this->writePointer($releaseId);
+                $this->writePointer(HostGeneration::ACTIVE_POINTER, $releaseId);
             } catch (\Throwable $error) {
                 $this->publishLive($current);
                 throw $error;
@@ -150,7 +170,7 @@ final class FileAssemblyPort implements AssemblyPort
             }
             if ($current !== $previousReleaseId) {
                 $this->publishLive($previousReleaseId);
-                $this->writePointer($previousReleaseId ?? '');
+                $this->writePointer(HostGeneration::ACTIVE_POINTER, $previousReleaseId ?? '');
             }
 
             return new AssemblyReceipt(true, $previousReleaseId, $current, $previousReleaseId !== null ? $this->manifestSha($previousReleaseId) : null, true);
@@ -194,7 +214,7 @@ final class FileAssemblyPort implements AssemblyPort
             return true;
         }
         $tmp = $releaseDir . '.tmp-' . bin2hex(random_bytes(4));
-        if (!mkdir($tmp . '/artifacts', 0750, true) && !is_dir($tmp . '/artifacts')) {
+        if (!mkdir($tmp . '/artifacts', 0755, true) && !is_dir($tmp . '/artifacts')) {
             $problems[] = 'cannot create assembly candidate directory: ' . $tmp;
 
             return false;
@@ -202,7 +222,7 @@ final class FileAssemblyPort implements AssemblyPort
         foreach ($contents as $rel => $content) {
             $target = $tmp . '/artifacts/' . $this->safeRelativePath($rel);
             $parent = dirname($target);
-            if (!is_dir($parent) && !mkdir($parent, 0750, true) && !is_dir($parent)) {
+            if (!is_dir($parent) && !mkdir($parent, 0755, true) && !is_dir($parent)) {
                 $problems[] = 'cannot create assembly artifact directory: ' . $parent;
                 $this->removeTree($tmp);
 
@@ -260,13 +280,7 @@ final class FileAssemblyPort implements AssemblyPort
             }
         }
         if ($problems === []) {
-            $expectedRelease = 'rel-' . substr(hash('sha256', (string) json_encode([
-                'schema' => 1,
-                'source_hash' => $manifest['source_hash'] ?? '',
-                'artifacts' => $manifest['artifacts'] ?? [],
-                'plugins' => $manifest['plugins'] ?? [],
-            ], JSON_UNESCAPED_SLASHES)), 0, 32);
-            if ($expectedRelease !== $releaseId) {
+            if (HostGeneration::releaseIdOf($manifest) !== $releaseId) {
                 $problems[] = 'assembly release identity does not match manifest digest: ' . $releaseId;
             }
         }
@@ -380,6 +394,7 @@ final class FileAssemblyPort implements AssemblyPort
                 throw new \RuntimeException('cannot read assembly artifact: ' . $rel);
             }
             $this->writeAtomic($this->liveRoot . '/' . $rel, $content);
+            $this->onLiveWrite?->__invoke($rel);
         }
     }
 
@@ -457,13 +472,13 @@ final class FileAssemblyPort implements AssemblyPort
         return $clean;
     }
 
-    private function writePointer(string $releaseId): void
+    private function writePointer(string $pointer, string $releaseId): void
     {
-        if (!is_dir($this->assemblyDir) && !mkdir($this->assemblyDir, 0750, true) && !is_dir($this->assemblyDir)) {
+        if (!is_dir($this->assemblyDir) && !mkdir($this->assemblyDir, 0755, true) && !is_dir($this->assemblyDir)) {
             throw new \RuntimeException('cannot create assembly root directory: ' . $this->assemblyDir);
         }
-        $tmp = $this->assemblyDir . '/.active-release.' . bin2hex(random_bytes(4));
-        if (file_put_contents($tmp, $releaseId, LOCK_EX) === false || !rename($tmp, $this->assemblyDir . '/active-release')) {
+        $tmp = $this->assemblyDir . '/.' . $pointer . '.' . bin2hex(random_bytes(4));
+        if (file_put_contents($tmp, $releaseId, LOCK_EX) === false || !rename($tmp, $this->assemblyDir . '/' . $pointer)) {
             @unlink($tmp);
             throw new \RuntimeException('cannot atomically switch assembly activation pointer');
         }
@@ -472,7 +487,7 @@ final class FileAssemblyPort implements AssemblyPort
     /** @return resource */
     private function acquirePublisherLock()
     {
-        if (!is_dir($this->assemblyDir) && !mkdir($this->assemblyDir, 0750, true) && !is_dir($this->assemblyDir)) {
+        if (!is_dir($this->assemblyDir) && !mkdir($this->assemblyDir, 0755, true) && !is_dir($this->assemblyDir)) {
             throw new \RuntimeException('cannot create assembly root directory: ' . $this->assemblyDir);
         }
         $lock = fopen($this->assemblyDir . '/publisher.lock', 'c');

@@ -32,6 +32,11 @@ final class ContractAssemblyPort implements AssemblyPort
         return $this->activeRelease;
     }
 
+    public function sealCurrent(string $repoRoot): void
+    {
+        // 内存态端口不参与宿主启动，没有可固定的代次
+    }
+
     public function buildCandidate(string $repoRoot): AssemblyReceipt
     {
         if (!is_file($repoRoot . '/contract/openapi.yaml')) {

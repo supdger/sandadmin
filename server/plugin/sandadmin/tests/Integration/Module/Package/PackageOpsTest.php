@@ -56,6 +56,7 @@ final class PackageOpsTest extends TestCase
         }
         self::$conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
         self::$superId = UserFixture::ensureUser(self::$conn, '13900002007', '超管', '插件操作部');
+        self::$conn->executeStatement('UPDATE sand_system_user SET is_super = TRUE WHERE id = ?', [self::$superId]);
         self::wipe();
     }
 

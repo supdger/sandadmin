@@ -185,22 +185,28 @@ final class DbalLifecycleQueue implements LifecycleQueue
         return $items;
     }
 
+    public function settleInterrupted(int $fenceToken): void
+    {
+        if (!$this->hasExtendedSchema()) {
+            return;
+        }
+        $this->connection->executeStatement(
+            'UPDATE sand_system_lifecycle_request SET state = \'recovering\', recovery_required = TRUE,'
+            . ' fence_token = :taken_fence, error_code = :error_code, error_message = :error_message, finish_time = CURRENT_TIMESTAMP'
+            . ' WHERE state = \'running\' AND (fence_token IS NULL OR fence_token < :fence)',
+            [
+                'error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
+                'error_message' => 'executor lost contact or lease was overtaken; recovery required',
+                'fence' => $fenceToken,
+                'taken_fence' => $fenceToken,
+            ],
+        );
+    }
+
     public function claim(string $executorId, int $fenceToken, ?string $publicId = null): ?LifecycleTask
     {
         return $this->connection->transactional(function (Connection $connection) use ($executorId, $fenceToken, $publicId): ?LifecycleTask {
-            if ($this->hasExtendedSchema()) {
-                $connection->executeStatement(
-                    'UPDATE sand_system_lifecycle_request SET state = \'recovering\', recovery_required = TRUE,'
-                    . ' fence_token = :taken_fence, error_code = :error_code, error_message = :error_message, finish_time = CURRENT_TIMESTAMP'
-                    . ' WHERE state = \'running\' AND (fence_token IS NULL OR fence_token < :fence)',
-                    [
-                        'error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
-                        'error_message' => 'executor lost contact or lease was overtaken; recovery required',
-                        'fence' => $fenceToken,
-                        'taken_fence' => $fenceToken,
-                    ],
-                );
-            }
+            $this->settleInterrupted($fenceToken);
             $this->settleUnclaimable($connection);
             if ($publicId !== null) {
                 $row = $connection->fetchAssociative(

@@ -7,7 +7,10 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Module\Package;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Build\ContractBuild;
+use Sandadmin\Contract\HostGeneration;
 use Sandadmin\Module\Package\AssemblyPort;
 use Sandadmin\Module\Package\AssemblyReceipt;
 use Sandadmin\Module\Package\FileAssemblyPort;
@@ -61,6 +64,11 @@ final class HostActivationTest extends TestCase
             public function currentReleaseId(): ?string
             {
                 return $this->inner->currentReleaseId();
+            }
+
+            public function sealCurrent(string $repoRoot): void
+            {
+                $this->inner->sealCurrent($repoRoot);
             }
 
             public function buildCandidate(string $repoRoot): AssemblyReceipt
@@ -138,8 +146,154 @@ final class HostActivationTest extends TestCase
         self::assertFalse($candidate->succeeded);
     }
 
+    /** 发布逐个替换宿主文件；替换到任何一步时重启，读到的都必须是同一个已提交代次。 */
+    public function testRestartAtEveryPublishStepLoadsOneCommittedRelease(): void
+    {
+        $seen = [];
+        $port = FileAssemblyPort::forWorkDir($this->dir . '/work', $this->repo, function () use (&$seen): void {
+            $seen[] = $this->startHost();
+        });
+        $executor = $this->executor($port);
+        $zip = $this->dir . '/sand-hello.zip';
+        PackageKit::fixtureZip($zip, 'sand-hello');
+
+        $installed = $executor->install($zip, null, allowUnsigned: true);
+        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        self::assertGreaterThan(5, count($seen));
+        $baseline = $seen[0]['release'];
+        self::assertNotNull($baseline, '动插件目录前必须已有可启动的完整代次');
+        foreach ($seen as $boot) {
+            self::assertSame($baseline, $boot['release']);
+            self::assertStringContainsString($baseline, $boot['permissions_file']);
+            self::assertNotContains(self::PLUGIN_ROUTE, $boot['routes']);
+        }
+        $after = $this->startHost();
+        self::assertSame($installed['release_id'], $after['release']);
+        self::assertContains(self::PLUGIN_ROUTE, $after['routes']);
+
+        $seen = [];
+        self::assertSame('ok', $executor->uninstall('sand-hello')['result']);
+        self::assertNotSame([], $seen);
+        foreach ($seen as $boot) {
+            self::assertSame($installed['release_id'], $boot['release'], '卸载发布完成前仍是上一个完整代次');
+        }
+        self::assertNotContains(self::PLUGIN_ROUTE, $this->restartHost());
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function interruptedOperations(): iterable
+    {
+        yield '首次安装' => ['install'];
+        yield '升级' => ['upgrade'];
+        yield '卸载' => ['uninstall'];
+    }
+
+    #[DataProvider('interruptedOperations')]
+    public function testHostRestartsAfterPublisherIsKilled(string $operation): void
+    {
+        $port = FileAssemblyPort::forWorkDir($this->dir . '/work', $this->repo);
+        $zip = $this->dir . '/sand-hello.zip';
+        PackageKit::fixtureZip($zip, 'sand-hello');
+        $before = null;
+        if ($operation !== 'install') {
+            self::assertSame('ok', $this->runInChild('install', $zip));
+            $before = $port->currentReleaseId();
+            $manifest = json_decode((string) file_get_contents(PackageKit::fixtureDir('sand-hello') . '/manifest.json'), true);
+            self::assertIsArray($manifest);
+            $manifest['version'] = '0.2.0';
+            PackageKit::fixtureZip($zip, 'sand-hello', (string) json_encode($manifest));
+        }
+        $live = $this->repo . '/server/plugin/sandadmin/config/plugin-routes.generated.json';
+        $untouched = file_get_contents($live);
+
+        self::assertSame('publishing', $this->runInChild($operation, $zip, 'kill'));
+
+        self::assertNotSame([], glob($this->dir . '/work/' . $operation . '-*.json'), '中断现场应留有回执');
+        self::assertSame($before, $port->currentReleaseId(), '中断时新代次尚未提交');
+        if ($operation !== 'upgrade') {
+            self::assertNotSame($untouched, file_get_contents($live), '宿主文件此刻确实已被部分替换');
+        }
+        $boot = $this->startHost();
+        self::assertNotNull($boot['release']);
+        if ($before !== null) {
+            self::assertSame($before, $boot['release']);
+            self::assertContains(self::PLUGIN_ROUTE, $boot['routes']);
+        } else {
+            self::assertNotContains(self::PLUGIN_ROUTE, $boot['routes']);
+        }
+
+        self::assertSame('ok', $this->runInChild('recover', $zip));
+        self::assertSame($port->currentReleaseId(), $this->startHost()['release']);
+    }
+
+    /** 直接重建契约或更新宿主契约后，旧代次不得继续遮住新产物。 */
+    public function testRebuiltOrReplacedContractIsNotShadowedByOldRelease(): void
+    {
+        $serverRoot = $this->repo . '/server';
+        $port = FileAssemblyPort::forWorkDir($this->dir . '/work', $this->repo);
+        $zip = $this->dir . '/sand-hello.zip';
+        PackageKit::fixtureZip($zip, 'sand-hello');
+        self::assertSame('ok', $this->executor($port)->install($zip, null, allowUnsigned: true)['result']);
+        self::assertNotNull(HostGeneration::resolve($serverRoot));
+
+        $contract = $this->repo . '/contract/openapi.yaml';
+        $original = (string) file_get_contents($contract);
+        file_put_contents($contract, $original . "# host upgrade\n");
+        self::assertNull(HostGeneration::resolve($serverRoot), '宿主契约已变，旧代次不再适用');
+        file_put_contents($contract, $original);
+        self::assertNotNull(HostGeneration::resolve($serverRoot));
+
+        $artifact = HostGeneration::directory($serverRoot) . '/releases/' . $port->currentReleaseId()
+            . '/artifacts/server/plugin/sandadmin/config/plugin-routes.generated.json';
+        $bytes = (string) file_get_contents($artifact);
+        file_put_contents($artifact, '{}');
+        self::assertNotSame($port->currentReleaseId(), HostGeneration::resolve($serverRoot)?->releaseId, '被改动的代次不得用于启动');
+        file_put_contents($artifact, $bytes);
+
+        self::assertSame('ok', ContractBuild::build($this->repo)['result']);
+        self::assertNull(HostGeneration::resolve($serverRoot));
+        self::assertContains(self::PLUGIN_ROUTE, $this->restartHost());
+    }
+
+    private function executor(AssemblyPort $assembly): PackageExecutor
+    {
+        return new PackageExecutor(
+            registry: new MemoryPluginRegistry(),
+            repoRoot: $this->repo,
+            pluginDir: $this->repo . '/server/plugin',
+            workDir: $this->dir . '/work',
+            dbDriver: 'pgsql',
+            buildManifest: $this->repo . '/server/build-manifest.json',
+            assemblyPort: $assembly,
+        );
+    }
+
+    /** 账本状态文件的锁随进程持有，跨进程操作一律各自起子进程；带 kill 时子进程替换到插件路由清单即 SIGKILL 自己。 */
+    private function runInChild(string $operation, string $zip, string $mode = ''): string
+    {
+        $process = proc_open(
+            [PHP_BINARY, PackageKit::repoRoot() . '/server/plugin/sandadmin/tests/Support/package-publish-child.php',
+                $operation, $this->repo, $this->dir . '/work', $zip, $mode],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+        );
+        self::assertIsResource($process);
+        $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        proc_close($process);
+
+        return $output;
+    }
+
     /** @return list<string> */
     private function restartHost(): array
+    {
+        return $this->startHost()['routes'];
+    }
+
+    /** @return array{release: ?string, permissions_file: string, routes: list<string>} */
+    private function startHost(): array
     {
         $serverRoot = PackageKit::repoRoot() . '/server';
         $process = proc_open(
@@ -162,7 +316,11 @@ final class HostActivationTest extends TestCase
             }
         }
 
-        return $routes;
+        return [
+            'release' => is_string($decoded['release'] ?? null) ? $decoded['release'] : null,
+            'permissions_file' => is_string($decoded['permissions_file'] ?? null) ? $decoded['permissions_file'] : '',
+            'routes' => $routes,
+        ];
     }
 
     private static function copyTree(string $from, string $to): void

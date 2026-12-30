@@ -62,8 +62,8 @@ final class AuditModuleOptionsTest extends TestCase
 
     public function testInstalledPluginsAppendedSortedByCode(): void
     {
-        $this->addPlugin('bbb', '插件B');
-        $this->addPlugin('aaa', '插件A');
+        $this->addPlugin('bbb', '插件B', 'disabled');
+        $this->addPlugin('aaa', '插件A', 'enabled');
         // 未安装的插件不出现在选项里
         $this->addPlugin('zzz', '已卸载插件', 'uninstalled');
 

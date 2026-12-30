@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Package;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\HostGeneration;
 use Sandadmin\Module\Package\FileAssemblyPort;
 use Sandadmin\Tests\Support\FileKit;
 
@@ -83,10 +84,11 @@ final class FileAssemblyPortTest extends TestCase
         $draft = [
             'schema' => 1,
             'source_hash' => $sourceHash,
+            'generator_hash' => '',
             'artifacts' => $artifactHashes,
             'plugins' => $pluginHashes,
         ];
-        $releaseId = 'rel-' . substr(hash('sha256', (string) json_encode($draft, JSON_UNESCAPED_SLASHES)), 0, 32);
+        $releaseId = HostGeneration::releaseIdOf($draft);
         $manifest = ['release_id' => $releaseId] + $draft;
         $encoded = json_encode($manifest, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
         self::assertIsString($encoded);

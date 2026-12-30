@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Contract\Build;
 
+use Sandadmin\Contract\HostGeneration;
 use Sandadmin\Contract\SourceHash;
 use Sandadmin\Contract\KernelApi\RuntimeCheck;
 
@@ -185,6 +186,8 @@ final class ContractBuild
                     $report['result'] = 'failed';
                 }
             }
+            // 宿主文件已是最新完整产物，启动不再跟随插件命令留下的旧代次
+            HostGeneration::retire($serverRoot);
         } else {
             // 供生命周期装配构造不可变候选：只渲染内存字节，不触碰当前运行树。
             $report['artifact_contents'] = $artifacts;

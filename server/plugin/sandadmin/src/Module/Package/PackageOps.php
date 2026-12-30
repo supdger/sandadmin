@@ -364,12 +364,19 @@ final class PackageOps
         if ($unsupported !== null) {
             return $unsupported;
         }
+        $authorization = $actor->sessionId === null
+            ? null
+            : (new SessionLifecycleAuthorization($this->connection))->snapshot($actor->userId, $actor->sessionId);
+        if ($authorization === null) {
+            return ApiOutcome::fail(403, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, ErrorText::detail('package_request_revoked'), [], $requestId);
+        }
         // 网页与 CLI 都登记同一种统一生命周期申请；网页进程绝不在这里直接执行包。
         $clientKey = 'pkg_' . bin2hex(random_bytes(16));
         $payload = [
             'package_file_id' => $packageFileId,
             'package_sha256' => $packageSha256,
             'items' => $items,
+            'authorization' => $authorization,
         ];
         $semantic = json_encode([
             'kind' => $kind,
@@ -381,6 +388,7 @@ final class PackageOps
             'package_file_id' => $packageFileId,
             'package_sha256' => $packageSha256,
             'items' => $items,
+            'authorization' => $authorization,
         ], JSON_UNESCAPED_SLASHES);
         try {
             $task = (new DbalLifecycleQueue($this->connection, $actor->userId))->enqueue(

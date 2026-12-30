@@ -842,6 +842,8 @@ final class OrgFlowTest extends TestCase
         ], $this->actor, 'req-' . $username . '-u', '127.0.0.1', null);
 
         $ownerId = OrgSql::int($user['id']);
+        // 包操作登记时按库内现状核对申请人，夹具账号要真的是超级管理员
+        self::$conn->executeStatement('UPDATE sand_system_user SET is_super = TRUE WHERE id = ?', [$ownerId]);
         $sessionId = $this->addSudoSession($ownerId);
 
         return new OrgActor($ownerId, $nickname, null, true, ['*'], $sessionId);

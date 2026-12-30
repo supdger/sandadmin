@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Health;
 
 use Closure;
+use Sandadmin\Contract\HostGeneration;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ConnectionBudget;
 use Sandadmin\Infra\Db\DatabaseControl;
@@ -116,7 +117,10 @@ final class ReadinessChecker
             if (!is_numeric($maxConnections) || (int) $maxConnections < 1) {
                 return false;
             }
-            $budgetFile = base_path() . '/plugin/sandadmin/config/connection-budget.generated.json';
+            $budgetFile = HostGeneration::path(
+                'server/plugin/sandadmin/config/connection-budget.generated.json',
+                base_path() . '/plugin/sandadmin/config/connection-budget.generated.json',
+            );
             $report = ConnectionBudget::evaluateFile($budgetFile, self::configuredProcessCount(), (int) $maxConnections);
             $budget = $registry->connectionBudget();
 

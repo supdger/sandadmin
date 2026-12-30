@@ -105,6 +105,17 @@ final class PackageCompatGate
             ];
         }
 
+        // 账本按命名空间分账：插件只能记自己的账，不得借用宿主或其他插件的命名空间
+        $migrations = $rawManifest['migrations'] ?? null;
+        $namespace = is_array($migrations) ? ($migrations['namespace'] ?? $app) : $app;
+        if ($namespace !== $app) {
+            return [
+                'ok' => false,
+                'error_code' => ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION,
+                'problems' => [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION) . ': migrations.namespace != ' . $app],
+            ];
+        }
+
         // 跨插件词干与前缀包含冲突检测（含已卸载但保留数据的插件）
         foreach ($existingRecords as $record) {
             if ($record->code === $app) {

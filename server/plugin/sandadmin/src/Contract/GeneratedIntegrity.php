@@ -12,6 +12,7 @@ namespace Sandadmin\Contract;
  * 复算当前契约源哈希，与每个产物头部记录的源哈希比对；
  * 改过契约没重跑构建、装了带契约的插件没重新收集，都会在这里拒启。
  * 只比头部哈希，不重新生成——启动路径不做写操作。
+ * 进程已固定到已提交代次时，产物摘要在固定时逐份核过，这里只核路由入口是否齐全。
  */
 final class GeneratedIntegrity
 {
@@ -21,6 +22,12 @@ final class GeneratedIntegrity
      */
     public static function assert(string $serverRoot, ?array $artifactFiles = null): void
     {
+        $generation = $artifactFiles === null ? HostGeneration::pinned() : null;
+        if ($generation !== null) {
+            self::assertGenerationRoutes($serverRoot, $generation);
+
+            return;
+        }
         $repoRoot = dirname($serverRoot);
         $repoContractFile = $repoRoot . '/contract/openapi.yaml';
         $embeddedContractFile = $serverRoot . '/plugin/sandadmin/contract/openapi.yaml';
@@ -74,14 +81,7 @@ final class GeneratedIntegrity
         }
 
         // 清单是纯数据 JSON：装载点不允许 require 变量路径（TypePHP 门禁）
-        $listFile = $serverRoot . '/plugin/sandadmin/config/plugin-routes.generated.json';
-        $manifestRaw = file_get_contents($listFile);
-        $manifest = $manifestRaw === false ? null : json_decode($manifestRaw, true);
-        $entries = is_array($manifest) ? ($manifest['routes'] ?? null) : null;
-        if (!is_array($entries)) {
-            throw new \RuntimeException('plugin-routes.generated.json 的 routes 不是 list 结构');
-        }
-        foreach ($entries as $entry) {
+        foreach (self::routeEntries($serverRoot . '/plugin/sandadmin/config/plugin-routes.generated.json') as $entry) {
             if (!is_string($entry) || !is_file($serverRoot . '/' . $entry)) {
                 throw new \RuntimeException(
                     '插件路由入口缺失：' . (is_string($entry) ? $entry : gettype($entry))
@@ -89,5 +89,38 @@ final class GeneratedIntegrity
                 );
             }
         }
+    }
+
+    private static function assertGenerationRoutes(string $serverRoot, HostGeneration $generation): void
+    {
+        $rel = 'server/plugin/sandadmin/config/plugin-routes.generated.json';
+        $listFile = $generation->file($rel);
+        if ($listFile === null) {
+            throw new \RuntimeException("已提交契约代次 {$generation->releaseId} 缺少 {$rel}");
+        }
+        foreach (self::routeEntries($listFile) as $entry) {
+            if (!is_string($entry)) {
+                throw new \RuntimeException('插件路由入口缺失：' . gettype($entry));
+            }
+            // 插件目录整体不在，说明升级或卸载正停在替换途中；它此刻没有执行资格，不拦宿主启动
+            if ($generation->file('server/' . $entry) === null
+                && !is_file($serverRoot . '/' . $entry)
+                && is_dir(dirname($serverRoot . '/' . $entry, 2))) {
+                throw new \RuntimeException("插件路由入口缺失：{$entry}，请运行 php tools/contract-build 重新收集");
+            }
+        }
+    }
+
+    /** @return array<array-key, mixed> */
+    private static function routeEntries(string $listFile): array
+    {
+        $manifestRaw = file_get_contents($listFile);
+        $manifest = $manifestRaw === false ? null : json_decode($manifestRaw, true);
+        $entries = is_array($manifest) ? ($manifest['routes'] ?? null) : null;
+        if (!is_array($entries)) {
+            throw new \RuntimeException('plugin-routes.generated.json 的 routes 不是 list 结构');
+        }
+
+        return $entries;
     }
 }

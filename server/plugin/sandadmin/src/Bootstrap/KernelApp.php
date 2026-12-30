@@ -9,6 +9,7 @@ namespace Sandadmin\Bootstrap;
 
 use Dotenv\Dotenv;
 use RuntimeException;
+use Sandadmin\Contract\HostGeneration;
 use Sandadmin\Infra\AssemblyConfig;
 use Sandadmin\Infra\AssemblyIntegrityGuard;
 use support\App;
@@ -32,6 +33,7 @@ final class KernelApp extends App
             Dotenv::createUnsafeImmutable(run_path())->load();
         }
         if (!self::mount(base_path(), ['route', 'container'])) {
+            HostGeneration::pin(base_path());
             parent::run();
 
             return;

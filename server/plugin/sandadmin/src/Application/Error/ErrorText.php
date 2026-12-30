@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Application\Error;
 
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Contract\HostGeneration;
 use Symfony\Component\Translation\Loader\PhpFileLoader;
 use Symfony\Component\Translation\Translator;
 
@@ -34,6 +35,9 @@ final class ErrorText
         foreach (array_unique(array_merge([$locale], $fallbackLocales)) as $candidate) {
             foreach ([self::CODE_DOMAIN, self::DETAIL_DOMAIN] as $domain) {
                 $file = rtrim($translationPath, '/') . '/' . $candidate . '/' . $domain . '.php';
+                if ($candidate === 'zh_CN' && $domain === self::CODE_DOMAIN && $translationPath === self::kernelPath()) {
+                    $file = HostGeneration::path('server/plugin/sandadmin/resource/translations/zh_CN/error.php', $file);
+                }
                 if (is_file($file)) {
                     $this->translator->addResource('phpfile', $file, $candidate, $domain);
                 }
@@ -68,6 +72,11 @@ final class ErrorText
         return strtr($text, $pairs);
     }
 
+    private static function kernelPath(): string
+    {
+        return dirname(__DIR__, 3) . '/resource/translations';
+    }
+
     private static function fromConfig(): self
     {
         $locale = config('translation.locale', 'zh_CN');
@@ -85,7 +94,7 @@ final class ErrorText
         }
 
         return new self(
-            dirname(__DIR__, 3) . '/resource/translations',
+            self::kernelPath(),
             is_string($locale) && $locale !== '' ? $locale : 'zh_CN',
             $fallbackLocales,
         );

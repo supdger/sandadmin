@@ -24,12 +24,14 @@ require __DIR__ . '/../server/vendor/autoload.php';
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Lock\DatabaseLeaseLock;
 use Sandadmin\Infra\Lock\LockRegistry;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Module\Package\DbalLeasePort;
+use Sandadmin\Module\Package\LifecycleException;
 use Sandadmin\Module\Package\LifecycleLease;
 use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\DbalPluginRegistry;
@@ -49,6 +51,7 @@ use Sandadmin\Module\Package\PackageTrustFile;
 use Sandadmin\Module\Package\PackageTrustKey;
 use Sandadmin\Module\Package\PackageTrustStore;
 use Sandadmin\Module\Package\RunnerMigrationPort;
+use Sandadmin\Module\Package\SessionLifecycleAuthorization;
 
 function hasPackageDbEnv(): bool
 {
@@ -223,22 +226,27 @@ function executeLifecycleRequest(
     bool $purgeRequested = false,
 ): array {
     $requestId = 'cli-' . bin2hex(random_bytes(16));
-    $task = $queue->enqueue(
-        $kind,
-        $target,
-        $source,
-        $requestId,
-        lifecycleRequestHash($kind, $target, $fromVersion, $toVersion, $payload),
-        'cli',
-        PackageTrustAudit::resolveCliActor(),
-        $payload,
-        $fromVersion,
-        $toVersion,
-        $purgeRequested,
-    );
-    $outcome = $executor->claimAndExecute($task->publicId);
-    if (is_array($outcome['result'] ?? null)) {
-        return $outcome['result'];
+    $refused = null;
+    try {
+        $task = $queue->enqueue(
+            $kind,
+            $target,
+            $source,
+            $requestId,
+            lifecycleRequestHash($kind, $target, $fromVersion, $toVersion, $payload),
+            'cli',
+            PackageTrustAudit::resolveCliActor(),
+            $payload,
+            $fromVersion,
+            $toVersion,
+            $purgeRequested,
+        );
+        $outcome = $executor->claimAndExecute($task->publicId);
+        if (is_array($outcome['result'] ?? null)) {
+            return $outcome['result'];
+        }
+    } catch (LifecycleException $error) {
+        $refused = $error;
     }
 
     return [
@@ -246,11 +254,11 @@ function executeLifecycleRequest(
         'app' => $target,
         'version' => $toVersion,
         'stage' => 'claim',
-        'problems' => ['申请登记后未能被唯一执行器认领'],
+        'problems' => $refused === null ? ['申请登记后未能被唯一执行器认领'] : [ErrorText::forCode($refused->errorCode), ...$refused->problems],
         'sha256_verified' => false,
         'signature_verified' => false,
         'data_removed' => false,
-        'error_code' => 'INTERNAL_ERROR',
+        'error_code' => $refused->errorCode ?? 'INTERNAL_ERROR',
     ];
 }
 
@@ -515,6 +523,7 @@ try {
         migrationPort: $migrationPort,
         assemblyPort: $assemblyPort,
         compatGate: $compatGate,
+        authorization: $dbConn === null ? null : new SessionLifecycleAuthorization($dbConn),
     );
 } catch (\InvalidArgumentException $error) {
     fwrite(STDERR, '  ' . $error->getMessage() . "\n");
@@ -552,6 +561,9 @@ if ($command === 'claim') {
     $task = $outcome['task'];
     $result = $outcome['result'];
     $ok = is_array($result) && ($result['result'] ?? 'failed') === 'ok';
+    foreach (is_array($result) && is_array($result['problems'] ?? null) ? $result['problems'] : [] as $problem) {
+        fwrite(STDERR, '  ' . (is_string($problem) ? $problem : '') . "\n");
+    }
     echo ($ok ? 'PASS' : 'FAIL') . ' claim ' . ($task !== null ? $task->publicId . ' ' . $task->kind . ' ' . $task->targetCode : '') . "\n";
     exit($ok ? 0 : 1);
 }

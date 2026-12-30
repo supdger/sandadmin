@@ -215,6 +215,10 @@ final class LifecycleExecutorFaultTest extends TestCase
                 return 'rel-initial';
             }
 
+            public function sealCurrent(string $repoRoot): void
+            {
+            }
+
             public function buildCandidate(string $repoRoot): AssemblyReceipt
             {
                 // 故障注入：候选装配阶段租约到期丢失
@@ -467,7 +471,7 @@ final class LifecycleExecutorFaultTest extends TestCase
 
             // 内存队列带 payload 走完整认领执行
             $memQueue = new MemoryLifecycleQueue();
-            $queued = $memQueue->enqueue('plugin_install', 'sand-queued', 'web', 'req-web-1', hash('sha256', 'install'), 'user', 'admin#1', [
+            $queued = $memQueue->enqueue('plugin_install', 'sand-queued', 'web', 'req-web-1', hash('sha256', 'install'), 'cli', 'admin#1', [
                 'zip' => $zip,
                 'allow_unsigned' => true,
             ]);
@@ -541,6 +545,10 @@ final class LifecycleExecutorFaultTest extends TestCase
             public function currentReleaseId(): ?string
             {
                 return null;
+            }
+
+            public function sealCurrent(string $repoRoot): void
+            {
             }
 
             public function buildCandidate(string $repoRoot): AssemblyReceipt

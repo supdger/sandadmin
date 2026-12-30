@@ -91,6 +91,20 @@ final class MemoryLifecycleQueue implements LifecycleQueue
         return $items;
     }
 
+    public function settleInterrupted(int $fenceToken): void
+    {
+        foreach ($this->tasks as $key => $task) {
+            if ($task->state === LifecycleTask::STATE_RUNNING && ($task->fenceToken ?? 0) < $fenceToken) {
+                $this->tasks[$key] = $this->withPatch($task, [
+                    'state' => LifecycleTask::STATE_RECOVERING,
+                    'fence_token' => $fenceToken,
+                    'recovery_required' => true,
+                    'error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
+                ]);
+            }
+        }
+    }
+
     public function claim(string $executorId, int $fenceToken, ?string $publicId = null): ?LifecycleTask
     {
         foreach ($this->tasks as $key => $task) {

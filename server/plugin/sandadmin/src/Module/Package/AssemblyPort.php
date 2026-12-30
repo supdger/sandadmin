@@ -16,6 +16,12 @@ interface AssemblyPort
     /** 当前已激活的 assembly release_id；尚未启用不可变 assembly 时返回 null。 */
     public function currentReleaseId(): ?string;
 
+    /**
+     * 动任何插件目录之前调用：确保宿主启动有一个完整的已提交代次可读，
+     * 之后的文件替换与发布无论停在哪一步都不影响宿主重启。
+     */
+    public function sealCurrent(string $repoRoot): void;
+
     /** 构建并校验候选不可变 assembly，不修改线上激活指针。 */
     public function buildCandidate(string $repoRoot): AssemblyReceipt;
 
