@@ -37,6 +37,17 @@ final class MigrationCommandDirTest extends TestCase
         );
     }
 
+    public function testPluginNamespaceKeepsDeclaredDirForMysql(): void
+    {
+        $base = $this->scratchDir();
+        // 插件清单按方言声明目录（如 database/migrations/mysql），CLI 不得再追加 mysql/ 子目录；
+        // 这里故意不建 mysql/ 子目录，原样返回即证明没有宿主式拼接。
+        self::assertSame(
+            $base,
+            MigrationCommand::resolveMigrationsDir($base, MigrationDialect::Mysql, 'sand-probe'),
+        );
+    }
+
     public function testMysqlWithoutSubdirFailsClearly(): void
     {
         $base = $this->scratchDir();

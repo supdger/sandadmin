@@ -93,8 +93,8 @@ final class MigrationCommand
                         $namedProvider->migrationRole($options['connection']),
                     );
                 }
-                $dir = self::resolveMigrationsDir($baseDir, $dialect);
                 $namespace = $options['namespace'] ?? 'host';
+                $dir = self::resolveMigrationsDir($baseDir, $dialect, $namespace);
                 $catalog = MigrationCatalog::load([$namespace => $dir]);
                 $actor = self::actor($environment);
                 $runner = new MigrationRunner(
@@ -483,11 +483,12 @@ final class MigrationCommand
     }
 
     /**
-     * 按平台选迁移目录：PG 已发布文件在迁移目录根部；MySQL 对等文件在同名 mysql/ 子目录。
+     * 按平台选迁移目录：宿主 PG 已发布文件在迁移目录根部、MySQL 对等文件在同名 mysql/ 子目录；
+     * 插件命名空间直接以清单 migrations.directories 声明的方言目录为准，不再追加 mysql/。
      */
-    public static function resolveMigrationsDir(string $baseDir, MigrationDialect $dialect): string
+    public static function resolveMigrationsDir(string $baseDir, MigrationDialect $dialect, string $namespace = 'host'): string
     {
-        if ($dialect === MigrationDialect::Postgres) {
+        if ($dialect === MigrationDialect::Postgres || $namespace !== 'host') {
             return $baseDir;
         }
         $mysqlDir = rtrim($baseDir, '/') . '/mysql';
@@ -633,7 +634,8 @@ final class MigrationCommand
             选项：
               --dsn=<scheme://u:p@host:port/db>  常规连接串；down 禁止显式传入
               --migrations=<dir>                 迁移目录，默认 server/plugin/sandadmin/database/migrations
-              --namespace=<namespace>            迁移命名空间；插件结案时与包内 migrations.namespace 一致
+              --namespace=<namespace>            迁移命名空间；插件结案时与包内 migrations.namespace 一致，
+                                                 且 --migrations 直接指到清单声明的方言目录
             退出码：0 成功/一致；1 基础设施；2 用法；3 锁占用；4 不一致/开放意图/结果未知；
                     5 已知执行失败且开放意图保留；6 down 门禁拒绝
             TXT);
