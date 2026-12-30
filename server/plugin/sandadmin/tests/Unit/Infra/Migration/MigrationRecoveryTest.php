@@ -309,6 +309,57 @@ final class MigrationRecoveryTest extends TestCase
         return $value;
     }
 
+    public function testRetiredHistoricalSchemaDetectsLingeringObjectAndMissingTerminal(): void
+    {
+        $root = dirname(__DIR__, 4) . '/database/migrations';
+        foreach ([$root, $root . '/mysql'] as $dir) {
+            $schema = MigrationSchema::fromFile($dir . '/schema-contract.json');
+            $catalog = MigrationCatalog::load(['host' => $dir]);
+            self::assertSame([], $schema->catalogProblems($catalog));
+
+            $v14 = $schema->historicalExpectedObjects('host', '0014');
+            $v15 = $schema->historicalExpectedObjects('host', '0015');
+            $added = array_diff_key($v15, $v14);
+            self::assertNotEmpty($added, '0015 历史终态必须包含新增对象');
+
+            $historicalManaged = $schema->historicalManagedObjectKeys('host');
+            foreach (array_keys($added) as $key) {
+                self::assertContains($key, $historicalManaged);
+            }
+
+            // abort 原态核验：若库中仍残留 0015 历史表，必须检出差异而不是放行
+            $actualDirty = MigrationSchema::filterRelevantObjects($v15, $historicalManaged);
+            self::assertNotEmpty(MigrationSchema::diff($v14, $actualDirty));
+
+            // finalize 终态核验：若库中停在 0014 原态缺少 0015 历史表，必须检出差异
+            $actualMissing = MigrationSchema::filterRelevantObjects($v14, $historicalManaged);
+            self::assertNotEmpty(MigrationSchema::diff($v15, $actualMissing));
+
+            unset($schema, $catalog, $v14, $v15, $added, $historicalManaged, $actualDirty, $actualMissing);
+        }
+
+        // 历史变体缺失时，catalogProblems 与 historicalExpectedObjects 必须 fail-closed
+        $brokenSchema = MigrationSchema::fromDocument([
+            'format_version' => 1,
+            'dialect' => 'postgres',
+            'namespaces' => [
+                'host' => [
+                    'managed_objects' => ['table:public.core_probe'],
+                    'down_terminal' => [],
+                    'files' => [],
+                    'historical_variants' => [],
+                    'versions' => [
+                        '0015' => ['complete' => true, 'evidence' => 'unit-retired', 'objects' => []],
+                    ],
+                ],
+            ],
+        ]);
+        $realCatalog = MigrationCatalog::load(['host' => $root]);
+        $problems = $brokenSchema->catalogProblems($realCatalog);
+        self::assertContains('结构清单缺少 host 的历史受管对象清单', $problems);
+        self::assertContains('结构清单缺少历史 host/0015 的期望结构', $problems);
+    }
+
     private function validMigrationFixture(): string
     {
         $dir = sys_get_temp_dir() . '/sand_migration_recovery_' . bin2hex(random_bytes(6));

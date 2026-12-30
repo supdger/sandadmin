@@ -66,24 +66,73 @@ if [ -z "$ROOT_DIR" ] && [ -z "$DIST_DIR" ]; then
 fi
 
 if [ -n "$DIST_DIR" ]; then
-    # 制品库模式：只定位并校验回退目标，不切换任何文件
+    # 制品库模式：只定位并校验回退目标，不切换任何文件；
+    # 若存在发布提交锁，先拿共享锁等待活跃提交完成，确保读到一致快照。
     [ -d "$DIST_DIR" ] || fail "制品目录不存在：$DIST_DIR"
-    PREV_FILE="$DIST_DIR/previous"
-    [ -f "$PREV_FILE" ] || fail "没有可回退的上一版记录：$PREV_FILE"
-    VERSION="$(head -n 1 "$PREV_FILE" | tr -d '[:space:]')"
-    [ -n "$VERSION" ] || fail "上一版记录为空：$PREV_FILE"
-    PKG="$DIST_DIR/sandadmin-$VERSION.tar.gz"
-    [ -f "$PKG" ] || fail "上一版制品不存在：$PKG"
-    # 同版重建会追加新行，盘上 tar 对应最后一次登记，取最后一条
-    RECORDED="$(awk -v v="$VERSION" '$1 == v {rec = $3} END {print rec}' "$DIST_DIR/releases.txt" 2>/dev/null || true)"
-    [ -n "$RECORDED" ] || fail "releases.txt 未登记版本 $VERSION"
-    ACTUAL="$(shasum -a 256 "$PKG" | awk '{print $1}')"
-    [ "$ACTUAL" = "$RECORDED" ] || fail "sha256 不符：releases.txt 登记 ${RECORDED}，实际 $ACTUAL"
-    [ "$DRY_RUN" = 1 ] && echo "[dry-run] 不切换文件，仅校验并打印回退目标"
-    echo "回退目标制品：$PKG"
-    echo "版本：$VERSION  sha256：$ACTUAL"
-    echo "PASS 制品校验通过；部署侧请按运维流程切换并重启/重载服务"
-    exit 0
+    exec php -r '
+        $dist = rtrim($argv[1], "/");
+        $dryRun = $argv[2] === "1";
+        $lockFp = null;
+        $lockPath = $dist . "/.release.lock";
+        if (is_file($lockPath)) {
+            $lockFp = @fopen($lockPath, "rb");
+            if ($lockFp !== false) {
+                flock($lockFp, LOCK_SH);
+            }
+        }
+        $fail = static function (string $msg) use (&$lockFp): never {
+            if ($lockFp !== null && $lockFp !== false) {
+                flock($lockFp, LOCK_UN);
+                fclose($lockFp);
+            }
+            fwrite(STDERR, "FAIL " . $msg . "\n");
+            exit(1);
+        };
+        if (is_file($dist . "/.release-txn/state.json")) {
+            $fail("检测到未完成的发布事务，请先恢复：php tools/publish-release.php --recover --dist " . $dist);
+        }
+        $prevFile = $dist . "/previous";
+        if (!is_file($prevFile)) {
+            $fail("没有可回退的上一版记录：" . $prevFile);
+        }
+        $prevLines = file($prevFile, FILE_IGNORE_NEW_LINES);
+        $version = is_array($prevLines) && isset($prevLines[0]) ? trim($prevLines[0]) : "";
+        if ($version === "") {
+            $fail("上一版记录为空：" . $prevFile);
+        }
+        $pkg = $dist . "/sandadmin-" . $version . ".tar.gz";
+        if (!is_file($pkg)) {
+            $fail("上一版制品不存在：" . $pkg);
+        }
+        $releasesFile = $dist . "/releases.txt";
+        $recorded = "";
+        if (is_file($releasesFile)) {
+            foreach (file($releasesFile, FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+                $parts = preg_split("/\s+/", trim($line));
+                if (is_array($parts) && ($parts[0] ?? "") === $version && isset($parts[2])) {
+                    $recorded = $parts[2];
+                }
+            }
+        }
+        if ($recorded === "") {
+            $fail("releases.txt 未登记版本 " . $version);
+        }
+        $actual = hash_file("sha256", $pkg);
+        if (!is_string($actual) || $actual !== $recorded) {
+            $fail("sha256 不符：releases.txt 登记 " . $recorded . "，实际 " . (string) $actual);
+        }
+        if ($dryRun) {
+            echo "[dry-run] 不切换文件，仅校验并打印回退目标\n";
+        }
+        echo "回退目标制品：" . $pkg . "\n";
+        echo "版本：" . $version . "  sha256：" . $actual . "\n";
+        echo "PASS 制品校验通过；部署侧请按运维流程切换并重启/重载服务\n";
+        if ($lockFp !== null && $lockFp !== false) {
+            flock($lockFp, LOCK_UN);
+            fclose($lockFp);
+        }
+        exit(0);
+    ' "$DIST_DIR" "$DRY_RUN"
 fi
 
 # 部署根模式：原子地把 current 重指到上一版

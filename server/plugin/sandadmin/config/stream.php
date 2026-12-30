@@ -26,9 +26,9 @@ return [
             'max_requests' => 10000,
             'memory_limit_bytes' => 0,
         ],
-        // AI 流式/长连接通道进程组（ai_stream_workers，300 路 ÷ 100 ≈ 3–4 进程）
+        // 通用长连接通道进程组（300 路 ÷ 100 ≈ 3–4 进程）
         // 长连接不按请求数回收（max_requests=0），内存增长交给水位软回收
-        'ai_stream' => [
+        'long_stream' => [
             'stream_limit' => 100,
             'idle_seconds' => 30,
             'stream_seconds' => 300,

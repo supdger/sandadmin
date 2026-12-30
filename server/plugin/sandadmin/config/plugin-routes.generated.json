@@ -3,7 +3,7 @@
         "<contract-generated> 本文件由 tools/contract-build 生成，请勿手改；",
         "改了会在契约一致性门禁（tools/contract-build --check）被打回。",
         "源: contract/openapi.yaml",
-        "源哈希: sha256:13b9a0e8f777fc99607608f6b45a154458a0503edfd4d107549eca417d73fba0",
+        "源哈希: sha256:35dc07af69d3d9c252d00d2d3040cfcc626b788e529f55371bda46bcd878da8e",
         "生成器: contract-build v1"
     ],
     "routes": [

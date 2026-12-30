@@ -54,8 +54,6 @@ $container->addDefinitions([
 
         return $registry;
     },
-    // SandAI 插件扩展清单：每进程读一次插件配置，之后只读复用。
-    Sandadmin\Module\Ai\AiExtensionCatalog::class => static fn (): Sandadmin\Module\Ai\AiExtensionCatalog => Sandadmin\Module\Ai\AiExtensionCatalog::fromConfig(),
     Sandadmin\Infra\Db\ProcessDatabase::class => static function (Psr\Container\ContainerInterface $container): Sandadmin\Infra\Db\ProcessDatabase {
         $registry = $container->get(Sandadmin\Infra\Db\Connection\ConnectionRegistry::class);
         if (!$registry instanceof Sandadmin\Infra\Db\Connection\ConnectionRegistry) {
