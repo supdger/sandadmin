@@ -1,0 +1,6 @@
+Set StartInterval=300 in /Users/supdger/Library/LaunchAgents/com.assistant.agyfix.plist
+Reloaded com.assistant.agyfix
+Set StartInterval=300 in /Users/supdger/Library/LaunchAgents/com.assistant.autofix.plist
+Reloaded com.assistant.autofix
+Set StartInterval=300 in /Users/supdger/Library/LaunchAgents/com.assistant.autoaudit.plist
+Reloaded com.assistant.autoaudit
