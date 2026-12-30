@@ -15,6 +15,11 @@ final class FakePluginRegistry implements PluginRegistry
     /** @var array<string, array{name: string, version: string, sha256: string, state: string}> */
     private array $rows = [];
 
+    public function isExecutable(string $app): bool
+    {
+        return $this->installedVersion($app) !== null;
+    }
+
     public function installedVersion(string $app): ?string
     {
         $row = $this->rows[$app] ?? null;

@@ -16,9 +16,6 @@ interface LifecycleRegistry extends PluginRegistry
     /** 当前处于 enabled 状态的可运行版本号，停用或未装返回 null。 */
     public function enabledVersion(string $app): ?string;
 
-    /** 当前权威执行资格（停用事务提交后立刻返回 false，严禁依赖过期缓存放行）。 */
-    public function isExecutable(string $app): bool;
-
     /** 读取完整插件记录（含 uninstalled/broken 等全部 7 态）。 */
     public function pluginRecord(string $app): ?PluginRecord;
 

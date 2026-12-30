@@ -1033,6 +1033,12 @@ final class MigrationRunner
         $rows = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)
             ? $this->ledger->rows()
             : [];
+        // 主账本由宿主与各插件共用：本次目录只对自己的命名空间负责，其余命名空间由各自目录核验。
+        $owned = [];
+        foreach ($this->catalog->all() as $file) {
+            $owned[$file->namespace] = true;
+        }
+        $rows = array_values(array_filter($rows, static fn (LedgerRow $row): bool => isset($owned[$row->namespace])));
         $problems = LedgerConsistency::problems($this->catalog->all(), $rows);
         if ($problems !== []) {
             throw new MigrationConsistencyException(LedgerConsistency::guidance($problems));
@@ -1087,13 +1093,17 @@ final class MigrationRunner
             ? $schema->historicalExpectedObjects($namespace, $version)
             : $schema->expectedObjects($namespace, $version);
         $actualAll = MigrationSchema::probeObjects($this->conn, $this->dialect());
-        if ($version === '0000') {
+        // 宿主内核对象的空库与登记检查只属于 host；插件只核对自己声明受管的对象。
+        $isHost = $namespace === 'host';
+        if ($isHost && $version === '0000') {
             $this->assertBoundaryObjects($actualAll, []);
         }
         $managedKeys = $historical
             ? $schema->historicalManagedObjectKeys($namespace)
             : $schema->managedObjectKeys($namespace);
-        $actual = MigrationSchema::filterRelevantObjects($actualAll, $managedKeys);
+        $actual = $isHost
+            ? MigrationSchema::filterRelevantObjects($actualAll, $managedKeys)
+            : MigrationSchema::filterManagedObjects($actualAll, $managedKeys);
         $differences = MigrationSchema::diff($expected, $actual);
         if ($differences !== []) {
             $paths = array_map(

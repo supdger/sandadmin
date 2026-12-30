@@ -21,6 +21,11 @@ final class DeferredPluginRegistry implements PluginRegistry
     {
     }
 
+    public function isExecutable(string $app): bool
+    {
+        return $this->hostLedger()->isExecutable($app);
+    }
+
     public function installedVersion(string $app): ?string
     {
         return $this->hostLedger()->installedVersion($app);

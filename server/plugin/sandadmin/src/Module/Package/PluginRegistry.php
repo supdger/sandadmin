@@ -13,6 +13,9 @@ namespace Sandadmin\Module\Package;
  */
 interface PluginRegistry
 {
+    /** 当前权威执行资格：只有已启用插件为 true，停用、过渡态与损坏一律 false。 */
+    public function isExecutable(string $app): bool;
+
     /** 已装返回版本号，未装或已卸载返回 null。 */
     public function installedVersion(string $app): ?string;
 
