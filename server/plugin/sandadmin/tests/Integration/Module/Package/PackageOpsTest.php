@@ -339,6 +339,8 @@ final class PackageOpsTest extends TestCase
         $this->addSudoSession($userId, $token);
         $dir = sys_get_temp_dir() . '/sand-package-http-' . bin2hex(random_bytes(4));
         self::assertTrue(mkdir($dir, 0700));
+        // Config::load 只加载同目录带 app.php 的配置文件
+        file_put_contents($dir . '/app.php', "<?php\nreturn [];\n");
         file_put_contents($dir . '/container.php', "<?php\nreturn \$GLOBALS['sandPackageContainer'];\n");
         $GLOBALS['sandPackageContainer'] = new class (self::connectionRegistry()) implements ContainerInterface {
             public function __construct(private readonly ConnectionRegistry $registry)
@@ -387,6 +389,7 @@ final class PackageOpsTest extends TestCase
             Context::destroy();
             unset($GLOBALS['sandPackageContainer']);
             unlink($dir . '/container.php');
+            unlink($dir . '/app.php');
             rmdir($dir);
         }
     }

@@ -126,11 +126,11 @@ final class LegacyIdWriteTest extends PgFileCase
         $accepted = $enqueue->invoke(
             $ops,
             new OrgActor(self::$userId, '测试用户', null, true, ['*']),
-            'plugin_install',
+            'plugin_uninstall',
             'flow',
             'official',
-            null,
             '1.0.0',
+            null,
             false,
             null,
             null,

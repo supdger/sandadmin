@@ -82,7 +82,7 @@ final class LifecycleLeaseTakeoverTest extends TestCase
         self::assertNotNull($oldLease);
         $oldQueue->claim('executor-old', $oldLease->fenceToken, $task);
         $this->connect()->executeStatement(
-            "UPDATE sand_system_lock SET expire_time = '2000-01-01 00:00:00' WHERE lock_key = ?",
+            "UPDATE sand_system_lock SET update_time = '1999-12-31 00:00:00', expire_time = '2000-01-01 00:00:00' WHERE lock_key = ?",
             [LifecycleLease::RESOURCE_KEY],
         );
 
