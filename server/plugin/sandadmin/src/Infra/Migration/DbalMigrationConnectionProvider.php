@@ -18,11 +18,17 @@ final class DbalMigrationConnectionProvider implements MigrationConnectionProvid
     /** @var array<int, ProcessDatabase> */
     private array $sessions = [];
 
+    /** @param null|\Closure(array<array-key, mixed>, string): \PDO $connector 复用既有物理会话时注入 */
+    public function __construct(private readonly ?\Closure $connector = null)
+    {
+    }
+
     public function connect(string $dsn): Connection
     {
         $database = new ProcessDatabase(
             ['url' => $dsn, 'connect_timeout' => 5],
             DatabaseSession::PURPOSE_MIGRATION,
+            connector: $this->connector,
         );
         $connection = $database->dbal();
 

@@ -41,13 +41,13 @@ final class SandDoctorCommand extends Command
             '缺少：' . implode('、', $missing) . '。请用系统包管理器装好扩展后重启终端再试。',
         );
 
-        $runtime = InstallEnvironment::serverRoot() . '/runtime';
+        $runtime = InstallEnvironment::runtimePath();
         $runtimeOk = $this->probeWritableDirectory($runtime);
         $failures += $this->check(
             $output,
             'runtime 写入权限',
             $runtimeOk,
-            '请执行：mkdir -p ' . $runtime . ' && chmod -R u+rwX ' . $runtime . '，并确认启动服务的系统用户对 server/runtime 有写权限。',
+            '请执行：mkdir -p ' . $runtime . ' && chmod -R u+rwX ' . $runtime . '，并确认启动服务的系统用户对这个运行目录有写权限。',
         );
 
         $envFile = InstallEnvironment::envPath();

@@ -25,6 +25,7 @@ final class DatabaseStartupCheck
         ?DatabaseSessionGeneration $generation = null,
         ?SqlObserverInterface $sqlObserver = null,
         string $connectionName = 'default',
+        bool $requireWritable = true,
     ): PDO {
         $transport = DatabaseTransport::fromConfig($databaseConfig);
         try {
@@ -32,17 +33,20 @@ final class DatabaseStartupCheck
         } catch (\PDOException $error) {
             throw new \RuntimeException('数据库连接建立失败', 0, $error);
         }
-        self::assertEstablished($pdo, $transport);
+        $mustBePrimary = $requireWritable && $purpose !== DatabaseSession::PURPOSE_REPLICA;
+        self::assertEstablished($pdo, $transport, $mustBePrimary);
         DatabaseSession::initialize($pdo, $purpose);
 
         return $pdo;
     }
 
-    public static function assertEstablished(PDO $pdo, DatabaseTransport $transport): void
+    public static function assertEstablished(PDO $pdo, DatabaseTransport $transport, bool $requireWritable = true): void
     {
         SqlDialect::fromPdo($pdo);
         $transport->assertSecureIdentity($pdo);
-        $transport->assertPrimaryRole($pdo);
+        if ($requireWritable) {
+            $transport->assertPrimaryRole($pdo);
+        }
     }
 
     /**

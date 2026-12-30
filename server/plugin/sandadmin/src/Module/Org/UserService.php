@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Org;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Connections\PrimaryReadReplicaConnection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
@@ -54,6 +55,14 @@ final class UserService
         return $this->dialect ??= SqlDialect::fromConnection($this->connection);
     }
 
+    /** 操作者数据范围与目标部门归属是授权依据：主从路由下先钉主库，副本滞后不许沿用旧归属放行。 */
+    private function pinPrimaryForScope(?OrgActor $actor): void
+    {
+        if ($actor !== null && !$actor->isSuper && $this->connection instanceof PrimaryReadReplicaConnection) {
+            $this->connection->ensureConnectedToPrimary();
+        }
+    }
+
     /**
      * @param array<string, mixed> $query
      *
@@ -75,6 +84,7 @@ final class UserService
         $deptId = $this->queryId($query['dept_id'] ?? null, 'dept_id');
         $roleId = $this->queryId($query['role_id'] ?? null, 'role_id');
         $postId = $this->queryId($query['post_id'] ?? null, 'post_id');
+        $this->pinPrimaryForScope($actor);
         $deptIds = $deptId === null ? [] : $this->scopes->deptAndChildren($deptId);
 
         $where = ['u.delete_time IS NULL'];
@@ -452,6 +462,7 @@ final class UserService
     /** @return array<string, mixed> */
     public function show(int $id, ?OrgActor $actor = null): array
     {
+        $this->pinPrimaryForScope($actor);
         $row = $this->requireAlive($id);
         if ($actor !== null) {
             $this->assertUserInScope($row, $actor);
@@ -568,6 +579,7 @@ final class UserService
     /** @return list<array<string, mixed>> */
     public function disableCheck(int $id, ?OrgActor $actor = null): array
     {
+        $this->pinPrimaryForScope($actor);
         $row = $this->requireAlive($id);
         if ($actor !== null) {
             $this->assertUserInScope($row, $actor);
@@ -770,6 +782,7 @@ final class UserService
      */
     public function options(?string $keyword, ?int $deptId, ?OrgActor $actor = null): array
     {
+        $this->pinPrimaryForScope($actor);
         $where = ['u.delete_time IS NULL'];
         $params = [];
         if ($actor !== null) {

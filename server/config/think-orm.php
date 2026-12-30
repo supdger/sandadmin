@@ -14,7 +14,7 @@ $resolve = static function (string $name, mixed $value, bool $allowEmpty = false
     if (is_string($value) && ($allowEmpty || $value !== '')) {
         return $value;
     }
-    if (is_file(base_path() . DIRECTORY_SEPARATOR . '.env')) {
+    if (is_file(\Sandadmin\Module\Setup\SetupLayout::fromServerRoot(base_path(false))->envFile)) {
         throw new \RuntimeException("缺少必需的环境变量 {$name}：请在宿主根目录 .env 中设置，不存在默认值。");
     }
 
