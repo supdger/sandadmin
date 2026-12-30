@@ -8,6 +8,7 @@ parameters:
     scanFiles:
         - ../../../tools/dev-manifest.php
         - ../../../tools/check-dev-refs.php
+        - ../../../tools/check-release-artifact.php
         - ../../../tools/check-route-permission.php
         - ../../../tools/typephp_check.php
         - ../../../tools/check-db-schema.php

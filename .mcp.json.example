@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "sandadmin-dev": {
+      "type": "stdio",
+      "command": "php",
+      "args": [
+        "server/bin/sand-dev-mcp"
+      ]
+    }
+  }
+}

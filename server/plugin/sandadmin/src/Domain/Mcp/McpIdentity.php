@@ -17,7 +17,7 @@ final readonly class McpIdentity
     public const CHANNEL = 'mcp';
 
     /**
-     * @param list<string> $scopes      凭据 scope（如 mcp:dev、read、write）
+     * @param list<string> $scopes      凭据 scope（如 read、write）
      * @param list<string> $permissions 允许调用的权限码，['*'] 为全量
      */
     public function __construct(

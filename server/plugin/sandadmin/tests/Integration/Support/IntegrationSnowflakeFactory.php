@@ -95,8 +95,10 @@ final class IntegrationSnowflakeFactory
         if (SnowflakeRuntime::hasGenerator()) {
             try {
                 $generator = SnowflakeRuntime::generator();
-                $remainingMs = $generator->window()->deadlineMonoMs - intdiv(hrtime(true), 1_000_000);
-                if (!$generator->stopped() && $remainingMs > 0) {
+                $leaseMs = $generator->window()->deadlineMonoMs - intdiv(hrtime(true), 1_000_000);
+                // 时间窗比本地租约先到期，只看租约会复用马上过期的许可。
+                $remainingMs = min($leaseMs, $generator->window()->endMs - (int) floor(microtime(true) * 1000));
+                if (!$generator->stopped() && $leaseMs > 0) {
                     if (!$generator->isReady() || $remainingMs < 5_000) {
                         $generator->renew();
                     }

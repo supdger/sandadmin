@@ -74,12 +74,27 @@ describe('filterMenuTree', () => {
   });
 
   it('对已不属于宿主的页面菜单 fail-closed，避免空权限或 * 放行出死链', () => {
-    const legacy = page('legacy:removed', '/legacy/removed');
-    expect(filterMenuTree([legacy], ['*'])).toEqual([]);
-    expect(filterMenuTree([page('home', '/'), page('preferences', '/preferences'), legacy], [])).toEqual([
-      expect.objectContaining({ key: 'home' }),
-      expect.objectContaining({ key: 'preferences' }),
-    ]);
+    const legacyGroup: MyMenuNode = {
+      key: 'legacy',
+      type: 'group',
+      title: '旧分组',
+      icon: 'star',
+      path: null,
+      url: null,
+      children: [
+        page('legacy:conversation', '/legacy/workbench'),
+        page('legacy:provider', '/system/legacy/providers'),
+        page('legacy:removed', '/legacy/removed'),
+      ],
+    };
+
+    expect(filterMenuTree([legacyGroup], ['*'])).toEqual([]);
+    expect(
+      filterMenuTree(
+        [page('home', '/'), page('preferences', '/preferences'), page('legacy:knowledge', '/legacy/knowledge')],
+        [],
+      ),
+    ).toEqual([expect.objectContaining({ key: 'home' }), expect.objectContaining({ key: 'preferences' })]);
   });
 });
 

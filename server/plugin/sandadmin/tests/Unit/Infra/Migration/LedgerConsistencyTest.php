@@ -117,6 +117,43 @@ final class LedgerConsistencyTest extends TestCase
         self::assertStringContainsString('非法', implode("\n", $problems));
     }
 
+    public function testRetiredVersionsMayBeSkippedOrKeptAsContinuousHistory(): void
+    {
+        // 0015–0040 为 D01 退役区间，0041 为退役区间后的首个真实活跃迁移。
+        $files = MigrationCatalog::load(['host' => dirname(__DIR__, 4) . '/database/migrations'])->forNamespace('host');
+        $checksums = array_column(
+            array_map(static fn (MigrationFile $file): array => [$file->version, $file->checksum], $files),
+            1,
+            0,
+        );
+        $versions = static fn (int $from, int $to): array => array_map(
+            static fn (int $number): string => sprintf('%04d', $number),
+            range($from, $to),
+        );
+
+        foreach ([14, 25, 40] as $through) {
+            self::assertSame([], LedgerConsistency::problems($files, $this->appliedRows([...$versions(1, $through), '0041'], $checksums)));
+        }
+        foreach ([[...$versions(1, 14), '0016', '0041'], [...$versions(1, 13), '0015'], [...$versions(1, 13), '0041']] as $gap) {
+            self::assertNotSame([], LedgerConsistency::problems($files, $this->appliedRows($gap, $checksums)));
+        }
+        $tampered = [...$this->appliedRows($versions(1, 14), $checksums), $this->row('0015', 'applied', 'deadbeef')];
+        self::assertStringContainsString('被改动', implode("\n", LedgerConsistency::problems($files, $tampered)));
+    }
+
+    /**
+     * @param list<string> $versions
+     * @param array<string, string> $checksums
+     * @return list<LedgerRow>
+     */
+    private function appliedRows(array $versions, array $checksums): array
+    {
+        return array_map(
+            fn (string $version): LedgerRow => $this->row($version, 'applied', $checksums[$version]),
+            $versions,
+        );
+    }
+
     public function testGuidanceContainsRepairHints(): void
     {
         $text = LedgerConsistency::guidance(['样例违例']);
