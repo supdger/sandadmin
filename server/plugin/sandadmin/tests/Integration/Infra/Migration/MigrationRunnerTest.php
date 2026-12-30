@@ -341,8 +341,8 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame([], $evolvedRunner->status()['open_attempts']);
     }
 
-    /** 退役迁移缺逐语句回执时，不能因为新清单不再检查 AI 表而误记成功。 */
-    public function testRetiredAttemptRequiresStepReceiptForFinalize(): void
+    /** 退役迁移须用可信历史结构校验 abort 原态与 finalize 终态，覆盖 MySQL DDL 已提交但缺回执窗口。 */
+    public function testRetiredAttemptReconcileValidatesHistoricalSchema(): void
     {
         $this->resetSchema();
         $runner = $this->runner();
@@ -367,7 +367,7 @@ final class MigrationRunnerTest extends TestCase
         self::assertIsString($planHash);
         self::assertIsInt($stepCount);
         self::assertIsString($targetHash);
-        $attempt = MigrationAttempt::prepared(
+        $newAttempt = static fn (): MigrationAttempt => MigrationAttempt::prepared(
             bin2hex(random_bytes(16)),
             'host',
             '0015',
@@ -385,30 +385,75 @@ final class MigrationRunnerTest extends TestCase
             self::dialect(),
         );
         $journal = new MigrationJournal($this->conn());
+        $attempt = $newAttempt();
         $journal->insertPrepared($attempt);
         $journal->markExecuting($attempt);
 
+        // 1. 停留在 0014 原态（未建 0015 表）时，finalize 必须因历史终态结构不符被拒绝
         try {
-            $runner->reconcile($attempt->id, 'finalize', 'integration-retired-finalize');
-            self::fail('退役迁移缺少完整执行回执时 finalize 必须拒绝');
+            $runner->reconcile($attempt->id, 'finalize', 'integration-retired-finalize-missing');
+            self::fail('退役迁移未满足历史终态结构时 finalize 必须拒绝');
         } catch (MigrationConsistencyException $exception) {
-            self::assertStringContainsString('退役迁移缺少完整执行回执', $exception->getMessage());
+            self::assertStringContainsString('结构核验失败（host/0015）', $exception->getMessage());
         }
         self::assertCount(1, $runner->status()['open_attempts']);
         self::assertSame(0, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0015'"
         ));
 
+        // 2. 模拟 DDL 已提交但回执未落库（completed_steps 仍为 0）：
+        //    abort 必须发现残留的 0015 历史表并拒绝结案，保留开放意图直到真实恢复到 0014 原态。
+        $native = $this->conn()->getNativeConnection();
+        self::assertInstanceOf(\PDO::class, $native);
+        $native->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
+        foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+            $native->exec($statement);
+        }
+
+        try {
+            $runner->reconcile($attempt->id, 'abort', 'integration-retired-abort-dirty');
+            self::fail('DDL 已提交但缺回执且尚未恢复原态时，abort 必须拒绝并保留开放意图');
+        } catch (MigrationConsistencyException $exception) {
+            self::assertStringContainsString('结构核验失败（host/0014）', $exception->getMessage());
+        }
+        self::assertCount(1, $runner->status()['open_attempts']);
+
+        // 人工恢复原态（撤销 0015 历史表）后，abort 方可结案
+        foreach (SqlStatementSplitter::split($file->downSql()) as $statement) {
+            $native->exec($statement);
+        }
+        $runner->reconcile($attempt->id, 'abort', 'integration-retired-abort-clean');
+        self::assertSame([], $runner->status()['open_attempts']);
+
+        // 3. 再次覆盖 DDL 已提交但缺回执的终态核验：MySQL 在历史 0015 结构完整时可 finalize，
+        //    PostgreSQL 仍按无独立终态事务证据规则拒绝 finalize。
+        $second = $newAttempt();
+        $journal->insertPrepared($second);
+        $journal->markExecuting($second);
+        foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+            $native->exec($statement);
+        }
         if (self::dialect() === MigrationDialect::Mysql) {
-            for ($step = 1; $step <= $stepCount; ++$step) {
-                $journal->confirmStep($attempt, $step);
-            }
-            $journal->markSqlDone($attempt);
-            $runner->reconcile($attempt->id, 'finalize', 'integration-retired-finalize');
+            $runner->reconcile($second->id, 'finalize', 'integration-retired-finalize-ok');
             self::assertSame([], $runner->status()['open_attempts']);
             self::assertSame(1, $this->countRows(
-                "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0015'"
+                "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0015' AND status = 'applied'"
             ));
+            // 已结案后重查仍按历史终态复核
+            $runner->reconcile($second->id, 'finalize', 'integration-retired-finalize-ok');
+        } else {
+            try {
+                $runner->reconcile($second->id, 'finalize', 'integration-retired-finalize-pg');
+                self::fail('PostgreSQL 非基线开放意图禁止 finalize');
+            } catch (MigrationConsistencyException $exception) {
+                self::assertStringContainsString('禁止 finalize', $exception->getMessage());
+            }
+            self::assertCount(1, $runner->status()['open_attempts']);
+            foreach (SqlStatementSplitter::split($file->downSql()) as $statement) {
+                $native->exec($statement);
+            }
+            $runner->reconcile($second->id, 'abort', 'integration-retired-abort-pg');
+            self::assertSame([], $runner->status()['open_attempts']);
         }
     }
 

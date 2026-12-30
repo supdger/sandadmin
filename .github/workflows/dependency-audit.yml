@@ -108,7 +108,7 @@ jobs:
         with:
           name: release-metadata
           path: |
-            dist/*.sbom.json
-            dist/*.provenance.json
-            dist/*.release-manifest.json
+            dist/self-check/*.sbom.json
+            dist/self-check/*.provenance.json
+            dist/self-check/*.release-manifest.json
           if-no-files-found: error

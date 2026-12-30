@@ -45,12 +45,15 @@ $dist = $argv[1];
 $pkg = "sandadmin-v1.1.0";
 $archiveSha = hash_file("sha256", "{$dist}/{$pkg}.tar.gz");
 $sbomSha = hash_file("sha256", "{$dist}/{$pkg}.sbom.json");
+$manifestSha = hash_file("sha256", "{$dist}/{$pkg}.release-manifest.json");
 $prov = json_decode((string) file_get_contents("{$dist}/{$pkg}.provenance.json"), true);
 $subjects = [];
 foreach ($prov["subjects"] ?? [] as $s) {
     $subjects[$s["name"]] = $s["digest"]["sha256"];
 }
-if (($subjects["{$pkg}.tar.gz"] ?? null) !== $archiveSha || ($subjects["{$pkg}.sbom.json"] ?? null) !== $sbomSha) {
+if (($subjects["{$pkg}.tar.gz"] ?? null) !== $archiveSha
+    || ($subjects["{$pkg}.sbom.json"] ?? null) !== $sbomSha
+    || ($subjects["{$pkg}.release-manifest.json"] ?? null) !== $manifestSha) {
     fwrite(STDERR, "FAIL 并发出包后归档与元数据 sha256 不配对\n");
     exit(1);
 }
@@ -96,9 +99,97 @@ php "$ROOT/tools/check-release-artifact.php" \
     --strip-manifest="$ROOT/tools/dev-only-paths.txt" \
     --release-manifest="$TMP_DIST/sandadmin-v1.0.0.release-manifest.json"
 
-echo "== [4/4] 只终止建置脚本时同步取消发布子进程"
+echo "== [4/5] 隔离自检输出，确保不覆盖合法版本 v1.0.0-self-check 的正式元数据"
+bash "$ROOT/tools/build-release.sh" v1.0.0-self-check --dist "$TMP_DIST"
+SC_ARCHIVE_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.tar.gz" | awk '{print $1}')"
+SC_SBOM_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.sbom.json" | awk '{print $1}')"
+SC_PROV_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.provenance.json" | awk '{print $1}')"
+SC_MANIFEST_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.release-manifest.json" | awk '{print $1}')"
+SC_RELEASES_SHA="$(shasum -a 256 "$TMP_DIST/releases.txt" | awk '{print $1}')"
+
+bash "$ROOT/tools/build-release.sh" v1.0.0 --self-check --dist "$TMP_DIST"
+
+if [ ! -s "$TMP_DIST/self-check/sandadmin-v1.0.0.sbom.json" ] \
+    || [ ! -s "$TMP_DIST/self-check/sandadmin-v1.0.0.provenance.json" ] \
+    || [ ! -s "$TMP_DIST/self-check/sandadmin-v1.0.0.release-manifest.json" ]; then
+    echo "FAIL 自检未在隔离目录 dist/self-check/ 产出完整元数据" >&2
+    exit 1
+fi
+if [ "$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.tar.gz" | awk '{print $1}')" != "$SC_ARCHIVE_SHA" ] \
+    || [ "$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.sbom.json" | awk '{print $1}')" != "$SC_SBOM_SHA" ] \
+    || [ "$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.provenance.json" | awk '{print $1}')" != "$SC_PROV_SHA" ] \
+    || [ "$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.release-manifest.json" | awk '{print $1}')" != "$SC_MANIFEST_SHA" ] \
+    || [ "$(shasum -a 256 "$TMP_DIST/releases.txt" | awk '{print $1}')" != "$SC_RELEASES_SHA" ]; then
+    echo "FAIL 自检覆盖了正式版本 v1.0.0-self-check 的制品、元数据或登记" >&2
+    exit 1
+fi
+
+echo "== [5/5] 排队等锁收 SIGINT 与提交中收 SIGTERM 均须同步取消发布子进程"
+LOCK_HOLDER_LOG="$TMP_DIST/lock-holder.log"
+php -r '
+$fp = fopen($argv[1] . "/.release.lock", "c+");
+if (!$fp || !flock($fp, LOCK_EX)) { exit(1); }
+file_put_contents($argv[1] . "/.lock-held", "1");
+sleep(15);
+' "$TMP_DIST" >"$LOCK_HOLDER_LOG" 2>&1 &
+LOCK_HOLDER_PID=$!
+for _ in $(seq 1 100); do
+    if [ -f "$TMP_DIST/.lock-held" ]; then
+        break
+    fi
+    sleep 0.05
+done
+if [ ! -f "$TMP_DIST/.lock-held" ]; then
+    echo "FAIL 测试锁持有进程未就绪" >&2
+    kill "$LOCK_HOLDER_PID" 2>/dev/null || true
+    exit 1
+fi
+
+INT_LOG="$TMP_DIST/cancel-int.log"
+bash "$ROOT/tools/build-release.sh" v3.0.0 --dist "$TMP_DIST" >"$INT_LOG" 2>&1 &
+INT_PID=$!
+INT_PUBLISH_PID=""
+for _ in $(seq 1 360); do
+    INT_PUBLISH_PID="$(pgrep -P "$INT_PID" -f 'tools/publish-release\.php' | head -n 1 || true)"
+    if [ -n "$INT_PUBLISH_PID" ]; then
+        break
+    fi
+    if ! kill -0 "$INT_PID" 2>/dev/null; then
+        echo "FAIL 排队取消测试的建置脚本提前退出" >&2
+        cat "$INT_LOG" >&2
+        kill "$LOCK_HOLDER_PID" 2>/dev/null || true
+        exit 1
+    fi
+    sleep 0.5
+done
+if [ -z "$INT_PUBLISH_PID" ]; then
+    echo "FAIL 排队取消测试等待发布子进程超时" >&2
+    cat "$INT_LOG" >&2
+    kill "$LOCK_HOLDER_PID" 2>/dev/null || true
+    exit 1
+fi
+kill -INT "$INT_PID"
+INT_CANCEL_CODE=0
+wait "$INT_PID" || INT_CANCEL_CODE=$?
+kill "$LOCK_HOLDER_PID" 2>/dev/null || true
+wait "$LOCK_HOLDER_PID" 2>/dev/null || true
+rm -f "$TMP_DIST/.lock-held"
+if [ "$INT_CANCEL_CODE" -ne 130 ]; then
+    echo "FAIL 建置脚本 SIGINT 取消退出码异常：$INT_CANCEL_CODE" >&2
+    cat "$INT_LOG" >&2
+    exit 1
+fi
+if kill -0 "$INT_PUBLISH_PID" 2>/dev/null; then
+    echo "FAIL SIGINT 取消后发布子进程仍在运行" >&2
+    exit 1
+fi
+if [ -e "$TMP_DIST/sandadmin-v3.0.0.tar.gz" ] || grep -q '^v3\.0\.0[[:space:]]' "$TMP_DIST/releases.txt"; then
+    echo "FAIL 排队 SIGINT 取消后仍提交正式制品或登记" >&2
+    exit 1
+fi
+
 CANCEL_LOG="$TMP_DIST/cancel.log"
-SAND_RELEASE_PUBLISH_HOLD_LOCK_MS=2000 bash "$ROOT/tools/build-release.sh" v3.0.0 --dist "$TMP_DIST" >"$CANCEL_LOG" 2>&1 &
+SAND_RELEASE_PUBLISH_HOLD_LOCK_MS=2000 bash "$ROOT/tools/build-release.sh" v3.1.0 --dist "$TMP_DIST" >"$CANCEL_LOG" 2>&1 &
 CANCEL_PID=$!
 PUBLISH_READY=0
 for _ in $(seq 1 360); do
@@ -126,11 +217,11 @@ if [ "$CANCEL_CODE" -ne 143 ]; then
     cat "$CANCEL_LOG" >&2
     exit 1
 fi
-if [ -e "$TMP_DIST/sandadmin-v3.0.0.tar.gz" ]; then
+if [ -e "$TMP_DIST/sandadmin-v3.1.0.tar.gz" ]; then
     echo "FAIL 取消后仍提交正式归档" >&2
     exit 1
 fi
-if [ -f "$TMP_DIST/releases.txt" ] && grep -q '^v3\.0\.0[[:space:]]' "$TMP_DIST/releases.txt"; then
+if [ -f "$TMP_DIST/releases.txt" ] && grep -q '^v3\.1\.0[[:space:]]' "$TMP_DIST/releases.txt"; then
     echo "FAIL 取消后仍写入发行登记" >&2
     exit 1
 fi
@@ -139,4 +230,4 @@ if [ -d "$TMP_DIST/.release-txn" ]; then
     exit 1
 fi
 
-echo "PASS 正式出包并发、中断恢复与取消端到端测试全部通过"
+echo "PASS 正式出包并发、自检隔离、中断恢复与取消端到端测试全部通过"

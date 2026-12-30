@@ -104,15 +104,57 @@ try {
         }
     }
 
-    // down 净结构必须由实际演练证实；D01 退役区间只登记历史终态映射、不执行，
-    // 活跃迁移每个终态与对应 up 边界逐字节规范化比对，不等价时采集直接失败。
+    // down 净结构必须由实际演练证实；活跃迁移先从末端回退到退役窗口之前，
+    // 在干净的 0014 边界现场演练 D01 退役区间 0015–0040 的 up/down 以采集可信历史结构，
+    // 再继续回退 0014–0001 验证最终回到 0000。
     $downTerminal = [];
     $downFiles = array_values(array_filter($files, static fn (MigrationFile $file): bool => $file->hasDown()));
     usort($downFiles, static fn (MigrationFile $left, MigrationFile $right): int => strcmp($right->version, $left->version));
+    $retiredFiles = array_values(array_filter($files, static fn (MigrationFile $file): bool => MigrationRetirement::isRetired($file)));
+    $retiredVersions = [];
+    $retiredManaged = [];
+    $retiredProbed = false;
     foreach ($downFiles as $file) {
         $terminal = str_pad((string) ((int) $file->version - 1), 4, '0', STR_PAD_LEFT);
         $downTerminal[$file->version] = $terminal;
         if (MigrationRetirement::isRetired($file)) {
+            if (!$retiredProbed && $retiredFiles !== []) {
+                $retiredProbed = true;
+                $baseBeforeRetired = $snapshots['0014'] ?? [];
+                $retiredSnapshots = [];
+                foreach ($retiredFiles as $retiredFile) {
+                    executeReferenceSql($conn, $dialect, $retiredFile->sql());
+                    $retiredSnapshot = stripControlObjects(MigrationSchema::probeObjects($conn, $dialect));
+                    $retiredSnapshots[$retiredFile->version] = $retiredSnapshot;
+                    $baseDrift = MigrationSchema::diff($baseBeforeRetired, array_intersect_key($retiredSnapshot, $baseBeforeRetired));
+                    if ($baseDrift !== []) {
+                        throw new RuntimeException("历史退役迁移 {$retiredFile->version} 修改了 0014 核心结构，无法按增量历史变体登记");
+                    }
+                    $addedObjects = array_diff_key($retiredSnapshot, $baseBeforeRetired);
+                    $retiredVersions[$retiredFile->version] = [
+                        'complete' => true,
+                        'evidence' => 'ci-clean-reference-retired-up-and-probe',
+                        'added_objects' => $addedObjects,
+                    ];
+                    foreach (array_keys($addedObjects) as $key) {
+                        $retiredManaged[$key] = true;
+                    }
+                }
+                foreach (array_reverse($retiredFiles) as $retiredFile) {
+                    if (!$retiredFile->hasDown()) {
+                        continue;
+                    }
+                    $retiredTerminal = str_pad((string) ((int) $retiredFile->version - 1), 4, '0', STR_PAD_LEFT);
+                    executeReferenceSql($conn, $dialect, $retiredFile->downSql());
+                    $retiredActual = stripControlObjects(MigrationSchema::probeObjects($conn, $dialect));
+                    $expectedRetired = $retiredSnapshots[$retiredTerminal] ?? ($snapshots[$retiredTerminal] ?? []);
+                    $retiredDrift = MigrationSchema::diff($expectedRetired, $retiredActual);
+                    if ($retiredDrift !== []) {
+                        $paths = array_column($retiredDrift, 'path');
+                        throw new RuntimeException("历史退役迁移 {$retiredFile->version} down 后净结构与 {$retiredTerminal} 不等价，拒绝生成清单：" . implode(',', array_slice($paths, 0, 8)));
+                    }
+                }
+            }
             continue;
         }
         executeReferenceSql($conn, $dialect, $file->downSql());
@@ -132,6 +174,17 @@ try {
     }
     $managedKeys = array_keys($managed);
     sort($managedKeys, SORT_STRING);
+
+    $retiredManagedKeys = array_keys($retiredManaged);
+    sort($retiredManagedKeys, SORT_STRING);
+    $historicalVariants = $retiredVersions !== []
+        ? [
+            'd01_retired' => [
+                'managed_objects' => $retiredManagedKeys,
+                'versions' => $retiredVersions,
+            ],
+        ]
+        : [];
 
     $fileEntries = [];
     foreach ($files as $file) {
@@ -157,7 +210,7 @@ try {
                 'managed_objects' => $managedKeys,
                 'down_terminal' => $downTerminal,
                 'files' => $fileEntries,
-                'historical_variants' => [],
+                'historical_variants' => $historicalVariants,
                 'versions' => $versions,
             ],
         ],

@@ -49,8 +49,8 @@ final class ReleasePublishTest extends TestCase
         self::assertSame(0, $secondResult['code'], $secondResult['output']);
         self::assertSame("v1.0.0\n", file_get_contents($dist . '/previous'));
 
-        $this->assertDistPaired($dist, 'v1.0.0', $firstStage['archive_sha256'], $firstStage['sbom_sha256']);
-        $this->assertDistPaired($dist, 'v1.1.0', $secondStage['archive_sha256'], $secondStage['sbom_sha256']);
+        $this->assertDistPaired($dist, 'v1.0.0', $firstStage['archive_sha256'], $firstStage['sbom_sha256'], $firstStage['manifest_sha256']);
+        $this->assertDistPaired($dist, 'v1.1.0', $secondStage['archive_sha256'], $secondStage['sbom_sha256'], $secondStage['manifest_sha256']);
 
         $rb = $this->runRollbackDist($dist);
         self::assertSame(0, $rb['code'], $rb['output']);
@@ -106,7 +106,7 @@ final class ReleasePublishTest extends TestCase
             }
         }
         self::assertNotNull($matched, '最终归档 sha256 不属于任何一次并发构建');
-        $this->assertDistPaired($dist, 'v2.0.0', $matched['archive_sha256'], $matched['sbom_sha256']);
+        $this->assertDistPaired($dist, 'v2.0.0', $matched['archive_sha256'], $matched['sbom_sha256'], $matched['manifest_sha256']);
 
         // releases.txt 必须完整记录 1 条 v1.0.0 + 4 条 v2.0.0，无行交错
         $lines = file($dist . '/releases.txt', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
@@ -277,7 +277,7 @@ final class ReleasePublishTest extends TestCase
         $res = $this->runPublisher(['--dist', $dist, '--stage', $v11['dir'], '--version', 'v1.1.0']);
         self::assertSame(0, $res['code'], $res['output']);
         self::assertFileDoesNotExist($dist . '/sandadmin-v2.0.0.tar.gz');
-        $this->assertDistPaired($dist, 'v1.1.0', $v11['archive_sha256'], $v11['sbom_sha256']);
+        $this->assertDistPaired($dist, 'v1.1.0', $v11['archive_sha256'], $v11['sbom_sha256'], $v11['manifest_sha256']);
 
         $rb = $this->runRollbackDist($dist);
         self::assertSame(0, $rb['code'], $rb['output']);
@@ -332,6 +332,106 @@ final class ReleasePublishTest extends TestCase
         self::assertSame($before, $this->snapshotDist($dist, 'v1.0.0'));
     }
 
+    public function testMismatchedStageManifestFailsClosedWithoutTouchingDist(): void
+    {
+        $dist = $this->dir . '/dist-mismatch-manifest';
+        $v1 = $this->makeStage('v1.0.0', 'v1-clean-manifest');
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v1['dir'], '--version', 'v1.0.0'])['code']);
+        $before = $this->snapshotDist($dist, 'v1.0.0');
+
+        // 用同版本另一构建的权威发行清单替换 stage 内清单（package 相同，内容不同）
+        $buildA = $this->makeStage('v1.0.0', 'v1-build-a');
+        $buildB = $this->makeStage('v1.0.0', 'v1-build-b');
+        self::assertTrue(copy(
+            $buildB['dir'] . '/sandadmin-v1.0.0.release-manifest.json',
+            $buildA['dir'] . '/sandadmin-v1.0.0.release-manifest.json',
+        ));
+
+        $res = $this->runPublisher(['--dist', $dist, '--stage', $buildA['dir'], '--version', 'v1.0.0']);
+        self::assertNotSame(0, $res['code']);
+        self::assertStringContainsString('provenance 与权威发行清单 sha256 不一致', $res['output']);
+        self::assertSame($before, $this->snapshotDist($dist, 'v1.0.0'));
+    }
+
+    public function testQueuedAndActivePublishCancelOnSigintAndSigtermWithoutCommitting(): void
+    {
+        if (!function_exists('posix_kill') || !defined('SIGINT') || !defined('SIGTERM')) {
+            self::markTestSkipped('需要 POSIX 信号支持');
+        }
+
+        $dist = $this->dir . '/dist-signal-cancel';
+        $v1 = $this->makeStage('v1.0.0', 'v1-signal-base');
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v1['dir'], '--version', 'v1.0.0'])['code']);
+        $before = $this->snapshotDist($dist, 'v1.0.0');
+
+        foreach ([SIGINT => 'sigint', SIGTERM => 'sigterm'] as $signal => $label) {
+            // 1. 排队等锁期间收到信号：释放锁前子进程必须已退出，释放锁后也不得提交
+            $lockFp = fopen($dist . '/.release.lock', 'c+');
+            self::assertIsResource($lockFp);
+            self::assertTrue(flock($lockFp, LOCK_EX));
+
+            $queuedStage = $this->makeStage('v1.0.0', 'queued-' . $label);
+            $queuedProc = $this->spawnProcess([
+                PHP_BINARY,
+                $this->publisher,
+                '--dist',
+                $dist,
+                '--stage',
+                $queuedStage['dir'],
+                '--version',
+                'v1.0.0',
+            ]);
+            usleep(120 * 1000);
+            $status = proc_get_status($queuedProc['proc']);
+            self::assertTrue($status['running'], "排队进程（{$label}）应正在等待发行锁");
+            self::assertTrue(posix_kill($status['pid'], $signal));
+
+            $queuedRes = $this->waitProcess($queuedProc);
+            flock($lockFp, LOCK_UN);
+            fclose($lockFp);
+            self::assertNotSame(0, $queuedRes['code'], "排队进程收到 {$label} 后必须非零退出");
+            self::assertSame($before, $this->snapshotDist($dist, 'v1.0.0'), "排队取消（{$label}）后正式制品与登记必须保持原状");
+
+            // 2. 持锁提交窗口中收到信号：子进程立即中止回滚，无事务残留
+            $activeStage = $this->makeStage('v1.0.0', 'active-' . $label);
+            $activeProc = $this->spawnProcess([
+                PHP_BINARY,
+                $this->publisher,
+                '--dist',
+                $dist,
+                '--stage',
+                $activeStage['dir'],
+                '--version',
+                'v1.0.0',
+                '--hold-lock-ms',
+                '2000',
+            ]);
+            // 等到子进程持有排他锁
+            $acquired = false;
+            $probe = fopen($dist . '/.release.lock', 'c+');
+            self::assertIsResource($probe);
+            for ($i = 0; $i < 80; ++$i) {
+                if (!flock($probe, LOCK_EX | LOCK_NB)) {
+                    $acquired = true;
+                    break;
+                }
+                flock($probe, LOCK_UN);
+                usleep(25 * 1000);
+            }
+            fclose($probe);
+            self::assertTrue($acquired, "提交进程（{$label}）未在预期时间内获取发行锁");
+
+            $activeStatus = proc_get_status($activeProc['proc']);
+            self::assertTrue($activeStatus['running']);
+            self::assertTrue(posix_kill($activeStatus['pid'], $signal));
+
+            $activeRes = $this->waitProcess($activeProc);
+            self::assertNotSame(0, $activeRes['code'], "提交中收到 {$label} 后必须非零退出");
+            self::assertDirectoryDoesNotExist($dist . '/.release-txn');
+            self::assertSame($before, $this->snapshotDist($dist, 'v1.0.0'), "提交中取消（{$label}）后正式制品与登记必须保持原状");
+        }
+    }
+
     /**
      * @return array{dir: string, archive_sha256: string, sbom_sha256: string, manifest_sha256: string}
      */
@@ -361,16 +461,6 @@ final class ReleasePublishTest extends TestCase
         $sbomSha = hash_file('sha256', $sbomPath);
         self::assertIsString($sbomSha);
 
-        $provenance = json_encode([
-            'builder' => ['id' => 'test/' . $seed],
-            'subjects' => [
-                ['name' => $pkg . '.tar.gz', 'digest' => ['sha256' => $archiveSha]],
-                ['name' => $pkg . '.sbom.json', 'digest' => ['sha256' => $sbomSha]],
-            ],
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-        self::assertIsString($provenance);
-        file_put_contents($provenancePath, $provenance . "\n");
-
         $manifest = json_encode([
             'schema_version' => 1,
             'package' => $pkg,
@@ -382,6 +472,17 @@ final class ReleasePublishTest extends TestCase
         $manifestSha = hash_file('sha256', $manifestPath);
         self::assertIsString($manifestSha);
 
+        $provenance = json_encode([
+            'builder' => ['id' => 'test/' . $seed],
+            'subjects' => [
+                ['name' => $pkg . '.tar.gz', 'digest' => ['sha256' => $archiveSha]],
+                ['name' => $pkg . '.sbom.json', 'digest' => ['sha256' => $sbomSha]],
+                ['name' => $pkg . '.release-manifest.json', 'digest' => ['sha256' => $manifestSha]],
+            ],
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        self::assertIsString($provenance);
+        file_put_contents($provenancePath, $provenance . "\n");
+
         return [
             'dir' => $stageDir,
             'archive_sha256' => $archiveSha,
@@ -390,11 +491,17 @@ final class ReleasePublishTest extends TestCase
         ];
     }
 
-    private function assertDistPaired(string $dist, string $version, string $expectedArchiveSha, string $expectedSbomSha): void
-    {
+    private function assertDistPaired(
+        string $dist,
+        string $version,
+        string $expectedArchiveSha,
+        string $expectedSbomSha,
+        string $expectedManifestSha,
+    ): void {
         $pkg = 'sandadmin-' . $version;
         self::assertSame($expectedArchiveSha, hash_file('sha256', $dist . '/' . $pkg . '.tar.gz'));
         self::assertSame($expectedSbomSha, hash_file('sha256', $dist . '/' . $pkg . '.sbom.json'));
+        self::assertSame($expectedManifestSha, hash_file('sha256', $dist . '/' . $pkg . '.release-manifest.json'));
 
         $prov = json_decode((string) file_get_contents($dist . '/' . $pkg . '.provenance.json'), true);
         self::assertIsArray($prov);
@@ -408,6 +515,7 @@ final class ReleasePublishTest extends TestCase
         }
         self::assertSame($expectedArchiveSha, $subjects[$pkg . '.tar.gz'] ?? null);
         self::assertSame($expectedSbomSha, $subjects[$pkg . '.sbom.json'] ?? null);
+        self::assertSame($expectedManifestSha, $subjects[$pkg . '.release-manifest.json'] ?? null);
 
         $manifest = json_decode((string) file_get_contents($dist . '/' . $pkg . '.release-manifest.json'), true);
         self::assertIsArray($manifest);

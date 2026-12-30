@@ -69,10 +69,11 @@ cleanup_build_dirs() {
     fi
 }
 handle_build_signal() {
-    local signal="$1"
-    local status="$2"
+    local status="$1"
     if [ -n "${PUBLISH_PID:-}" ] && kill -0 "$PUBLISH_PID" 2>/dev/null; then
-        kill -s "$signal" "$PUBLISH_PID" 2>/dev/null || true
+        # 非交互 shell 后台子进程默认忽略 SIGINT；统一向发布子进程发送 SIGTERM，
+        # 确保无论处于启动窗口、排队等锁还是提交阶段都能立即中止并回滚。
+        kill -s TERM "$PUBLISH_PID" 2>/dev/null || true
         wait "$PUBLISH_PID" 2>/dev/null || true
         PUBLISH_PID=""
     fi
@@ -80,9 +81,9 @@ handle_build_signal() {
     exit "$status"
 }
 trap 'cleanup_build_dirs' EXIT
-trap 'handle_build_signal INT 130' INT
-trap 'handle_build_signal TERM 143' TERM
-trap 'handle_build_signal HUP 129' HUP
+trap 'handle_build_signal 130' INT
+trap 'handle_build_signal 143' TERM
+trap 'handle_build_signal 129' HUP
 
 echo "== 1/8 导出 HEAD 到 $WORK"
 git -C "$ROOT" archive --format=tar "--prefix=$PKG/" HEAD | tar -x -C "$WORK"
@@ -296,14 +297,20 @@ echo "PASS 生产启动守卫自检通过\n";
 ' "$SRC"
 
 if [ "$SELF_CHECK" = "1" ]; then
-    # --self-check 也产出权威发行清单、SBOM 与 provenance（subjects 只含 sbom），
-    # 供 dependency-audit job 上传 artifact 验证元数据链可用；统一加 self-check
-    # 后缀，绝不覆盖同版本已发布归档配对的正式元数据。
-    cp "$RELEASE_MANIFEST" "$DIST/$PKG.self-check.release-manifest.json"
-    php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$DIST" --version "$VERSION-self-check"
+    # --self-check 输出到独立子目录 $DIST/self-check/，与正式发行根目录完全隔离，
+    # 绝不覆盖任何合法正式版本（包括带 -self-check 后缀的版本）的归档、登记或元数据。
+    SELF_CHECK_DIR="$DIST/self-check"
+    mkdir -p "$SELF_CHECK_DIR"
+    SELF_CHECK_MANIFEST="$SELF_CHECK_DIR/$PKG.release-manifest.json"
+    cp "$RELEASE_MANIFEST" "$SELF_CHECK_MANIFEST"
+    php "$ROOT/tools/build-release-metadata.php" \
+        --src "$SRC" \
+        --dist "$SELF_CHECK_DIR" \
+        --version "$VERSION" \
+        --manifest "$SELF_CHECK_MANIFEST"
     rm -rf "$WORK"
     # $ 变量名后紧跟全角字符时必须加大括号，否则 bash 把多字节首字节并进变量名
-    echo "OK 自检通过（${PKG}，未产出制品）"
+    echo "OK 自检通过（${PKG}，未产出制品，元数据目录：${SELF_CHECK_DIR}）"
     exit 0
 fi
 
@@ -317,10 +324,16 @@ php "$ROOT/tools/check-release-artifact.php" \
     --artifact="$TMP_OUT" \
     --strip-manifest="$ROOT/tools/dev-only-paths.txt" \
     --release-manifest="$RELEASE_MANIFEST"
-cp "$RELEASE_MANIFEST" "$TMP_RELEASE_DIR/$PKG.release-manifest.json"
-# subjects 含 tar.gz 与 sbom 的 sha256，须在 $WORK 清理前生成
+TMP_MANIFEST="$TMP_RELEASE_DIR/$PKG.release-manifest.json"
+cp "$RELEASE_MANIFEST" "$TMP_MANIFEST"
+# subjects 含 tar.gz、sbom 与 release-manifest 的 sha256，须在 $WORK 清理前生成
 # （SBOM 读剥离副本内的 lockfile，口径与制品内容一致）
-php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$TMP_RELEASE_DIR" --version "$VERSION" --artifact "$TMP_OUT"
+php "$ROOT/tools/build-release-metadata.php" \
+    --src "$SRC" \
+    --dist "$TMP_RELEASE_DIR" \
+    --version "$VERSION" \
+    --artifact "$TMP_OUT" \
+    --manifest "$TMP_MANIFEST"
 
 PUBLISH_ARGS=(--dist "$DIST" --stage "$TMP_RELEASE_DIR" --version "$VERSION")
 if [ -n "${SAND_RELEASE_PUBLISH_FAIL_AFTER:-}" ]; then

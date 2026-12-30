@@ -50,8 +50,9 @@ final class PackageTrustBuildTest extends TestCase
         $root = dirname(__DIR__, 6);
         $content = file_get_contents($root . '/tools/build-release.sh');
         self::assertIsString($content);
-        self::assertStringContainsString('$DIST/$PKG.self-check.release-manifest.json', $content);
-        self::assertStringContainsString('--version "$VERSION-self-check"', $content);
+        self::assertStringContainsString('SELF_CHECK_DIR="$DIST/self-check"', $content);
+        self::assertStringContainsString('--dist "$SELF_CHECK_DIR"', $content);
+        self::assertStringNotContainsString('--version "$VERSION-self-check"', $content);
         self::assertStringNotContainsString('cp "$RELEASE_MANIFEST" "$DIST/$PKG.release-manifest.json"', $content);
     }
 

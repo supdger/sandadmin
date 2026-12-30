@@ -67,17 +67,6 @@ final class ReleasePublisher
             throw new \RuntimeException("无法创建制品目录：{$dist}");
         }
 
-        $lockPath = $dist . '/' . self::LOCK_FILE;
-        $lockFp = fopen($lockPath, 'c+');
-        if ($lockFp === false) {
-            throw new \RuntimeException("无法打开锁文件：{$lockPath}");
-        }
-
-        if (!flock($lockFp, LOCK_EX)) {
-            fclose($lockFp);
-            throw new \RuntimeException("无法获取发行提交排他锁：{$lockPath}");
-        }
-
         $signalInterrupted = false;
         $installSignalHandlers = function () use (&$signalInterrupted): void {
             if (!function_exists('pcntl_signal')) {
@@ -90,12 +79,30 @@ final class ReleasePublisher
                 $signalInterrupted = true;
             };
             foreach ([SIGINT, SIGTERM, SIGHUP] as $sig) {
-                pcntl_signal($sig, $handler);
+                // 第 3 参数 false 禁用 SA_RESTART，确保阻塞调用不会忽略取消信号
+                pcntl_signal($sig, $handler, false);
             }
         };
+        // 必须在获取排他锁之前安装信号处理器，避免排队等锁时丢失取消信号
         $installSignalHandlers();
 
+        $lockPath = $dist . '/' . self::LOCK_FILE;
+        $lockFp = fopen($lockPath, 'c+');
+        if ($lockFp === false) {
+            throw new \RuntimeException("无法打开锁文件：{$lockPath}");
+        }
+
+        // 非阻塞轮询获取排他锁，排队期间收到 SIGINT/SIGTERM/SIGHUP 立即退出
+        while (!flock($lockFp, LOCK_EX | LOCK_NB)) {
+            if ($signalInterrupted) {
+                fclose($lockFp);
+                throw new \RuntimeException('等待发行锁期间收到终止信号，取消发行提交');
+            }
+            usleep(20_000);
+        }
+
         try {
+            $this->assertNotInterrupted($signalInterrupted);
             // 先处理任何强杀残留的未完成事务，确保起始状态一致
             $recovered = $this->recoverPendingTransaction($dist);
             if ($options['recover']) {
@@ -133,7 +140,13 @@ final class ReleasePublisher
             $archiveSha256 = $this->verifyStageSet($stage, $pkg, $archiveName, $sbomName, $provenanceName, $manifestName);
 
             if ($options['hold_lock_ms'] > 0) {
-                usleep($options['hold_lock_ms'] * 1000);
+                $remainingUs = $options['hold_lock_ms'] * 1000;
+                while ($remainingUs > 0) {
+                    $this->assertNotInterrupted($signalInterrupted);
+                    $chunk = min(20_000, $remainingUs);
+                    usleep($chunk);
+                    $remainingUs -= $chunk;
+                }
             }
             $this->assertNotInterrupted($signalInterrupted);
 
@@ -169,6 +182,7 @@ final class ReleasePublisher
 
             // 4. 在事务保护下串行提交整套制品与登记
             try {
+                $this->assertNotInterrupted($signalInterrupted);
                 $this->installFile($stage . '/' . $archiveName, $dist . '/' . $archiveName);
                 $this->maybeInjectFailure('after-archive', $options, $signalInterrupted);
 
@@ -190,6 +204,7 @@ final class ReleasePublisher
                 $this->maybeInjectFailure('after-releases', $options, $signalInterrupted);
 
                 // 5. 全部制品与登记均已原子落盘，此时才结束事务并清理旧备份
+                $this->assertNotInterrupted($signalInterrupted);
                 $this->commitTransaction($dist);
             } catch (\Throwable $e) {
                 $this->recoverPendingTransaction($dist);
@@ -220,7 +235,8 @@ final class ReleasePublisher
 
         $archiveSha256 = hash_file('sha256', $stage . '/' . $archiveName);
         $sbomSha256 = hash_file('sha256', $stage . '/' . $sbomName);
-        if (!is_string($archiveSha256) || !is_string($sbomSha256)) {
+        $manifestSha256 = hash_file('sha256', $stage . '/' . $manifestName);
+        if (!is_string($archiveSha256) || !is_string($sbomSha256) || !is_string($manifestSha256)) {
             throw new \RuntimeException('无法计算暂存区制品 sha256');
         }
 
@@ -248,11 +264,14 @@ final class ReleasePublisher
         if (($subjects[$sbomName] ?? null) !== $sbomSha256) {
             throw new \RuntimeException("暂存区 provenance 与 SBOM sha256 不一致：{$sbomName}");
         }
+        if (($subjects[$manifestName] ?? null) !== $manifestSha256) {
+            throw new \RuntimeException("暂存区 provenance 与权威发行清单 sha256 不一致：{$manifestName}");
+        }
 
         $manifestRaw = file_get_contents($stage . '/' . $manifestName);
         $manifest = is_string($manifestRaw) ? json_decode($manifestRaw, true) : null;
-        if (!is_array($manifest) || ($manifest['package'] ?? null) !== $pkg) {
-            throw new \RuntimeException("暂存区权威发行清单 package 不匹配：{$manifestName}");
+        if (!is_array($manifest) || ($manifest['package'] ?? null) !== $pkg || !is_array($manifest['files'] ?? null)) {
+            throw new \RuntimeException("暂存区权威发行清单 package 或结构非法：{$manifestName}");
         }
 
         return $archiveSha256;
