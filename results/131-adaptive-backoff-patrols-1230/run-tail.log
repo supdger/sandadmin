@@ -1,0 +1,7 @@
+backoff-wrap.sh syntax OK
+Wrapped /Users/supdger/Library/LaunchAgents/com.assistant.agyfix.plist
+Reloaded com.assistant.agyfix
+Wrapped /Users/supdger/Library/LaunchAgents/com.assistant.autofix.plist
+Reloaded com.assistant.autofix
+Wrapped /Users/supdger/Library/LaunchAgents/com.assistant.autoaudit.plist
+Reloaded com.assistant.autoaudit
