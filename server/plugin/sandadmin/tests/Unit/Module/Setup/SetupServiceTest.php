@@ -542,6 +542,59 @@ final class SetupServiceTest extends TestCase
         }
     }
 
+    public function testBootstrapBundledPluginsRejectsUnmetDependenciesAndKernelApi(): void
+    {
+        $writePlugin = function (string $app, array $extra): string {
+            $pluginDir = $this->root . '/plugin/' . $app;
+            mkdir($pluginDir, 0o755, true);
+            $manifestJson = json_encode(array_merge([
+                'app' => $app,
+                'name' => $app,
+                'version' => '1.0.0',
+                'kernel_api_min' => '1.0.0',
+                'kernel_api_max' => '1.9.9',
+                'databases' => ['pgsql', 'mysql'],
+            ], $extra), JSON_UNESCAPED_UNICODE);
+            self::assertIsString($manifestJson);
+            file_put_contents($pluginDir . '/manifest.json', $manifestJson);
+
+            return $manifestJson;
+        };
+
+        try {
+            foreach ([
+                'sand-needs-missing' => [
+                    'requires' => ['sand-missing' => '1.0.0,1.9.9'],
+                    'expect' => '依赖插件未安装',
+                ],
+                'sand-wrong-kernel' => [
+                    'kernel_api_min' => '2.0.0',
+                    'kernel_api_max' => '2.0.0',
+                    'expect' => 'kernel_api',
+                ],
+            ] as $app => $case) {
+                $manifestJson = $writePlugin($app, array_diff_key($case, ['expect' => true]));
+                $dbal = \Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+                $dbal->executeStatement('CREATE TABLE sand_system_plugin (code TEXT NOT NULL, version TEXT NOT NULL, state TEXT NOT NULL)');
+                try {
+                    SetupService::bootstrapBundledPluginsInConnection($dbal, 'mysql', $this->root, [
+                        'plugin_versions' => [$app => '1.0.0'],
+                        'plugin_manifest_sha256' => [$app => hash('sha256', $manifestJson)],
+                    ]);
+                    self::fail('安装条件不满足的随包插件必须拒绝入账：' . $app);
+                } catch (SetupException $error) {
+                    self::assertSame(422, $error->status);
+                    self::assertSame('VALIDATION_FAILED', $error->errorCode);
+                    self::assertStringContainsString($case['expect'], $error->getMessage());
+                } finally {
+                    $dbal->close();
+                }
+            }
+        } finally {
+            \Sandadmin\Contract\Build\AssemblyBuilder::removeTree($this->root . '/plugin');
+        }
+    }
+
     public function testBundledMigrationPlanIncludesHostAndPluginNamespaces(): void
     {
         $hostDir = $this->root . '/plugin/sandadmin/database/migrations/mysql';

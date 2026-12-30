@@ -16,6 +16,7 @@ use Sandadmin\Contract\Build\AssemblyPublisher;
 use Sandadmin\Contract\Build\AssemblyVerification;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\GeneratedIntegrity;
+use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\Auth\WeakPasswordList;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
 use Sandadmin\Infra\BuildKind;
@@ -194,6 +195,9 @@ final class SetupService
         }
         ksort($pluginVersions, SORT_STRING);
 
+        $registry = new DbalPluginRegistry($dbal);
+        /** @var array<string, string>|null $availableVersions */
+        $availableVersions = null;
         /** @var array<string, array{version: string, display_name: string, manifest_sha256: string, migration_dir: string|null}> $plugins */
         $plugins = [];
         foreach ($pluginVersions as $app => $version) {
@@ -246,6 +250,18 @@ final class SetupService
                     422,
                 );
             }
+            $availableVersions ??= array_merge($registry->installedVersions(), $pluginVersions);
+            $gateProblems = self::bundledPluginGateProblems($packageManifest, $availableVersions);
+            if ($gateProblems !== []) {
+                throw new SetupException(
+                    ErrorText::detail('setup_bundled_plugin_requirements_unmet', [
+                        'plugin' => $app,
+                        'reason' => implode('；', $gateProblems),
+                    ]),
+                    ErrorCodeRegistry::VALIDATION_FAILED,
+                    422,
+                );
+            }
             $decoded = json_decode($manifestRaw, true);
             $displayName = is_array($decoded) && is_string($decoded['name'] ?? null) && trim($decoded['name']) !== ''
                 ? trim($decoded['name'])
@@ -291,10 +307,40 @@ final class SetupService
             }
         }
 
-        $registry = new DbalPluginRegistry($dbal);
         foreach ($plugins as $app => $plugin) {
             $registry->recordInstall($app, $plugin['display_name'], $plugin['version'], $plugin['manifest_sha256']);
         }
+    }
+
+    /**
+     * 与一般离线安装闸同口径核对核心 API 与插件依赖；同一签名装配内随包携带的
+     * 依赖版本视为本次可一起入账，装配外依赖必须已经在账本中安装。
+     *
+     * @param array<string, string> $availableVersions 已安装或同批随包插件版本
+     * @return list<string>
+     */
+    private static function bundledPluginGateProblems(PluginPackageManifest $manifest, array $availableVersions): array
+    {
+        $problems = [];
+        if (!KernelApiVersion::satisfies($manifest->kernelApiMin, $manifest->kernelApiMax)) {
+            $problems[] = '插件要求 kernel_api ' . $manifest->kernelApiMin . '~' . $manifest->kernelApiMax
+                . '，当前宿主 ' . KernelApiVersion::CURRENT;
+        }
+        foreach ($manifest->requires as $dep => $range) {
+            $ends = explode(',', $range);
+            $depMin = trim($ends[0]);
+            $depMax = trim($ends[1] ?? '');
+            $depVersion = $availableVersions[$dep] ?? null;
+            if ($depVersion === null) {
+                $problems[] = '依赖插件未安装：' . $dep . '（要求 ' . $range . '）';
+            } elseif (!KernelApiVersion::isSemver($depVersion)
+                || KernelApiVersion::compare($depVersion, $depMin) < 0
+                || KernelApiVersion::compare($depVersion, $depMax) > 0) {
+                $problems[] = '依赖插件 ' . $dep . ' 版本 ' . $depVersion . ' 不在区间 ' . $range;
+            }
+        }
+
+        return $problems;
     }
 
     /**
@@ -326,7 +372,11 @@ final class SetupService
             }
             $pluginSchema = MigrationSchema::fromFile($schemaFile, $dialect);
             $pluginDocument = $pluginSchema->document();
-            $namespace = $pluginDocument['namespaces'][$app] ?? null;
+            $pluginNamespaces = $pluginDocument['namespaces'] ?? null;
+            if (!is_array($pluginNamespaces)) {
+                throw new \RuntimeException('随包插件迁移结构清单缺少 namespaces：' . $app);
+            }
+            $namespace = $pluginNamespaces[$app] ?? null;
             if (!is_array($namespace)) {
                 throw new \RuntimeException('随包插件迁移结构清单缺少命名空间：' . $app);
             }
