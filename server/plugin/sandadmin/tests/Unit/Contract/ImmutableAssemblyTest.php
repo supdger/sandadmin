@@ -1896,7 +1896,10 @@ PHP;
             (string) file_get_contents($serverRoot . '/plugin/sandadmin/config/plugin-routes.generated.json'),
         );
 
-        // 3. 在只读装配根下模拟服务重启：必须能完整且验签通过地加载现役代次 R1（不拒启）。
+        // 3. 装配根仍带写位时模拟服务重启：门禁先恢复只读边界，再完整验签加载现役代次 R1。
+        if (!is_dir($serverRoot . '/runtime')) {
+            mkdir($serverRoot . '/runtime', 0o755, true);
+        }
         $chmodRecursive = static function (string $dir, int $dirMode, int $fileMode) use (&$chmodRecursive): void {
             foreach (scandir($dir) ?: [] as $entry) {
                 if ($entry === '.' || $entry === '..') {
@@ -1911,7 +1914,7 @@ PHP;
             }
             chmod($dir, $dirMode);
         };
-        $chmodRecursive($assemblyRoot, 0o555, 0o444);
+        $chmodRecursive($assemblyRoot, 0o755, 0o644);
         try {
             $paths = \Sandadmin\Infra\KernelPaths::fromHostRoot($serverRoot);
             $snapshot = \Sandadmin\Infra\AssemblyIntegrityGuard::verify($paths);
@@ -1920,6 +1923,9 @@ PHP;
             $frozenRoutesJson = $snapshot->content($paths->hostRoot('plugin/sandadmin/config/plugin-routes.generated.json'));
             self::assertIsString($frozenRoutesJson);
             self::assertStringNotContainsString('sand-hello', $frozenRoutesJson);
+            $rootPermissions = fileperms($assemblyRoot);
+            self::assertIsInt($rootPermissions);
+            self::assertSame(0, $rootPermissions & 0o222);
         } finally {
             $chmodRecursive($assemblyRoot, 0o755, 0o644);
         }

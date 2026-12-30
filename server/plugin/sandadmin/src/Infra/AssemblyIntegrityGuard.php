@@ -76,7 +76,20 @@ final class AssemblyIntegrityGuard
             if (self::realDirectory($paths->assemblyRoot()) !== $requiredRoot) {
                 throw KernelLocationException::invalidAssembly($active, '生产构建只允许使用随包只读装配根目录');
             }
-            self::assertReadOnlyTree($paths->assemblyRoot());
+            try {
+                self::assertReadOnlyTree($paths->assemblyRoot());
+            } catch (KernelLocationException $error) {
+                // 受控升级会先恢复写权限；进程被 SIGKILL 时 shell 的 EXIT 清理没有机会执行。
+                // 启动门禁只在做不到时拒启：能与升级互斥锁串行完成去写位，就先恢复只读边界。
+                if (!self::restoreReadOnlyTree($paths)) {
+                    throw $error;
+                }
+                try {
+                    self::assertReadOnlyTree($paths->assemblyRoot());
+                } catch (KernelLocationException) {
+                    throw $error;
+                }
+            }
         }
         if ($paths->pluginDir() !== $paths->hostRoot('plugin')) {
             throw KernelLocationException::invalidAssembly($active, '装配机制启用时插件目录必须是宿主 plugin/');
@@ -671,6 +684,64 @@ final class AssemblyIntegrityGuard
         }
 
         return self::normalizePath($real);
+    }
+
+    /**
+     * 升级强杀后的启动自恢复：只有拿到与 tools/upgrade-assembly.sh 相同的互斥锁，
+     * 才把写位重新摘掉。拿不到锁说明升级可能仍在写，启动必须继续 fail-closed。
+     */
+    private static function restoreReadOnlyTree(KernelPaths $paths): bool
+    {
+        $runtimeDir = $paths->hostRoot('runtime');
+        if (!is_dir($runtimeDir) || is_link($runtimeDir)) {
+            return false;
+        }
+        $handle = @fopen($runtimeDir . '/assembly-upgrade.lock', 'c');
+        if ($handle === false) {
+            return false;
+        }
+        if (!flock($handle, LOCK_EX | LOCK_NB)) {
+            fclose($handle);
+
+            return false;
+        }
+        try {
+            return self::removeWriteBits($paths->assemblyRoot());
+        } finally {
+            flock($handle, LOCK_UN);
+            fclose($handle);
+        }
+    }
+
+    private static function removeWriteBits(string $path): bool
+    {
+        if (is_link($path)) {
+            return true;
+        }
+        $permissions = fileperms($path);
+        if (!is_int($permissions)) {
+            return false;
+        }
+        if (($permissions & 0o222) !== 0 && !@chmod($path, ($permissions & 0o7777) & ~0o222)) {
+            return false;
+        }
+        if (!is_dir($path)) {
+            return is_file($path);
+        }
+        $entries = scandir($path);
+        if (!is_array($entries)) {
+            return false;
+        }
+        foreach ($entries as $entry) {
+            if ($entry === '.' || $entry === '..') {
+                continue;
+            }
+            if (!self::removeWriteBits($path . '/' . $entry)) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /** 生产装配根连同所有代次成员都必须对运行账户只读。 */
