@@ -1,23 +1,21 @@
 # 本机自动巡检审合最新快照
 
-- 更新时间：2026-12-29 23:08:17 EST
+- 更新时间：2026-12-29 23:34:30 EST
 - 本轮合入主干：无
-- 本轮退回/未合：#269(Sol_reject)
+- 本轮退回/未合：#258(Sol_reject)
 
-## Sol 批次 (269)
+## Sol 批次 (258)
 - 审定顺序：MERGE_ORDER: NONE
 
 MERGE_ORDER: NONE
 
-**PR 269：不通过。** 已按实际 diff 审查 `73bd4fe4f5dc`。本地 `origin/main` `92703ace99ad` 是该提交的祖先，可无冲突快进，`git diff --check` 通过。权限与 MCP 路由未发现 P0/P1。以下 P1 阻断合入。
+**PR #258 未通过。** 基于候选 `4594bee6` 的实际 Git diff 和提交源码审查，相对本地 `origin/main` `92703ace` 的只读三方检查未发现合并冲突。确认两项 P1。
 
-- **旧迁移可能误结案。** 当前结构清单已排除历史 AI 表。MySQL 0015 建表成功、回执落库前中断时，`abort` 可以把仍留有 `sand_ai_usage` 的数据库判为已恢复。最低验收：用可信的历史结构分别校验 `abort` 原态和 `finalize` 终态。MySQL 8.4 回归须覆盖 DDL 已提交但缺回执的窗口，确认恢复前保留开放意图。 [MigrationRunner.php:768](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Infra/Migration/MigrationRunner.php:768) · [MigrationRunner.php:1118](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Infra/Migration/MigrationRunner.php:1118) · [MigrationRunner.php:1152](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Infra/Migration/MigrationRunner.php:1152)
-- **取消发行后仍可能提交。** 只读复现确认，后台 PHP 在等待发行锁时会丢失 `SIGINT`，随后继续执行，父进程却返回 `130`。最低验收：覆盖排队和提交中收到 `SIGINT`、`SIGTERM` 的行为，确认子进程退出、正式制品与登记保持取消前状态。 [build-release.sh:71](/Users/supdger/agent-work/assistant/auto-audit-work/repo/tools/build-release.sh:71) · [build-release.sh:335](/Users/supdger/agent-work/assistant/auto-audit-work/repo/tools/build-release.sh:335) · [publish-release.php:76](/Users/supdger/agent-work/assistant/auto-audit-work/repo/tools/publish-release.php:76)
-- **自检可覆盖正式发行元数据。** `v1.0.0` 的自检与合法正式版本 `v1.0.0-self-check` 共用 SBOM 和 provenance 文件名。最低验收：隔离自检输出路径，回归确认自检后正式制品、登记和摘要配对均保持一致。 [build-release.sh:298](/Users/supdger/agent-work/assistant/auto-audit-work/repo/tools/build-release.sh:298)
-- **直接发行入口接受错配清单。** 归档和 SBOM 有摘要校验，发行清单只核对包名，因此同版本另一构建的清单也能提交。最低验收：直接入口拒绝错配清单，正式制品和发行登记保持原状。 [publish-release.php:245](/Users/supdger/agent-work/assistant/auto-audit-work/repo/tools/publish-release.php:245)
+1. **随包插件迁移会阻断宿主升级和首装重试。** 首装将插件迁移写入共享账本，宿主迁移命令仍只加载 `host` 目录。内存复核确认，账本含已应用的插件迁移时，一致性检查会以找不到迁移文件为由拒绝继续。最低验收要求在 MySQL 8.4 和 PostgreSQL 实库验证两条路径：随包首装成功后可执行标准宿主升级，插件迁移提交后、创建管理员前中断也能重试完成。全程保留账本校验，已应用的 DDL 不重复执行。 [SetupService.php:289](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Module/Setup/SetupService.php:289) · [MigrationCommand.php:97](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Infra/Migration/MigrationCommand.php:97) · [LedgerConsistency.php:43](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Infra/Migration/LedgerConsistency.php:43)
+2. **多插件首装部分入账后，服务重启会阻断安装恢复。** 插件逐个提交安装记录。首条提交后、安装锁落盘前中断，启动守卫会把部分账本当作完整集合，与签名清单严格比对，导致 Webman Worker 拒启。内存复核确认部分集合会被拒绝。最低验收要求在双库分别用至少两个随包插件，在首条入账后注入中断。完整重启后须能继续安装、完成全部入账并落锁，落锁后仍严格校验完整集合。 [SetupService.php:310](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Module/Setup/SetupService.php:310) · [ContractIntegrityGuard.php:145](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Bootstrap/ContractIntegrityGuard.php:145) · [AssemblyManifest.php:596](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Contract/Build/AssemblyManifest.php:596)
 
-全程只读。未重跑双库和完整发行流程，GitHub 最新检查与审批状态未能复核。
+`./repo` 未修改。未重跑双库集成测试，未执行合并或部署。
 
-模型记录：主 Agent 为 `gpt-6.2-sol / high / openai`。子任务 `database_permissions`、`release_ci` 均请求继承父配置，实际记录相同。
+模型记录：主 Agent 为 `gpt-6.2-sol / high / openai`。子任务 `solhigh__assembly_integrity` 和 `solhigh__setup_release` 均请求 `gpt-6.1-sol / high`，实际均为 `gpt-6.1-sol / high / openai`。
 
 === RUN COMPLETE ===
