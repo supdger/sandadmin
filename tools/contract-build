@@ -283,30 +283,43 @@ if ($verifyTarget !== null) {
             exit(2);
         }
         if ($activateRequested) {
-            // 共享宿主产物与激活指针都属于发布临界区：先持租约，再写任何共享文件。
+            // 共享宿主产物与激活指针都属于发布临界区：先持租约，再恢复可能被强杀中断的残留提交。
             $publishLease = AssemblyPublishLease::acquire($assemblyRoot, 300.0);
-        }
-        if ($refreshHostArtifacts) {
-            $artifactBackup = RuntimeArtifactBackup::capture($repoRoot, ContractBuild::runtimeArtifactPaths($managedPlugins));
-        }
-        if ($refreshHostArtifacts) {
-            $refreshReport = ContractBuild::build(
+            AssemblyPublisher::recoverInterruptedCommit(
+                $assemblyRoot,
                 $repoRoot,
-                write: true,
-                managedPlugins: $managedPlugins,
-                runtimeOnly: true,
+                new AssemblyVerification(
+                    trustFile: $effectiveTrust,
+                    requireSignature: $buildKind === 'compiled' || $signingKey !== null || $signingCommand !== null,
+                    expectedBuildKind: $buildKind,
+                ),
+                $publishLease,
             );
-            foreach ($refreshReport['warnings'] as $warning) {
+        }
+        $hostFileOverrides = null;
+        if ($refreshHostArtifacts) {
+            // 仅在内存中渲染运行期契约产物，构建与签名候选期间绝不改写现役磁盘文件；
+            // 真正落盘推迟到 activate() 最终提交临界区内，由持久化提交意图保护。
+            $renderReport = ContractBuild::renderRuntimeArtifacts($repoRoot, $managedPlugins);
+            foreach ($renderReport['warnings'] as $warning) {
                 fwrite(STDERR, '  warning: ' . $warning . "\n");
             }
-            if ($refreshReport['result'] !== 'ok') {
-                $detail = implode('；', array_merge($refreshReport['problems'], $refreshReport['conflicts']));
+            if ($renderReport['result'] !== 'ok') {
+                $detail = implode('；', array_merge($renderReport['problems'], $renderReport['conflicts']));
                 throw new \RuntimeException('宿主运行期契约产物刷新失败' . ($detail === '' ? '' : '：' . $detail));
             }
+            $candidateRuntimeBackup = RuntimeArtifactBackup::fromFiles($repoRoot, $renderReport['files']);
+            $hostFileOverrides = [];
+            foreach ($renderReport['files'] as $repoRelative => $bytes) {
+                if (str_starts_with($repoRelative, 'server/')) {
+                    $hostFileOverrides[substr($repoRelative, strlen('server/'))] = $bytes;
+                }
+            }
+        } else {
+            // 封入候选代次自己的运行期产物快照；回退任意历史代次时按目标代次恢复，
+            // 不能拿当前代次保存的“上一现场”代替目标代次。
+            $candidateRuntimeBackup = RuntimeArtifactBackup::capture($repoRoot, ContractBuild::runtimeArtifactPaths($managedPlugins));
         }
-        // 封入候选代次自己的运行期产物快照；回退任意历史代次时按目标代次恢复，
-        // 不能拿当前代次保存的“上一现场”代替目标代次。
-        $candidateRuntimeBackup = RuntimeArtifactBackup::capture($repoRoot, ContractBuild::runtimeArtifactPaths($managedPlugins));
         $config = new AssemblyConfig(
             releaseId: $releaseId,
             managedPlugins: $managedPlugins,
@@ -319,6 +332,7 @@ if ($verifyTarget !== null) {
             signingCommand: is_string($signingCommand) ? $signingCommand : null,
             pluginSetMode: $pluginSetMode,
             runtimeBackup: $candidateRuntimeBackup->toDocument(),
+            hostFileOverrides: $hostFileOverrides,
         );
         $report = AssemblyBuilder::buildCandidate($repoRoot, $assemblyRoot, $config);
         foreach (array_merge($report['problems'], $report['conflicts']) as $problem) {
@@ -336,6 +350,7 @@ if ($verifyTarget !== null) {
                 $expectedPrevious,
                 $config->verification($repoRoot . '/server'),
                 $publishLease,
+                applyRuntimeArtifacts: $refreshHostArtifacts,
             );
             $report['activated'] = $pointer;
             echo 'PASS 不可变装配构建并原子激活完成（' . $pointer['release_id'] . '）' . "\n";
@@ -343,52 +358,6 @@ if ($verifyTarget !== null) {
             echo 'PASS 不可变装配候选目录构建完成（' . $report['release_id'] . '，' . count($report['artifacts']) . ' 个成员）' . "\n";
         }
     } catch (\Throwable $error) {
-        if ($artifactBackup instanceof RuntimeArtifactBackup) {
-            $mayRestore = $publishLease instanceof AssemblyPublishLease;
-            $holdingCommit = false;
-            if ($publishLease instanceof AssemblyPublishLease) {
-                try {
-                    // 回滚也占住发布提交临界区，防止恢复过程中租约到期后被另一发布者接管。
-                    $publishLease->beginCommit();
-                    $holdingCommit = true;
-                } catch (\Throwable) {
-                    $mayRestore = false;
-                }
-            }
-            try {
-                if ($mayRestore && $candidateReleaseId !== null) {
-                    try {
-                        $activePointer = AssemblyPublisher::readPointer($effectivePointer);
-                        if (($activePointer['release_id'] ?? null) === $candidateReleaseId) {
-                            $mayRestore = false;
-                        }
-                    } catch (\Throwable) {
-                        // 临界区内不存在并发写入方；指针不可读不阻止恢复本进程改写前的产物。
-                    }
-                }
-                if ($mayRestore) {
-                    try {
-                        $artifactBackup->restore();
-                    } catch (\Throwable $restoreError) {
-                        $error = new \RuntimeException(
-                            $error->getMessage() . '；运行期产物回滚失败：' . $restoreError->getMessage(),
-                            0,
-                            $error,
-                        );
-                    }
-                } else {
-                    $error = new \RuntimeException(
-                        $error->getMessage() . '；发布租约已失效或本候选已激活，未回滚共享运行期产物',
-                        0,
-                        $error,
-                    );
-                }
-            } finally {
-                if ($holdingCommit) {
-                    $publishLease?->endCommit();
-                }
-            }
-        }
         $report = ['result' => 'failed', 'problems' => [$error->getMessage()]];
         fwrite(STDERR, 'FAIL ' . $error->getMessage() . "\n");
         $exitCode = 1;

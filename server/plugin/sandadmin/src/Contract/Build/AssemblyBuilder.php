@@ -226,7 +226,12 @@ final class AssemblyBuilder
             ksort($manifestHashes);
             $artifactPaths = array_keys($artifactHashes);
             sort($artifactPaths);
-            $hostFileHashes = self::collectHostFileHashes($serverRoot, array_keys($pluginStems), $assemblyRoot);
+            $hostFileHashes = self::collectHostFileHashes(
+                $serverRoot,
+                array_keys($pluginStems),
+                $assemblyRoot,
+                $config->hostFileOverrides,
+            );
 
             $manifestPayload = [
                 'contract_version' => AssemblyManifest::CONTRACT_VERSION,
@@ -290,10 +295,15 @@ final class AssemblyBuilder
      * 只登记配置文件、契约生成物、翻译和受管插件登记入口；装配区自身永不纳入。
      *
      * @param list<string> $managedPlugins
+     * @param array<string, string>|null $hostFileOverrides 候选构建期内存覆盖字节（server 相对路径 => 字节）
      * @return array<string, string> server 相对路径 => sha256
      */
-    private static function collectHostFileHashes(string $serverRoot, array $managedPlugins, string $assemblyRoot): array
-    {
+    private static function collectHostFileHashes(
+        string $serverRoot,
+        array $managedPlugins,
+        string $assemblyRoot,
+        ?array $hostFileOverrides = null,
+    ): array {
         $rootReal = realpath($serverRoot);
         if (!is_string($rootReal)) {
             return [];
@@ -364,6 +374,14 @@ final class AssemblyBuilder
         }
         foreach (self::bootEntryHashes($rootReal, $managedPlugins) as $path => $hash) {
             $files[$path] = $hash;
+        }
+        if ($hostFileOverrides !== null) {
+            foreach ($hostFileOverrides as $relative => $bytes) {
+                if ($relative === 'plugin/sandadmin/contract/openapi.yaml') {
+                    continue;
+                }
+                $files[$relative] = hash('sha256', $bytes);
+            }
         }
         ksort($files, SORT_STRING);
 

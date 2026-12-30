@@ -1059,12 +1059,12 @@ PHP;
         fclose($pipes[0]);
 
         $pluginRoutesFile = $this->workRoot . '/server/plugin/sandadmin/config/plugin-routes.generated.json';
+        $beforeRoutesRaw = (string) file_get_contents($pluginRoutesFile);
         $deadline = microtime(true) + 10;
-        $refreshed = false;
+        $waitingForSign = false;
         while (microtime(true) < $deadline) {
-            $raw = is_file($pluginRoutesFile) ? file_get_contents($pluginRoutesFile) : false;
-            if (is_string($raw) && str_contains($raw, 'sand-hello') && is_file($assemblyRoot . '/.publish/lease.json')) {
-                $refreshed = true;
+            if (is_dir($assemblyRoot . '/candidates/rel_race_stale') && is_file($assemblyRoot . '/.publish/lease.json')) {
+                $waitingForSign = true;
                 break;
             }
             $status = proc_get_status($process);
@@ -1073,7 +1073,9 @@ PHP;
             }
             usleep(50000);
         }
-        $this->assertTrue($refreshed, '第一位升级方未进入签名等待或未刷新宿主产物');
+        $this->assertTrue($waitingForSign, '第一位升级方未进入签名等待');
+        // 候选签名阶段尚未切指针，现役宿主产物必须保持原样不被提前改写。
+        $this->assertSame($beforeRoutesRaw, (string) file_get_contents($pluginRoutesFile));
 
         $leaseFile = $assemblyRoot . '/.publish/lease.json';
         $lease = json_decode((string) file_get_contents($leaseFile), true);
@@ -1550,6 +1552,397 @@ PHP;
         file_put_contents($trustFile, $json . "\n");
 
         return [base64_encode($secret), $trustFile];
+    }
+
+    public function testFrozenSnapshotPreventsMixedGenerationOnWorkerBoot(): void
+    {
+        [$secret, $trustFile] = self::ed25519TrustFixture($this->workRoot);
+        $serverRoot = $this->workRoot . '/server';
+        $assemblyRoot = $serverRoot . '/assembly';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+        file_put_contents($serverRoot . '/build-manifest.json', "{\"build_kind\":\"compiled\"}\n");
+        mkdir($serverRoot . '/config/plugin/sandadmin', 0o755, true);
+        file_put_contents($serverRoot . '/config/plugin/sandadmin/assembly.php', "<?php\nreturn ['enabled' => true];\n");
+        copy($trustFile, $serverRoot . '/plugin/sandadmin/config/package-trust-root.json');
+
+        $r1Render = ContractBuild::renderRuntimeArtifacts($this->workRoot, []);
+        self::assertSame('ok', $r1Render['result']);
+        $r1Backup = RuntimeArtifactBackup::fromFiles($this->workRoot, $r1Render['files']);
+        $r1Overrides = [];
+        foreach ($r1Render['files'] as $rel => $bytes) {
+            if (str_starts_with($rel, 'server/')) {
+                $r1Overrides[substr($rel, strlen('server/'))] = $bytes;
+            }
+        }
+        mkdir($serverRoot . '/plugin/sandadmin/src', 0o755, true);
+        $kernelVersion = \Sandadmin\Infra\KernelPaths::fromHostRoot($serverRoot)->kernelVersion();
+        $r1Config = new AssemblyConfig(
+            releaseId: 'rel_same_gen_v1',
+            managedPlugins: [],
+            kernelVersion: $kernelVersion,
+            buildKind: 'compiled',
+            signingKey: $secret,
+            signingKeyId: 'unit-assembly-v1',
+            trustFile: $trustFile,
+            pluginSetMode: 'host_baseline',
+            runtimeBackup: $r1Backup->toDocument(),
+            hostFileOverrides: $r1Overrides,
+        );
+        $r1Build = AssemblyBuilder::buildCandidate($this->workRoot, $assemblyRoot, $r1Config);
+        self::assertSame('ok', $r1Build['result'], implode("\n", $r1Build['problems']));
+        AssemblyPublisher::activate(
+            $r1Build['candidate_dir'],
+            $assemblyRoot,
+            $pointerFile,
+            null,
+            $r1Config->verification($serverRoot),
+            null,
+            applyRuntimeArtifacts: true,
+        );
+
+        // 先在独立子进程中冻结 R1 快照，再在宿主磁盘上发布含新增插件路由的 R2，
+        // 随后在冻结 R1 快照的同一进程模拟 Worker 重载/补建，验证路由、权限、调用器与就绪报告全为 R1。
+        $script = $this->workRoot . '/probe-frozen-reload.php';
+        $fixtureDir = self::fixtureDir('sand-hello');
+        $autoload = self::repoRoot() . '/server/vendor/autoload.php';
+        $code = <<<'PHP'
+<?php
+declare(strict_types=1);
+define('BASE_PATH', realpath(__SERVER_ROOT__) ?: __SERVER_ROOT__);
+require __AUTOLOAD__;
+$workRoot = __WORK_ROOT__;
+$serverRoot = $workRoot . '/server';
+$assemblyRoot = $serverRoot . '/assembly';
+$pointerFile = $assemblyRoot . '/current.json';
+$trustFile = __TRUST_FILE__;
+$secret = __SECRET__;
+$fixtureDir = __FIXTURE_DIR__;
+
+$chmodTree = static function (string $dir, int $dirMode, int $fileMode) use (&$chmodTree): void {
+    foreach (scandir($dir) ?: [] as $entry) {
+        if ($entry === '.' || $entry === '..') {
+            continue;
+        }
+        $path = $dir . '/' . $entry;
+        if (is_dir($path)) {
+            $chmodTree($path, $dirMode, $fileMode);
+        } else {
+            chmod($path, $fileMode);
+        }
+    }
+    chmod($dir, $dirMode);
+};
+$chmodTree($assemblyRoot, 0o555, 0o444);
+$paths = \Sandadmin\Infra\KernelPaths::fromHostRoot($serverRoot);
+$snapshot = \Sandadmin\Infra\AssemblyIntegrityGuard::verify($paths);
+if ($snapshot === null) {
+    fwrite(STDERR, "snapshot is null\n");
+    exit(1);
+}
+\Sandadmin\Infra\AssemblyConfig::mount($snapshot, ['route']);
+$chmodTree($assemblyRoot, 0o755, 0o644);
+
+// 模拟主进程已冻结 R1 后，外部受控升级工具将磁盘与 current.json 切换到含新增路由的 R2。
+$copyTree = static function (string $src, string $dst) use (&$copyTree): void {
+    if (!is_dir($dst)) {
+        mkdir($dst, 0o755, true);
+    }
+    foreach (scandir($src) ?: [] as $entry) {
+        if ($entry === '.' || $entry === '..') {
+            continue;
+        }
+        $from = $src . '/' . $entry;
+        $to = $dst . '/' . $entry;
+        if (is_dir($from)) {
+            $copyTree($from, $to);
+        } else {
+            copy($from, $to);
+        }
+    }
+};
+$copyTree($fixtureDir, $serverRoot . '/plugin/sand-hello');
+
+$r2Render = \Sandadmin\Contract\Build\ContractBuild::renderRuntimeArtifacts($workRoot, ['sand-hello']);
+$r2Backup = \Sandadmin\Contract\Build\RuntimeArtifactBackup::fromFiles($workRoot, $r2Render['files']);
+$r2Overrides = [];
+foreach ($r2Render['files'] as $rel => $bytes) {
+    if (str_starts_with($rel, 'server/')) {
+        $r2Overrides[substr($rel, strlen('server/'))] = $bytes;
+    }
+}
+$r2Config = new \Sandadmin\Contract\Build\AssemblyConfig(
+    releaseId: 'rel_same_gen_v2',
+    managedPlugins: ['sand-hello'],
+    kernelVersion: $paths->kernelVersion(),
+    buildKind: 'compiled',
+    signingKey: $secret,
+    signingKeyId: 'unit-assembly-v1',
+    trustFile: $trustFile,
+    pluginSetMode: 'instance',
+    runtimeBackup: $r2Backup->toDocument(),
+    hostFileOverrides: $r2Overrides,
+);
+$r2Build = \Sandadmin\Contract\Build\AssemblyBuilder::buildCandidate($workRoot, $assemblyRoot, $r2Config);
+if ($r2Build['result'] !== 'ok') {
+    fwrite(STDERR, "r2 build failed\n");
+    exit(2);
+}
+\Sandadmin\Contract\Build\AssemblyPublisher::activate(
+    $r2Build['candidate_dir'],
+    $assemblyRoot,
+    $pointerFile,
+    'rel_same_gen_v1',
+    $r2Config->verification($serverRoot),
+    null,
+    applyRuntimeArtifacts: true,
+);
+
+// 模拟旧主进程下 Worker 重载/补建：挂载守卫并校验生成物与路由。
+\Sandadmin\Bootstrap\ContractIntegrityGuard::mountAssembly();
+\Sandadmin\Contract\GeneratedIntegrity::assert($serverRoot);
+\Sandadmin\Infra\AssemblyRoute::load([]);
+
+$probeResponse = \Sandadmin\Http\ReadinessProbe::respond(
+    new \Sandadmin\Infra\Health\ReadinessReport(true, null, true, 1, 0, '0001', '0001', true),
+    'ok',
+);
+$pointer = \Sandadmin\Contract\Build\AssemblyPublisher::readPointer($pointerFile);
+$routes = array_map(
+    static fn (\Webman\Route\Route $route): string => $route->getPath(),
+    \Webman\Route::getRoutes(),
+);
+echo json_encode([
+    'disk_pointer' => $pointer['release_id'] ?? null,
+    'snapshot_release' => \Sandadmin\Infra\AssemblyConfig::snapshot()?->releaseId,
+    'runtime_release' => \Sandadmin\Contract\AssemblyRuntime::current()?->releaseId(),
+    'ready_header' => $probeResponse->getHeader('X-Assembly-Release'),
+    'has_v2_route' => in_array('/api/admin/v1/plugin/sand-hello/notes', $routes, true),
+    'has_v2_permission' => \Sandadmin\Contract\Generated\PermissionRegistry::allDeclared(['sand_hello:note:view']),
+], JSON_UNESCAPED_SLASHES);
+PHP;
+        $rendered = str_replace(
+            ['__AUTOLOAD__', '__WORK_ROOT__', '__SERVER_ROOT__', '__TRUST_FILE__', '__SECRET__', '__FIXTURE_DIR__'],
+            [
+                var_export($autoload, true),
+                var_export($this->workRoot, true),
+                var_export($serverRoot, true),
+                var_export($trustFile, true),
+                var_export($secret, true),
+                var_export($fixtureDir, true),
+            ],
+            $code,
+        );
+        file_put_contents($script, $rendered);
+
+        $output = [];
+        $exitCode = 0;
+        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($script) . ' 2>&1', $output, $exitCode);
+        self::assertSame(0, $exitCode, implode("\n", $output));
+        $result = json_decode(implode("\n", $output), true);
+        self::assertIsArray($result);
+        self::assertSame('rel_same_gen_v2', $result['disk_pointer']);
+        self::assertSame('rel_same_gen_v1', $result['snapshot_release']);
+        self::assertSame('rel_same_gen_v1', $result['runtime_release']);
+        self::assertSame('rel_same_gen_v1', $result['ready_header']);
+        self::assertFalse($result['has_v2_route']);
+        self::assertFalse($result['has_v2_permission']);
+
+        // 完整重启（新进程）后，路由、就绪报告与代次统一切换到 R2。
+        $restarted = $this->probeRouteGeneration($pointerFile, 'GET', '/api/admin/v1/plugin/sand-hello/notes');
+        self::assertSame('rel_same_gen_v2', $restarted['release_id']);
+        self::assertSame('rel_same_gen_v2', $restarted['health_release']);
+        self::assertSame(1, $restarted['route_status']);
+    }
+
+    public function testInterruptedUpgradeBeforePointerSwitchKeepsActiveReleaseBootableAndAllowsSafeRetry(): void
+    {
+        if (!function_exists('posix_kill') || !defined('SIGKILL')) {
+            self::markTestSkipped('需要 posix_kill 与 SIGKILL 才能模拟强制终止');
+        }
+
+        [$secret, $trustFile] = self::ed25519TrustFixture($this->workRoot);
+        $serverRoot = $this->workRoot . '/server';
+        $assemblyRoot = $serverRoot . '/assembly';
+        $pointerFile = AssemblyPublisher::pointerFile($assemblyRoot);
+        file_put_contents($serverRoot . '/build-manifest.json', "{\"build_kind\":\"compiled\"}\n");
+        mkdir($serverRoot . '/config/plugin/sandadmin', 0o755, true);
+        file_put_contents($serverRoot . '/config/plugin/sandadmin/assembly.php', "<?php\nreturn ['enabled' => true];\n");
+        copy($trustFile, $serverRoot . '/plugin/sandadmin/config/package-trust-root.json');
+
+        // 1. 构建并激活现役代次 R1（零插件）
+        $r1Render = ContractBuild::renderRuntimeArtifacts($this->workRoot, []);
+        self::assertSame('ok', $r1Render['result']);
+        $r1Backup = RuntimeArtifactBackup::fromFiles($this->workRoot, $r1Render['files']);
+        $r1Overrides = [];
+        foreach ($r1Render['files'] as $rel => $bytes) {
+            if (str_starts_with($rel, 'server/')) {
+                $r1Overrides[substr($rel, strlen('server/'))] = $bytes;
+            }
+        }
+        mkdir($serverRoot . '/plugin/sandadmin/src', 0o755, true);
+        $kernelVersion = \Sandadmin\Infra\KernelPaths::fromHostRoot($serverRoot)->kernelVersion();
+        $r1Config = new AssemblyConfig(
+            releaseId: 'rel_kill_base',
+            managedPlugins: [],
+            kernelVersion: $kernelVersion,
+            buildKind: 'compiled',
+            signingKey: $secret,
+            signingKeyId: 'unit-assembly-v1',
+            trustFile: $trustFile,
+            pluginSetMode: 'host_baseline',
+            runtimeBackup: $r1Backup->toDocument(),
+            hostFileOverrides: $r1Overrides,
+        );
+        $r1Build = AssemblyBuilder::buildCandidate($this->workRoot, $assemblyRoot, $r1Config);
+        self::assertSame('ok', $r1Build['result']);
+        AssemblyPublisher::activate(
+            $r1Build['candidate_dir'],
+            $assemblyRoot,
+            $pointerFile,
+            null,
+            $r1Config->verification($serverRoot),
+            null,
+            applyRuntimeArtifacts: true,
+        );
+
+        // 2. 放入插件并在子进程中执行升级；在改写完现役文件后、切换指针前 SIGKILL 强制终止子进程。
+        self::copyTree(self::fixtureDir('sand-hello'), $serverRoot . '/plugin/sand-hello');
+        $killerScript = $this->workRoot . '/kill-before-switch.php';
+        $autoload = self::repoRoot() . '/server/vendor/autoload.php';
+        $killerCode = <<<'PHP'
+<?php
+declare(strict_types=1);
+require __AUTOLOAD__;
+$workRoot = __WORK_ROOT__;
+$serverRoot = $workRoot . '/server';
+$assemblyRoot = $serverRoot . '/assembly';
+$pointerFile = $assemblyRoot . '/current.json';
+$lease = \Sandadmin\Contract\Build\AssemblyPublishLease::acquire($assemblyRoot, 300.0);
+$render = \Sandadmin\Contract\Build\ContractBuild::renderRuntimeArtifacts($workRoot, ['sand-hello']);
+$backup = \Sandadmin\Contract\Build\RuntimeArtifactBackup::fromFiles($workRoot, $render['files']);
+$overrides = [];
+foreach ($render['files'] as $rel => $bytes) {
+    if (str_starts_with($rel, 'server/')) {
+        $overrides[substr($rel, strlen('server/'))] = $bytes;
+    }
+}
+$config = new \Sandadmin\Contract\Build\AssemblyConfig(
+    releaseId: 'rel_kill_next',
+    managedPlugins: ['sand-hello'],
+    kernelVersion: \Sandadmin\Infra\KernelPaths::fromHostRoot($serverRoot)->kernelVersion(),
+    buildKind: 'compiled',
+    signingKey: __SECRET__,
+    signingKeyId: 'unit-assembly-v1',
+    trustFile: __TRUST_FILE__,
+    pluginSetMode: 'instance',
+    runtimeBackup: $backup->toDocument(),
+    hostFileOverrides: $overrides,
+);
+$build = \Sandadmin\Contract\Build\AssemblyBuilder::buildCandidate($workRoot, $assemblyRoot, $config);
+\Sandadmin\Contract\Build\AssemblyPublisher::activate(
+    $build['candidate_dir'],
+    $assemblyRoot,
+    $pointerFile,
+    'rel_kill_base',
+    $config->verification($serverRoot),
+    $lease,
+    applyRuntimeArtifacts: true,
+    beforePointerSwitch: static function (): void {
+        posix_kill(getmypid(), SIGKILL);
+    },
+);
+PHP;
+        file_put_contents($killerScript, str_replace(
+            ['__AUTOLOAD__', '__WORK_ROOT__', '__SECRET__', '__TRUST_FILE__'],
+            [
+                var_export($autoload, true),
+                var_export($this->workRoot, true),
+                var_export($secret, true),
+                var_export($trustFile, true),
+            ],
+            $killerCode,
+        ));
+        $killOut = [];
+        $killExit = 0;
+        exec(escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($killerScript) . ' 2>&1', $killOut, $killExit);
+        self::assertNotSame(0, $killExit, '子进程应被 SIGKILL 强制终止');
+
+        // 确认此时指针仍在旧代次、现役文件已被改写为新代次、且存在 pending-commit.json。
+        $pointerAfterKill = AssemblyPublisher::readPointer($pointerFile);
+        self::assertSame('rel_kill_base', $pointerAfterKill['release_id'] ?? null);
+        self::assertFileExists(AssemblyPublisher::pendingCommitFile($assemblyRoot));
+        self::assertStringContainsString(
+            'sand-hello',
+            (string) file_get_contents($serverRoot . '/plugin/sandadmin/config/plugin-routes.generated.json'),
+        );
+
+        // 3. 在只读装配根下模拟服务重启：必须能完整且验签通过地加载现役代次 R1（不拒启）。
+        $chmodRecursive = static function (string $dir, int $dirMode, int $fileMode) use (&$chmodRecursive): void {
+            foreach (scandir($dir) ?: [] as $entry) {
+                if ($entry === '.' || $entry === '..') {
+                    continue;
+                }
+                $path = $dir . '/' . $entry;
+                if (is_dir($path)) {
+                    $chmodRecursive($path, $dirMode, $fileMode);
+                } else {
+                    chmod($path, $fileMode);
+                }
+            }
+            chmod($dir, $dirMode);
+        };
+        $chmodRecursive($assemblyRoot, 0o555, 0o444);
+        try {
+            $paths = \Sandadmin\Infra\KernelPaths::fromHostRoot($serverRoot);
+            $snapshot = \Sandadmin\Infra\AssemblyIntegrityGuard::verify($paths);
+            self::assertNotNull($snapshot);
+            self::assertSame('rel_kill_base', $snapshot->releaseId);
+            $frozenRoutesJson = $snapshot->content($paths->hostRoot('plugin/sandadmin/config/plugin-routes.generated.json'));
+            self::assertIsString($frozenRoutesJson);
+            self::assertStringNotContainsString('sand-hello', $frozenRoutesJson);
+        } finally {
+            $chmodRecursive($assemblyRoot, 0o755, 0o644);
+        }
+
+        // 4. 安全重试升级（复用同一 release_id 也能自动接管死进程租约、清理中断残留并激活 R2）。
+        if (!is_dir($serverRoot . '/vendor')) {
+            mkdir($serverRoot . '/vendor', 0o755, true);
+        }
+        file_put_contents(
+            $serverRoot . '/vendor/autoload.php',
+            '<?php require ' . var_export(self::repoRoot() . '/server/vendor/autoload.php', true) . ";\n",
+        );
+        if (!is_dir($this->workRoot . '/tools')) {
+            mkdir($this->workRoot . '/tools', 0o755, true);
+        }
+        copy(self::repoRoot() . '/tools/contract-build', $this->workRoot . '/tools/contract-build');
+        $keyFile = $this->workRoot . '/retry-sign.key';
+        file_put_contents($keyFile, $secret);
+        $retryCmd = escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg($this->workRoot . '/tools/contract-build')
+            . ' --assembly ' . escapeshellarg($assemblyRoot)
+            . ' --activate --build-kind compiled --plugin-set-mode instance'
+            . ' --managed-plugins sand-hello --refresh-host-artifacts'
+            . ' --release-id rel_kill_next --expected-previous rel_kill_base'
+            . ' --signing-key-file ' . escapeshellarg($keyFile)
+            . ' --signing-key-id unit-assembly-v1'
+            . ' --trust-root ' . escapeshellarg($trustFile) . ' 2>&1';
+        $retryOut = [];
+        $retryExit = 0;
+        exec($retryCmd, $retryOut, $retryExit);
+        self::assertSame(0, $retryExit, implode("\n", $retryOut));
+        self::assertFileDoesNotExist(AssemblyPublisher::pendingCommitFile($assemblyRoot));
+
+        $pointerAfterRetry = AssemblyPublisher::readPointer($pointerFile);
+        self::assertSame('rel_kill_next', $pointerAfterRetry['release_id'] ?? null);
+        $verification = new AssemblyVerification(
+            trustFile: $trustFile,
+            expectedPlugins: ['sand-hello'],
+            requireSignature: true,
+            expectedBuildKind: 'compiled',
+            serverRoot: $serverRoot,
+        );
+        $active = GeneratedIntegrity::assertAssembly($pointerFile, $verification);
+        self::assertSame('rel_kill_next', $active['release_id']);
     }
 
     private static function repoRoot(): string

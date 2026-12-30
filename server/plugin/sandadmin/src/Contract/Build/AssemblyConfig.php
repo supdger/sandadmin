@@ -21,6 +21,7 @@ final class AssemblyConfig
      * @param ?int $maxConnections 数据库总连接容量；与 workerProcesses 一起按多进程核对
      * @param string $pluginSetMode host_baseline 为干净宿主发行基线；instance 为实例账本重编装配
      * @param array<string, mixed>|null $runtimeBackup 本代次运行期产物快照；随清单签名保护，供回退恢复
+     * @param array<string, string>|null $hostFileOverrides 候选构建期尚未落盘的宿主文件字节（server 相对路径 => 字节）
      */
     public function __construct(
         public readonly string $releaseId = '',
@@ -37,6 +38,7 @@ final class AssemblyConfig
         public readonly ?string $signingCommand = null,
         public readonly string $pluginSetMode = 'instance',
         public readonly ?array $runtimeBackup = null,
+        public readonly ?array $hostFileOverrides = null,
     ) {
         if (!in_array($this->buildKind, ['development', 'compiled'], true)) {
             throw new \RuntimeException('装配构建形态只能是 development 或 compiled');
@@ -81,6 +83,7 @@ final class AssemblyConfig
             maxConnections: $this->maxConnections,
             serverRoot: $serverRoot,
             workerProcesses: $this->workerProcesses,
+            hostFileContents: $this->hostFileOverrides,
         );
     }
 }

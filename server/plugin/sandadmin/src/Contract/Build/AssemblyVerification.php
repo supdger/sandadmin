@@ -12,6 +12,7 @@ final class AssemblyVerification
 {
     /**
      * @param list<string>|null $expectedPlugins 权威安装状态给出的受管插件集合
+     * @param array<string, string>|null $hostFileContents 已冻结或待激活的宿主文件字节（server 相对路径或绝对路径 => 字节）
      */
     public function __construct(
         public readonly ?string $trustFile = null,
@@ -21,6 +22,7 @@ final class AssemblyVerification
         public readonly ?int $maxConnections = null,
         public readonly ?string $serverRoot = null,
         public readonly ?int $workerProcesses = null,
+        public readonly ?array $hostFileContents = null,
     ) {
     }
 

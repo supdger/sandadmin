@@ -71,6 +71,7 @@ final class AssemblyConfig extends Config
         self::$loaded = true;
         self::$flatCache = [];
         self::assertBootEntries($snapshot);
+        self::preloadGeneratedClasses($snapshot);
     }
 
     /** 只执行快照内存中的这一个文件；返回值不是数组时得到原值。 */
@@ -134,6 +135,29 @@ final class AssemblyConfig extends Config
         }
 
         return $tree;
+    }
+
+    /**
+     * 预加载快照冻结的契约生成类（权限、错误码、MCP 工具、插件调用器），
+     * 防止磁盘后续升级到新代次后，旧主进程补建/重载的 Worker 从磁盘 autoload 到新代次类导致混代。
+     */
+    private static function preloadGeneratedClasses(AssemblySnapshot $snapshot): void
+    {
+        $generated = [
+            'plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php' => \Sandadmin\Contract\Generated\PluginHttpInvoker::class,
+            'plugin/sandadmin/src/Contract/Generated/PermissionRegistry.php' => \Sandadmin\Contract\Generated\PermissionRegistry::class,
+            'plugin/sandadmin/src/Contract/Generated/McpToolRegistry.php' => \Sandadmin\Contract\Generated\McpToolRegistry::class,
+            'plugin/sandadmin/src/Contract/Generated/ErrorCodeRegistry.php' => \Sandadmin\Contract\Generated\ErrorCodeRegistry::class,
+        ];
+        foreach ($generated as $relative => $class) {
+            $file = $snapshot->files[$relative] ?? null;
+            if (!is_string($file) || class_exists($class, false)) {
+                continue;
+            }
+            if ($snapshot->content($file) !== null) {
+                require_once AssemblyFileStream::uriFor($file);
+            }
+        }
     }
 
     /** 自动加载文件与启动回调类都必须来自已登记文件，任何一个执行之前先全部核对。 */

@@ -377,6 +377,134 @@ final class SetupServiceTest extends TestCase
         }
     }
 
+    public function testInstallBootstrapsBundledPluginsBeforeWritingCompletionLock(): void
+    {
+        $events = [];
+        $service = new SetupService(
+            $this->root,
+            static fn (array $env): PDO => new MysqlVersionPdo('8.4.4'),
+            static function (array $env, string $root) use (&$events): int {
+                $events[] = 'migrate';
+
+                return 0;
+            },
+            static function (string $root) use (&$events): bool {
+                $events[] = 'reload';
+
+                return true;
+            },
+            static function (array $env, string $u, string $p, string $ph, string $n) use (&$events): array {
+                $events[] = 'create_admin';
+
+                return ['created' => true, 'username' => $u, 'user_id' => 1, 'existing_username' => null];
+            },
+            function (array $env, string $root) use (&$events): void {
+                // 随包插件入账必须在 install.lock 落盘之前执行，防止重载后空账本拒启
+                self::assertFalse(is_file($root . '/runtime/install.lock'));
+                $events[] = 'bootstrap_bundled_plugins';
+            },
+        );
+        $body = $this->validBody();
+        $body['db_type'] = 'mysql';
+        $body['db_port'] = '3306';
+        $result = $service->install($body);
+
+        self::assertSame(1, $result['admin_user_id']);
+        self::assertSame(['migrate', 'create_admin', 'bootstrap_bundled_plugins', 'reload'], $events);
+        self::assertTrue(is_file($this->root . '/runtime/install.lock'));
+    }
+
+    public function testBootstrapBundledPluginsRecordsLedgerForMysqlAndPgsqlAndRejectsUnsupportedDialect(): void
+    {
+        $pluginDir = $this->root . '/plugin/sand-hello';
+        mkdir($pluginDir, 0o755, true);
+        $manifestJson = json_encode([
+            'app' => 'sand-hello',
+            'name' => '示例插件',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'kernel_api_max' => '1.9.9',
+            'databases' => ['pgsql', 'mysql'],
+        ], JSON_UNESCAPED_UNICODE);
+        self::assertIsString($manifestJson);
+        file_put_contents($pluginDir . '/manifest.json', $manifestJson);
+        $manifestSha = hash('sha256', $manifestJson);
+
+        $assemblyManifest = [
+            'plugin_versions' => ['sand-hello' => '1.0.0'],
+            'plugin_manifest_sha256' => ['sand-hello' => $manifestSha],
+        ];
+
+        foreach (['mysql', 'pgsql'] as $driver) {
+            $dbal = \Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+            $dbal->executeStatement(
+                'CREATE TABLE sand_system_plugin ('
+                . 'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+                . 'code TEXT UNIQUE NOT NULL, '
+                . 'name TEXT NOT NULL, '
+                . 'version TEXT NOT NULL, '
+                . 'host_constraint TEXT NOT NULL, '
+                . 'manifest_sha256 TEXT NOT NULL, '
+                . 'state TEXT NOT NULL, '
+                . 'uninstall_time TEXT NULL, '
+                . 'update_time TEXT NULL)',
+            );
+            $dbal->executeStatement(
+                'CREATE TABLE sand_system_schedule ('
+                . 'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+                . 'plugin_code TEXT NOT NULL, '
+                . 'enabled INTEGER NOT NULL, '
+                . 'suspend_time TEXT NULL, '
+                . 'update_time TEXT NULL)',
+            );
+            $dbal->executeStatement(
+                'CREATE TABLE sand_system_plugin_extension ('
+                . 'id INTEGER PRIMARY KEY AUTOINCREMENT, '
+                . 'plugin_code TEXT NOT NULL, '
+                . 'enabled INTEGER NOT NULL, '
+                . 'suspend_time TEXT NULL, '
+                . 'update_time TEXT NULL)',
+            );
+
+            SetupService::bootstrapBundledPluginsInConnection($dbal, $driver, $this->root, $assemblyManifest);
+            $installed = \Sandadmin\Contract\Build\AssemblyPluginSetProvider::installedPluginsInConnection($dbal);
+            self::assertSame(['sand-hello'], $installed, $driver);
+            $dbal->close();
+        }
+
+        // 仅支持 pgsql 的随包插件在 mysql 上首装必须 fail-closed 拒绝
+        $pgOnlyDir = $this->root . '/plugin/sand-pg-only';
+        mkdir($pgOnlyDir, 0o755, true);
+        $pgOnlyJson = json_encode([
+            'app' => 'sand-pg-only',
+            'name' => 'PG 专用插件',
+            'version' => '1.0.0',
+            'kernel_api_min' => '1.0.0',
+            'kernel_api_max' => '1.9.9',
+            'databases' => ['pgsql'],
+        ], JSON_UNESCAPED_UNICODE);
+        self::assertIsString($pgOnlyJson);
+        file_put_contents($pgOnlyDir . '/manifest.json', $pgOnlyJson);
+        $dbal = \Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
+        try {
+            SetupService::bootstrapBundledPluginsInConnection($dbal, 'mysql', $this->root, [
+                'plugin_versions' => ['sand-pg-only' => '1.0.0'],
+                'plugin_manifest_sha256' => ['sand-pg-only' => hash('sha256', $pgOnlyJson)],
+            ]);
+            self::fail('不支持 mysql 的随包插件在 mysql 首装时必须拒绝');
+        } catch (SetupException $error) {
+            self::assertSame(422, $error->status);
+            self::assertSame('VALIDATION_FAILED', $error->errorCode);
+        } finally {
+            $dbal->close();
+            @unlink($pluginDir . '/manifest.json');
+            @rmdir($pluginDir);
+            @unlink($pgOnlyDir . '/manifest.json');
+            @rmdir($pgOnlyDir);
+            @rmdir($this->root . '/plugin');
+        }
+    }
+
     /** @return array<string, string> */
     private function validBody(): array
     {

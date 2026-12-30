@@ -41,13 +41,16 @@ final class AssemblyPublishLease
             $leaseFile = self::leaseFile($root);
             $current = self::readState($leaseFile);
             $now = microtime(true);
-            if ($current !== null && $current['expires_at'] > $now) {
+            if ($current !== null && $current['expires_at'] > $now && !self::isDeadLocalOwner($current)) {
                 throw new \RuntimeException('ASSEMBLY_LEASE_BUSY: 已有发布者持有装配发布租约');
             }
 
+            $host = gethostname();
+            $hostName = is_string($host) && $host !== '' ? $host : 'localhost';
+            $pid = getmypid();
             $lease = new self(
                 assemblyRoot: $root,
-                owner: gethostname() . '-' . getmypid() . '-' . bin2hex(random_bytes(8)),
+                owner: $hostName . '-' . $pid . '-' . bin2hex(random_bytes(8)),
                 fenceToken: ($current['fence_token'] ?? 0) + 1,
                 expiresAt: $now + $ttlSeconds,
             );
@@ -55,6 +58,8 @@ final class AssemblyPublishLease
                 'owner' => $lease->owner,
                 'fence_token' => $lease->fenceToken,
                 'expires_at' => $lease->expiresAt,
+                'host' => $hostName,
+                'pid' => is_int($pid) ? $pid : 0,
             ]);
 
             return $lease;
@@ -151,7 +156,7 @@ final class AssemblyPublishLease
         }
     }
 
-    /** @return array{owner: string, fence_token: int, expires_at: float}|null */
+    /** @return array{owner: string, fence_token: int, expires_at: float, host?: string, pid?: int}|null */
     private static function readState(string $leaseFile): ?array
     {
         if (!is_file($leaseFile)) {
@@ -171,11 +176,44 @@ final class AssemblyPublishLease
         if (!is_string($owner) || !is_int($fence) || (!is_float($expires) && !is_int($expires))) {
             throw new \RuntimeException('发布租约台账缺少有效字段');
         }
+        $state = ['owner' => $owner, 'fence_token' => $fence, 'expires_at' => (float) $expires];
+        if (is_string($decoded['host'] ?? null) && $decoded['host'] !== '') {
+            $state['host'] = $decoded['host'];
+        }
+        if (is_int($decoded['pid'] ?? null) && $decoded['pid'] > 0) {
+            $state['pid'] = $decoded['pid'];
+        }
 
-        return ['owner' => $owner, 'fence_token' => $fence, 'expires_at' => (float) $expires];
+        return $state;
     }
 
-    /** @param array{owner: string, fence_token: int, expires_at: float} $state */
+    /**
+     * 同机原持锁进程若已被强制终止（ESRCH），允许新发布者按更高 fence_token 接管，
+     * 避免升级中断后安全重试被已死进程的租约阻塞。
+     *
+     * @param array{owner: string, fence_token: int, expires_at: float, host?: string, pid?: int} $state
+     */
+    private static function isDeadLocalOwner(array $state): bool
+    {
+        if (!isset($state['host'], $state['pid']) || !function_exists('posix_kill') || !function_exists('posix_get_last_error')) {
+            return false;
+        }
+        $host = gethostname();
+        if (!is_string($host) || $host === '' || $state['host'] !== $host) {
+            return false;
+        }
+        $pid = $state['pid'];
+        if ($pid <= 0 || $pid === getmypid()) {
+            return false;
+        }
+        if (@posix_kill($pid, 0)) {
+            return false;
+        }
+
+        return posix_get_last_error() === 3;
+    }
+
+    /** @param array{owner: string, fence_token: int, expires_at: float, host?: string, pid?: int} $state */
     private static function writeState(string $leaseFile, array $state): void
     {
         $encoded = json_encode($state, JSON_UNESCAPED_SLASHES);

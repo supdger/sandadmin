@@ -18,6 +18,22 @@ final class RuntimeArtifactBackup
     }
 
     /**
+     * 从内存渲染结果直接构造完整快照，避免候选构建阶段先改写现役磁盘文件。
+     * @param array<string, string> $files 仓内相对路径 => 完整字节
+     */
+    public static function fromFiles(string $repoRoot, array $files): self
+    {
+        $normalized = [];
+        foreach ($files as $relative => $bytes) {
+            self::assertRelative($relative);
+            $normalized[$relative] = $bytes;
+        }
+        ksort($normalized, SORT_STRING);
+
+        return new self(rtrim($repoRoot, '/'), $normalized);
+    }
+
+    /**
      * @param list<string> $paths 仓内相对路径
      */
     public static function capture(string $repoRoot, array $paths): self
@@ -130,7 +146,13 @@ final class RuntimeArtifactBackup
         return array_keys($this->files);
     }
 
-    /** 恢复全部快照；恢复失败直接抛出，禁止把半新半旧状态报成可启动。 */
+    /** @return array<string, string|null> 仓内相对路径 => 字节 */
+    public function files(): array
+    {
+        return $this->files;
+    }
+
+    /** 恢复全部快照；使用同目录临时文件 + rename 原子替换，绝不留半写文件。 */
     public function restore(): void
     {
         foreach ($this->files as $relative => $bytes) {
@@ -148,8 +170,14 @@ final class RuntimeArtifactBackup
             if (!is_dir($parent) && !mkdir($parent, 0o755, true) && !is_dir($parent)) {
                 throw new \RuntimeException('运行期契约产物回滚目录创建失败：' . $relative);
             }
-            if (file_put_contents($absolute, $bytes, LOCK_EX) === false) {
+            $stage = $parent . '/.' . basename($absolute) . '.stage-' . getmypid() . '-' . bin2hex(random_bytes(4));
+            if (file_put_contents($stage, $bytes, LOCK_EX) === false) {
+                @unlink($stage);
                 throw new \RuntimeException('运行期契约产物回滚写入失败：' . $relative);
+            }
+            if (!rename($stage, $absolute)) {
+                @unlink($stage);
+                throw new \RuntimeException('运行期契约产物原子替换失败：' . $relative);
             }
         }
     }

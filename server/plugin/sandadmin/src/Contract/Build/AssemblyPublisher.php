@@ -18,6 +18,7 @@ use Sandadmin\Contract\SourceHash;
 final class AssemblyPublisher
 {
     public const POINTER_FILE = 'current.json';
+    public const PENDING_COMMIT_FILE = '.publish/pending-commit.json';
 
     /** 编译制品随包装配根；必须位于 Webman 配置递归扫描树之外。 */
     public static function defaultRoot(string $serverRoot): string
@@ -31,6 +32,49 @@ final class AssemblyPublisher
         return rtrim($assemblyRoot, '/') . '/' . self::POINTER_FILE;
     }
 
+    /** 发布提交意图文件：<assemblyRoot>/.publish/pending-commit.json。 */
+    public static function pendingCommitFile(string $assemblyRoot): string
+    {
+        return rtrim($assemblyRoot, '/') . '/' . self::PENDING_COMMIT_FILE;
+    }
+
+    /**
+     * 读取未完成的发布提交意图；不存在返回 null，损坏则 fail-closed 抛异常。
+     * @return array{previous_release_id: string|null, target_release_id: string, target_manifest_sha256: string}|null
+     */
+    public static function readPendingCommit(string $assemblyRoot): ?array
+    {
+        $file = self::pendingCommitFile($assemblyRoot);
+        if (!is_file($file)) {
+            return null;
+        }
+        if (is_link($file)) {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 发布提交意图禁止符号链接');
+        }
+        $raw = @file_get_contents($file);
+        if (!is_string($raw) || trim($raw) === '') {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 发布提交意图不可读或为空');
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 发布提交意图 JSON 解析失败');
+        }
+        $previous = $decoded['previous_release_id'] ?? null;
+        $target = $decoded['target_release_id'] ?? null;
+        $targetHash = $decoded['target_manifest_sha256'] ?? null;
+        if (($previous !== null && (!is_string($previous) || !self::validReleaseId($previous)))
+            || !is_string($target) || !self::validReleaseId($target)
+            || !is_string($targetHash) || preg_match('/^[a-f0-9]{64}$/', $targetHash) !== 1) {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 发布提交意图字段非法');
+        }
+
+        return [
+            'previous_release_id' => $previous,
+            'target_release_id' => $target,
+            'target_manifest_sha256' => $targetHash,
+        ];
+    }
+
     /** 构建、发布、指针解析与回退共用同一代次标识规则。 */
     public static function validReleaseId(string $releaseId): bool
     {
@@ -39,6 +83,10 @@ final class AssemblyPublisher
 
     /**
      * 校验候选目录并原子切换激活指针。
+     * 若 applyRuntimeArtifacts 为 true，在最终提交临界区内先持久化提交意图、
+     * 再原子落盘目标代次的运行期契约产物、最后原子切换指针并清理意图文件。
+     *
+     * @param (\Closure(string, string): void)|null $beforePointerSwitch 测试钩子：写完现役文件后、切换指针前触发
      * @return PointerPayload
      */
     public static function activate(
@@ -48,6 +96,8 @@ final class AssemblyPublisher
         ?string $expectedPrevious = null,
         ?AssemblyVerification $verification = null,
         ?AssemblyPublishLease $lease = null,
+        bool $applyRuntimeArtifacts = false,
+        ?\Closure $beforePointerSwitch = null,
     ): array {
         self::assertPointerLocation($assemblyRoot, $pointerFile);
         $verification ??= new AssemblyVerification();
@@ -83,6 +133,22 @@ final class AssemblyPublisher
                 }
             }
 
+            $targetBackup = null;
+            $repoRoot = null;
+            if ($applyRuntimeArtifacts) {
+                $backupFile = $releaseDir . '/runtime-backup.json';
+                if (!is_file($backupFile)) {
+                    throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 目标代次缺少运行期产物快照 runtime-backup.json');
+                }
+                $serverRoot = $verification->serverRoot ?? self::inferServerRoot($assemblyRoot);
+                if ($serverRoot === null) {
+                    throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 同步运行期产物快照需要 serverRoot');
+                }
+                $repoRoot = dirname(str_replace('\\', '/', $serverRoot));
+                $targetBackup = self::readRuntimeBackupFile($backupFile, $repoRoot);
+                $targetBackup->assertComplete();
+            }
+
             $manifestHash = SourceHash::hashFile($releaseDir . '/' . AssemblyManifest::MANIFEST_FILE);
             $pointer = self::pointerPayload(
                 $releaseId,
@@ -98,9 +164,132 @@ final class AssemblyPublisher
                     throw new \RuntimeException('ASSEMBLY_MISMATCH: 发布临界区内前置代次发生变化');
                 }
                 self::assertExpectedPrevious($beforeCommitId, $expectedPrevious);
-                self::writePointerAtomic($pointerFile, $pointer);
+
+                if ($targetBackup !== null) {
+                    $previousBackup = RuntimeArtifactBackup::capture((string) $repoRoot, $targetBackup->paths());
+                    $pendingFile = self::pendingCommitFile($assemblyRoot);
+                    self::writeJsonAtomic($pendingFile, [
+                        'previous_release_id' => $currentId,
+                        'target_release_id' => $releaseId,
+                        'target_manifest_sha256' => $manifestHash,
+                        'started_at' => gmdate('c'),
+                    ]);
+                    try {
+                        $targetBackup->restore();
+                        if ($beforePointerSwitch !== null) {
+                            $beforePointerSwitch->__invoke($releaseId, $pointerFile);
+                        }
+                        self::writePointerAtomic($pointerFile, $pointer);
+                        @unlink($pendingFile);
+                    } catch (\Throwable $error) {
+                        $pointerSwitched = false;
+                        try {
+                            $after = self::readPointer($pointerFile);
+                            $pointerSwitched = ($after['release_id'] ?? null) === $releaseId;
+                        } catch (\Throwable) {
+                            $pointerSwitched = false;
+                        }
+                        if (!$pointerSwitched) {
+                            try {
+                                $previousBackup->restore();
+                                @unlink($pendingFile);
+                            } catch (\Throwable $restoreError) {
+                                throw new \RuntimeException(
+                                    $error->getMessage() . '；且现役运行期产物恢复失败：' . $restoreError->getMessage(),
+                                    0,
+                                    $error,
+                                );
+                            }
+                        } else {
+                            @unlink($pendingFile);
+                        }
+                        throw $error;
+                    }
+                } else {
+                    if ($beforePointerSwitch !== null) {
+                        $beforePointerSwitch->__invoke($releaseId, $pointerFile);
+                    }
+                    self::writePointerAtomic($pointerFile, $pointer);
+                }
 
                 return $pointer;
+            } finally {
+                $lease->endCommit();
+            }
+        } finally {
+            if ($ownLease) {
+                $lease->release();
+            }
+        }
+    }
+
+    /**
+     * 恢复上次被强制终止（如 SIGKILL）中断的发布提交：
+     * - 若指针尚未切到目标代次，则按已验签现役代次的 runtime-backup.json 恢复现役产物，
+     *   并清理未激活的中断目标目录；
+     * - 若指针已切到目标代次，仅清理残留提交意图文件。
+     */
+    public static function recoverInterruptedCommit(
+        string $assemblyRoot,
+        string $repoRoot,
+        ?AssemblyVerification $verification = null,
+        ?AssemblyPublishLease $lease = null,
+    ): bool {
+        $pending = self::readPendingCommit($assemblyRoot);
+        if ($pending === null) {
+            return false;
+        }
+        $ownLease = $lease === null;
+        $lease ??= AssemblyPublishLease::acquire($assemblyRoot);
+        try {
+            $lease->beginCommit();
+            try {
+                $pending = self::readPendingCommit($assemblyRoot);
+                if ($pending === null) {
+                    return false;
+                }
+                $pointerFile = self::pointerFile($assemblyRoot);
+                $current = self::readPointer($pointerFile);
+                $currentId = $current['release_id'] ?? null;
+                $targetId = $pending['target_release_id'];
+                $previousId = $pending['previous_release_id'];
+
+                if ($currentId === $targetId) {
+                    @unlink(self::pendingCommitFile($assemblyRoot));
+
+                    return true;
+                }
+
+                if ($currentId !== null && $previousId === $currentId) {
+                    $prevDir = self::releaseDir($assemblyRoot, $currentId);
+                    $memberVerification = new AssemblyVerification(
+                        trustFile: $verification?->trustFile,
+                        requireSignature: $verification !== null && $verification->requireSignature,
+                        expectedBuildKind: $verification?->expectedBuildKind,
+                    );
+                    AssemblyManifest::verifyDirectory($prevDir, $memberVerification);
+                    $prevBackupFile = $prevDir . '/runtime-backup.json';
+                    if (is_file($prevBackupFile)) {
+                        $prevBackup = self::readRuntimeBackupFile($prevBackupFile, $repoRoot);
+                        $prevBackup->assertComplete();
+                        $prevBackup->restore();
+                    }
+                }
+
+                if ($targetId !== $currentId) {
+                    $candidateDir = rtrim($assemblyRoot, '/') . '/candidates/' . $targetId;
+                    if (is_dir($candidateDir)) {
+                        self::removeDirectoryTree($candidateDir);
+                    }
+                    $unactivatedRelease = rtrim($assemblyRoot, '/') . '/releases/' . $targetId;
+                    if (is_dir($unactivatedRelease)) {
+                        self::removeDirectoryTree($unactivatedRelease);
+                    }
+                }
+
+                @unlink(self::pendingCommitFile($assemblyRoot));
+
+                return true;
             } finally {
                 $lease->endCommit();
             }
@@ -352,20 +541,70 @@ final class AssemblyPublisher
      */
     private static function writePointerAtomic(string $pointerFile, array $pointer): void
     {
-        $pointerDir = dirname($pointerFile);
-        if (!is_dir($pointerDir) && !mkdir($pointerDir, 0o755, true) && !is_dir($pointerDir)) {
-            throw new \RuntimeException('无法创建指针目录：' . $pointerDir);
+        self::writeJsonAtomic($pointerFile, $pointer);
+    }
+
+    /**
+     * @param array<string, mixed> $payload
+     */
+    private static function writeJsonAtomic(string $targetFile, array $payload): void
+    {
+        $targetDir = dirname($targetFile);
+        if (!is_dir($targetDir) && !mkdir($targetDir, 0o755, true) && !is_dir($targetDir)) {
+            throw new \RuntimeException('无法创建目录：' . $targetDir);
         }
 
-        $content = AssemblyManifest::encodeJson($pointer);
-        $stageFile = $pointerDir . '/.' . basename($pointerFile) . '.stage-' . getmypid() . '-' . bin2hex(random_bytes(4));
+        $content = AssemblyManifest::encodeJson($payload);
+        $stageFile = $targetDir . '/.' . basename($targetFile) . '.stage-' . getmypid() . '-' . bin2hex(random_bytes(4));
         if (file_put_contents($stageFile, $content, LOCK_EX) === false) {
             @unlink($stageFile);
-            throw new \RuntimeException('无法写入暂存指针文件：' . $stageFile);
+            throw new \RuntimeException('无法写入暂存文件：' . $stageFile);
         }
-        if (!rename($stageFile, $pointerFile)) {
+        if (!rename($stageFile, $targetFile)) {
             @unlink($stageFile);
-            throw new \RuntimeException('无法原子切换激活指针：' . $pointerFile);
+            throw new \RuntimeException('无法原子替换文件：' . $targetFile);
         }
+    }
+
+    private static function readRuntimeBackupFile(string $backupFile, string $repoRoot): RuntimeArtifactBackup
+    {
+        $raw = @file_get_contents($backupFile);
+        $decoded = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($decoded)) {
+            throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 运行期产物快照不可读或非法');
+        }
+        $document = [];
+        foreach ($decoded as $key => $value) {
+            if (!is_string($key)) {
+                throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 运行期产物快照字段名非法');
+            }
+            $document[$key] = $value;
+        }
+
+        return RuntimeArtifactBackup::fromDocument($repoRoot, $document);
+    }
+
+    private static function removeDirectoryTree(string $dir): void
+    {
+        if (!is_dir($dir) || is_link($dir)) {
+            return;
+        }
+        $entries = scandir($dir);
+        if (is_array($entries)) {
+            foreach ($entries as $entry) {
+                if ($entry === '.' || $entry === '..') {
+                    continue;
+                }
+                $path = $dir . '/' . $entry;
+                if (is_dir($path) && !is_link($path)) {
+                    self::removeDirectoryTree($path);
+                } else {
+                    @chmod($path, 0o644);
+                    @unlink($path);
+                }
+            }
+        }
+        @chmod($dir, 0o755);
+        @rmdir($dir);
     }
 }

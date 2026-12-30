@@ -216,6 +216,131 @@ final class ContractBuild
     }
 
     /**
+     * 仅在内存中渲染运行期契约产物，不改写任何现役磁盘文件。
+     * 用于装配候选构建与签名阶段，彻底避免切指针前污染现役代次。
+     *
+     * @param list<string>|null $managedPlugins
+     * @return array{
+     *   result: string,
+     *   conflicts: list<string>,
+     *   problems: list<string>,
+     *   warnings: list<string>,
+     *   files: array<string, string>,
+     *   source_hash: string,
+     * }
+     */
+    public static function renderRuntimeArtifacts(string $repoRoot, ?array $managedPlugins = null): array
+    {
+        $serverRoot = $repoRoot . '/server';
+        $report = [
+            'result' => 'ok',
+            'conflicts' => [],
+            'problems' => [],
+            'warnings' => [],
+            'files' => [],
+            'source_hash' => '',
+        ];
+
+        $collection = $managedPlugins !== null
+            ? self::collectManaged($repoRoot, $serverRoot, $managedPlugins)
+            : self::collect($repoRoot, $serverRoot);
+        $report['problems'] = $collection['problems'];
+        $report['warnings'] = $collection['warnings'];
+        if ($collection['problems'] !== []) {
+            $report['result'] = 'failed';
+            return $report;
+        }
+
+        $docs = $collection['docs'];
+        $conflicts = ConflictCheck::check($docs, $collection['plugin_stems']);
+        $report['conflicts'] = $conflicts;
+        if ($conflicts !== []) {
+            $report['result'] = 'failed';
+            return $report;
+        }
+
+        $sourceHash = SourceHash::compute($collection['sources']);
+        $report['source_hash'] = $sourceHash;
+        $sourceLabels = array_keys($collection['sources']);
+
+        $hostOps = [];
+        $pluginOps = [];
+        $connectionRows = [];
+        $routeBindings = [];
+        foreach ($docs as $source => $doc) {
+            if ($source !== 'host') {
+                $pluginOps[$source] ??= [];
+            }
+            foreach ($doc['operations'] as $op) {
+                if ($source === 'host') {
+                    $hostOps[] = $op;
+                } else {
+                    $pluginOps[$source][] = $op;
+                    $routeBindings[] = [
+                        'plugin' => $source,
+                        'method' => strtoupper($op['method']),
+                        'path' => $op['path'],
+                        'handler' => $op['handler'],
+                        'permission_kind' => $op['permission_kind'],
+                        'permission_codes' => $op['permission_codes'],
+                    ];
+                }
+            }
+            foreach ($doc['connections'] as $conn) {
+                $connectionRows[] = [
+                    'plugin' => $source,
+                    'name' => $conn['name'],
+                    'connections_per_process' => $conn['connections_per_process'],
+                ];
+            }
+        }
+
+        $permissions = ConflictCheck::collectPermissions($docs);
+        $catalog = ConflictCheck::collectErrors($docs);
+        $tools = ConflictCheck::collectTools($docs);
+        $tree = [];
+        foreach ($docs as $doc) {
+            foreach ($doc['tree'] as $node) {
+                $tree[] = $node;
+            }
+        }
+        $sidebar = $docs['host']['sidebar'] ?? [];
+        $adminCodes = $docs['host']['admin'] ?? [];
+
+        $embeddedContract = file_get_contents($repoRoot . '/contract/openapi.yaml');
+        if ($embeddedContract === false) {
+            throw new \RuntimeException('契约源文件不可读：' . $repoRoot . '/contract/openapi.yaml');
+        }
+        $files = [
+            'server/plugin/sandadmin/contract/openapi.yaml' => $embeddedContract,
+            'server/plugin/sandadmin/config/route.generated.php' => PhpEmit::emitRoutes($hostOps, $sourceLabels, $sourceHash),
+            'server/plugin/sandadmin/config/plugin-routes.generated.json' => PhpEmit::emitPluginRoutes($collection['route_entries'], $routeBindings, $sourceLabels, $sourceHash),
+            'server/plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php' => PhpEmit::emitPluginHttpInvoker($routeBindings, $sourceLabels, $sourceHash),
+            'server/plugin/sandadmin/config/connection-budget.generated.json' => PhpEmit::emitConnectionBudget($connectionRows, $sourceLabels, $sourceHash),
+            'server/plugin/sandadmin/src/Contract/Generated/PermissionRegistry.php' => PhpEmit::emitPermissionRegistry($permissions, $tree, $adminCodes, $sidebar, $sourceLabels, $sourceHash),
+            'server/plugin/sandadmin/src/Contract/Generated/McpToolRegistry.php' => PhpEmit::emitMcpRegistry($tools, $sourceLabels, $sourceHash),
+            'server/plugin/sandadmin/src/Contract/Generated/ErrorCodeRegistry.php' => PhpEmit::emitErrorRegistry($catalog, $sourceLabels, $sourceHash),
+            'server/plugin/sandadmin/resource/translations/zh_CN/error.php' => PhpEmit::emitErrorTranslations($catalog, $sourceLabels, $sourceHash),
+        ];
+        foreach ($pluginOps as $app => $ops) {
+            $pluginBase = "server/plugin/{$app}/config";
+            $files["{$pluginBase}/route.generated.php"] = PhpEmit::emitPluginRouteTable($ops, $sourceLabels, $sourceHash);
+            $files["{$pluginBase}/route.php"] = PhpEmit::emitPluginRouteShell($app, $sourceLabels, $sourceHash);
+        }
+
+        $runtimePaths = array_flip(self::runtimeArtifactPaths(array_keys($pluginOps)));
+        foreach (array_keys($files) as $rel) {
+            if (!isset($runtimePaths[$rel])) {
+                unset($files[$rel]);
+            }
+        }
+        ksort($files, SORT_STRING);
+        $report['files'] = $files;
+
+        return $report;
+    }
+
+    /**
      * --check：产物与当前源逐字节比对，不写任何文件。
      * @return array{result: string, mismatches: list<string>, warnings: list<string>, problems: list<string>}
      */

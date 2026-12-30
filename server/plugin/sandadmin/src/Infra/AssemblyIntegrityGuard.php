@@ -90,7 +90,8 @@ final class AssemblyIntegrityGuard
         self::assertManifestShape($paths, $active, $manifest);
         $members = self::readMembers($active, $manifest);
         $configRoots = self::configRoots($paths);
-        $hostFiles = self::verifyHostFiles($paths, $active, $manifest, $configRoots);
+        $recoveryBackups = self::readInterruptedCommitBackups($paths, $active, $manifest);
+        $hostFiles = self::verifyHostFiles($paths, $active, $manifest, $configRoots, $recoveryBackups);
         $files = $hostFiles['paths'];
 
         return new AssemblySnapshot(
@@ -269,10 +270,16 @@ final class AssemblyIntegrityGuard
      *
      * @param array<string, mixed> $manifest
      * @param array<string, string|null> $configRoots
+     * @param array{active: array<string, string>, target: array<string, string>, target_host_digests: array<string, string>}|null $recoveryBackups
      * @return array{paths: array<string, string>, contents: array<string, string>}
      */
-    private static function verifyHostFiles(KernelPaths $paths, string $activeReal, array $manifest, array $configRoots): array
-    {
+    private static function verifyHostFiles(
+        KernelPaths $paths,
+        string $activeReal,
+        array $manifest,
+        array $configRoots,
+        ?array $recoveryBackups = null,
+    ): array {
         $digests = $manifest['host_file_sha256'] ?? null;
         if (!is_array($digests) || $digests === []) {
             throw KernelLocationException::invalidAssembly($activeReal, 'assembly-manifest.json 缺少 host_file_sha256');
@@ -286,7 +293,11 @@ final class AssemblyIntegrityGuard
             }
             $content = self::readRegistered($hostRoot, $path);
             if (!hash_equals($digest, hash('sha256', $content))) {
-                throw KernelLocationException::invalidAssembly($activeReal, '宿主文件摘要被篡改或不符：' . $path);
+                $recovered = self::recoverInterruptedRuntimeFile($path, $digest, $content, $recoveryBackups);
+                if ($recovered === null) {
+                    throw KernelLocationException::invalidAssembly($activeReal, '宿主文件摘要被篡改或不符：' . $path);
+                }
+                $content = $recovered;
             }
             $files[$path] = $hostRoot . '/' . $path;
             $contents[$hostRoot . '/' . $path] = $content;
@@ -302,12 +313,154 @@ final class AssemblyIntegrityGuard
             self::scanFilesInto($hostRoot, $configRoot, $found, self::normalizePath($paths->assemblyRoot()));
             foreach ($found as $path) {
                 if (strtolower(pathinfo($path, PATHINFO_EXTENSION)) === 'php' && !isset($files[$path])) {
+                    if ($recoveryBackups !== null) {
+                        $targetDigest = $recoveryBackups['target_host_digests'][$path] ?? null;
+                        if (is_string($targetDigest)) {
+                            $diskContent = self::readRegistered($hostRoot, $path);
+                            if (hash_equals($targetDigest, hash('sha256', $diskContent))) {
+                                continue;
+                            }
+                        }
+                    }
                     throw KernelLocationException::invalidAssembly($activeReal, '存在未登记的配置或路由入口：' . $path);
                 }
             }
         }
 
         return ['paths' => $files, 'contents' => $contents];
+    }
+
+    /**
+     * 若上次受控升级在“写现役运行期产物后、切 current.json 前”被强杀，
+     * 验签目标代次并读取双方的 runtime-backup.json，使只读重启仍能加载完整且验签通过的现役代次。
+     *
+     * @param array<string, mixed> $activeManifest
+     * @return array{active: array<string, string>, target: array<string, string>, target_host_digests: array<string, string>}|null
+     */
+    private static function readInterruptedCommitBackups(KernelPaths $paths, string $activeReal, array $activeManifest): ?array
+    {
+        $pendingFile = self::normalizePath($paths->assemblyRoot()) . '/.publish/pending-commit.json';
+        if (!is_file($pendingFile) || is_link($pendingFile)) {
+            return null;
+        }
+        $pending = self::readJson($pendingFile);
+        if ($pending === null) {
+            return null;
+        }
+        $previousId = $pending['previous_release_id'] ?? null;
+        $targetId = $pending['target_release_id'] ?? null;
+        $targetHash = $pending['target_manifest_sha256'] ?? null;
+        if ($previousId !== basename($activeReal)
+            || !is_string($targetId) || preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{2,63}$/', $targetId) !== 1
+            || !is_string($targetHash) || preg_match('/^[a-f0-9]{64}$/', $targetHash) !== 1) {
+            return null;
+        }
+
+        $targetDir = self::normalizePath($paths->assemblyRoot()) . '/releases/' . $targetId;
+        $targetReal = realpath($targetDir);
+        if (!is_string($targetReal) || !is_dir($targetReal)) {
+            return null;
+        }
+        $targetReal = self::normalizePath($targetReal);
+        $targetManifestPath = $targetReal . '/assembly-manifest.json';
+        if (!is_file($targetManifestPath) || is_link($targetManifestPath)) {
+            return null;
+        }
+        $observedTargetHash = hash_file('sha256', $targetManifestPath);
+        if (!is_string($observedTargetHash) || !hash_equals($targetHash, $observedTargetHash)) {
+            return null;
+        }
+        $targetManifest = self::readJson($targetManifestPath);
+        if ($targetManifest === null) {
+            return null;
+        }
+        try {
+            self::assertSignature($paths, $targetReal, $targetManifest);
+            self::assertManifestShape($paths, $targetReal, $targetManifest);
+            self::readMembers($targetReal, $targetManifest);
+        } catch (\Throwable) {
+            return null;
+        }
+
+        $activeBackup = self::readBackupServerFiles($activeReal);
+        $targetBackup = self::readBackupServerFiles($targetReal);
+        if ($activeBackup === null || $targetBackup === null) {
+            return null;
+        }
+        $targetHostDigests = [];
+        $rawTargetDigests = $targetManifest['host_file_sha256'] ?? [];
+        if (is_array($rawTargetDigests)) {
+            foreach ($rawTargetDigests as $path => $digest) {
+                if (is_string($path) && is_string($digest) && preg_match('/^[a-f0-9]{64}$/', $digest) === 1) {
+                    $targetHostDigests[$path] = $digest;
+                }
+            }
+        }
+
+        return [
+            'active' => $activeBackup,
+            'target' => $targetBackup,
+            'target_host_digests' => $targetHostDigests,
+        ];
+    }
+
+    /**
+     * @return array<string, string>|null server 相对路径 => 字节
+     */
+    private static function readBackupServerFiles(string $releaseReal): ?array
+    {
+        $doc = self::readJson($releaseReal . '/runtime-backup.json');
+        if ($doc === null || ($doc['format_version'] ?? null) !== 1 || !is_array($doc['files'] ?? null)) {
+            return null;
+        }
+        $files = [];
+        foreach ($doc['files'] as $repoRelative => $entry) {
+            if (!is_string($repoRelative) || !str_starts_with($repoRelative, 'server/') || !is_array($entry)) {
+                continue;
+            }
+            $encoded = $entry['content_base64'] ?? null;
+            $digest = $entry['sha256'] ?? null;
+            if (!is_string($encoded) || !is_string($digest)) {
+                return null;
+            }
+            $bytes = base64_decode($encoded, true);
+            if (!is_string($bytes) || !hash_equals($digest, hash('sha256', $bytes))) {
+                return null;
+            }
+            $files[substr($repoRelative, strlen('server/'))] = $bytes;
+        }
+
+        return $files;
+    }
+
+    /**
+     * 仅当磁盘内容与已验签中断目标代次完全一致，且已验签现役快照与期望摘要一致时，
+     * 才从现役不可变快照加载该运行期文件；任何第三方篡改一律拒绝。
+     *
+     * @param array{active: array<string, string>, target: array<string, string>, target_host_digests: array<string, string>}|null $recoveryBackups
+     */
+    private static function recoverInterruptedRuntimeFile(
+        string $path,
+        string $expectedDigest,
+        string $diskContent,
+        ?array $recoveryBackups,
+    ): ?string {
+        if ($recoveryBackups === null) {
+            return null;
+        }
+        $activeBytes = $recoveryBackups['active'][$path] ?? null;
+        $targetBytes = $recoveryBackups['target'][$path] ?? null;
+        if (!is_string($activeBytes) || !is_string($targetBytes)) {
+            return null;
+        }
+        if (!hash_equals($expectedDigest, hash('sha256', $activeBytes))) {
+            return null;
+        }
+        if (!hash_equals(hash('sha256', $targetBytes), hash('sha256', $diskContent))) {
+            return null;
+        }
+
+        return $activeBytes;
     }
 
     /**

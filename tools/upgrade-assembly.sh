@@ -190,4 +190,4 @@ fi
 trap restore_readonly EXIT
 
 php "$ROOT/tools/contract-build" "${ARGS[@]}"
-echo "OK 实例插件装配已重编、验签并激活；现在可以启动或重载服务"
+echo "OK 实例插件装配已重编、验签并激活；请执行完整重启（restart）以切换到新装配代次（仅重载 reload 会保持旧代次）"

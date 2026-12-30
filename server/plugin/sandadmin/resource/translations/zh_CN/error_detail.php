@@ -239,4 +239,7 @@ return [
     'audit_plugin_operation_label' => '插件操作',
     'audit_user_fallback_label' => '用户',
     'audit_user_export_label' => '用户列表',
+    'setup_bundled_plugin_manifest_invalid' => '随包插件 {{plugin}} 清单校验未通过，无法完成安装',
+    'setup_bundled_plugin_db_unsupported' => '随包插件 {{plugin}} 不支持当前选择的数据库类型（{{driver}}）',
+    'setup_bundled_plugin_migration_failed' => '随包插件 {{plugin}} 数据库初始化失败，请检查数据库后重试',
 ];

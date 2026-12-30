@@ -7,7 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Contract;
 
+use Sandadmin\Contract\Build\AssemblyManifest;
 use Sandadmin\Contract\Build\AssemblyVerification;
+use Sandadmin\Infra\AssemblySnapshot;
 use support\AssemblyRuntimeStore;
 
 /**
@@ -45,6 +47,30 @@ final class AssemblyRuntime
             manifest: $manifest,
             pluginRoutes: self::readJsonArtifact($releaseDir, 'plugin-routes.json'),
             frontendManifest: self::readJsonArtifact($releaseDir, 'frontend-manifest.json'),
+        );
+
+        AssemblyRuntimeStore::mount($runtime);
+
+        return $runtime;
+    }
+
+    /**
+     * 按进程启动入口已冻结的装配快照同代挂载运行态，绝不重读磁盘上可能已切到新代次的激活指针。
+     */
+    public static function mountFromSnapshot(AssemblySnapshot $snapshot, ?AssemblyVerification $verification = null): self
+    {
+        $manifest = AssemblyManifest::verifyDirectory($snapshot->activeRoot, $verification);
+        $releaseId = is_string($manifest['release_id'] ?? null) ? $manifest['release_id'] : '';
+        if ($releaseId === '' || $releaseId !== $snapshot->releaseId) {
+            throw new \RuntimeException('ASSEMBLY_MISMATCH: 冻结装配快照与代次清单 release_id 不一致');
+        }
+        $assemblyRoot = dirname($snapshot->activeRoot, 2);
+        $runtime = new self(
+            assemblyRoot: $assemblyRoot,
+            releaseDir: $snapshot->activeRoot,
+            manifest: $manifest,
+            pluginRoutes: self::readJsonArtifact($snapshot->activeRoot, 'plugin-routes.json'),
+            frontendManifest: self::readJsonArtifact($snapshot->activeRoot, 'frontend-manifest.json'),
         );
 
         AssemblyRuntimeStore::mount($runtime);

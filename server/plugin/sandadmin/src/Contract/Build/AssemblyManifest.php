@@ -622,13 +622,21 @@ final class AssemblyManifest
         if (!is_string($expectedContractHash)) {
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 装配清单缺少宿主契约摘要');
         }
+        $hostOverrides = self::normalizeHostContents($rootReal, $verification->hostFileContents);
         $contractHash = is_file($contractFile) ? SourceHash::hashFile($contractFile) : null;
+        if ($contractHash === null && isset($hostOverrides['plugin/sandadmin/contract/openapi.yaml'])) {
+            $contractHash = hash('sha256', $hostOverrides['plugin/sandadmin/contract/openapi.yaml']);
+        }
         if ($contractHash === null || !hash_equals($expectedContractHash, $contractHash)) {
             throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 宿主契约摘要与装配清单不一致');
         }
         foreach ($digests as $path => $expected) {
-            $file = self::verifyHostPath($rootReal, $path);
-            $actual = SourceHash::hashFile($file);
+            if (isset($hostOverrides[$path])) {
+                $actual = hash('sha256', $hostOverrides[$path]);
+            } else {
+                $file = self::verifyHostPath($rootReal, $path);
+                $actual = SourceHash::hashFile($file);
+            }
             if (!hash_equals($expected, $actual)) {
                 throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 宿主文件摘要被篡改或不符：' . $path);
             }
@@ -646,7 +654,7 @@ final class AssemblyManifest
             }
         }
 
-        self::assertGeneratedHostEquivalence($releaseReal, $rootReal, $digests, $manifest);
+        self::assertGeneratedHostEquivalence($releaseReal, $rootReal, $digests, $manifest, $hostOverrides);
         $configRoots = ['config', 'plugin/sandadmin/config'];
         foreach (array_keys($versions) as $app) {
             $configRoots[] = 'plugin/' . $app . '/config';
@@ -693,9 +701,15 @@ final class AssemblyManifest
      *
      * @param array<string, string> $digests
      * @param array<string, mixed> $manifest
+     * @param array<string, string> $hostOverrides server 相对路径 => 冻结或待提交字节
      */
-    private static function assertGeneratedHostEquivalence(string $releaseReal, string $rootReal, array $digests, array $manifest): void
-    {
+    private static function assertGeneratedHostEquivalence(
+        string $releaseReal,
+        string $rootReal,
+        array $digests,
+        array $manifest,
+        array $hostOverrides = [],
+    ): void {
         $sameBytes = [
             'plugin/sandadmin/config/route.generated.php' => 'host-route.generated.php',
             'plugin/sandadmin/config/plugin-routes.generated.json' => 'plugin-routes.json',
@@ -716,7 +730,7 @@ final class AssemblyManifest
             if (!isset($digests[$hostPath])) {
                 continue;
             }
-            $hostBytes = @file_get_contents($rootReal . '/' . $hostPath);
+            $hostBytes = $hostOverrides[$hostPath] ?? @file_get_contents($rootReal . '/' . $hostPath);
             $memberBytes = @file_get_contents($releaseReal . '/' . $memberPath);
             if (!is_string($hostBytes) || !is_string($memberBytes) || !hash_equals(hash('sha256', $memberBytes), hash('sha256', $hostBytes))) {
                 throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 宿主生成物与装配代次成员不一致：' . $hostPath);
@@ -731,12 +745,36 @@ final class AssemblyManifest
             if (!str_ends_with($path, '.php') || (!str_contains($path, '/Generated/') && !str_ends_with($path, 'route.generated.php'))) {
                 continue;
             }
-            $raw = @file_get_contents($rootReal . '/' . $path);
+            $raw = $hostOverrides[$path] ?? @file_get_contents($rootReal . '/' . $path);
             $observed = is_string($raw) ? SourceHash::parseHeader($raw) : null;
             if ($observed !== null && $observed !== $sourceHash) {
                 throw new \RuntimeException('ASSEMBLY_INTEGRITY_FAILED: 宿主生成物源哈希与装配代次不一致：' . $path);
             }
         }
+    }
+
+    /**
+     * 把调用方提供的冻结/覆盖宿主字节统一规整为 server 相对路径键。
+     *
+     * @param array<string, string>|null $contents
+     * @return array<string, string>
+     */
+    private static function normalizeHostContents(string $rootReal, ?array $contents): array
+    {
+        if ($contents === null) {
+            return [];
+        }
+        $prefix = $rootReal . '/';
+        $normalized = [];
+        foreach ($contents as $path => $bytes) {
+            $clean = str_replace('\\', '/', $path);
+            if (str_starts_with($clean, $prefix)) {
+                $clean = substr($clean, strlen($prefix));
+            }
+            $normalized[$clean] = $bytes;
+        }
+
+        return $normalized;
     }
 
     private static function realServerRoot(string $serverRoot): string

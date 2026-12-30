@@ -13,6 +13,7 @@ use Sandadmin\Contract\Build\AssemblyPluginSetProvider;
 use Sandadmin\Contract\Build\AssemblyPublisher;
 use Sandadmin\Contract\Build\AssemblyVerification;
 use Sandadmin\Contract\GeneratedIntegrity;
+use Sandadmin\Infra\AssemblyConfig;
 use Sandadmin\Infra\BuildKind;
 use Sandadmin\Module\Setup\SetupService;
 use Webman\Bootstrap;
@@ -84,6 +85,34 @@ final class ContractIntegrityGuard implements Bootstrap
         $workerCount = config('process.webman.count', 1);
         $maxEnv = getenv('SAND_DB_TOTAL_CONNECTIONS');
         $maxConnections = is_string($maxEnv) && ctype_digit($maxEnv) && (int) $maxEnv > 0 ? (int) $maxEnv : null;
+        $snapshot = AssemblyConfig::snapshot();
+        if ($snapshot !== null) {
+            // 主进程已冻结装配代次：重载和 Worker 补建必须严格绑定同一代次，绝不按当前指针混装新代次。
+            $pointerMatchesSnapshot = true;
+            if (is_file($pointerFile)) {
+                try {
+                    $activePointer = AssemblyPublisher::readPointer($pointerFile);
+                    $pointerMatchesSnapshot = ($activePointer['release_id'] ?? null) === $snapshot->releaseId;
+                } catch (\Throwable) {
+                    $pointerMatchesSnapshot = true;
+                }
+            }
+            $expectedPlugins = ($compiled && $pointerMatchesSnapshot) ? self::expectedPlugins($serverRoot) : null;
+            $verification = new AssemblyVerification(
+                trustFile: $trustFile,
+                expectedPlugins: $expectedPlugins,
+                requireSignature: $compiled,
+                expectedBuildKind: $compiled ? 'compiled' : null,
+                maxConnections: $maxConnections,
+                serverRoot: $serverRoot,
+                workerProcesses: is_int($workerCount) && $workerCount > 0 ? $workerCount : 1,
+                hostFileContents: $snapshot->fileContents,
+            );
+            AssemblyRuntime::mountFromSnapshot($snapshot, $verification);
+
+            return;
+        }
+
         $expectedPlugins = $compiled ? self::expectedPlugins($serverRoot) : null;
         $verification = new AssemblyVerification(
             trustFile: $trustFile,

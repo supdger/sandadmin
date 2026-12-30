@@ -11,11 +11,23 @@ use Closure;
 use PDO;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Security\CsrfConfig;
+use Sandadmin\Contract\AssemblyRuntime;
+use Sandadmin\Contract\Build\AssemblyPublisher;
+use Sandadmin\Contract\Build\AssemblyVerification;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Contract\GeneratedIntegrity;
 use Sandadmin\Infra\Auth\WeakPasswordList;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
+use Sandadmin\Infra\BuildKind;
+use Sandadmin\Infra\Migration\ManualRecoveryPoint;
+use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationCommand;
+use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationDownPolicy;
+use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Module\Auth\AdminInitializer;
+use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\PluginPackageManifest;
 
 /**
  * 网页首次安装。安装前宿主配置和数据库都不可用，因此这里只使用安装期连接；
@@ -35,11 +47,15 @@ final class SetupService
     /** @var Closure(array<string, string>, string, string, string, string): array{created:bool,username:string,user_id:int|null,existing_username:string|null} */
     private readonly Closure $createAdmin;
 
+    /** @var Closure(array<string, string>, string): void */
+    private readonly Closure $bootstrapBundledPlugins;
+
     /**
      * @param null|Closure(array<string, string>): PDO $connectDatabase 测试注入
      * @param null|Closure(array<string, string>, string): int $runMigration 测试注入
      * @param null|Closure(string): bool $signalReload 测试注入
      * @param null|Closure(array<string, string>, string, string, string, string): array{created:bool,username:string,user_id:int|null,existing_username:string|null} $createAdmin 测试注入
+     * @param null|Closure(array<string, string>, string): void $bootstrapBundledPlugins 测试注入
      */
     public function __construct(
         private readonly string $serverRoot,
@@ -47,6 +63,7 @@ final class SetupService
         ?Closure $runMigration = null,
         ?Closure $signalReload = null,
         ?Closure $createAdmin = null,
+        ?Closure $bootstrapBundledPlugins = null,
     ) {
         if (trim($serverRoot) === '') {
             throw new \InvalidArgumentException(ErrorText::detail('setup_server_root_required'));
@@ -55,6 +72,7 @@ final class SetupService
         $this->runMigration = $runMigration ?? self::runRuntimeMigration(...);
         $this->signalReload = $signalReload ?? self::signalRuntimeReload(...);
         $this->createAdmin = $createAdmin ?? self::createRuntimeAdmin(...);
+        $this->bootstrapBundledPlugins = $bootstrapBundledPlugins ?? self::bootstrapRuntimeBundledPlugins(...);
     }
 
     /** @param array<string, string> $values */
@@ -101,6 +119,189 @@ final class SetupService
         $dbal = SetupEnvironment::connectDbal($env);
 
         return (new AdminInitializer($dbal))->initialize($username, $password, $phone, $nickname);
+    }
+
+    /**
+     * 含随包插件的签名制品在首装落锁前，必须完成随包插件的数据库迁移与安装账本入账，
+     * 否则重载/重启后 ContractIntegrityGuard 会因空账本与非空签名装配不匹配而拒启。
+     *
+     * @param array<string, string> $env
+     */
+    private static function bootstrapRuntimeBundledPlugins(#[\SensitiveParameter] array $env, string $serverRoot): void
+    {
+        $manifest = self::resolveBundledAssemblyManifest($serverRoot);
+        if ($manifest === null) {
+            return;
+        }
+        $rawVersions = $manifest['plugin_versions'] ?? [];
+        if (!is_array($rawVersions) || $rawVersions === []) {
+            return;
+        }
+        $rawDigests = is_array($manifest['plugin_manifest_sha256'] ?? null)
+            ? $manifest['plugin_manifest_sha256']
+            : [];
+
+        $pluginVersions = [];
+        foreach ($rawVersions as $app => $version) {
+            if (is_string($app) && is_string($version) && $app !== '' && $app !== 'sandadmin') {
+                $pluginVersions[$app] = $version;
+            }
+        }
+        if ($pluginVersions === []) {
+            return;
+        }
+        ksort($pluginVersions, SORT_STRING);
+
+        $dbal = SetupEnvironment::connectDbal($env);
+        try {
+            $dialect = MigrationDialect::fromConnection($dbal);
+            $driver = $dialect === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
+            self::bootstrapBundledPluginsInConnection($dbal, $driver, $serverRoot, $manifest);
+        } finally {
+            $dbal->close();
+        }
+    }
+
+    /**
+     * 在给定 DBAL 连接上执行随包插件校验、方言迁移与安装账本入账。
+     *
+     * @param 'mysql'|'pgsql' $driver
+     * @param array<string, mixed> $manifest
+     */
+    public static function bootstrapBundledPluginsInConnection(
+        \Doctrine\DBAL\Connection $dbal,
+        string $driver,
+        string $serverRoot,
+        array $manifest,
+    ): void {
+        $rawVersions = $manifest['plugin_versions'] ?? [];
+        if (!is_array($rawVersions) || $rawVersions === []) {
+            return;
+        }
+        $rawDigests = is_array($manifest['plugin_manifest_sha256'] ?? null)
+            ? $manifest['plugin_manifest_sha256']
+            : [];
+
+        $pluginVersions = [];
+        foreach ($rawVersions as $app => $version) {
+            if (is_string($app) && is_string($version) && $app !== '' && $app !== 'sandadmin') {
+                $pluginVersions[$app] = $version;
+            }
+        }
+        if ($pluginVersions === []) {
+            return;
+        }
+        ksort($pluginVersions, SORT_STRING);
+
+        $registry = new DbalPluginRegistry($dbal);
+
+        foreach ($pluginVersions as $app => $version) {
+            if (preg_match('/^[a-z0-9][a-z0-9-]*$/', $app) !== 1) {
+                throw new SetupException(
+                    ErrorText::detail('setup_bundled_plugin_manifest_invalid', ['plugin' => $app]),
+                    ErrorCodeRegistry::VALIDATION_FAILED,
+                    422,
+                );
+            }
+            $pluginDir = rtrim($serverRoot, '/') . '/plugin/' . $app;
+            $manifestPath = $pluginDir . '/manifest.json';
+            if (!is_file($manifestPath) || is_link($manifestPath)) {
+                throw new SetupException(
+                    ErrorText::detail('setup_bundled_plugin_manifest_invalid', ['plugin' => $app]),
+                    ErrorCodeRegistry::VALIDATION_FAILED,
+                    422,
+                );
+            }
+            $manifestRaw = file_get_contents($manifestPath);
+            if (!is_string($manifestRaw)) {
+                throw new SetupException(
+                    ErrorText::detail('setup_bundled_plugin_manifest_invalid', ['plugin' => $app]),
+                    ErrorCodeRegistry::VALIDATION_FAILED,
+                    422,
+                );
+            }
+            $observedSha = hash('sha256', $manifestRaw);
+            $expectedSha = $rawDigests[$app] ?? null;
+            if (is_string($expectedSha) && !hash_equals($expectedSha, $observedSha)) {
+                throw new SetupException(
+                    ErrorText::detail('setup_bundled_plugin_manifest_invalid', ['plugin' => $app]),
+                    ErrorCodeRegistry::VALIDATION_FAILED,
+                    422,
+                );
+            }
+            $parsed = PluginPackageManifest::parse($manifestRaw);
+            $packageManifest = $parsed['manifest'];
+            if ($packageManifest === null || $packageManifest->app !== $app) {
+                throw new SetupException(
+                    ErrorText::detail('setup_bundled_plugin_manifest_invalid', ['plugin' => $app]),
+                    ErrorCodeRegistry::VALIDATION_FAILED,
+                    422,
+                );
+            }
+            if (!in_array($driver, $packageManifest->databases, true)) {
+                throw new SetupException(
+                    ErrorText::detail('setup_bundled_plugin_db_unsupported', ['plugin' => $app, 'driver' => $driver]),
+                    ErrorCodeRegistry::VALIDATION_FAILED,
+                    422,
+                );
+            }
+            $decoded = json_decode($manifestRaw, true);
+            $displayName = is_array($decoded) && is_string($decoded['name'] ?? null) && trim($decoded['name']) !== ''
+                ? trim($decoded['name'])
+                : $app;
+
+            $migrationDir = $pluginDir . '/database/migrations/' . $driver;
+            if (is_dir($migrationDir) && !is_link($migrationDir)) {
+                $sqlFiles = glob($migrationDir . '/*.sql');
+                if (is_array($sqlFiles) && $sqlFiles !== []) {
+                    try {
+                        $catalog = MigrationCatalog::load([$app => $migrationDir]);
+                        $runner = new MigrationRunner(
+                            $dbal,
+                            $catalog,
+                            new ManualRecoveryPoint('initial-install-' . gmdate('Ymd-His')),
+                            'setup',
+                            null,
+                            MigrationDownPolicy::production(),
+                        );
+                        $runner->upgrade();
+                    } catch (\Throwable $error) {
+                        throw new SetupException(
+                            ErrorText::detail('setup_bundled_plugin_migration_failed', ['plugin' => $app]),
+                            ErrorCodeRegistry::DB_CONNECTION_FAILED,
+                            422,
+                        );
+                    }
+                }
+            }
+
+            $registry->recordInstall($app, $displayName, $version, $observedSha);
+        }
+    }
+
+    /** @return array<string, mixed>|null */
+    private static function resolveBundledAssemblyManifest(string $serverRoot): ?array
+    {
+        $runtime = AssemblyRuntime::current();
+        if ($runtime !== null) {
+            return $runtime->manifest;
+        }
+        $defaultRoot = AssemblyPublisher::defaultRoot($serverRoot);
+        $pointerFile = AssemblyPublisher::pointerFile($defaultRoot);
+        if (!is_file($pointerFile)) {
+            return null;
+        }
+        $compiled = BuildKind::compiledForHost($serverRoot);
+        $trustFile = $compiled ? rtrim($serverRoot, '/') . '/plugin/sandadmin/config/package-trust-root.json' : null;
+
+        return GeneratedIntegrity::assertAssembly(
+            $pointerFile,
+            new AssemblyVerification(
+                trustFile: ($trustFile !== null && is_file($trustFile)) ? $trustFile : null,
+                requireSignature: $compiled,
+                expectedBuildKind: $compiled ? 'compiled' : null,
+            ),
+        );
     }
 
     private static function signalRuntimeReload(string $root): bool
@@ -368,6 +569,7 @@ final class SetupService
                 if (!is_int($userId) || $userId <= 0) {
                     throw new \RuntimeException(ErrorText::detail('setup_admin_id_missing'));
                 }
+                ($this->bootstrapBundledPlugins)($env, $this->serverRoot);
                 SetupLock::writeCompletion($this->serverRoot, $userId);
                 SetupToken::destroy($this->serverRoot);
             } catch (SetupException $error) {
