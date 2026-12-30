@@ -112,7 +112,7 @@ final class AssemblyBuilder
         $sourceLabels = array_keys($collection['sources']);
         $hostContractHash = SourceHash::hashFile(rtrim($repoRoot, '/') . '/contract/openapi.yaml');
 
-        $pluginMeta = self::collectPluginMeta($serverRoot, $pluginStems, $config->pluginVersions);
+        $pluginMeta = self::collectPluginMeta($serverRoot, $pluginStems, $config->pluginVersions, $config->hostFileOverrides);
         if ($pluginMeta['problems'] !== []) {
             $report['result'] = 'failed';
             $report['problems'] = $pluginMeta['problems'];
@@ -720,9 +720,10 @@ final class AssemblyBuilder
      * 缺有效包清单、版本、摘要或登记入口时直接拒绝出包，禁止任何 0.0.0 占位。
      * @param array<string, string> $pluginStems
      * @param array<string, string> $versionOverrides
+     * @param array<string, string>|null $hostFileOverrides 候选构建期内存覆盖字节（server 相对路径 => 字节）
      * @return array{versions: array<string, string>, manifest_hashes: array<string, string>, frontend: array<string, array<string, mixed>>, problems: list<string>}
      */
-    private static function collectPluginMeta(string $serverRoot, array $pluginStems, array $versionOverrides): array
+    private static function collectPluginMeta(string $serverRoot, array $pluginStems, array $versionOverrides, ?array $hostFileOverrides = null): array
     {
         $versions = [];
         $manifestHashes = [];
@@ -769,7 +770,11 @@ final class AssemblyBuilder
 
             foreach (['config/route.php', 'config/route.generated.php'] as $entry) {
                 $entryFile = $appDir . '/' . $entry;
-                if (!is_file($entryFile) || is_link($entryFile)) {
+                $overrideKey = 'plugin/' . $app . '/' . $entry;
+                $hasOverride = $hostFileOverrides !== null
+                    && array_key_exists($overrideKey, $hostFileOverrides)
+                    && $hostFileOverrides[$overrideKey] !== '';
+                if (!$hasOverride && (!is_file($entryFile) || is_link($entryFile))) {
                     $problems[] = "受管插件 {$app} 缺少登记入口：{$entry}";
                 }
             }

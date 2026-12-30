@@ -142,7 +142,7 @@ final class AssemblyManifest
         self::assertNoExtraFiles($releaseReal, $artifactPaths);
         self::assertJsonMembers($releaseReal);
         self::assertInvokerMatchesRoutes($releaseReal);
-        self::assertRouteOwnership($releaseReal, $manifest, $verification->serverRoot);
+        self::assertRouteOwnership($releaseReal, $manifest, $verification->serverRoot, $verification->hostFileContents);
         self::assertConnectionBudget($releaseReal, $manifest, $verification);
         self::assertPluginSet($manifest, $verification->expectedPlugins);
         self::assertHostFiles($releaseReal, $manifest, $verification);
@@ -424,8 +424,9 @@ final class AssemblyManifest
     /**
      * 核对路由登记、插件归属和真实路径；没有 serverRoot 时只做清单内语义核对。
      * @param array<string, mixed> $manifest
+     * @param array<string, string>|null $hostFileContents 候选构建期尚未落盘的宿主文件字节
      */
-    private static function assertRouteOwnership(string $releaseDir, array $manifest, ?string $serverRoot): void
+    private static function assertRouteOwnership(string $releaseDir, array $manifest, ?string $serverRoot, ?array $hostFileContents = null): void
     {
         $raw = @file_get_contents($releaseDir . '/plugin-routes.json');
         if (!is_string($raw)) {
@@ -495,7 +496,11 @@ final class AssemblyManifest
             return;
         }
         $rootReal = self::realServerRoot($serverRoot);
+        $hostOverrides = self::normalizeHostContents($rootReal, $hostFileContents);
         foreach (array_keys($seen) as $entry) {
+            if (array_key_exists($entry, $hostOverrides)) {
+                continue;
+            }
             self::verifyHostPath($rootReal, $entry);
         }
     }

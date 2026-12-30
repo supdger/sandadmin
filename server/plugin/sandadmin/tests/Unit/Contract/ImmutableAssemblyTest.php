@@ -1300,6 +1300,7 @@ PHP,
 
         AssemblyBuilder::removeTree($pluginDir);
         self::copyTree(self::fixtureDir('sand-hello'), $pluginDir);
+        unlink($pluginDir . '/config/route.php');
         unlink($pluginDir . '/config/route.generated.php');
         $missingEntry = AssemblyBuilder::buildCandidate(
             $this->workRoot,
@@ -1308,6 +1309,25 @@ PHP,
         );
         $this->assertSame('failed', $missingEntry['result']);
         $this->assertStringContainsString('缺少登记入口', implode("\n", $missingEntry['problems']));
+
+        $render = ContractBuild::renderRuntimeArtifacts($this->workRoot, ['sand-hello']);
+        $this->assertSame('ok', $render['result']);
+        $overrides = [];
+        foreach ($render['files'] as $repoRelative => $bytes) {
+            if (str_starts_with($repoRelative, 'server/')) {
+                $overrides[substr($repoRelative, strlen('server/'))] = $bytes;
+            }
+        }
+        $builtFromMemory = AssemblyBuilder::buildCandidate(
+            $this->workRoot,
+            $this->workRoot . '/assembly-c',
+            new AssemblyConfig(
+                releaseId: 'rel_memory_route_entry',
+                managedPlugins: ['sand-hello'],
+                hostFileOverrides: $overrides,
+            ),
+        );
+        $this->assertSame('ok', $builtFromMemory['result'], implode("\n", $builtFromMemory['problems']));
     }
 
     public function testExistingCandidateIsNeverDeletedOrReused(): void
