@@ -28,7 +28,7 @@ final class StreamProfileTest extends TestCase
 
     public function testParsesConfiguredValues(): void
     {
-        $profile = StreamProfile::fromArray('ai_stream', [
+        $profile = StreamProfile::fromArray('long_stream', [
             'stream_limit' => 100,
             'idle_seconds' => 45,
             'stream_seconds' => 240,

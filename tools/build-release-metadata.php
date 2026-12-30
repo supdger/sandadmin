@@ -24,6 +24,7 @@ $options = [
     'dist' => null,
     'version' => null,
     'artifact' => null,
+    'manifest' => null,
 ];
 $argCount = count($argv);
 for ($i = 1; $i < $argCount; $i++) {
@@ -39,6 +40,9 @@ for ($i = 1; $i < $argCount; $i++) {
             break;
         case '--artifact':
             $options['artifact'] = $argv[++$i] ?? null;
+            break;
+        case '--manifest':
+            $options['manifest'] = $argv[++$i] ?? null;
             break;
         default:
             fwrite(STDERR, "未知参数：{$argv[$i]}\n");
@@ -236,6 +240,13 @@ $subjects[] = [
     'name' => basename($sbomFile),
     'digest' => ['sha256' => hash_file('sha256', $sbomFile)],
 ];
+$manifest = $options['manifest'];
+if (is_string($manifest) && is_file($manifest)) {
+    $subjects[] = [
+        'name' => basename($manifest),
+        'digest' => ['sha256' => hash_file('sha256', $manifest)],
+    ];
+}
 
 $builderId = getenv('GITHUB_ACTIONS') === 'true'
     ? 'github-actions/' . (string) getenv('GITHUB_WORKFLOW') . '/' . (string) getenv('GITHUB_RUN_ID')
