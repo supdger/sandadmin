@@ -1,0 +1,1 @@
+Add a 4th tab ("执行器实时状态") to ~/Desktop/sandadmin-live.html showing live processes and recent runs for Devin Local, GPT CLI (Codex/Sol), Antigravity CLI (agy), and Cloud (cloud-tasks/ + Devin Sessions link), zero quota.
