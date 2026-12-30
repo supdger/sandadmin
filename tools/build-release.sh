@@ -6,7 +6,7 @@
 # 元信息，autoload 覆盖路径豁免）→ admin-web/ 前端构建并把 dist 并入
 # server/public → 自检 → 打 tar.gz。
 #
-#   tools/build-release.sh [版本号] [--self-check] [--package-trust-root <path>]
+#   tools/build-release.sh [版本号] [--self-check] [--package-trust-root <path>] [--dist <dir>]
 #
 # --self-check 跑完整剔除链与全部自检断言但不打 tar.gz、不产出制品，
 # 供 CI 快档复用本脚本做发布门禁。
@@ -17,7 +17,7 @@
 # 版本号默认取 git describe --tags --always（在标签上即纯版本号）。
 # vendor 打进包里：发布形态是开箱即用的编译制品（skill：生产环境不安装、
 # 不编译），--no-dev 保证 phpunit/phpstan 等开发依赖不进包。
-# 可重复执行：每次重建 dist/build-* 临时目录并覆盖同名 tar 包。
+# 可重复且可并发执行：每次在隔离临时目录构建，由 tools/publish-release.php 持锁串行提交整套制品与登记。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -39,6 +39,14 @@ while [ "$#" -gt 0 ]; do
             TRUST_ROOT="$2"
             shift 2
             ;;
+        --dist)
+            if [ "$#" -lt 2 ]; then
+                echo "FAIL --dist 缺少目录路径" >&2
+                exit 2
+            fi
+            DIST="$2"
+            shift 2
+            ;;
         *)
             VERSION="$1"
             shift
@@ -47,15 +55,24 @@ while [ "$#" -gt 0 ]; do
 done
 VERSION="${VERSION:-$(git -C "$ROOT" describe --tags --always 2>/dev/null || date +%Y%m%d)}"
 PKG="sandadmin-$VERSION"
-WORK="$DIST/build-$PKG"
+mkdir -p "$DIST"
+WORK="$(mktemp -d "$DIST/.build-$PKG.XXXXXX")"
 OUT="$DIST/$PKG.tar.gz"
 TMP_RELEASE_DIR=""
-RELEASE_PUBLISH_STARTED=0
-trap 'if [ "${RELEASE_PUBLISH_STARTED:-0}" = "1" ] && [ -n "${TMP_RELEASE_DIR:-}" ]; then rollback_release_publish; fi; if [ -n "${TMP_RELEASE_DIR:-}" ]; then rm -rf "$TMP_RELEASE_DIR"; fi' EXIT
+cleanup_build_dirs() {
+    if [ -n "${TMP_RELEASE_DIR:-}" ] && [ -d "$TMP_RELEASE_DIR" ]; then
+        rm -rf "$TMP_RELEASE_DIR"
+    fi
+    if [ -n "${WORK:-}" ] && [ -d "$WORK" ]; then
+        rm -rf "$WORK"
+    fi
+}
+trap 'cleanup_build_dirs' EXIT
+trap 'cleanup_build_dirs; exit 130' INT
+trap 'cleanup_build_dirs; exit 143' TERM
+trap 'cleanup_build_dirs; exit 129' HUP
 
 echo "== 1/8 导出 HEAD 到 $WORK"
-rm -rf "$WORK"
-mkdir -p "$WORK"
 git -C "$ROOT" archive --format=tar "--prefix=$PKG/" HEAD | tar -x -C "$WORK"
 SRC="$WORK/$PKG"
 
@@ -278,11 +295,10 @@ if [ "$SELF_CHECK" = "1" ]; then
     exit 0
 fi
 
-TMP_RELEASE_DIR="$DIST/.release-$PKG.$$"
-rm -rf "$TMP_RELEASE_DIR"
-mkdir -p "$TMP_RELEASE_DIR"
+TMP_RELEASE_DIR="$(mktemp -d "$DIST/.release-$PKG.XXXXXX")"
 # 临时归档沿用正式 basename，provenance subject 与最终制品同名；
-# 门禁与元数据都先在临时发布目录完成，正式替换失败时旧回退包与旧元数据保持配对。
+# 门禁与元数据都先在隔离暂存目录完成，再由 tools/publish-release.php
+# 持排他锁串行提交整套制品与登记，并在提交完成前保留可恢复旧版本。
 TMP_OUT="$TMP_RELEASE_DIR/$PKG.tar.gz"
 COPYFILE_DISABLE=1 tar -czf "$TMP_OUT" -C "$WORK" "$PKG"
 php "$ROOT/tools/check-release-artifact.php" \
@@ -294,49 +310,16 @@ cp "$RELEASE_MANIFEST" "$TMP_RELEASE_DIR/$PKG.release-manifest.json"
 # （SBOM 读剥离副本内的 lockfile，口径与制品内容一致）
 php "$ROOT/tools/build-release-metadata.php" --src "$SRC" --dist "$TMP_RELEASE_DIR" --version "$VERSION" --artifact "$TMP_OUT"
 
-rollback_release_publish() {
-    local name
-    for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json" "$PKG.release-manifest.json"; do
-        if [ -f "$TMP_RELEASE_DIR/old/$name" ]; then
-            mv -f "$TMP_RELEASE_DIR/old/$name" "$DIST/$name" 2>/dev/null || true
-        else
-            rm -f "$DIST/$name" 2>/dev/null || true
-        fi
-    done
-    RELEASE_PUBLISH_STARTED=0
-}
-
-mkdir -p "$TMP_RELEASE_DIR/old"
-for name in "$PKG.tar.gz" "$PKG.sbom.json" "$PKG.provenance.json" "$PKG.release-manifest.json"; do
-    if [ -f "$DIST/$name" ]; then
-        ln "$DIST/$name" "$TMP_RELEASE_DIR/old/$name"
-    fi
-done
-RELEASE_PUBLISH_STARTED=1
-mv -f "$TMP_OUT" "$OUT"
-if ! mv -f "$TMP_RELEASE_DIR/$PKG.sbom.json" "$DIST/$PKG.sbom.json"; then
-    rollback_release_publish
-    exit 1
+PUBLISH_ARGS=(--dist "$DIST" --stage "$TMP_RELEASE_DIR" --version "$VERSION")
+if [ -n "${SAND_RELEASE_PUBLISH_FAIL_AFTER:-}" ]; then
+    PUBLISH_ARGS+=(--fail-after "$SAND_RELEASE_PUBLISH_FAIL_AFTER")
 fi
-if ! mv -f "$TMP_RELEASE_DIR/$PKG.provenance.json" "$DIST/$PKG.provenance.json"; then
-    rollback_release_publish
-    exit 1
+if [ -n "${SAND_RELEASE_PUBLISH_CRASH_AFTER:-}" ]; then
+    PUBLISH_ARGS+=(--crash-after "$SAND_RELEASE_PUBLISH_CRASH_AFTER")
 fi
-if ! mv -f "$TMP_RELEASE_DIR/$PKG.release-manifest.json" "$DIST/$PKG.release-manifest.json"; then
-    rollback_release_publish
-    exit 1
+if [ -n "${SAND_RELEASE_PUBLISH_HOLD_LOCK_MS:-}" ]; then
+    PUBLISH_ARGS+=(--hold-lock-ms "$SAND_RELEASE_PUBLISH_HOLD_LOCK_MS")
 fi
-RELEASE_PUBLISH_STARTED=0
-rm -rf "$TMP_RELEASE_DIR"
-TMP_RELEASE_DIR=""
-rm -rf "$WORK"
-
-# 制品登记：追加不覆盖；previous 写本版之前的最后一版，回退脚本据此取目标
-PKG_SHA256="$(shasum -a 256 "$OUT" | awk '{print $1}')"
-PREV_VERSION="$(awk -v v="$VERSION" '$1 != v {last = $1} END {print last}' "$DIST/releases.txt" 2>/dev/null || true)"
-if [ -n "$PREV_VERSION" ]; then
-    printf '%s\n' "$PREV_VERSION" > "$DIST/previous"
-fi
-printf '%s\t%s\t%s\t%s\n' "$VERSION" "$PKG.tar.gz" "$PKG_SHA256" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$DIST/releases.txt"
+php "$ROOT/tools/publish-release.php" "${PUBLISH_ARGS[@]}"
 
 echo "OK $OUT"

@@ -1,0 +1,455 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Unit\Tools;
+
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Tests\Support\FileKit;
+
+/** 发行提交串行化、同版本并发配对与中断恢复的确定性回归测试。 */
+final class ReleasePublishTest extends TestCase
+{
+    private string $root = '';
+    private string $dir = '';
+    private string $publisher = '';
+    private string $rollback = '';
+
+    protected function setUp(): void
+    {
+        $this->root = dirname(__DIR__, 6);
+        $this->publisher = $this->root . '/tools/publish-release.php';
+        $this->rollback = $this->root . '/tools/rollback-release.sh';
+        $this->dir = FileKit::scratchRoot();
+        mkdir($this->dir, 0755, true);
+    }
+
+    protected function tearDown(): void
+    {
+        if ($this->dir !== '' && is_dir($this->dir)) {
+            FileKit::removeTree($this->dir);
+            $this->dir = '';
+        }
+    }
+
+    public function testSequentialPublishUpdatesPreviousAndPassesRollbackCheck(): void
+    {
+        $dist = $this->dir . '/dist-seq';
+        $stage1 = $this->makeStage('v1.0.0', 'build-v1-a');
+        $stage2 = $this->makeStage('v1.1.0', 'build-v11-a');
+
+        $res1 = $this->runPublisher(['--dist', $dist, '--stage', $stage1['dir'], '--version', 'v1.0.0']);
+        self::assertSame(0, $res1['code'], $res1['output']);
+        self::assertFileDoesNotExist($dist . '/previous');
+
+        $res2 = $this->runPublisher(['--dist', $dist, '--stage', $stage2['dir'], '--version', 'v1.1.0']);
+        self::assertSame(0, $res2['code'], $res2['output']);
+        self::assertSame("v1.0.0\n", file_get_contents($dist . '/previous'));
+
+        $this->assertDistPaired($dist, 'v1.0.0', $stage1['archive_sha256'], $stage1['sbom_sha256']);
+        $this->assertDistPaired($dist, 'v1.1.0', $stage2['archive_sha256'], $stage2['sbom_sha256']);
+
+        $rb = $this->runRollbackDist($dist);
+        self::assertSame(0, $rb['code'], $rb['output']);
+        self::assertStringContainsString('版本：v1.0.0', $rb['output']);
+    }
+
+    public function testConcurrentSameVersionPublishNeverMixesArchiveAndMetadata(): void
+    {
+        $dist = $this->dir . '/dist-concurrent';
+
+        // 先发 v1.0.0，建立上一版回退目标
+        $v1 = $this->makeStage('v1.0.0', 'baseline-v1');
+        $init = $this->runPublisher(['--dist', $dist, '--stage', $v1['dir'], '--version', 'v1.0.0']);
+        self::assertSame(0, $init['code'], $init['output']);
+
+        // 同版本 v2.0.0 的 4 次不同构建同时争抢提交
+        $builds = [];
+        for ($i = 1; $i <= 4; $i++) {
+            $builds[$i] = $this->makeStage('v2.0.0', "concurrent-build-{$i}");
+        }
+
+        $procs = [];
+        foreach ($builds as $i => $stage) {
+            $args = [
+                PHP_BINARY,
+                $this->publisher,
+                '--dist',
+                $dist,
+                '--stage',
+                $stage['dir'],
+                '--version',
+                'v2.0.0',
+                '--hold-lock-ms',
+                $i <= 2 ? '120' : '40',
+            ];
+            $procs[$i] = $this->spawnProcess($args);
+        }
+
+        foreach ($procs as $i => $proc) {
+            $finished = $this->waitProcess($proc);
+            self::assertSame(0, $finished['code'], "并发发布进程 #{$i} 失败：{$finished['output']}");
+        }
+
+        // 盘上最终的 4 个文件必须严格来自 4 次构建中的某同一次，绝不能混搭
+        $actualArchiveSha = hash_file('sha256', $dist . '/sandadmin-v2.0.0.tar.gz');
+        self::assertIsString($actualArchiveSha);
+
+        $matched = null;
+        foreach ($builds as $stage) {
+            if ($stage['archive_sha256'] === $actualArchiveSha) {
+                $matched = $stage;
+                break;
+            }
+        }
+        self::assertNotNull($matched, '最终归档 sha256 不属于任何一次并发构建');
+        $this->assertDistPaired($dist, 'v2.0.0', $matched['archive_sha256'], $matched['sbom_sha256']);
+
+        // releases.txt 必须完整记录 1 条 v1.0.0 + 4 条 v2.0.0，无行交错
+        $lines = file($dist . '/releases.txt', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        self::assertIsArray($lines);
+        self::assertCount(5, $lines);
+        self::assertSame("v1.0.0\n", file_get_contents($dist . '/previous'));
+        self::assertDirectoryDoesNotExist($dist . '/.release-txn');
+
+        $rb = $this->runRollbackDist($dist);
+        self::assertSame(0, $rb['code'], $rb['output']);
+        self::assertStringContainsString('版本：v1.0.0', $rb['output']);
+    }
+
+    public function testInterruptedPublishRestoresPreviousVersionAndKeepsRollbackValid(): void
+    {
+        $dist = $this->dir . '/dist-interrupt';
+
+        // 先发 v1.0.0，再发 v2.0.0，使 previous 指向 v1.0.0
+        $v1Old = $this->makeStage('v1.0.0', 'v1-original');
+        $v2 = $this->makeStage('v2.0.0', 'v2-stable');
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v1Old['dir'], '--version', 'v1.0.0'])['code']);
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v2['dir'], '--version', 'v2.0.0'])['code']);
+
+        $snapshotBefore = $this->snapshotDist($dist, 'v1.0.0');
+
+        $failPoints = [
+            'after-archive',
+            'after-sbom',
+            'after-provenance',
+            'after-manifest',
+            'after-previous',
+            'after-releases',
+        ];
+
+        foreach ($failPoints as $point) {
+            // 对正在被 previous 指向的 v1.0.0 发起重发并在每一步后注入中断
+            $v1Broken = $this->makeStage('v1.0.0', 'v1-interrupted-' . $point);
+            $res = $this->runPublisher([
+                '--dist',
+                $dist,
+                '--stage',
+                $v1Broken['dir'],
+                '--version',
+                'v1.0.0',
+                '--fail-after',
+                $point,
+            ]);
+            self::assertNotSame(0, $res['code'], "断点 {$point} 必须非零退出");
+            self::assertDirectoryDoesNotExist($dist . '/.release-txn', "断点 {$point} 回滚后不得残留事务目录");
+            self::assertSame($snapshotBefore, $this->snapshotDist($dist, 'v1.0.0'), "断点 {$point} 后旧版制品或登记未完整恢复");
+
+            // 中断后立即执行回退脚本，校验必须通过
+            $rb = $this->runRollbackDist($dist);
+            self::assertSame(0, $rb['code'], "断点 {$point} 后 rollback-release.sh 校验失败：{$rb['output']}");
+            self::assertStringContainsString($v1Old['archive_sha256'], $rb['output']);
+        }
+    }
+
+    public function testCrashBeforeRegistrationKeepsRecoverableBackupAndFailsClosedUntilRecovered(): void
+    {
+        $dist = $this->dir . '/dist-crash';
+
+        $v1Old = $this->makeStage('v1.0.0', 'v1-before-crash');
+        $v2 = $this->makeStage('v2.0.0', 'v2-before-crash');
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v1Old['dir'], '--version', 'v1.0.0'])['code']);
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v2['dir'], '--version', 'v2.0.0'])['code']);
+        $snapshotBefore = $this->snapshotDist($dist, 'v1.0.0');
+
+        // 模拟更新校验和登记前被 SIGKILL 强杀（已替换 4 个制品，未更新 releases.txt）
+        $v1Crash = $this->makeStage('v1.0.0', 'v1-crashed');
+        $crash = $this->runPublisher([
+            '--dist',
+            $dist,
+            '--stage',
+            $v1Crash['dir'],
+            '--version',
+            'v1.0.0',
+            '--crash-after',
+            'after-manifest',
+        ]);
+        self::assertSame(137, $crash['code']);
+        self::assertFileExists($dist . '/.release-txn/state.json');
+
+        // 强杀残留事务时，rollback-release.sh 必须 fail-closed 拒绝脏状态
+        $rbDirty = $this->runRollbackDist($dist);
+        self::assertSame(1, $rbDirty['code'], $rbDirty['output']);
+        self::assertStringContainsString('未完成的发布事务', $rbDirty['output']);
+
+        // 执行 --recover 后完整还原旧版本，回退校验恢复通过
+        $recover = $this->runPublisher(['--recover', '--dist', $dist]);
+        self::assertSame(0, $recover['code'], $recover['output']);
+        self::assertDirectoryDoesNotExist($dist . '/.release-txn');
+        self::assertSame($snapshotBefore, $this->snapshotDist($dist, 'v1.0.0'));
+
+        $rbClean = $this->runRollbackDist($dist);
+        self::assertSame(0, $rbClean['code'], $rbClean['output']);
+        self::assertStringContainsString($v1Old['archive_sha256'], $rbClean['output']);
+    }
+
+    public function testNextPublishAutoRecoversLeftoverCrashTransaction(): void
+    {
+        $dist = $this->dir . '/dist-autorecover';
+
+        $v1 = $this->makeStage('v1.0.0', 'v1-base');
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v1['dir'], '--version', 'v1.0.0'])['code']);
+
+        // 强杀在 v2.0.0 写完 archive 之后
+        $v2Crash = $this->makeStage('v2.0.0', 'v2-crash');
+        $crash = $this->runPublisher([
+            '--dist',
+            $dist,
+            '--stage',
+            $v2Crash['dir'],
+            '--version',
+            'v2.0.0',
+            '--crash-after',
+            'after-archive',
+        ]);
+        self::assertSame(137, $crash['code']);
+        self::assertFileExists($dist . '/sandadmin-v2.0.0.tar.gz');
+
+        // 下一次正式发布 v1.1.0 自动先回滚残缺的 v2.0.0，再完成 v1.1.0 提交
+        $v11 = $this->makeStage('v1.1.0', 'v11-ok');
+        $res = $this->runPublisher(['--dist', $dist, '--stage', $v11['dir'], '--version', 'v1.1.0']);
+        self::assertSame(0, $res['code'], $res['output']);
+        self::assertFileDoesNotExist($dist . '/sandadmin-v2.0.0.tar.gz');
+        $this->assertDistPaired($dist, 'v1.1.0', $v11['archive_sha256'], $v11['sbom_sha256']);
+
+        $rb = $this->runRollbackDist($dist);
+        self::assertSame(0, $rb['code'], $rb['output']);
+        self::assertStringContainsString('版本：v1.0.0', $rb['output']);
+    }
+
+    public function testConcurrentRollbackCheckWaitsForActivePublishAndPasses(): void
+    {
+        $dist = $this->dir . '/dist-lock-read';
+
+        $v1 = $this->makeStage('v1.0.0', 'v1-lock');
+        $v2 = $this->makeStage('v2.0.0', 'v2-lock');
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v1['dir'], '--version', 'v1.0.0'])['code']);
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v2['dir'], '--version', 'v2.0.0'])['code']);
+
+        // 持锁重发 v1.0.0 的同时并发运行 rollback-release.sh --dist
+        $v1New = $this->makeStage('v1.0.0', 'v1-lock-rebuilt');
+        $pubProc = $this->spawnProcess([
+            PHP_BINARY,
+            $this->publisher,
+            '--dist',
+            $dist,
+            '--stage',
+            $v1New['dir'],
+            '--version',
+            'v1.0.0',
+            '--hold-lock-ms',
+            '200',
+        ]);
+        usleep(50 * 1000);
+        $rbProc = $this->spawnProcess(['bash', $this->rollback, '--dist', $dist]);
+
+        $pubRes = $this->waitProcess($pubProc);
+        $rbRes = $this->waitProcess($rbProc);
+        self::assertSame(0, $pubRes['code'], $pubRes['output']);
+        self::assertSame(0, $rbRes['code'], $rbRes['output']);
+    }
+
+    public function testMismatchedStageMetadataFailsClosedWithoutTouchingDist(): void
+    {
+        $dist = $this->dir . '/dist-mismatch';
+        $v1 = $this->makeStage('v1.0.0', 'v1-clean');
+        self::assertSame(0, $this->runPublisher(['--dist', $dist, '--stage', $v1['dir'], '--version', 'v1.0.0'])['code']);
+        $before = $this->snapshotDist($dist, 'v1.0.0');
+
+        $bad = $this->makeStage('v1.0.0', 'v1-tampered');
+        file_put_contents($bad['dir'] . '/sandadmin-v1.0.0.tar.gz', 'tampered-archive-bytes');
+
+        $res = $this->runPublisher(['--dist', $dist, '--stage', $bad['dir'], '--version', 'v1.0.0']);
+        self::assertNotSame(0, $res['code']);
+        self::assertStringContainsString('provenance 与归档 sha256 不一致', $res['output']);
+        self::assertSame($before, $this->snapshotDist($dist, 'v1.0.0'));
+    }
+
+    /**
+     * @return array{dir: string, archive_sha256: string, sbom_sha256: string, manifest_sha256: string}
+     */
+    private function makeStage(string $version, string $seed): array
+    {
+        $stageDir = $this->dir . '/stage-' . preg_replace('/[^A-Za-z0-9._-]/', '_', $version . '-' . $seed . '-' . bin2hex(random_bytes(3)));
+        mkdir($stageDir, 0755, true);
+
+        $pkg = 'sandadmin-' . $version;
+        $archivePath = $stageDir . '/' . $pkg . '.tar.gz';
+        $sbomPath = $stageDir . '/' . $pkg . '.sbom.json';
+        $provenancePath = $stageDir . '/' . $pkg . '.provenance.json';
+        $manifestPath = $stageDir . '/' . $pkg . '.release-manifest.json';
+
+        file_put_contents($archivePath, "fake-tar-gz-{$version}-{$seed}\n");
+        $archiveSha = hash_file('sha256', $archivePath);
+        self::assertIsString($archiveSha);
+
+        $sbom = json_encode([
+            'bomFormat' => 'CycloneDX',
+            'specVersion' => '1.5',
+            'metadata' => ['component' => ['name' => 'sandadmin', 'version' => $version, 'seed' => $seed]],
+            'components' => [],
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        self::assertIsString($sbom);
+        file_put_contents($sbomPath, $sbom . "\n");
+        $sbomSha = hash_file('sha256', $sbomPath);
+        self::assertIsString($sbomSha);
+
+        $provenance = json_encode([
+            'builder' => ['id' => 'test/' . $seed],
+            'subjects' => [
+                ['name' => $pkg . '.tar.gz', 'digest' => ['sha256' => $archiveSha]],
+                ['name' => $pkg . '.sbom.json', 'digest' => ['sha256' => $sbomSha]],
+            ],
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        self::assertIsString($provenance);
+        file_put_contents($provenancePath, $provenance . "\n");
+
+        $manifest = json_encode([
+            'schema_version' => 1,
+            'package' => $pkg,
+            'seed' => $seed,
+            'files' => [],
+        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        self::assertIsString($manifest);
+        file_put_contents($manifestPath, $manifest . "\n");
+        $manifestSha = hash_file('sha256', $manifestPath);
+        self::assertIsString($manifestSha);
+
+        return [
+            'dir' => $stageDir,
+            'archive_sha256' => $archiveSha,
+            'sbom_sha256' => $sbomSha,
+            'manifest_sha256' => $manifestSha,
+        ];
+    }
+
+    private function assertDistPaired(string $dist, string $version, string $expectedArchiveSha, string $expectedSbomSha): void
+    {
+        $pkg = 'sandadmin-' . $version;
+        self::assertSame($expectedArchiveSha, hash_file('sha256', $dist . '/' . $pkg . '.tar.gz'));
+        self::assertSame($expectedSbomSha, hash_file('sha256', $dist . '/' . $pkg . '.sbom.json'));
+
+        $prov = json_decode((string) file_get_contents($dist . '/' . $pkg . '.provenance.json'), true);
+        self::assertIsArray($prov);
+        $rawSubjects = $prov['subjects'] ?? null;
+        self::assertIsArray($rawSubjects);
+        $subjects = [];
+        foreach ($rawSubjects as $s) {
+            if (is_array($s) && is_string($s['name'] ?? null) && is_array($s['digest'] ?? null) && is_string($s['digest']['sha256'] ?? null)) {
+                $subjects[$s['name']] = $s['digest']['sha256'];
+            }
+        }
+        self::assertSame($expectedArchiveSha, $subjects[$pkg . '.tar.gz'] ?? null);
+        self::assertSame($expectedSbomSha, $subjects[$pkg . '.sbom.json'] ?? null);
+
+        $manifest = json_decode((string) file_get_contents($dist . '/' . $pkg . '.release-manifest.json'), true);
+        self::assertIsArray($manifest);
+        self::assertSame($pkg, $manifest['package'] ?? null);
+
+        // releases.txt 对该版本的最后一条登记必须与当前归档 sha256 一致
+        $recorded = '';
+        foreach (file($dist . '/releases.txt', FILE_IGNORE_NEW_LINES) ?: [] as $line) {
+            $parts = preg_split('/\s+/', trim($line));
+            if (is_array($parts) && ($parts[0] ?? '') === $version && isset($parts[2])) {
+                $recorded = $parts[2];
+            }
+        }
+        self::assertSame($expectedArchiveSha, $recorded);
+    }
+
+    /** @return array<string, ?string> */
+    private function snapshotDist(string $dist, string $version): array
+    {
+        $pkg = 'sandadmin-' . $version;
+        $names = [
+            $pkg . '.tar.gz',
+            $pkg . '.sbom.json',
+            $pkg . '.provenance.json',
+            $pkg . '.release-manifest.json',
+            'previous',
+            'releases.txt',
+        ];
+        $snap = [];
+        foreach ($names as $name) {
+            $path = $dist . '/' . $name;
+            $snap[$name] = is_file($path) ? (string) file_get_contents($path) : null;
+        }
+
+        return $snap;
+    }
+
+    /**
+     * @param list<string> $args
+     * @return array{code: int, output: string}
+     */
+    private function runPublisher(array $args): array
+    {
+        $proc = $this->spawnProcess(array_merge([PHP_BINARY, $this->publisher], $args));
+
+        return $this->waitProcess($proc);
+    }
+
+    /** @return array{code: int, output: string} */
+    private function runRollbackDist(string $dist): array
+    {
+        $proc = $this->spawnProcess(['bash', $this->rollback, '--dist', $dist]);
+
+        return $this->waitProcess($proc);
+    }
+
+    /**
+     * @param list<string> $cmd
+     * @return array{proc: resource, out: resource, err: resource}
+     */
+    private function spawnProcess(array $cmd): array
+    {
+        $descriptors = [
+            0 => ['pipe', 'r'],
+            1 => ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $proc = proc_open($cmd, $descriptors, $pipes, $this->root);
+        self::assertIsResource($proc);
+        fclose($pipes[0]);
+
+        return ['proc' => $proc, 'out' => $pipes[1], 'err' => $pipes[2]];
+    }
+
+    /**
+     * @param array{proc: resource, out: resource, err: resource} $handle
+     * @return array{code: int, output: string}
+     */
+    private function waitProcess(array $handle): array
+    {
+        $stdout = (string) stream_get_contents($handle['out']);
+        $stderr = (string) stream_get_contents($handle['err']);
+        fclose($handle['out']);
+        fclose($handle['err']);
+        $code = proc_close($handle['proc']);
+
+        return ['code' => $code, 'output' => $stdout . $stderr];
+    }
+}

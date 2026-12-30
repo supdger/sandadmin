@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# 正式出包并发与中断恢复端到端测试：真实调用 tools/build-release.sh（非 --self-check），
+# 定向输出到临时 --dist 目录，覆盖：
+# 1. 基线版本 v1.0.0 正式出包；
+# 2. 同版本 v1.1.0 并发正式出包（隔离构建目录 + 串行提交 + 制品配对 + 回退校验）；
+# 3. 对 previous 指向的 v1.0.0 发起重发并在更新登记前注入中断，验证旧版完好且回退校验仍通过。
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+TMP_DIST="$(mktemp -d -t sandadmin-release-e2e.XXXXXX)"
+trap 'rm -rf "$TMP_DIST"' EXIT
+
+echo "== [1/3] 正式出包基线版本 v1.0.0"
+bash "$ROOT/tools/build-release.sh" v1.0.0 --dist "$TMP_DIST"
+V1_ARCHIVE_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0.tar.gz" | awk '{print $1}')"
+V1_SBOM_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0.sbom.json" | awk '{print $1}')"
+
+echo "== [2/3] 同版本 v1.1.0 并发正式出包"
+LOG_A="$TMP_DIST/build-a.log"
+LOG_B="$TMP_DIST/build-b.log"
+SAND_RELEASE_PUBLISH_HOLD_LOCK_MS=200 bash "$ROOT/tools/build-release.sh" v1.1.0 --dist "$TMP_DIST" >"$LOG_A" 2>&1 &
+PID_A=$!
+SAND_RELEASE_PUBLISH_HOLD_LOCK_MS=50 bash "$ROOT/tools/build-release.sh" v1.1.0 --dist "$TMP_DIST" >"$LOG_B" 2>&1 &
+PID_B=$!
+
+CODE_A=0
+CODE_B=0
+wait "$PID_A" || CODE_A=$?
+wait "$PID_B" || CODE_B=$?
+if [ "$CODE_A" -ne 0 ] || [ "$CODE_B" -ne 0 ]; then
+    echo "FAIL 同版本并发正式出包失败（A=$CODE_A, B=$CODE_B）" >&2
+    cat "$LOG_A" >&2
+    cat "$LOG_B" >&2
+    exit 1
+fi
+
+# 校验 v1.1.0 归档、清单、provenance、SBOM 与 releases.txt 严格配对
+php "$ROOT/tools/check-release-artifact.php" \
+    --artifact="$TMP_DIST/sandadmin-v1.1.0.tar.gz" \
+    --strip-manifest="$ROOT/tools/dev-only-paths.txt" \
+    --release-manifest="$TMP_DIST/sandadmin-v1.1.0.release-manifest.json"
+php -r '
+$dist = $argv[1];
+$pkg = "sandadmin-v1.1.0";
+$archiveSha = hash_file("sha256", "{$dist}/{$pkg}.tar.gz");
+$sbomSha = hash_file("sha256", "{$dist}/{$pkg}.sbom.json");
+$prov = json_decode((string) file_get_contents("{$dist}/{$pkg}.provenance.json"), true);
+$subjects = [];
+foreach ($prov["subjects"] ?? [] as $s) {
+    $subjects[$s["name"]] = $s["digest"]["sha256"];
+}
+if (($subjects["{$pkg}.tar.gz"] ?? null) !== $archiveSha || ($subjects["{$pkg}.sbom.json"] ?? null) !== $sbomSha) {
+    fwrite(STDERR, "FAIL 并发出包后归档与元数据 sha256 不配对\n");
+    exit(1);
+}
+$lines = file("{$dist}/releases.txt", FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) ?: [];
+if (count($lines) !== 3) {
+    fwrite(STDERR, "FAIL releases.txt 行数异常：" . count($lines) . "\n");
+    exit(1);
+}
+$last = preg_split("/\s+/", trim(end($lines)));
+if (($last[0] ?? "") !== "v1.1.0" || ($last[2] ?? "") !== $archiveSha) {
+    fwrite(STDERR, "FAIL releases.txt 最后一条登记与归档 sha256 不一致\n");
+    exit(1);
+}
+echo "PASS 同版本并发正式出包制品与元数据配对一致\n";
+' "$TMP_DIST"
+
+bash "$ROOT/tools/rollback-release.sh" --dist "$TMP_DIST"
+
+echo "== [3/3] 模拟更新校验和登记前发布中断，验证旧版与回退有效"
+set +e
+SAND_RELEASE_PUBLISH_FAIL_AFTER=after-manifest bash "$ROOT/tools/build-release.sh" v1.0.0 --dist "$TMP_DIST" >"$TMP_DIST/interrupt.log" 2>&1
+INT_CODE=$?
+set -e
+if [ "$INT_CODE" -eq 0 ]; then
+    echo "FAIL 注入发布中断后未非零退出" >&2
+    exit 1
+fi
+
+AFTER_ARCHIVE_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0.tar.gz" | awk '{print $1}')"
+AFTER_SBOM_SHA="$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0.sbom.json" | awk '{print $1}')"
+if [ "$AFTER_ARCHIVE_SHA" != "$V1_ARCHIVE_SHA" ] || [ "$AFTER_SBOM_SHA" != "$V1_SBOM_SHA" ]; then
+    echo "FAIL 发布中断后旧版 v1.0.0 制品或 SBOM 未恢复原样" >&2
+    exit 1
+fi
+if [ -d "$TMP_DIST/.release-txn" ]; then
+    echo "FAIL 发布中断回滚后仍残留 .release-txn 目录" >&2
+    exit 1
+fi
+
+bash "$ROOT/tools/rollback-release.sh" --dist "$TMP_DIST"
+php "$ROOT/tools/check-release-artifact.php" \
+    --artifact="$TMP_DIST/sandadmin-v1.0.0.tar.gz" \
+    --strip-manifest="$ROOT/tools/dev-only-paths.txt" \
+    --release-manifest="$TMP_DIST/sandadmin-v1.0.0.release-manifest.json"
+
+echo "PASS 正式出包并发与中断恢复端到端测试全部通过"
