@@ -2423,7 +2423,7 @@ final class MigrationRunner
                     $dot = strrpos($schemaPart, '.');
                     $objectSchema = $dot === false ? $schemaPart : substr($schemaPart, 0, $dot);
                     $indexKey = 'index:' . $objectSchema . '.' . strtolower($indexName);
-                    if (!$scope->allowsObjectKey($indexKey)) {
+                    if (!$scope->ownsRegisteredObject('index', strtolower($indexName))) {
                         throw new MigrationConsistencyException("插件 {$file->namespace} 审定结构越界声明索引：{$indexKey}");
                     }
                     $this->registerOwnedObject($target, 'index', $indexName, $indexDefinition, $file->version);
