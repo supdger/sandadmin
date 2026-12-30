@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
@@ -24,6 +25,7 @@ use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Module\Package\DbalMigrationExecutor;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PackageExecutor;
+use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Module\Package\PluginDatabaseFacts;
 use Sandadmin\Module\Package\PluginMigrationExecutor;
 use Sandadmin\Module\Package\PluginRegistry;
@@ -198,6 +200,85 @@ final class PackageRecoveryTest extends TestCase
         } else {
             $this->assertPostgresShadowIneffective();
         }
+    }
+
+    public function testRecoverCliRejectsWrongDbBeforeTouchingInstall(): void
+    {
+        $app = 'sand-other';
+        $pluginRoot = $this->repoDir . '/server/plugin';
+        $pluginPath = $pluginRoot . '/' . $app;
+        $writer = new PackageJournal($this->repoDir . '/work', $pluginRoot, new DbalPluginRegistry($this->db()));
+        $id = $writer->begin('install', $app, 'keep', $pluginPath);
+        $writer->setPaths($id, staged: $this->repoDir . '/work/staged-' . $id);
+        $writer->mark($id, 'staged');
+        self::assertTrue(mkdir($pluginPath . '/contract', 0755, true));
+        file_put_contents($pluginPath . '/manifest.json', PackageKit::fixtureManifest($app));
+        file_put_contents($pluginPath . '/contract/openapi.yaml', "openapi: 3.1.0\ninfo: {title: other, version: \"0.1\"}\npaths: {}\n");
+        $writer->mark($id, 'placed');
+        $manifestHash = hash_file('sha256', $pluginPath . '/manifest.json');
+        self::assertIsString($manifestHash);
+        $registry = new DbalPluginRegistry($this->db());
+        $registry->recordInstall($app, $app, '0.1.0', $manifestHash);
+        $writer->mark($id, 'registered');
+        $collected = ContractBuild::collectPlugins($this->repoDir, $pluginRoot);
+        self::assertSame('ok', $collected['result'], implode("\n", array_merge($collected['problems'], $collected['conflicts'])));
+
+        $journalFile = $this->repoDir . '/work/' . $id . '.json';
+        $journalBefore = file_get_contents($journalFile);
+        self::assertIsString($journalBefore);
+        $sceneBefore = $this->treeSnapshot($this->repoDir);
+        $snapshotBefore = $registry->snapshot($app);
+        $connectedDriver = MigrationDialect::fromConnection($this->db()) === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
+        $requestedDriver = $connectedDriver === 'mysql' ? 'pgsql' : 'mysql';
+        $command = 'SAND_DB_URL=' . escapeshellarg($this->url) . ' '
+            . escapeshellarg(PHP_BINARY) . ' ' . escapeshellarg(PackageKit::repoRoot() . '/tools/package-ops')
+            . ' recover --repo-root ' . escapeshellarg($this->repoDir)
+            . ' --work-dir ' . escapeshellarg($this->repoDir . '/work')
+            . ' --plugin-dir ' . escapeshellarg($pluginRoot)
+            . ' --trust-dir ' . escapeshellarg($this->repoDir . '/trust')
+            . ' --db ' . escapeshellarg($requestedDriver) . ' 2>&1';
+
+        exec($command, $output, $code);
+
+        $text = implode("\n", $output);
+        self::assertSame(2, $code, $text);
+        self::assertStringContainsString('--db 指定的是 ' . $requestedDriver . '，实际连接的是 ' . $connectedDriver, $text);
+        self::assertSame($journalBefore, file_get_contents($journalFile));
+        self::assertEquals($snapshotBefore, $registry->snapshot($app));
+        self::assertSame($sceneBefore, $this->treeSnapshot($this->repoDir));
+        self::assertFileExists($pluginPath . '/manifest.json');
+    }
+
+    /** @return array<string, string> */
+    private function treeSnapshot(string $root): array
+    {
+        $entries = [];
+        $iterator = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST,
+        );
+        foreach ($iterator as $file) {
+            if (!$file instanceof \SplFileInfo) {
+                continue;
+            }
+            $path = str_replace('\\', '/', $file->getPathname());
+            if ($file->isDir()) {
+                $entries[$path] = 'directory';
+                continue;
+            }
+            if (!$file->isFile()) {
+                $entries[$path] = 'other';
+                continue;
+            }
+            $hash = hash_file('sha256', $path);
+            if (!is_string($hash)) {
+                throw new \RuntimeException('无法读取测试现场文件：' . $path);
+            }
+            $entries[$path] = $hash;
+        }
+        ksort($entries);
+
+        return $entries;
     }
 
     private function assertMysqlReconcileBlocked(): void

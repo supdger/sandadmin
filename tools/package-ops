@@ -474,8 +474,10 @@ if ($options['registry'] === 'memory') {
         $registry = new MemoryPluginRegistry();
     } else {
         $connection = DriverManager::getConnection($params);
+        $connected = false;
         try {
             $native = $connection->getNativeConnection();
+            $connected = true;
             if ($native instanceof \PDO) {
                 try {
                     LegacyIdPolicy::mountPdo($native);
@@ -485,6 +487,9 @@ if ($options['registry'] === 'memory') {
             }
         } catch (\Throwable) {
             // 库连不上不拦恢复：文件层面清理照做，结案失败会保留 journal 如实报告
+        }
+        if ($connected) {
+            assertRequestedDriver($connection, $requestedDriver);
         }
         $registry = new DbalPluginRegistry($connection);
         $recoveryPoint = is_string($options['recovery-point']) ? $options['recovery-point'] : '';
