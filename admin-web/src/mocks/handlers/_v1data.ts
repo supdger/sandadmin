@@ -330,6 +330,16 @@ export const mockPermissionTree: PermissionGroup[] = [
         ],
       },
       {
+        menu_key: 'system:login-log',
+        title: '登录日志',
+        actions: [{ code: 'system:login-log:index', action: 'index', label: '查看' }],
+      },
+      {
+        menu_key: 'system:audit-log',
+        title: '操作日志',
+        actions: [{ code: 'system:audit-log:index', action: 'index', label: '查看' }],
+      },
+      {
         menu_key: 'system:task',
         title: '任务中心',
         actions: [{ code: 'system:task:index', action: 'index', label: '查看' }],
@@ -380,6 +390,8 @@ export function buildMenuTree(): MenuTree {
           { key: 'system:post', type: 'page', title: '岗位管理', icon: 'idcard', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/post' },
           { key: 'system:role', type: 'page', title: '角色权限', icon: 'safe', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/role' },
           { key: 'system:menu', type: 'page', title: '菜单管理', icon: 'menu', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/menu' },
+          { key: 'system:login-log', type: 'page', title: '登录日志', icon: 'clock', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/logs/login' },
+          { key: 'system:audit-log', type: 'page', title: '操作日志', icon: 'list', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/logs/audit' },
         ],
       },
       {

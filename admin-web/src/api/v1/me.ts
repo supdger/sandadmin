@@ -18,6 +18,8 @@ export interface MyMenuNode {
   title_key?: string | null;
   /** 节点所属插件编码；与 `plugin:<code>` 菜单前缀、/plugin/<code> 路由一致。 */
   plugin?: string | null;
+  /** 后端下发的查看权限码；无权限要求的节点不携带。 */
+  permission?: string | null;
   children?: MyMenuNode[];
 }
 

@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Infra\Migration;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Health\ReadinessChecker;
@@ -30,6 +31,7 @@ use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationRetirement;
 use Sandadmin\Infra\Migration\SqlStatementSplitter;
+use Sandadmin\Module\Auth\AdminInitializer;
 
 /**
  * 迁移执行器真库验证：空库 → 0001…0014、0041 → 回退到 0003 → 再升级到 0041；D01 退役的 0015–0040 不再执行，
@@ -893,6 +895,34 @@ final class MigrationRunnerTest extends TestCase
     }
 
 
+    public function testAuditorPermissionReconciliationCoversExistingInstances(): void
+    {
+        $this->resetSchema();
+        $this->runner()->upgrade('0001');
+        $this->conn()->executeStatement(
+            'INSERT INTO sand_system_role (name, code, remark, data_scope, is_system, is_super, status)'
+            . ' VALUES (?, ?, ?, ?, TRUE, FALSE, ?)',
+            ['只读审计员', 'audit_readonly', '存量实例', 'all', 1],
+        );
+        $roleId = $this->conn()->fetchOne("SELECT id FROM sand_system_role WHERE code = 'audit_readonly'");
+        self::assertIsNumeric($roleId);
+        $this->conn()->insert('sand_system_role_permission', [
+            'role_id' => (int) $roleId,
+            'permission_code' => 'system:user:index',
+        ]);
+
+        (new AdminInitializer($this->conn()))->reconcileAuditorPermissions();
+        (new AdminInitializer($this->conn()))->reconcileAuditorPermissions();
+
+        self::assertSame(
+            [PermissionRegistry::AUDIT_LOG_INDEX, PermissionRegistry::LOGIN_LOG_INDEX, 'system:user:index'],
+            $this->conn()->fetchFirstColumn(
+                'SELECT permission_code FROM sand_system_role_permission WHERE role_id = ? ORDER BY permission_code',
+                [(int) $roleId],
+            ),
+        );
+    }
+
     public function testSqlDoneFinalizeMatchesDialectReceiptContract(): void
     {
         $this->resetSchema();
@@ -1496,7 +1526,8 @@ final class MigrationRunnerTest extends TestCase
 
         $sql = self::dialect() === MigrationDialect::Mysql
             ? 'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND DB = DATABASE()'
-            : 'SELECT COUNT(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database()';
+            : 'SELECT COUNT(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database()'
+                . " AND backend_type IS DISTINCT FROM 'autovacuum worker'";
         for ($attempt = 0; $attempt < 20; $attempt++) {
             if ($this->countRows($sql) === 0) {
                 return;

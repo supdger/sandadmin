@@ -25,6 +25,8 @@ final class ProcessRecycle
 
     private int $requests = 0;
 
+    private int $totalRequests = 0;
+
     private bool $recycleRequested = false;
 
     /** @var \Closure(): bool */
@@ -33,9 +35,13 @@ final class ProcessRecycle
     /** @var \Closure(int, int): bool */
     private readonly \Closure $sendSignal;
 
+    /** @var \Closure(): int */
+    private readonly \Closure $memoryReader;
+
     /**
      * @param null|\Closure(): bool $signalAvailable 信号能力判定替身，测试注入
      * @param null|\Closure(int, int): bool $sendSignal 信号发送替身：入参 pid 与信号编号
+     * @param null|\Closure(): int $memoryReader 内存占用字节读取器，测试注入
      */
     public function __construct(
         private readonly int $maxRequests,
@@ -44,6 +50,7 @@ final class ProcessRecycle
         private readonly ?WorkerRecycleHistory $history = null,
         ?\Closure $signalAvailable = null,
         ?\Closure $sendSignal = null,
+        ?\Closure $memoryReader = null,
     ) {
         if ($maxRequests < 0 || $memoryWatermarkBytes < 0) {
             throw new \InvalidArgumentException('回收阈值为 0（不启用）或正数');
@@ -52,6 +59,10 @@ final class ProcessRecycle
         $this->sendSignal = $sendSignal ?? static function (int $pid, int $signal): bool {
             return posix_kill($pid, $signal);
         };
+        $this->memoryReader = $memoryReader ?? static fn (): int => max(
+            memory_get_usage(true),
+            \Sandadmin\Infra\Observability\WorkerMonitor::readProcessRssBytes(),
+        );
     }
 
     /**
@@ -78,6 +89,7 @@ final class ProcessRecycle
     /** 每处理完一个请求调用一次；到上限即回收。 */
     public function noteRequest(): void
     {
+        $this->totalRequests++;
         if ($this->maxRequests <= 0) {
             return;
         }
@@ -93,12 +105,32 @@ final class ProcessRecycle
         if ($this->memoryWatermarkBytes <= 0) {
             return;
         }
-        $usage = memory_get_usage(true);
+        $usage = max(0, ($this->memoryReader)());
         $pid = function_exists('posix_getpid') ? posix_getpid() : 0;
         $this->metrics?->setGauge('sandadmin_worker_memory_bytes', ['worker_pid' => (string) $pid], (float) $usage);
         if ($usage >= $this->memoryWatermarkBytes) {
             $this->recycle('memory_watermark');
         }
+    }
+
+    public function requestsHandled(): int
+    {
+        return $this->totalRequests;
+    }
+
+    public function memoryWatermarkBytes(): int
+    {
+        return $this->memoryWatermarkBytes;
+    }
+
+    public function maxRequests(): int
+    {
+        return $this->maxRequests;
+    }
+
+    public function isRecycleRequested(): bool
+    {
+        return $this->recycleRequested;
     }
 
     private static function deriveWatermark(): int

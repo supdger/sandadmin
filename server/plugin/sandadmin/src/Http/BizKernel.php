@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Audit\AuditModuleOptions;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Application\Error\ErrorText;
@@ -15,6 +16,7 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
 use Sandadmin\Infra\Log\RequestScope;
+use Sandadmin\Module\Audit\AuditLogQueryService;
 use Sandadmin\Module\Dict\DictService;
 use Sandadmin\Module\Menu\MenuService;
 use Sandadmin\Module\Org\DeptDeletion;
@@ -44,6 +46,7 @@ final readonly class BizKernel
         public PostService $posts,
         public DictService $dicts,
         public MenuService $menus,
+        public AuditLogQueryService $auditLogs,
         public PrincipalProvider $principal,
         private ?ConnectionRegistry $registry = null,
         private ?PluginRegistry $plugins = null,
@@ -120,7 +123,8 @@ final readonly class BizKernel
             new PostService($connection, $audit, $keys),
             new DictService($connection, $audit, $keys),
             new MenuService($connection, $audit, $keys),
-            $principal ?? self::principal($connection),
+            new AuditLogQueryService($connection, new AuditModuleOptions($connection)),
+            $principal ?? self::principal($connection, $registry),
             $registry,
             $plugins,
             $executionCatalog,
@@ -239,8 +243,12 @@ final readonly class BizKernel
         }
     }
 
-    private static function principal(Connection $connection): PrincipalProvider
+    private static function principal(Connection $connection, ?ConnectionRegistry $registry): PrincipalProvider
     {
-        return PrincipalFactory::create($connection);
+        // 会话校验绑定主库物理会话（与写侧同一账本，不新增物理连接）；
+        // 无注册表的手工装配退回业务连接自身。
+        $strong = $registry instanceof ConnectionRegistry ? $registry->hostDatabase()->dbal() : null;
+
+        return PrincipalFactory::create($connection, $strong);
     }
 }

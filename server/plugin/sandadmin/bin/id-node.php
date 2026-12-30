@@ -12,8 +12,9 @@ declare(strict_types=1);
 
 require __DIR__ . '/task-cli-autoload.php';
 
-if (class_exists(\Dotenv\Dotenv::class) && is_file(dirname(__DIR__, 3) . '/.env')) {
-    \Dotenv\Dotenv::createUnsafeImmutable(dirname(__DIR__, 3))->load();
+$envFile = \Sandadmin\Module\Setup\SetupLayout::fromServerRoot(dirname(__DIR__, 3))->envFile;
+if (class_exists(\Dotenv\Dotenv::class) && is_file($envFile)) {
+    \Dotenv\Dotenv::createUnsafeImmutable(dirname($envFile), basename($envFile))->load();
 }
 
 use Sandadmin\Bootstrap\IdGeneratorGuard;

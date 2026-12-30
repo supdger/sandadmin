@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Auth;
 
 use Doctrine\DBAL\Connection;
+use Doctrine\DBAL\Connections\PrimaryReadReplicaConnection;
 use Doctrine\DBAL\ParameterType;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
@@ -105,6 +106,10 @@ final class LoginService
     {
         if (preg_match('/\A[0-9a-f]{64}\z/', $captchaId) !== 1) {
             return false;
+        }
+        // 挑战由上一个请求写入主库，副本可能尚未同步；Redis 限流不写库，这里必须显式固定主库。
+        if ($this->connection instanceof PrimaryReadReplicaConnection) {
+            $this->connection->ensureConnectedToPrimary();
         }
         $row = $this->connection->fetchAssociative(
             'SELECT id, centers_json FROM sand_system_login_captcha'

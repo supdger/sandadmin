@@ -18,6 +18,7 @@ declare(strict_types=1);
 use support\Log;
 use support\Request;
 use Sandadmin\Bootstrap\KernelLocationGuard;
+use Sandadmin\Module\Setup\SetupLayout;
 use Sandadmin\Process\Http;
 
 global $argv;
@@ -33,7 +34,7 @@ $monitorDirs = [
     config_path(),
     $kernelPaths->hostRoot('process'),
     $kernelPaths->hostRoot('support'),
-    $kernelPaths->hostRoot('.env'),
+    SetupLayout::fromServerRoot($kernelPaths->hostRoot())->envFile,
 ];
 if ($kernelPaths->isLocal()) {
     $monitorDirs[] = $kernelPaths->kernelResourceDir();
@@ -54,7 +55,7 @@ return [
         // 空串按未配置回落默认拼装（listen 串没有 '0' 这类合法 falsy 值）
         'listen' => env('SANDADMIN_SERVER_LISTEN') ?: 'http://127.0.0.1:' . (env('SANDADMIN_SERVER_PORT') ?: 8791),
         // 压测/开发可经 SANDADMIN_WEB_WORKERS 固定为 1，验证「每进程挂路数」口径
-        'count' => max(1, (int) env('SANDADMIN_WEB_WORKERS', cpu_count() * 4)),
+        'count' => max(1, (int) env('SANDADMIN_WEB_WORKERS', \Sandadmin\Infra\Db\ConnectionBudget::defaultWebWorkers(cpu_count()))),
         'user' => '',
         'group' => '',
         'reusePort' => false,
