@@ -149,14 +149,22 @@ final class SandInstallCommand extends Command
         if ($recoveryPoint === '') {
             $recoveryPoint = 'initial-install-' . gmdate('Ymd-His');
         }
+        try {
+            SetupService::validateRuntimeBundledPlugins($env, InstallEnvironment::serverRoot());
+            $output->writeln('PASS 随包插件安装条件检查完成');
+        } catch (\Throwable $error) {
+            $message = self::redactSecret($error->getMessage(), $env['DB_PASSWORD'] ?? '');
+            $output->writeln('<error>FAIL 随包插件安装条件检查失败：' . $message . '</error>');
+            $output->writeln('处理：不要启动服务；修好签名制品或插件安装条件后重跑同一条命令。本次检查失败，未开始新的迁移写入。');
+            return Command::FAILURE;
+        }
+
         $output->writeln('== 执行数据库迁移（空库安装的恢复点引用：' . $recoveryPoint . '）');
-        $hostMigrations = rtrim(InstallEnvironment::serverRoot(), '/') . '/plugin/sandadmin/database/migrations';
         $migrationCode = MigrationCommand::execute(
             [
                 'migrate.php',
                 'up',
                 '--dsn=' . InstallEnvironment::databaseUrl($env),
-                '--migrations=' . $hostMigrations,
                 '--recovery-point=' . $recoveryPoint,
             ],
             InstallEnvironment::serverRoot(),

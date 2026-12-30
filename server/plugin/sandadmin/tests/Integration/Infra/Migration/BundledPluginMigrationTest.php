@@ -136,13 +136,8 @@ final class BundledPluginMigrationTest extends TestCase
         [$failedCode, $failedOutput, $failedError] = $this->runInstallCli('cli-broken-plugin-' . bin2hex(random_bytes(4)));
         self::assertNotSame(0, $failedCode, $failedOutput . $failedError);
         self::assertFileDoesNotExist($this->serverRoot . '/runtime/install.lock');
-        self::assertTrue($this->tableExists('sand_system_plugin'), $failedOutput . $failedError);
-        self::assertSame(0, $this->countRows(
-            "SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'sand-hello' AND state = 'installed'",
-        ));
-        self::assertSame(0, $this->countRows(
-            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'sand-hello' AND status = 'applied'",
-        ));
+        self::assertFalse($this->tableExists('sand_system_plugin'), $failedOutput . $failedError);
+        self::assertFalse($this->tableExists('sand_system_schema_migration'));
         self::assertFalse($this->tableExists('sand_hello_note'));
 
         file_put_contents($manifestPath, $originalManifest);
@@ -156,6 +151,17 @@ final class BundledPluginMigrationTest extends TestCase
         $lock = json_decode((string) file_get_contents($this->serverRoot . '/runtime/install.lock'), true);
         self::assertIsArray($lock);
         self::assertIsInt($lock['admin_user_id'] ?? null);
+
+        // 模拟迁移已完成、安装账本尚未入账的中断现场；重跑必须把插件留在正式迁移目录视野里。
+        $this->connection()->executeStatement("DELETE FROM sand_system_plugin WHERE code = 'sand-hello'");
+        [$rerunCode, $rerunOutput, $rerunError] = $this->runInstallCli('cli-rerun-plugin-' . bin2hex(random_bytes(4)));
+        self::assertSame(0, $rerunCode, $rerunOutput . $rerunError);
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'sand-hello' AND status = 'applied'",
+        ));
+        self::assertSame(1, $this->countRows(
+            "SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'sand-hello' AND state = 'installed'",
+        ));
     }
 
     public function testMigrationCommandRecoversInterruptedBundledPluginInstall(): void

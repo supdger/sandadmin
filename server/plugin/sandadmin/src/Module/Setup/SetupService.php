@@ -86,7 +86,6 @@ final class SetupService
                 'migrate.php',
                 'up',
                 '--dsn=' . SetupEnvironment::databaseUrl($env),
-                '--migrations=' . rtrim($root, '/') . '/plugin/sandadmin/database/migrations',
                 '--recovery-point=' . 'initial-install-' . gmdate('Ymd-His'),
             ],
             $root,
@@ -120,6 +119,29 @@ final class SetupService
     }
 
     /**
+     * 在任何迁移写入前核对随包插件清单、依赖与核心 API。首装库可能还没有宿主账本表，
+     * 因此已安装版本查询必须先确认表存在；校验通过后，正式迁移才允许携带插件命名空间。
+     *
+     * @param array<string, string> $env
+     */
+    public static function validateRuntimeBundledPlugins(#[\SensitiveParameter] array $env, string $serverRoot): void
+    {
+        $manifest = AssemblyManifestLoader::active($serverRoot);
+        if ($manifest === null || self::bundledPluginVersions($manifest) === []) {
+            return;
+        }
+
+        $dbal = SetupEnvironment::connectDbal($env);
+        try {
+            $dialect = MigrationDialect::fromConnection($dbal);
+            $driver = $dialect === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
+            self::validatedBundledPluginSet($dbal, $driver, $serverRoot, $manifest);
+        } finally {
+            $dbal->close();
+        }
+    }
+
+    /**
      * 含随包插件的签名制品在首装落锁前，必须完成随包插件的数据库迁移与安装账本入账，
      * 否则重载/重启后 ContractIntegrityGuard 会因空账本与非空签名装配不匹配而拒启。
      *
@@ -128,27 +150,9 @@ final class SetupService
     public static function bootstrapRuntimeBundledPlugins(#[\SensitiveParameter] array $env, string $serverRoot): void
     {
         $manifest = AssemblyManifestLoader::active($serverRoot);
-        if ($manifest === null) {
+        if ($manifest === null || self::bundledPluginVersions($manifest) === []) {
             return;
         }
-        $rawVersions = $manifest['plugin_versions'] ?? [];
-        if (!is_array($rawVersions) || $rawVersions === []) {
-            return;
-        }
-        $rawDigests = is_array($manifest['plugin_manifest_sha256'] ?? null)
-            ? $manifest['plugin_manifest_sha256']
-            : [];
-
-        $pluginVersions = [];
-        foreach ($rawVersions as $app => $version) {
-            if (is_string($app) && is_string($version) && $app !== '' && $app !== 'sandadmin') {
-                $pluginVersions[$app] = $version;
-            }
-        }
-        if ($pluginVersions === []) {
-            return;
-        }
-        ksort($pluginVersions, SORT_STRING);
 
         $dbal = SetupEnvironment::connectDbal($env);
         try {
@@ -172,13 +176,51 @@ final class SetupService
         string $serverRoot,
         array $manifest,
     ): void {
-        $rawVersions = $manifest['plugin_versions'] ?? [];
-        if (!is_array($rawVersions) || $rawVersions === []) {
+        $validated = self::validatedBundledPluginSet($dbal, $driver, $serverRoot, $manifest);
+        $plugins = $validated['plugins'];
+        if ($plugins === []) {
             return;
         }
-        $rawDigests = is_array($manifest['plugin_manifest_sha256'] ?? null)
-            ? $manifest['plugin_manifest_sha256']
-            : [];
+
+        $migrationDirs = $validated['migration_dirs'];
+        if ($migrationDirs !== []) {
+            try {
+                $dialect = $driver === 'mysql' ? MigrationDialect::Mysql : MigrationDialect::Postgres;
+                [$catalog, $schema] = AssemblyMigrationPlan::forMigrationDirs($serverRoot, $dialect, $migrationDirs);
+                $runner = new MigrationRunner(
+                    $dbal,
+                    $catalog,
+                    new ManualRecoveryPoint('initial-install-' . gmdate('Ymd-His')),
+                    'setup',
+                    $schema,
+                    MigrationDownPolicy::production(),
+                );
+                $runner->upgrade();
+            } catch (\Throwable $error) {
+                throw new SetupException(
+                    ErrorText::detail('setup_bundled_plugin_migration_failed', ['plugin' => implode(',', array_keys($migrationDirs))]),
+                    ErrorCodeRegistry::DB_CONNECTION_FAILED,
+                    422,
+                );
+            }
+        }
+
+        $registry = new DbalPluginRegistry($dbal);
+        foreach ($plugins as $app => $plugin) {
+            $registry->recordInstall($app, $plugin['display_name'], $plugin['version'], $plugin['manifest_sha256']);
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $manifest
+     * @return array<string, string>
+     */
+    private static function bundledPluginVersions(array $manifest): array
+    {
+        $rawVersions = $manifest['plugin_versions'] ?? [];
+        if (!is_array($rawVersions) || $rawVersions === []) {
+            return [];
+        }
 
         $pluginVersions = [];
         foreach ($rawVersions as $app => $version) {
@@ -186,12 +228,45 @@ final class SetupService
                 $pluginVersions[$app] = $version;
             }
         }
-        if ($pluginVersions === []) {
-            return;
-        }
         ksort($pluginVersions, SORT_STRING);
 
-        $registry = new DbalPluginRegistry($dbal);
+        return $pluginVersions;
+    }
+
+    /** @return array<string, string> */
+    private static function installedPluginVersions(\Doctrine\DBAL\Connection $dbal): array
+    {
+        if (!$dbal->createSchemaManager()->tablesExist(['sand_system_plugin'])) {
+            return [];
+        }
+
+        return (new DbalPluginRegistry($dbal))->installedVersions();
+    }
+
+    /**
+     * 校验并收集签名装配声明的随包插件；不写迁移、不写安装账本。
+     *
+     * @param 'mysql'|'pgsql' $driver
+     * @param array<string, mixed> $manifest
+     * @return array{
+     *     plugins: array<string, array{version: string, display_name: string, manifest_sha256: string, migration_dir: string|null}>,
+     *     migration_dirs: array<string, string>
+     * }
+     */
+    private static function validatedBundledPluginSet(
+        \Doctrine\DBAL\Connection $dbal,
+        string $driver,
+        string $serverRoot,
+        array $manifest,
+    ): array {
+        $pluginVersions = self::bundledPluginVersions($manifest);
+        if ($pluginVersions === []) {
+            return ['plugins' => [], 'migration_dirs' => []];
+        }
+        $rawDigests = is_array($manifest['plugin_manifest_sha256'] ?? null)
+            ? $manifest['plugin_manifest_sha256']
+            : [];
+
         /** @var array<string, string>|null $availableVersions */
         $availableVersions = null;
         /** @var array<string, array{version: string, display_name: string, manifest_sha256: string, migration_dir: string|null}> $plugins */
@@ -246,7 +321,7 @@ final class SetupService
                     422,
                 );
             }
-            $availableVersions ??= array_merge($registry->installedVersions(), $pluginVersions);
+            $availableVersions ??= array_merge(self::installedPluginVersions($dbal), $pluginVersions);
             $gateProblems = self::bundledPluginGateProblems($packageManifest, $availableVersions);
             if ($gateProblems !== []) {
                 throw new SetupException(
@@ -282,31 +357,8 @@ final class SetupService
                 $migrationDirs[$app] = $migrationDir;
             }
         }
-        if ($migrationDirs !== []) {
-            try {
-                $dialect = $driver === 'mysql' ? MigrationDialect::Mysql : MigrationDialect::Postgres;
-                [$catalog, $schema] = AssemblyMigrationPlan::forMigrationDirs($serverRoot, $dialect, $migrationDirs);
-                $runner = new MigrationRunner(
-                    $dbal,
-                    $catalog,
-                    new ManualRecoveryPoint('initial-install-' . gmdate('Ymd-His')),
-                    'setup',
-                    $schema,
-                    MigrationDownPolicy::production(),
-                );
-                $runner->upgrade();
-            } catch (\Throwable $error) {
-                throw new SetupException(
-                    ErrorText::detail('setup_bundled_plugin_migration_failed', ['plugin' => implode(',', array_keys($migrationDirs))]),
-                    ErrorCodeRegistry::DB_CONNECTION_FAILED,
-                    422,
-                );
-            }
-        }
 
-        foreach ($plugins as $app => $plugin) {
-            $registry->recordInstall($app, $plugin['display_name'], $plugin['version'], $plugin['manifest_sha256']);
-        }
+        return ['plugins' => $plugins, 'migration_dirs' => $migrationDirs];
     }
 
     /**
@@ -594,6 +646,7 @@ final class SetupService
             $migrationDone = false;
 
             try {
+                self::validateRuntimeBundledPlugins($env, $this->serverRoot);
                 $migrationCode = ($this->runMigration)($env, $this->serverRoot);
                 if ($migrationCode !== 0) {
                     throw new SetupException(

@@ -575,8 +575,8 @@ final class SetupServiceTest extends TestCase
             ] as $app => $case) {
                 $manifestJson = $writePlugin($app, array_diff_key($case, ['expect' => true]));
                 $dbal = \Doctrine\DBAL\DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-                $dbal->executeStatement('CREATE TABLE sand_system_plugin (code TEXT NOT NULL, version TEXT NOT NULL, state TEXT NOT NULL)');
                 try {
+                    // 首装第一轮校验必须能在宿主账本表尚未创建时运行。
                     SetupService::bootstrapBundledPluginSet($dbal, 'mysql', $this->root, [
                         'plugin_versions' => [$app => '1.0.0'],
                         'plugin_manifest_sha256' => [$app => hash('sha256', $manifestJson)],
