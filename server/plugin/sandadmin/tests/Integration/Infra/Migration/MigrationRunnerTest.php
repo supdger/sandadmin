@@ -562,7 +562,7 @@ final class MigrationRunnerTest extends TestCase
         $native = $this->conn()->getNativeConnection();
         self::assertInstanceOf(\PDO::class, $native);
         $ledger = new MigrationLedger($this->conn());
-        foreach ($catalog->forNamespace('host') as $file) {
+        foreach ($catalog->historicalFilesForNamespace('host') as $file) {
             if (!MigrationRetirement::isRetired($file) || $file->version > $through) {
                 continue;
             }
