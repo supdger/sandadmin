@@ -1,20 +1,21 @@
 # 本机自动巡检审合最新快照
 
-- 更新时间：2026-12-30 05:35:36 EST
+- 更新时间：2026-12-30 06:12:08 EST
 - 本轮合入主干：无
-- 本轮退回/未合：#278(Sol_reject)
+- 本轮退回/未合：#255(Sol_reject)
 
-## Sol 批次 (278)
+## Sol 批次 (255)
 - 审定顺序：MERGE_ORDER: NONE
 
 MERGE_ORDER: NONE
 
-**PR 278 — P1 阻断：新建高危管理员账号缺少服务端二次验证。** `server/plugin/sandadmin/src/Module/Org/UserService.php:159–164` 只在授予超管角色时校验 sudo。含高危权限的非超管角色也会被识别为管理员（同文件 `:1016–1023`），但普通登录会话即可创建这类账号。该缺口在基线已存在，本 PR 新增的二次确认契约仍未落实（`contract/openapi.yaml:1354`）。[OWASP 敏感操作再认证指南](https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html#require-re-authentication-for-sensitive-features)
+**PR #255 未通过，有一项 P1 数据一致性阻断。** 已审查 `11c00c9` 的实际 diff 和源码。本地 `origin/main`（`7da3933`）是该提交的祖先，Git 合入无冲突。
 
-**最低验收**：在 PostgreSQL 和 MySQL 上从正式 API 验证，授予超管或含高危权限的非超管角色时，缺少或过期 sudo 均返回 `403 SUDO_REQUIRED`，且不写入用户或角色关系。有效 sudo 和契约要求的确认齐备时可创建，普通角色创建保持可用。
+- **P1 · 迁移提交后，安装恢复可能留下旧代码和新库结构。** 安装或升级在迁移提交后仍会写插件登记和契约产物。后续失败或进程中断时，现有恢复流程可恢复旧目录并清除操作日志，却保留已提交的迁移及账本，且可能移除结案所需的新版 SQL。迁移锁也未覆盖并发 `recover`。[PackageExecutor.php:379–403](https://github.com/supdger/sandadmin/blob/11c00c9d2170d8ce842bbb1612b7f87a3109db2c/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php#L379-L403) · [PackageJournal.php:122–134](https://github.com/supdger/sandadmin/blob/11c00c9d2170d8ce842bbb1612b7f87a3109db2c/server/plugin/sandadmin/src/Module/Package/PackageJournal.php#L122-L134)
+- **最低验收标准**：在 PostgreSQL 和 MySQL 上覆盖部分迁移已提交、提交后登记或契约写入失败、进程中断、重复恢复及并发恢复。恢复须使插件目录、插件登记、迁移账本和库结构一致。无法自动恢复时，须保留新版迁移材料和日志，并阻止后续包操作，直到完成恢复。
 
-**合并与核验**：本地 `origin/main`（`7da39337117e`）是 PR 最新提交 `9ecebdd6ceac` 的祖先，可无冲突快进。其余权限、并发和双库源码路径未发现其他 P0/P1。`git diff --check`、67 个 PHP 文件和 4 个 Shell 脚本的语法检查均通过。仓库无写入。本轮未重跑双库测试，GitHub 查询的审批请求失败。
+签名、信任存储和归档路径未发现新增 P0/P1。六个 PHP 文件的只读语法检查通过。本轮未修改仓库、未执行双库测试。GitHub 查询的权限申请未通过，远端 CI 和审批未独立复核。
 
-主 Agent 实测 `gpt-6.2-sol / high / openai`。子任务 `gpt6astra_medium__pr278_org` 请求及实测 `gpt-6-astra / medium`，`gpt61sol_high__pr278_core` 请求及实测 `gpt-6.1-sol / high`，两者 provider 均为 `openai`。
+模型记录（provider 均为 `openai`）：主 Agent `gpt-6.2-sol / high`。子任务 `package_security`、`migration_concurrency` 请求与实际均为 `gpt-6.1-sol / high`，`migration_recovery_review` 请求与实际均为 `gpt-6-astra / medium`。
 
 === RUN COMPLETE ===
