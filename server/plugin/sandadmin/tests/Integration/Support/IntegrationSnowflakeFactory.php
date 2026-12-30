@@ -32,6 +32,8 @@ final class IntegrationSnowflakeFactory
 
     private static ?IdNodeCommand $activeCommand = null;
 
+    private static ?int $nextNode = null;
+
     private function __construct()
     {
     }
@@ -59,9 +61,14 @@ final class IntegrationSnowflakeFactory
             $command->registerRange(self::registrationEvidence($target));
         }
         $window = null;
-        for ($nodeId = self::RANGE_START; $nodeId <= self::RANGE_END; $nodeId++) {
+        // 轮换起点：刚释放的节点仍带着未来窗口上界，立刻重领会得到尚未开放的发号窗口。
+        $span = self::RANGE_END - self::RANGE_START + 1;
+        $firstNode = self::$nextNode ?? self::RANGE_START;
+        for ($offset = 0; $offset < $span; $offset++) {
+            $nodeId = self::RANGE_START + (($firstNode - self::RANGE_START + $offset) % $span);
             try {
                 $window = $command->acquire($nodeId);
+                self::$nextNode = $nodeId >= self::RANGE_END ? self::RANGE_START : $nodeId + 1;
                 break;
             } catch (SnowflakeUnavailableException $error) {
                 if (!in_array($error->reason, [SnowflakeUnavailableReason::NodeBusy, SnowflakeUnavailableReason::WindowExhausted], true)) {
