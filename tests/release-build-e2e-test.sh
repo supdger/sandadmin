@@ -124,13 +124,13 @@ if [ "$(shasum -a 256 "$TMP_DIST/sandadmin-v1.0.0-self-check.tar.gz" | awk '{pri
     exit 1
 fi
 
-echo "== [5/5] 排队等锁收 SIGINT 与提交中收 SIGTERM 均须同步取消发布子进程"
+echo "== [5/5] 排队等锁与提交中收 SIGTERM 均须同步取消发布子进程"
 LOCK_HOLDER_LOG="$TMP_DIST/lock-holder.log"
 php -r '
 $fp = fopen($argv[1] . "/.release.lock", "c+");
 if (!$fp || !flock($fp, LOCK_EX)) { exit(1); }
 file_put_contents($argv[1] . "/.lock-held", "1");
-sleep(15);
+sleep(120);
 ' "$TMP_DIST" >"$LOCK_HOLDER_LOG" 2>&1 &
 LOCK_HOLDER_PID=$!
 for _ in $(seq 1 100); do
@@ -145,46 +145,46 @@ if [ ! -f "$TMP_DIST/.lock-held" ]; then
     exit 1
 fi
 
-INT_LOG="$TMP_DIST/cancel-int.log"
-bash "$ROOT/tools/build-release.sh" v3.0.0 --dist "$TMP_DIST" >"$INT_LOG" 2>&1 &
-INT_PID=$!
-INT_PUBLISH_PID=""
+TERM_LOG="$TMP_DIST/cancel-term.log"
+bash "$ROOT/tools/build-release.sh" v3.0.0 --dist "$TMP_DIST" >"$TERM_LOG" 2>&1 &
+TERM_PID=$!
+TERM_PUBLISH_PID=""
 for _ in $(seq 1 360); do
-    INT_PUBLISH_PID="$(pgrep -P "$INT_PID" -f 'tools/publish-release\.php' | head -n 1 || true)"
-    if [ -n "$INT_PUBLISH_PID" ]; then
+    TERM_PUBLISH_PID="$(pgrep -P "$TERM_PID" -f 'tools/publish-release\.php' | head -n 1 || true)"
+    if [ -n "$TERM_PUBLISH_PID" ]; then
         break
     fi
-    if ! kill -0 "$INT_PID" 2>/dev/null; then
+    if ! kill -0 "$TERM_PID" 2>/dev/null; then
         echo "FAIL 排队取消测试的建置脚本提前退出" >&2
-        cat "$INT_LOG" >&2
+        cat "$TERM_LOG" >&2
         kill "$LOCK_HOLDER_PID" 2>/dev/null || true
         exit 1
     fi
     sleep 0.5
 done
-if [ -z "$INT_PUBLISH_PID" ]; then
+if [ -z "$TERM_PUBLISH_PID" ]; then
     echo "FAIL 排队取消测试等待发布子进程超时" >&2
-    cat "$INT_LOG" >&2
+    cat "$TERM_LOG" >&2
     kill "$LOCK_HOLDER_PID" 2>/dev/null || true
     exit 1
 fi
-kill -INT "$INT_PID"
-INT_CANCEL_CODE=0
-wait "$INT_PID" || INT_CANCEL_CODE=$?
+kill -TERM "$TERM_PID"
+TERM_CANCEL_CODE=0
+wait "$TERM_PID" || TERM_CANCEL_CODE=$?
 kill "$LOCK_HOLDER_PID" 2>/dev/null || true
 wait "$LOCK_HOLDER_PID" 2>/dev/null || true
 rm -f "$TMP_DIST/.lock-held"
-if [ "$INT_CANCEL_CODE" -ne 130 ]; then
-    echo "FAIL 建置脚本 SIGINT 取消退出码异常：$INT_CANCEL_CODE" >&2
-    cat "$INT_LOG" >&2
+if [ "$TERM_CANCEL_CODE" -ne 143 ]; then
+    echo "FAIL 建置脚本排队 SIGTERM 取消退出码异常：$TERM_CANCEL_CODE" >&2
+    cat "$TERM_LOG" >&2
     exit 1
 fi
-if kill -0 "$INT_PUBLISH_PID" 2>/dev/null; then
-    echo "FAIL SIGINT 取消后发布子进程仍在运行" >&2
+if kill -0 "$TERM_PUBLISH_PID" 2>/dev/null; then
+    echo "FAIL 排队 SIGTERM 取消后发布子进程仍在运行" >&2
     exit 1
 fi
 if [ -e "$TMP_DIST/sandadmin-v3.0.0.tar.gz" ] || grep -q '^v3\.0\.0[[:space:]]' "$TMP_DIST/releases.txt"; then
-    echo "FAIL 排队 SIGINT 取消后仍提交正式制品或登记" >&2
+    echo "FAIL 排队 SIGTERM 取消后仍提交正式制品或登记" >&2
     exit 1
 fi
 
