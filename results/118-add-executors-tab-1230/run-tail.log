@@ -1,0 +1,6 @@
+Successfully upgraded live-monitor.sh with 4th tab (executors)
+  File "<stdin>", line 125
+    proc_txt = "
+                ^
+SyntaxError: EOL while scanning string literal
+-rw-r--r--@ 1 supdger  staff  23372 Dec 30 04:04 /Users/supdger/Desktop/sandadmin-live.html
