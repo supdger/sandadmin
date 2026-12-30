@@ -40,6 +40,7 @@ for file in \
   deploy/docker/.gitignore \
   deploy/docker/install-entrypoint.sh \
   deploy/docker/bootstrap-pg-role.sh \
+  deploy/docker/build-assembly.sh \
   deploy/release-artifact.sh \
   deploy/health-ready.php \
   tools/check-production-routes.php \
@@ -118,6 +119,11 @@ require_grep '^APP_ENV=local$' server/.env.example 'server/.env.example 默认�
 require_grep '^SANDADMIN_SERVER_PORT=8791$' server/.env.example 'server/.env.example 端口为 8791'
 require_grep 'tools/strip-dev.php' deploy/docker/Dockerfile.server '后端镜像复用开发代码剔除清单'
 require_grep 'build_kind.*compiled' deploy/docker/Dockerfile.server '后端镜像标记 compiled 编译制品'
+require_grep 'build-assembly\.sh /src' deploy/docker/Dockerfile.server '后端镜像构建阶段生成签名装配'
+require_grep 'chmod -R a-w "\$ASSEMBLY"' deploy/docker/build-assembly.sh '镜像装配激活后整体只读'
+require_grep 'SAND_ASSEMBLY_MANAGED_PLUGINS' deploy/docker/compose.env.example 'Compose 模板可声明随镜像插件'
+require_grep 'assembly-check\.php' deploy/docker/install-entrypoint.sh 'Docker 存量升级先预检装配与插件账本'
+require_grep 'assembly-check\.php' deploy/release-artifact.sh '裸机升级停服前预检装配与插件账本'
 require_grep 'pecl install redis' deploy/docker/Dockerfile.server '后端镜像安装 Redis 扩展'
 require_grep 'tools/strip-dev.php' deploy/docker/Dockerfile.web '前端镜像复用开发代码剔除清单'
 require_grep '127\.0\.0\.1:8791' deploy/nginx/sandadmin.conf '通用 Nginx 反代 8791'
@@ -138,7 +144,7 @@ require_grep 'SAND_DOCKER_EXTRA_TRUSTED_PROXIES' deploy/docker/compose.env.examp
 # 在临时目录真实执行初始化脚本，确认能生成权限 0600 的环境文件与两套不同内网段。
 TMP_INIT_ENV_DIR=$(mktemp -d)
 cp deploy/docker/init-env.sh "$TMP_INIT_ENV_DIR/init-env.sh"
-if bash "$TMP_INIT_ENV_DIR/init-env.sh" >/dev/null 2>&1   && [ -f "$TMP_INIT_ENV_DIR/.env" ]   && [ "$(stat -c '%a' "$TMP_INIT_ENV_DIR/.env")" = "600" ]   && grep -q '^SAND_DOCKER_PG_SUBNET=' "$TMP_INIT_ENV_DIR/.env"   && grep -q '^SAND_DOCKER_MYSQL_SUBNET=' "$TMP_INIT_ENV_DIR/.env"   && [ "$(grep '^SAND_DOCKER_PG_SUBNET=' "$TMP_INIT_ENV_DIR/.env")" != "$(grep '^SAND_DOCKER_MYSQL_SUBNET=' "$TMP_INIT_ENV_DIR/.env" | sed 's/MYSQL/PG/')" ]; then
+if bash "$TMP_INIT_ENV_DIR/init-env.sh" >/dev/null 2>&1   && [ -f "$TMP_INIT_ENV_DIR/.env" ]   && [ "$(stat -c '%a' "$TMP_INIT_ENV_DIR/.env" 2>/dev/null || stat -f '%Lp' "$TMP_INIT_ENV_DIR/.env")" = "600" ]   && grep -q '^SAND_DOCKER_PG_SUBNET=' "$TMP_INIT_ENV_DIR/.env"   && grep -q '^SAND_DOCKER_MYSQL_SUBNET=' "$TMP_INIT_ENV_DIR/.env"   && [ "$(grep '^SAND_DOCKER_PG_SUBNET=' "$TMP_INIT_ENV_DIR/.env")" != "$(grep '^SAND_DOCKER_MYSQL_SUBNET=' "$TMP_INIT_ENV_DIR/.env" | sed 's/MYSQL/PG/')" ]; then
   ok 'Docker 初始化脚本真实生成环境文件'
 else
   bad 'Docker 初始化脚本真实生成环境文件'
@@ -187,6 +193,9 @@ for file,db_service,db_image,env_prefix,default_base,app_pw in [
         errors.append(f'{file} installer 未执行 sandadmin-docker-install')
     if installer.get('network_mode') != f'service:{db_service}':
         errors.append(f'{file} installer 必须与数据库共用回环网络命名空间')
+    build_args=(services.get('server',{}).get('build') or {}).get('args') or {}
+    if build_args.get('SAND_ASSEMBLY_MANAGED_PLUGINS') != '${SAND_ASSEMBLY_MANAGED_PLUGINS:-}':
+        errors.append(f'{file} server 构建未传入随镜像插件清单')
     if services.get(db_service,{}).get('image') != db_image:
         errors.append(f'{file} {db_service} 镜像不是 {db_image}')
     env=services.get('server',{}).get('environment') or {}

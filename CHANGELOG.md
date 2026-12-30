@@ -14,6 +14,8 @@
 
 ### Changed
 
+- 升级先核对再动手：裸机 `deploy/release-artifact.sh upgrade` 在停服前核对新版签名装配、插件账本和插件文件，不匹配时旧版继续服务；Docker installer 在迁移前做同一核对，不匹配时不迁移、不启动新版。装过插件的实例必须用含全部已装插件的制品或镜像升级。
+- Docker 后端镜像构建时生成只读签名装配；要随镜像带插件，用 `SAND_ASSEMBLY_MANAGED_PLUGINS` 声明。
 - 生产部署文档与 Nginx/宝塔模板统一改用发行包内 `server/public` 作为静态根，明确 `admin-web/` 只是源码目录、生产编译制品不在生产安装或升级插件。
 
 ## [0.2.4] - 2026-11-16

@@ -5,6 +5,8 @@ services:
     build:
       context: ../..
       dockerfile: deploy/docker/Dockerfile.server
+      args:
+        SAND_ASSEMBLY_MANAGED_PLUGINS: ${SAND_ASSEMBLY_MANAGED_PLUGINS:-}
     image: sandadmin-server:local
     restart: unless-stopped
     expose:

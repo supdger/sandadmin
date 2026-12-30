@@ -147,6 +147,17 @@ final class SetupService
     }
 
     /**
+     * 升级前核对候选制品随包插件的清单摘要、数据库支持、核心 API 与依赖；只读，不迁移、不入账。
+     *
+     * @param array<string, mixed> $manifest
+     */
+    public static function assertBundledPluginSet(\Doctrine\DBAL\Connection $dbal, string $serverRoot, array $manifest): void
+    {
+        $driver = MigrationDialect::fromConnection($dbal) === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
+        self::validatedBundledPluginSet($dbal, $driver, $serverRoot, $manifest);
+    }
+
+    /**
      * 含随包插件的签名制品在首装落锁前，必须完成随包插件的数据库迁移与安装账本入账，
      * 否则重载/重启后 ContractIntegrityGuard 会因空账本与非空签名装配不匹配而拒启。
      *

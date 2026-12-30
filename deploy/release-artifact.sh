@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 裸机/宝塔生产制品安装与升级。安装只做干净制品落盘；升级严格按
-# 停流量入口 → 切换制品 → 受控迁移 → 启动 → /health/ready 的顺序执行。
+# 候选制品预检 → 停流量入口 → 切换制品 → 受控迁移 → 启动 → /health/ready 的顺序执行。
+# 预检核对签名装配、插件账本与插件文件；不通过时不停服、不切换、不迁移。
 # 用法：
 #   deploy/release-artifact.sh install <制品.tar.gz> <部署根目录>
 #   deploy/release-artifact.sh upgrade <制品.tar.gz> <部署根目录> --recovery-point=<备份或快照引用> [--systemd-service=<服务名>|--supervisor-program=<程序名>]
@@ -9,7 +10,7 @@ set -euo pipefail
 
 MODE=${1:-}
 if [ "$MODE" != "install" ] && [ "$MODE" != "upgrade" ]; then
-  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//' >&2
+  sed -n '2,10p' "$0" | sed 's/^# \{0,1\}//' >&2
   exit 2
 fi
 shift
@@ -87,6 +88,22 @@ validate_release() {
   "$PHP_BIN" "$release_dir/tools/check-production-routes.php" "$release_dir"
 }
 
+# 制品内的装配目录整体只读，非 root 直接 rm -rf 会因目录不可写残留半截树。
+remove_tree() {
+  [ -d "$1" ] || return 0
+  chmod -R u+w "$1" 2>/dev/null || true
+  rm -rf "$1"
+}
+
+preflight_release() {
+  local release_dir=$1 checker="$1/server/plugin/sandadmin/bin/assembly-check.php"
+  if [ ! -f "$checker" ]; then
+    echo "FAIL 制品缺少升级前预检入口：plugin/sandadmin/bin/assembly-check.php" >&2
+    return 1
+  fi
+  (cd "$release_dir/server" && "$PHP_BIN" plugin/sandadmin/bin/assembly-check.php)
+}
+
 prepare_release() {
   local release_dir=$1
   rm -rf "$release_dir/server/runtime"
@@ -108,33 +125,33 @@ extract_release() {
     return 0
   fi
   tmp="$RELEASES/.incoming.$$"
-  rm -rf "$tmp"
+  remove_tree "$tmp"
   mkdir -p "$tmp"
   if ! tar -xzf "$ARTIFACT" -C "$tmp"; then
-    rm -rf "$tmp"
+    remove_tree "$tmp"
     echo "FAIL 制品解包失败，未发布半截目录" >&2
     return 1
   fi
   count=$(find "$tmp" -mindepth 1 -maxdepth 1 | wc -l)
-  if [ "$count" != "1" ] || [ ! -d "$tmp/$top" ]; then
-    rm -rf "$tmp"
+  if [ "$count" -ne 1 ] || [ ! -d "$tmp/$top" ]; then
+    remove_tree "$tmp"
     echo "FAIL 制品必须只含一个顶层目录" >&2
     exit 1
   fi
   if ! validate_release "$tmp/$top" >&2; then
-    rm -rf "$tmp"
+    remove_tree "$tmp"
     return 1
   fi
   if ! prepare_release "$tmp/$top"; then
-    rm -rf "$tmp"
+    remove_tree "$tmp"
     return 1
   fi
   if ! mv "$tmp/$top" "$target"; then
-    rm -rf "$tmp"
+    remove_tree "$tmp"
     echo "FAIL 制品发布到 releases 失败" >&2
     return 1
   fi
-  rm -rf "$tmp"
+  remove_tree "$tmp"
   printf '%s\n' "$target"
 }
 
@@ -208,12 +225,30 @@ if [ "$MODE" = "install" ]; then
 fi
 
 echo "== 解包并校验新版生产制品"
+CANDIDATE_TOP=$(artifact_top)
+CANDIDATE_REUSED=0
+if [ -d "$RELEASES/$CANDIDATE_TOP" ]; then
+  CANDIDATE_REUSED=1
+fi
 if ! RELEASE_DIR=$(extract_release); then
   echo "FAIL 制品解包或生产校验失败，未停止服务、未执行迁移。" >&2
   exit 1
 fi
 RELEASE_NAME=$(basename "$RELEASE_DIR")
 echo "PASS 制品校验通过：$RELEASE_NAME"
+
+echo "== 预检候选制品：签名装配、插件账本、插件文件"
+if ! preflight_release "$RELEASE_DIR"; then
+  # 只清本次新解包的目录：重新出的同名制品才能被解开；原有目录可能是现役版或回退目标。
+  if [ "$CANDIDATE_REUSED" = "0" ]; then
+    remove_tree "$RELEASE_DIR"
+  else
+    echo "提示：本次复用了已存在的 ${RELEASE_DIR}；要换同名新制品，先确认它不是现役版或回退目标再移走。" >&2
+  fi
+  echo "FAIL 候选制品与当前实例不匹配；未停止服务、未切换制品、未执行迁移。" >&2
+  echo "实例装过插件时，请用含全部已装插件的实例制品升级：在构建机给 tools/build-release.sh 逐个加 --assembly-plugin-package <插件.zip>。" >&2
+  exit 1
+fi
 
 echo "== 停止当前服务，阻止升级期间接流量"
 if ! stop_service; then
@@ -230,7 +265,7 @@ set +e
 MIGRATION_CODE=$?
 set -e
 if [ "$MIGRATION_CODE" -ne 0 ]; then
-  echo "FAIL 迁移未完成（退出码 $MIGRATION_CODE）；服务保持停止，新版不会接流量。" >&2
+  echo "FAIL 迁移未完成（退出码 ${MIGRATION_CODE}）；服务保持停止，新版不会接流量。" >&2
   echo "安全重试：修好数据库或按 migrate.php diagnose/reconcile 输出结案后，重跑同一条 upgrade 命令。" >&2
   exit "$MIGRATION_CODE"
 fi
@@ -242,7 +277,7 @@ set +e
 RECONCILE_CODE=$?
 set -e
 if [ "$RECONCILE_CODE" -ne 0 ]; then
-  echo "FAIL 内置管理角色权限对账未完成（退出码 $RECONCILE_CODE）；服务保持停止，新版不会接流量。" >&2
+  echo "FAIL 内置管理角色权限对账未完成（退出码 ${RECONCILE_CODE}）；服务保持停止，新版不会接流量。" >&2
   echo "安全重试：修好数据库后重跑同一条 upgrade 命令；对账是幂等步骤。" >&2
   exit "$RECONCILE_CODE"
 fi

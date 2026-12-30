@@ -5,10 +5,10 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 ROOT=$(pwd)
 TMP=$(mktemp -d)
-trap 'rm -rf "$TMP"' EXIT
+trap 'chmod -R u+w "$TMP" 2>/dev/null || true; rm -rf "$TMP"' EXIT
 
 make_artifact() {
-  local version=$1 out=$2 dev_route=${3:-0}
+  local version=$1 out=$2 dev_route=${3:-0} mismatch=${4:-0}
   local pkg="$TMP/pkg-$version/sandadmin-$version"
   mkdir -p \
     "$pkg/server/plugin/sandadmin/config" \
@@ -63,6 +63,22 @@ if (getenv('UPGRADE_TEST_FAIL_ONCE') === '1' && !is_file($state)) {
 }
 exit(0);
 PHP
+  cat > "$pkg/server/plugin/sandadmin/bin/assembly-check.php" <<'PHP'
+<?php
+$root = dirname(__DIR__, 4);
+if (getenv('UPGRADE_TEST_PREFLIGHT_LOG')) {
+    file_put_contents(getenv('UPGRADE_TEST_PREFLIGHT_LOG'), basename($root) . ' ' . (is_file($root . '/server/.env') ? 'env' : 'no-env') . "\n", FILE_APPEND);
+}
+if (is_file($root . '/plugin-mismatch')) {
+    fwrite(STDERR, "FAIL 候选制品预检未通过：测试用不匹配装配\n");
+    exit(1);
+}
+exit(0);
+PHP
+  mkdir -p "$pkg/server/assembly/releases"
+  printf '{}' > "$pkg/server/assembly/current.json"
+  [ "$mismatch" = "0" ] || : > "$pkg/plugin-mismatch"
+  chmod -R a-w "$pkg/server/assembly"
   cat > "$pkg/deploy/health-ready.php" <<'PHP'
 <?php
 file_put_contents(getenv('UPGRADE_TEST_LOG'), "ready\n", FILE_APPEND);
@@ -75,7 +91,7 @@ PHP
 
 assert_file_contains() {
   local needle=$1 file=$2 label=$3
-  grep -q "$needle" "$file" || {
+  grep -q -- "$needle" "$file" || {
     echo "FAIL $label" >&2
     cat "$file" >&2
     exit 1
@@ -103,7 +119,7 @@ assert_file_contains '生产路由表残留' "$TMP/bad.out" '含开发路由制�
 # 截断制品不得在 releases 留下半截目录；换成完整同版本制品后必须能重试。
 make_artifact vtrunc "$TMP/sandadmin-vtrunc-full.tar.gz"
 cp "$TMP/sandadmin-vtrunc-full.tar.gz" "$TMP/sandadmin-vtrunc.tar.gz"
-size=$(stat -c %s "$TMP/sandadmin-vtrunc.tar.gz")
+size=$(wc -c < "$TMP/sandadmin-vtrunc.tar.gz")
 truncate -s $((size * 2 / 3)) "$TMP/sandadmin-vtrunc.tar.gz"
 if bash deploy/release-artifact.sh install "$TMP/sandadmin-vtrunc.tar.gz" "$TMP/trunc-root" >"$TMP/trunc.out" 2>&1; then
   echo 'FAIL 截断制品未被拒绝' >&2
@@ -117,9 +133,50 @@ cp "$TMP/sandadmin-vtrunc-full.tar.gz" "$TMP/sandadmin-vtrunc.tar.gz"
 bash deploy/release-artifact.sh install "$TMP/sandadmin-vtrunc.tar.gz" "$TMP/trunc-root" >"$TMP/trunc-retry.out" 2>&1
 assert_file_contains '生产制品已安装' "$TMP/trunc-retry.out" '截断失败后完整制品重试'
 
+# 候选装配与实例不匹配：停服、切换、迁移都不能发生，也不能留下被拒绝的制品目录。
+export UPGRADE_TEST_LOG="$TMP/actions.log"
+export UPGRADE_TEST_PREFLIGHT_LOG="$TMP/preflight.log"
+: > "$UPGRADE_TEST_LOG"
+make_artifact vmix "$TMP/sandadmin-vmix.tar.gz" 0 1
+if bash deploy/release-artifact.sh upgrade "$TMP/sandadmin-vmix.tar.gz" "$BASE" --recovery-point=test-backup-1 >"$TMP/mismatch.out" 2>&1; then
+  echo 'FAIL 不匹配的候选制品未被拒绝' >&2
+  exit 1
+fi
+assert_file_contains '未停止服务、未切换制品、未执行迁移' "$TMP/mismatch.out" '不匹配制品拒绝提示'
+assert_file_contains '--assembly-plugin-package' "$TMP/mismatch.out" '不匹配制品处理办法'
+[ ! -s "$UPGRADE_TEST_LOG" ] || {
+  echo 'FAIL 预检拒绝前已经动过现役服务' >&2
+  cat "$UPGRADE_TEST_LOG" >&2
+  exit 1
+}
+[ "$(readlink "$BASE/current")" = "releases/sandadmin-v1" ] || { echo 'FAIL 预检拒绝后 current 被切换' >&2; exit 1; }
+[ ! -e "$BASE/releases/sandadmin-vmix" ] || { echo 'FAIL 被拒绝的制品目录残留' >&2; exit 1; }
+[ "$(cat "$UPGRADE_TEST_PREFLIGHT_LOG")" = "sandadmin-vmix env" ] || {
+  echo 'FAIL 预检没有在候选制品里带着现役 .env 执行' >&2
+  cat "$UPGRADE_TEST_PREFLIGHT_LOG" >&2
+  exit 1
+}
+
+# 同名制品重新出包后必须解开新内容，不能沿用被拒绝的旧目录。
+rm -f "$TMP/pkg-vmix/sandadmin-vmix/plugin-mismatch"
+tar -czf "$TMP/sandadmin-vmix.tar.gz" -C "$TMP/pkg-vmix" sandadmin-vmix
+bash deploy/release-artifact.sh upgrade "$TMP/sandadmin-vmix.tar.gz" "$BASE" --recovery-point=test-backup-1 >"$TMP/rebuilt.out" 2>&1
+assert_file_contains '升级完成' "$TMP/rebuilt.out" '同名制品重新出包后升级'
+
+# 缺预检入口的旧制品同样在停服前拒绝。
+make_artifact vold "$TMP/sandadmin-vold-full.tar.gz"
+rm -f "$TMP/pkg-vold/sandadmin-vold/server/plugin/sandadmin/bin/assembly-check.php"
+tar -czf "$TMP/sandadmin-vold.tar.gz" -C "$TMP/pkg-vold" sandadmin-vold
+: > "$UPGRADE_TEST_LOG"
+if bash deploy/release-artifact.sh upgrade "$TMP/sandadmin-vold.tar.gz" "$BASE" --recovery-point=test-backup-1 >"$TMP/old.out" 2>&1; then
+  echo 'FAIL 缺预检入口的制品未被拒绝' >&2
+  exit 1
+fi
+assert_file_contains '缺少升级前预检入口' "$TMP/old.out" '缺预检入口提示'
+[ ! -s "$UPGRADE_TEST_LOG" ] || { echo 'FAIL 缺预检入口时仍动了现役服务' >&2; exit 1; }
+
 # 第一次升级迁移失败：服务保持停止，不能出现 start。
 make_artifact v2 "$TMP/sandadmin-v2.tar.gz"
-export UPGRADE_TEST_LOG="$TMP/actions.log"
 export UPGRADE_TEST_STATE="$TMP/migration-failed.once"
 export UPGRADE_TEST_FAIL_ONCE=1
 export SAND_READY_ATTEMPTS=2
@@ -220,4 +277,4 @@ ready' ] || {
 [ "$(cat "$BASE/shared/runtime/upload.txt")" = "keep" ] || { echo 'FAIL 共享 runtime 未保留' >&2; exit 1; }
 cmp -s "$BASE/current/server/.env" <(printf 'DB_TYPE=pgsql\nDB_HOST=127.0.0.1\n') || { echo 'FAIL .env 未带入新版制品' >&2; exit 1; }
 
-echo 'PASS 生产制品安装、开发路由拒绝、迁移失败阻断与安全重试验证通过'
+echo 'PASS 生产制品安装、开发路由拒绝、候选装配预检、迁移失败阻断与安全重试验证通过'

@@ -605,3 +605,54 @@ jobs:
 
       - name: PHPUnit security（MySQL ${{ matrix.mysql_version }}）
         run: vendor/bin/phpunit -c plugin/sandadmin/phpunit.xml.dist --testsuite security --do-not-cache-result
+
+  # 生产部署链端到端：真实构建镜像跑两套 Compose，正式出包后走裸机升级入口。
+  # 只认真实 /health/ready 与装配代次，不用静态 grep 代替。
+  deploy-assembly:
+    name: deploy-assembly-${{ matrix.database }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        database: ["pg", "mysql"]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup PHP
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # v2
+        with:
+          php-version: "8.4"
+          extensions: pdo_pgsql, pdo_mysql, redis, zip, sodium
+          tools: composer:v2
+          coverage: none
+
+      - name: Install PHP dependencies
+        run: cd server && composer install --no-interaction --prefer-dist
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          package_json_file: admin-web/package.json
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+          cache: pnpm
+          cache-dependency-path: admin-web/pnpm-lock.yaml
+
+      - name: 部署脚本受控测试
+        run: |
+          bash tests/Deploy/deploy-static-test.sh
+          bash tests/Deploy/release-artifact-test.sh
+          bash tests/Deploy/docker-install-entrypoint-test.sh
+
+      - name: Compose 首装、升级与拒启
+        run: bash tests/Deploy/compose-assembly-e2e.sh ${{ matrix.database }}
+
+      - name: 裸机实例带插件升级
+        run: bash tests/Deploy/plugin-upgrade-e2e.sh ${{ matrix.database }}

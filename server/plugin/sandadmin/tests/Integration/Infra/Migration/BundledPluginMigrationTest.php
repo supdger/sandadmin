@@ -216,6 +216,164 @@ final class BundledPluginMigrationTest extends TestCase
         self::assertSame(4, $missingCode, '真实缺失插件迁移文件时账本一致性检查仍必须拒绝');
     }
 
+    public function testUpgradePreflightChecksLedgerAndPluginFilesWithoutWriting(): void
+    {
+        [$installCode, $installOutput, $installError] = $this->runInstallCli('preflight-install-' . bin2hex(random_bytes(4)));
+        self::assertSame(0, $installCode, $installOutput . $installError);
+        $before = $this->ledgerFingerprint();
+
+        [$code, $output] = $this->runAssemblyCheck();
+        self::assertSame(0, $code, $output);
+        self::assertStringContainsString('rel_bundled_plugin_test', $output);
+        self::assertStringContainsString('sand-hello', $output);
+
+        $this->connection()->executeStatement("UPDATE sand_system_plugin SET version = '9.0.0' WHERE code = 'sand-hello'");
+        $this->assertCheckRefused('禁止降级');
+        $this->connection()->executeStatement("UPDATE sand_system_plugin SET version = '0.1.0' WHERE code = 'sand-hello'");
+
+        $this->connection()->executeStatement(
+            'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
+            . " VALUES ('sand-other', '另一个插件', '0.1.0', '1.0.0', '" . str_repeat('a', 64) . "', 'installed')",
+        );
+        $this->assertCheckRefused('已声明插件集合与装配清单不一致');
+        $this->connection()->executeStatement("DELETE FROM sand_system_plugin WHERE code = 'sand-other'");
+
+        $manifestPath = $this->serverRoot . '/plugin/sand-hello/manifest.json';
+        $manifest = file_get_contents($manifestPath);
+        self::assertIsString($manifest);
+        file_put_contents($manifestPath, $manifest . "\n");
+        $this->assertCheckRefused('插件包清单摘要与装配代次不一致');
+        file_put_contents($manifestPath, $manifest);
+
+        $routePath = $this->serverRoot . '/plugin/sand-hello/config/route.php';
+        $route = file_get_contents($routePath);
+        self::assertIsString($route);
+        unlink($routePath);
+        $this->assertCheckRefused('config/route.php');
+        file_put_contents($routePath, $route);
+
+        [$restoredCode, $restoredOutput] = $this->runAssemblyCheck();
+        self::assertSame(0, $restoredCode, $restoredOutput);
+        self::assertSame($before, $this->ledgerFingerprint());
+    }
+
+    public function testUpgradePreflightRejectsHostBaselineWhenPluginInstalled(): void
+    {
+        [$installCode, $installOutput, $installError] = $this->runInstallCli('baseline-install-' . bin2hex(random_bytes(4)));
+        self::assertSame(0, $installCode, $installOutput . $installError);
+
+        $this->activateHostBaseline();
+        $this->assertCheckRefused('干净宿主发行基线');
+
+        $this->connection()->executeStatement("UPDATE sand_system_plugin SET state = 'uninstalled' WHERE code = 'sand-hello'");
+        [$code, $output] = $this->runAssemblyCheck();
+        self::assertSame(0, $code, $output);
+        self::assertStringContainsString('受管插件：无', $output);
+    }
+
+    public function testUpgradePreflightFailsClosedWhenLedgerOrSignatureUnusable(): void
+    {
+        [$installCode, $installOutput, $installError] = $this->runInstallCli('closed-install-' . bin2hex(random_bytes(4)));
+        self::assertSame(0, $installCode, $installOutput . $installError);
+
+        [$code, $output] = $this->runAssemblyCheck(['DB_PORT' => '1']);
+        self::assertSame(1, $code, $output);
+        self::assertStringContainsString('插件账本不可读', $output);
+
+        // 安装锁缺失只代表安装中断，仍有数据库配置时也不能把连不上当成零插件放行。
+        unlink($this->serverRoot . '/runtime/install.lock');
+        [$interruptedCode, $interruptedOutput] = $this->runAssemblyCheck(['DB_PORT' => '1']);
+        self::assertSame(1, $interruptedCode, $interruptedOutput);
+        self::assertStringContainsString('插件账本不可读', $interruptedOutput);
+
+        $trustFile = $this->serverRoot . '/plugin/sandadmin/config/package-trust-root.json';
+        file_put_contents($trustFile, '{"version":1,"keys":[],"revoked_kids":[]}');
+        $this->assertCheckRefused('不在受信根内');
+    }
+
+    /** 移走插件目录后重编零插件签名装配并激活，与默认发行包内容一致。 */
+    private function activateHostBaseline(): void
+    {
+        $assemblyRoot = $this->serverRoot . '/assembly';
+        self::chmodTree($assemblyRoot, 0o644, 0o755);
+        AssemblyBuilder::removeTree($assemblyRoot);
+        AssemblyBuilder::removeTree($this->serverRoot . '/plugin/sand-hello');
+        $report = ContractBuild::build($this->workRoot, write: true, managedPlugins: [], runtimeOnly: true);
+        self::assertSame('ok', $report['result'], implode("\n", array_merge($report['problems'], $report['conflicts'])));
+
+        [$secret, $public] = self::ed25519Pair();
+        $trustFile = $this->serverRoot . '/plugin/sandadmin/config/package-trust-root.json';
+        file_put_contents($trustFile, json_encode([
+            'version' => 1,
+            'keys' => [['alg' => 'Ed25519', 'kid' => 'integration-baseline-v1', 'public_key' => base64_encode($public)]],
+            'revoked_kids' => [],
+        ], JSON_UNESCAPED_SLASHES) . "\n");
+        $config = new AssemblyConfig(
+            releaseId: 'rel_host_baseline_test',
+            managedPlugins: [],
+            buildKind: 'compiled',
+            signingKey: base64_encode($secret),
+            signingKeyId: 'integration-baseline-v1',
+            trustFile: $trustFile,
+            pluginSetMode: 'host_baseline',
+        );
+        $built = AssemblyBuilder::buildCandidate($this->workRoot, $assemblyRoot, $config);
+        self::assertSame('ok', $built['result'], implode("\n", array_merge($built['problems'], $built['conflicts'])));
+        AssemblyPublisher::activate(
+            $built['candidate_dir'],
+            $assemblyRoot,
+            AssemblyPublisher::pointerFile($assemblyRoot),
+            '',
+            $config->verification($this->serverRoot),
+        );
+        self::chmodTree($assemblyRoot, 0o444, 0o555);
+    }
+
+    private function assertCheckRefused(string $reason): void
+    {
+        [$code, $output] = $this->runAssemblyCheck();
+        self::assertSame(1, $code, $output);
+        self::assertStringContainsString('FAIL 候选制品预检未通过', $output);
+        self::assertStringContainsString($reason, $output);
+    }
+
+    /**
+     * @param array<string, string> $overrides 覆盖 .env 的进程环境
+     * @return array{0: int, 1: string}
+     */
+    private function runAssemblyCheck(array $overrides = []): array
+    {
+        $pipes = [];
+        $process = proc_open(
+            [PHP_BINARY, 'plugin/sandadmin/bin/assembly-check.php'],
+            [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+            $pipes,
+            $this->serverRoot,
+            ['PATH' => (string) getenv('PATH'), 'HOME' => (string) getenv('HOME'), ...$overrides],
+        );
+        if (!is_resource($process)) {
+            self::fail('无法启动升级预检进程');
+        }
+        $output = stream_get_contents($pipes[1]);
+        $error = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $code = proc_close($process);
+        self::assertIsString($output);
+        self::assertIsString($error);
+
+        return [$code, $output . $error];
+    }
+
+    /** 插件账本与迁移账本的当前内容，用来证明预检没有写库。 */
+    private function ledgerFingerprint(): string
+    {
+        return json_encode([
+            $this->connection()->fetchAllAssociative('SELECT code, version, state FROM sand_system_plugin ORDER BY code'),
+            $this->connection()->fetchAllAssociative('SELECT namespace, version, status FROM sand_system_schema_migration ORDER BY namespace, version'),
+        ], JSON_THROW_ON_ERROR);
+    }
+
     /** @return array{0: int, 1: string, 2: string} */
     private function runInstallCli(string $recoveryPoint): array
     {

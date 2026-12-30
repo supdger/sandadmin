@@ -9,7 +9,7 @@
 
 两套编排都包含：PHP 8.4 + Webman `8791`、Redis 缓存实例、Redis 会话/锁实例、Nginx 静态托管与 `/api/` 反代。数据库、Redis 和后端 `8791` 都不暴露宿主机端口；宿主机默认只把 Nginx 入口绑定到回环地址 `127.0.0.1:8080`，远程访问必须经 HTTPS 反向代理或受控内网。
 
-后端镜像复用仓库发布剔除链：去掉测试、PHPStan、开发免登录和 mock 相关内容，并标记为编译制品；前端构建同样先剔除 mock、测试与开发入口文案。
+后端镜像复用仓库发布剔除链：去掉测试、PHPStan、开发免登录和 mock 相关内容，并标记为编译制品；构建最后一步生成随镜像的签名装配，运行账号对它只读，装配缺失或被改动时后端拒绝启动。签名密钥每次构建现场生成、用完即删，只用来发现镜像内容被改动；要核验镜像来源，请看镜像摘要或镜像签名。前端构建同样先剔除 mock、测试与开发入口文案。
 
 数据库在 Compose 私有网络内按本架构显式关闭 TLS（例外引用 `docker-compose-private-network`）；数据库或 Redis 端口都不暴露到宿主机。不要把数据库端口映射到公网。跨机房或跨主机数据库必须改为 `verify-full` 并配置 CA。
 
@@ -57,7 +57,17 @@ docker compose -f deploy/docker/docker-compose.mysql.yml --env-file deploy/docke
 
 然后同样打开 `http://localhost:8080` 登录。
 
-## 4. 日常操作
+## 4. 带插件的镜像
+
+默认镜像不含插件。要带插件时，先把插件目录放进 `server/plugin/<插件名>/`，再在 `deploy/docker/.env` 写：
+
+```dotenv
+SAND_ASSEMBLY_MANAGED_PLUGINS=<插件1,插件2>
+```
+
+然后重新执行 `up -d --build`。目录放了却没写进清单时，构建会直接报错。
+
+## 5. 日常操作
 
 以 PostgreSQL 为例；MySQL 把文件名换成 `docker-compose.mysql.yml`。
 
@@ -74,7 +84,7 @@ docker compose -f deploy/docker/docker-compose.pg.yml --env-file deploy/docker/.
 
 `down` 不删除数据卷；不要在生产上加 `-v`，否则会删数据库和上传文件。
 
-## 5. HTTPS
+## 6. HTTPS
 
 编排里的 Nginx 只提供容器内 HTTP 入口。生产推荐两种之一：
 
@@ -93,7 +103,7 @@ SAND_DOCKER_EXTRA_TRUSTED_PROXIES=203.0.113.10/32
 
 多个地址用英文逗号分隔。只填真实受控代理的地址，不要填 `0.0.0.0/0` 或整段私网；改完后重新 `up -d`。
 
-## 6. 备份
+## 7. 备份
 
 至少备份：
 

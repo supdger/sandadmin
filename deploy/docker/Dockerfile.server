@@ -19,21 +19,31 @@ RUN composer install --no-dev --no-interaction --no-scripts --prefer-dist --opti
 
 FROM deps AS server-src
 
+# 受管插件清单（逗号分隔）；空值产出零插件的干净宿主装配。
+ARG SAND_ASSEMBLY_MANAGED_PLUGINS=""
+
 WORKDIR /src
 COPY server/app ./server/app
 COPY server/config ./server/config
 COPY server/plugin ./server/plugin
 COPY server/public ./server/public
 COPY server/support ./server/support
-COPY server/start.php server/webman server/build-manifest.json server/windows.php server/windows.bat ./server/
-COPY tools/dev-only-paths.txt tools/strip-dev.php tools/dev-manifest.php ./tools/
+COPY server/start.php server/webman server/build-manifest.json server/windows.php server/windows.bat server/composer.json server/composer.lock ./server/
+COPY contract/openapi.yaml ./contract/openapi.yaml
+COPY tools/dev-only-paths.txt tools/strip-dev.php tools/dev-manifest.php tools/contract-build ./tools/
+COPY deploy/docker/build-assembly.sh ./deploy/docker/build-assembly.sh
 
-# 复用仓内唯一开发代码清单，只取 server/ 条目；生产上下文本就不复制开发标记，故用宽容复剔模式。
-RUN awk '$2 ~ /^server\// {print}' tools/dev-only-paths.txt > /tmp/server-dev-only-paths.txt \
+# 复用仓内唯一开发代码清单，只取 server/ 与契约条目；生产上下文本就不复制开发标记，故用宽容复剔模式。
+RUN awk '$2 ~ /^server\// || $2 == "contract/openapi.yaml" {print}' tools/dev-only-paths.txt > /tmp/server-dev-only-paths.txt \
     && mv /tmp/server-dev-only-paths.txt tools/dev-only-paths.txt \
     && php tools/strip-dev.php /src --reapply \
     && php tools/strip-dev.php /src --verify \
-    && printf '%s\n' '{"build_kind":"compiled"}' > server/build-manifest.json
+    && rm -rf server/plugin/sandadmin/.phpunit.cache \
+    && printf '%s\n' '{"build_kind":"compiled"}' > server/build-manifest.json \
+    && mv /app/vendor server/vendor
+
+# 装配绑定宿主文件摘要，必须排在剔除、依赖落位和构建形态标记之后；之后不得再改 server/。
+RUN bash deploy/docker/build-assembly.sh /src "$SAND_ASSEMBLY_MANAGED_PLUGINS"
 
 FROM php:8.4-cli-bookworm
 
@@ -46,25 +56,15 @@ COPY --from=deps /usr/local/etc/php/conf.d /usr/local/etc/php/conf.d
 
 WORKDIR /var/www/html
 
-COPY --from=server-src /src/server/app ./app
-COPY --from=server-src /src/server/config ./config
-COPY --from=server-src /src/server/plugin ./plugin
-COPY --from=server-src /src/server/public ./public
-COPY --from=server-src /src/server/support ./support
-COPY --from=server-src /src/server/start.php /src/server/webman /src/server/build-manifest.json ./
-COPY server/composer.json server/composer.lock ./
-COPY --from=deps /app/vendor ./vendor
+# server/ 整树从构建阶段搬入，装配的只读权限位随 COPY 保留；这里不再改动任何已登记文件。
+COPY --from=server-src /src/server/ ./
 COPY deploy/docker/install-entrypoint.sh /usr/local/bin/sandadmin-docker-install
 COPY deploy/health-ready.php /usr/local/bin/sandadmin-health-ready
 
-# 生产镜像剔除开发期内容；内核源码与插件运行文件保留。
-RUN rm -rf \
-      plugin/sandadmin/tests \
-      plugin/sandadmin/.phpunit.cache \
-      plugin/sandadmin/docs \
-      plugin/sandadmin/phpstan \
-      plugin/sandadmin/bin/ci \
-    && mkdir -p runtime \
+# 基础镜像的站点根归 www-data 且全局可写，运行账号能把只读装配整目录换掉；收回后只留 runtime 可写。
+RUN mkdir -p runtime \
+    && chown root:root /var/www/html \
+    && chmod 755 /var/www/html \
     && chmod 755 /usr/local/bin/sandadmin-docker-install /usr/local/bin/sandadmin-health-ready \
     && chown -R www-data:www-data runtime
 

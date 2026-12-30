@@ -23,11 +23,14 @@ for script in \
   deploy/docker/init-env.sh \
   deploy/docker/install-entrypoint.sh \
   deploy/docker/bootstrap-pg-role.sh \
+  deploy/docker/build-assembly.sh \
   deploy/release-artifact.sh \
   tests/Deploy/postgres-role-bootstrap-test.sh \
   tests/Deploy/release-artifact-test.sh \
   tests/Deploy/docker-install-entrypoint-test.sh \
   tests/Deploy/health-ready-test.sh \
+  tests/Deploy/compose-assembly-e2e.sh \
+  tests/Deploy/plugin-upgrade-e2e.sh \
   deploy/bt-panel/check-environment.sh; do
   if bash -n "$script"; then
     echo "PASS: bash -n $script"
@@ -67,11 +70,11 @@ else
 fi
 
 step "Dockerfile 生产剔除核对"
-if grep -q 'plugin/sandadmin/tests' deploy/docker/Dockerfile.server \
-  && grep -q 'rm -rf' deploy/docker/Dockerfile.server; then
-  echo "PASS: 生产镜像显式剔除测试目录"
+if grep -q 'tools/strip-dev.php /src --verify' deploy/docker/Dockerfile.server \
+  && grep -qx 'rm server/plugin/sandadmin/tests' tools/dev-only-paths.txt; then
+  echo "PASS: 生产镜像按统一清单剔除测试目录"
 else
-  fail "Dockerfile.server 未显式剔除测试目录"
+  fail "Dockerfile.server 未按统一清单剔除测试目录"
 fi
 if grep -q -- '--no-dev' deploy/docker/Dockerfile.server; then
   echo "PASS: Composer 生产依赖安装使用 --no-dev"

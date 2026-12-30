@@ -3,7 +3,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/../.."
-TMP=$(mktemp -d)
+TMP=$(mktemp -d "${TMPDIR:-/tmp}/sand-entrypoint.XXXXXX")
 trap 'rm -rf "$TMP"' EXIT
 
 mkdir -p "$TMP/html/runtime" "$TMP/html/plugin/sandadmin/bin" "$TMP/fixture"
@@ -13,6 +13,9 @@ cat > "$TMP/fixture/php" <<'EOS'
 printf 'php %s\n' "$*" >> "$UPGRADE_TEST_LOG"
 chmod 666 "$UPGRADE_TEST_LOG" 2>/dev/null || true
 case "$*" in
+  *plugin/sandadmin/bin/assembly-check.php*)
+    exit "${UPGRADE_TEST_PREFLIGHT_EXIT:-0}"
+    ;;
   *plugin/sandadmin/bin/migrate.php*status*)
     if [ "${UPGRADE_TEST_PENDING:-1}" = "1" ]; then
       printf '待执行：host/20990101000000
@@ -39,6 +42,7 @@ run_entrypoint() {
     -e PATH=/fixture:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     -e SAND_UPGRADE_RECOVERY_POINT="${SAND_UPGRADE_RECOVERY_POINT-compose-backup-1}" \
     -e UPGRADE_TEST_FAIL_ONCE="${UPGRADE_TEST_FAIL_ONCE:-0}" \
+    -e UPGRADE_TEST_PREFLIGHT_EXIT="${UPGRADE_TEST_PREFLIGHT_EXIT:-0}" \
     -e UPGRADE_TEST_PENDING="${UPGRADE_TEST_PENDING:-1}" \
     -e UPGRADE_TEST_LOG=/fixture/actions.log \
     -e UPGRADE_TEST_STATE=/fixture/failed.once \
@@ -46,6 +50,28 @@ run_entrypoint() {
     -v "$TMP/fixture:/fixture" \
     -v "$PWD/deploy/docker/install-entrypoint.sh:/entrypoint.sh:ro" \
     postgres:17-alpine /entrypoint.sh
+}
+
+# 镜像装配与实例插件账本不匹配：必须先于迁移状态检查和迁移拒绝，并说清怎么补插件。
+: > "$TMP/fixture/actions.log"
+set +e
+output=$(UPGRADE_TEST_PREFLIGHT_EXIT=1 run_entrypoint 2>&1)
+code=$?
+set -e
+[ "$code" = "1" ] || {
+  echo "FAIL 装配预检不通过应阻断 installer（实际 ${code}）" >&2
+  printf '%s\n' "$output" >&2
+  exit 1
+}
+printf '%s\n' "$output" | grep -q 'SAND_ASSEMBLY_MANAGED_PLUGINS' || {
+  echo 'FAIL 装配预检不通过时没有给出处理办法' >&2
+  printf '%s\n' "$output" >&2
+  exit 1
+}
+[ "$(cat "$TMP/fixture/actions.log")" = 'php plugin/sandadmin/bin/assembly-check.php' ] || {
+  echo 'FAIL 装配预检不通过后仍执行了后续步骤' >&2
+  cat "$TMP/fixture/actions.log" >&2
+  exit 1
 }
 
 # 存量升级没有真实恢复点时必须先阻断，不能用时间戳假装有备份。
@@ -119,4 +145,4 @@ printf '%s\n' "$output" | grep -q 'PASS 升级增量迁移与内置管理角色�
   exit 1
 }
 
-echo 'PASS Docker 存量升级迁移失败阻断与安全重试验证通过'
+echo 'PASS Docker 存量升级装配预检阻断、迁移失败阻断与安全重试验证通过'

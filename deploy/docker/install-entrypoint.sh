@@ -18,7 +18,12 @@ run_admin_reconcile() {
 }
 
 if [ -f runtime/install.lock ]; then
-  echo "发现已有安装锁：先检查是否有待执行迁移；迁移未完成前 server 不会启动。"
+  echo "发现已有安装锁：先预检镜像内的签名装配与插件账本，再检查待执行迁移；未完成前 server 不会启动。"
+  if ! php plugin/sandadmin/bin/assembly-check.php; then
+    echo "FAIL 镜像与当前实例不匹配；未执行迁移，已阻断新版后端启动。" >&2
+    echo "实例装过插件时：把全部已装插件目录放进 server/plugin/，在 deploy/docker/.env 写 SAND_ASSEMBLY_MANAGED_PLUGINS=<插件1,插件2>，再重跑 up -d --build。" >&2
+    exit 1
+  fi
   set +e
   migration_status=$(php plugin/sandadmin/bin/migrate.php status 2>&1)
   status_code=$?
