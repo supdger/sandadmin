@@ -1896,9 +1896,14 @@ PHP;
             (string) file_get_contents($serverRoot . '/plugin/sandadmin/config/plugin-routes.generated.json'),
         );
 
-        // 3. 装配根仍带写位时模拟服务重启：门禁先恢复只读边界，再完整验签加载现役代次 R1。
-        if (!is_dir($serverRoot . '/runtime')) {
-            mkdir($serverRoot . '/runtime', 0o755, true);
+        // 3. 装配根仍带写位时模拟服务重启：runtime 按正式部署是符号链接，
+        // 门禁仍先恢复只读边界，再完整验签加载现役代次 R1。
+        $runtimeTarget = $this->workRoot . '/runtime-outside';
+        if (!is_dir($runtimeTarget)) {
+            mkdir($runtimeTarget, 0o755, true);
+        }
+        if (!is_link($serverRoot . '/runtime') && !is_dir($serverRoot . '/runtime')) {
+            symlink($runtimeTarget, $serverRoot . '/runtime');
         }
         $chmodRecursive = static function (string $dir, int $dirMode, int $fileMode) use (&$chmodRecursive): void {
             foreach (scandir($dir) ?: [] as $entry) {

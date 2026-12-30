@@ -693,7 +693,7 @@ final class AssemblyIntegrityGuard
     private static function restoreReadOnlyTree(KernelPaths $paths): bool
     {
         $runtimeDir = $paths->hostRoot('runtime');
-        if (!is_dir($runtimeDir) || is_link($runtimeDir)) {
+        if (!is_dir($runtimeDir)) {
             return false;
         }
         $handle = @fopen($runtimeDir . '/assembly-upgrade.lock', 'c');
