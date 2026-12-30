@@ -63,7 +63,9 @@ if (!is_string($secret)) {
 $signature = sodium_crypto_sign_detached($payload, $secret);
 echo json_encode(['alg' => 'Ed25519', 'kid' => $argv[2], 'sig' => base64_encode($signature)], JSON_UNESCAPED_SLASHES);
 PHP
-sed -i "s|__KEY_FILE__|$TMP/sign.key|g" "$TMP/assembly-signer"
+# 就地改写走临时文件 + mv：BSD/GNU sed 的 -i 参数口径不一致，不能直接用。
+sed "s|__KEY_FILE__|$TMP/sign.key|g" "$TMP/assembly-signer" >"$TMP/assembly-signer.tmp"
+mv "$TMP/assembly-signer.tmp" "$TMP/assembly-signer"
 chmod 0700 "$TMP/assembly-signer"
 
 if bash "$TMP/repo/tools/build-release.sh" e2e --package-trust-root "$TMP/trust.json" >/dev/null 2>&1; then
@@ -180,7 +182,9 @@ upgraded_set_mode="$(php -r '$d = json_decode((string) file_get_contents($argv[1
 upgraded_max_connections="$(php -r '$d = json_decode((string) file_get_contents($argv[1]), true); echo is_array($d) && is_int($d["max_connections"] ?? null) ? $d["max_connections"] : "";' \
     "$SERVER/assembly/releases/rel_instance_upgrade_e2e/assembly-manifest.json")"
 [ "$upgraded_max_connections" = "32" ] || fail "实例升级没有按 .env 的运行期优先级读取连接容量"
-[ "$(stat -c '%a' "$SERVER/assembly/.publish")" = "555" ] \
+# 权限位读取兼容 GNU coreutils（stat -c）与 BSD/macOS（stat -f）两套口径。
+publish_mode="$(stat -c '%a' "$SERVER/assembly/.publish" 2>/dev/null || stat -f '%Lp' "$SERVER/assembly/.publish")"
+[ "$publish_mode" = "555" ] \
     || fail "实例升级后的 .publish 租约目录没有随装配根恢复只读"
 echo "PASS 实例插件装配升级：外部签名、验签、原子激活与租约只读收口通过"
 

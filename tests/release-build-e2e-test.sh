@@ -40,7 +40,9 @@ if (!is_string($secret)) {
 $signature = sodium_crypto_sign_detached($payload, $secret);
 echo json_encode(['alg' => 'Ed25519', 'kid' => $argv[2], 'sig' => base64_encode($signature)], JSON_UNESCAPED_SLASHES);
 PHP
-sed -i "s|__KEY_FILE__|$TMP_DIST/sign.key|g" "$TMP_DIST/assembly-signer"
+# 就地改写走临时文件 + mv：BSD/GNU sed 的 -i 参数口径不一致，不能直接用。
+sed "s|__KEY_FILE__|$TMP_DIST/sign.key|g" "$TMP_DIST/assembly-signer" >"$TMP_DIST/assembly-signer.tmp"
+mv "$TMP_DIST/assembly-signer.tmp" "$TMP_DIST/assembly-signer"
 chmod 0700 "$TMP_DIST/assembly-signer"
 SIGN_ARGS=(--package-trust-root "$TMP_DIST/trust.json" \
     --assembly-signing-command "$TMP_DIST/assembly-signer" --assembly-signing-key-id official-e2e)
