@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Infra\Db\Connection;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Infra\Db\ConnectionBudget;
 use Sandadmin\Infra\Db\DatabaseConfig;
 use Sandadmin\Infra\Db\DatabaseSession;
 use Sandadmin\Infra\Db\Observation\SqlObserverInterface;
@@ -22,6 +23,8 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
     /** @var array<string, ConnectionDefinition> */
     private array $definitions = [];
 
+    private readonly ConnectionBudget $budget;
+
     /**
      * @param list<ConnectionDefinition> $definitions
      */
@@ -29,7 +32,9 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
         array $definitions,
         private readonly ConnectionConfigResolver $configs,
         private readonly ?SqlObserverInterface $observer = null,
+        ?ConnectionBudget $budget = null,
     ) {
+        $capacity = 0;
         foreach ($definitions as $definition) {
             if ($definition->usage !== ConnectionUsage::Migration || $definition->ownerType !== ConnectionOwnerType::Host) {
                 continue;
@@ -38,7 +43,9 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
                 throw new ConnectionAccessException("迁移连接 {$definition->name} 重复登记");
             }
             $this->definitions[$definition->name] = $definition;
+            $capacity += $definition->connectionsPerProcess;
         }
+        $this->budget = $budget ?? new ConnectionBudget(max(1, $capacity));
     }
 
     /** @param array<array-key, mixed> $databaseConfig */
@@ -82,6 +89,10 @@ final class NamedMigrationConnectionProvider implements MigrationConnectionProvi
             DatabaseSession::PURPOSE_MIGRATION,
             $this->observer,
             'migration:' . $name,
+            null,
+            null,
+            null,
+            $this->budget,
         );
         $connection = $database->dbal();
         $this->sessions[spl_object_id($connection)] = $database;

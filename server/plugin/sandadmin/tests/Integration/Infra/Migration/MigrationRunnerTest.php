@@ -1972,7 +1972,8 @@ final class MigrationRunnerTest extends TestCase
 
         $sql = self::dialect() === MigrationDialect::Mysql
             ? 'SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE ID <> CONNECTION_ID() AND DB = DATABASE()'
-            : 'SELECT COUNT(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database()';
+            : 'SELECT COUNT(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND datname = current_database()'
+                . " AND backend_type IS DISTINCT FROM 'autovacuum worker'";
         for ($attempt = 0; $attempt < 20; $attempt++) {
             if ($this->countRows($sql) === 0) {
                 return;

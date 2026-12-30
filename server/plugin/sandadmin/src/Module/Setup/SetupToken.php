@@ -17,18 +17,18 @@ final class SetupToken
 {
     private const TOKEN_PATTERN = '/\A[0-9a-f]{64}\z/';
 
-    public static function path(string $serverRoot): string
+    public static function path(string $serverRoot, ?SetupLayout $layout = null): string
     {
-        return rtrim($serverRoot, '/\\') . '/runtime/setup.token';
+        return ($layout ?? SetupLayout::fromServerRoot($serverRoot))->setupTokenPath();
     }
 
     /**
      * 确保未安装实例存在一次性令牌；已存在合法令牌时复用，避免多 worker 互相覆盖。
      */
-    public static function ensure(string $serverRoot): string
+    public static function ensure(string $serverRoot, ?SetupLayout $layout = null): string
     {
-        $path = self::path($serverRoot);
-        $existing = self::read($serverRoot);
+        $path = self::path($serverRoot, $layout);
+        $existing = self::read($serverRoot, $layout);
         if ($existing !== null) {
             return $existing;
         }
@@ -67,9 +67,9 @@ final class SetupToken
         return $token;
     }
 
-    public static function read(string $serverRoot): ?string
+    public static function read(string $serverRoot, ?SetupLayout $layout = null): ?string
     {
-        $path = self::path($serverRoot);
+        $path = self::path($serverRoot, $layout);
         if (!is_file($path)) {
             return null;
         }
@@ -82,9 +82,9 @@ final class SetupToken
         return preg_match(self::TOKEN_PATTERN, $token) === 1 ? $token : null;
     }
 
-    public static function verify(string $serverRoot, #[\SensitiveParameter] string $candidate): bool
+    public static function verify(string $serverRoot, #[\SensitiveParameter] string $candidate, ?SetupLayout $layout = null): bool
     {
-        $expected = self::read($serverRoot);
+        $expected = self::read($serverRoot, $layout);
         if ($expected === null) {
             return false;
         }
@@ -96,9 +96,9 @@ final class SetupToken
         return hash_equals($expected, $actual);
     }
 
-    public static function destroy(string $serverRoot): void
+    public static function destroy(string $serverRoot, ?SetupLayout $layout = null): void
     {
-        $path = self::path($serverRoot);
+        $path = self::path($serverRoot, $layout);
         if (is_file($path)) {
             @unlink($path);
         }

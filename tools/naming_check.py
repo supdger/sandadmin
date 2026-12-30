@@ -324,6 +324,21 @@ def vue_note_rows(lines):
     return [(n, raw.replace("<!--", "/*").replace("-->", "*/")) for n, raw in lines]
 
 
+PDO_API_METHODS = {"errorInfo"}
+
+
+def extends_pdo_api(path):
+    """PDO/PDOStatement 子类必须沿用上游方法名；只放行这些方法自身。"""
+    if not path.endswith(".php"):
+        return False
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return False
+    return re.search(r"\bclass\s+\w+\s+extends\s+(?:\\)?PDO(?:Statement)?\b", text) is not None
+
+
 def check_code(files, allow):
     for path, lines in files.items():
         if path.endswith(".vue"):
@@ -331,11 +346,12 @@ def check_code(files, allow):
         rows = [(number, lines[i][1]) for i, (number, kind, _) in enumerate(classify(path, lines)) if kind == "code"]
         per_line = [(number, text, declarations(path, text)) for number, text in rows]
         names = {n for _, _, found in per_line for _, n in found}
+        pdo_api = extends_pdo_api(path)
         seen = set()
         for number, text, found in per_line:
             one_liner = bool(re.search(r"\bfn\s*\(|=>", text))
             for kind, name in found:
-                if (kind, name) in seen or name in allow:
+                if (kind, name) in seen or name in allow or (pdo_api and kind == "func" and name in PDO_API_METHODS):
                     continue
                 seen.add((kind, name))
                 check_name(kind, name, f"{path}:{number}", names, one_liner)

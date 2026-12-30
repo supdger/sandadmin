@@ -13,13 +13,14 @@ final class DatabaseSession
 {
     public const PURPOSE_RUNTIME = 'runtime';
     public const PURPOSE_MIGRATION = 'migration';
+    public const PURPOSE_REPLICA = 'replica';
 
     private const MYSQL_SQL_MODE = 'ONLY_FULL_GROUP_BY,STRICT_ALL_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION';
 
     /** @return list<string> */
     public static function purposes(): array
     {
-        return [self::PURPOSE_RUNTIME, self::PURPOSE_MIGRATION];
+        return [self::PURPOSE_RUNTIME, self::PURPOSE_MIGRATION, self::PURPOSE_REPLICA];
     }
 
     public static function initialize(PDO $pdo, string $purpose = self::PURPOSE_RUNTIME): void
@@ -43,7 +44,7 @@ final class DatabaseSession
                 . "current_setting('transaction_isolation') AS transaction_isolation, "
                 . "current_setting('statement_timeout')::interval = interval '" . $statementTimeout . "' AS statement_timeout_ok, "
                 . "current_setting('lock_timeout')::interval = interval '5 seconds' AS lock_timeout_ok";
-            if ($purpose === self::PURPOSE_RUNTIME) {
+            if ($purpose !== self::PURPOSE_MIGRATION) {
                 $select .= ", current_setting('idle_in_transaction_session_timeout')::interval = interval '10 seconds' AS idle_timeout_ok";
             }
             $statement = DatabaseControl::query($pdo, $select);
