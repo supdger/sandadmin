@@ -150,11 +150,13 @@ final class SandInstallCommand extends Command
             $recoveryPoint = 'initial-install-' . gmdate('Ymd-His');
         }
         $output->writeln('== 执行数据库迁移（空库安装的恢复点引用：' . $recoveryPoint . '）');
+        $hostMigrations = rtrim(InstallEnvironment::serverRoot(), '/') . '/plugin/sandadmin/database/migrations';
         $migrationCode = MigrationCommand::execute(
             [
                 'migrate.php',
                 'up',
                 '--dsn=' . InstallEnvironment::databaseUrl($env),
+                '--migrations=' . $hostMigrations,
                 '--recovery-point=' . $recoveryPoint,
             ],
             InstallEnvironment::serverRoot(),

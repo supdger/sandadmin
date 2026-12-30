@@ -86,6 +86,7 @@ final class SetupService
                 'migrate.php',
                 'up',
                 '--dsn=' . SetupEnvironment::databaseUrl($env),
+                '--migrations=' . rtrim($root, '/') . '/plugin/sandadmin/database/migrations',
                 '--recovery-point=' . 'initial-install-' . gmdate('Ymd-His'),
             ],
             $root,

@@ -84,7 +84,7 @@ final class BundledPluginMigrationTest extends TestCase
         }
     }
 
-    public function testInitialMigrationAppliesBundledPluginNamespace(): void
+    public function testAssemblyMigrationAppliesBundledPluginNamespace(): void
     {
         [$code, $output] = $this->runMigration(['up', '--recovery-point=initial-plugin-' . bin2hex(random_bytes(4))]);
 
@@ -112,12 +112,10 @@ final class BundledPluginMigrationTest extends TestCase
         self::assertSame(0, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'sand-hello' AND state = 'installed'",
         ));
-        self::assertSame(1, $this->countRows(
+        self::assertSame(0, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'sand-hello' AND status = 'applied'",
         ));
-        $this->connection()->executeStatement(
-            "INSERT INTO sand_hello_note (title, create_time, update_time) VALUES ('中断前数据', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)",
-        );
+        self::assertFalse($this->tableExists('sand_hello_note'));
 
         file_put_contents($manifestPath, $originalManifest);
         [$code, $output, $error] = $this->runInstallCli('cli-retry-plugin-' . bin2hex(random_bytes(4)));
@@ -126,7 +124,7 @@ final class BundledPluginMigrationTest extends TestCase
         self::assertSame(1, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'sand-hello' AND state = 'installed'",
         ));
-        self::assertSame('中断前数据', $this->connection()->fetchOne('SELECT title FROM sand_hello_note'));
+        self::assertTrue($this->tableExists('sand_hello_note'));
         $lock = json_decode((string) file_get_contents($this->serverRoot . '/runtime/install.lock'), true);
         self::assertIsArray($lock);
         self::assertIsInt($lock['admin_user_id'] ?? null);
