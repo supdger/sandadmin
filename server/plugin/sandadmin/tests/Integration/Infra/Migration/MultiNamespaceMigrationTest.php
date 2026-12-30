@@ -198,6 +198,71 @@ CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
         $alphaRunner->upgrade(null, 'host');
     }
 
+    public function testPluginRecreatedIndexRefreshesOwnershipRegistration(): void
+    {
+        $conn = $this->conn;
+        $dialect = self::$dialect;
+        self::assertInstanceOf(Connection::class, $conn);
+        self::assertInstanceOf(MigrationDialect::class, $dialect);
+        $targetProbe = MigrationDownPolicy::probeTarget($conn, $dialect);
+        $identity = $targetProbe['server_id'] . '/' . $targetProbe['database'];
+        $tableSql = $dialect === MigrationDialect::Mysql
+            ? "-- 迁移版本（release_version）：1.0.0
+CREATE TABLE sand_gamma_item (id int unsigned NOT NULL PRIMARY KEY, tenant_id int unsigned NOT NULL, code int unsigned NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;"
+            : "-- 迁移版本（release_version）：1.0.0
+CREATE TABLE sand_gamma_item (id integer PRIMARY KEY, tenant_id integer NOT NULL, code integer NOT NULL);";
+        $dropIndex = $dialect === MigrationDialect::Mysql
+            ? 'DROP INDEX ix_sand_gamma_item_lookup ON sand_gamma_item;'
+            : 'DROP INDEX ix_sand_gamma_item_lookup;';
+        $gammaDir = $this->buildFixtureDir($conn, $dialect, 'sand-gamma', [
+            '0001' => [
+                'name' => '0001_create_gamma_item.sql',
+                'up' => $tableSql . "
+CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
+                'down' => null,
+            ],
+            '0002' => [
+                'name' => '0002_drop_gamma_lookup.sql',
+                'up' => $dropIndex,
+                'down' => null,
+            ],
+            '0003' => [
+                'name' => '0003_recreate_gamma_lookup.sql',
+                'up' => 'CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (code);',
+                'down' => null,
+            ],
+        ]);
+        $conn->executeStatement($this->objectRegistryTableSql($dialect));
+        $target = MigrationTarget::forPlugin(
+            'sand_gamma_mig',
+            $dialect,
+            $identity,
+            'sand-gamma',
+            $gammaDir,
+            $targetProbe['schema'],
+            null,
+            null,
+            $targetProbe['server_id'],
+            $targetProbe['role'],
+        );
+        $runner = MigrationRunner::forTarget(
+            $conn,
+            $target,
+            MigrationCatalog::load(['sand-gamma' => $gammaDir]),
+            new ManualRecoveryPoint('int-gamma-index-refresh'),
+            'phpunit',
+        );
+
+        $first = $runner->upgrade('0001');
+        self::assertSame(['0001'], array_column($first['executed'], 'version'));
+        $firstHash = $this->assertPluginObjectRegistered('sand-gamma', 'index', 'ix_sand_gamma_item_lookup', '0001');
+        $report = $runner->upgrade();
+
+        self::assertSame(['0002', '0003'], array_column($report['executed'], 'version'));
+        $recreatedHash = $this->assertPluginObjectRegistered('sand-gamma', 'index', 'ix_sand_gamma_item_lookup', '0003');
+        self::assertNotSame($firstHash, $recreatedHash);
+    }
+
     public function testD01FreshInstallSkipsFrozenAiRangeAndContinuesAt0041(): void
     {
         $conn = $this->conn;
@@ -406,7 +471,7 @@ CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
         $ledger->upgradeLegacyShapeRows($binding);
     }
 
-    private function assertPluginObjectRegistered(string $pluginCode, string $objectType, string $objectName, string $migrationVersion): void
+    private function assertPluginObjectRegistered(string $pluginCode, string $objectType, string $objectName, string $migrationVersion): string
     {
         $conn = $this->conn;
         self::assertInstanceOf(Connection::class, $conn);
@@ -424,6 +489,8 @@ CREATE INDEX ix_sand_alpha_two_id ON sand_alpha_two (id);",
         $definitionHash = $row['definition_hash'] ?? null;
         self::assertIsString($definitionHash);
         self::assertMatchesRegularExpression('/^[0-9a-f]{64}$/', $definitionHash);
+
+        return $definitionHash;
     }
 
     private function objectRegistryTableSql(MigrationDialect $dialect): string

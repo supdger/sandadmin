@@ -2451,7 +2451,7 @@ final class MigrationRunner
     ): void {
         $normalizedName = strtolower($objectName);
         $row = $this->conn->fetchAssociative(
-            'SELECT plugin_code, migration_namespace, ownership_state FROM sand_system_plugin_object'
+            'SELECT plugin_code, migration_namespace, migration_version, definition_hash, ownership_state FROM sand_system_plugin_object'
             . ' WHERE database_identity = :database_identity'
             . ' AND schema_name = :schema AND object_type = :type AND object_name = :name',
             [
@@ -2473,6 +2473,31 @@ final class MigrationRunner
             if (!in_array($state, ['active', 'retained'], true)) {
                 throw new MigrationConsistencyException(
                     "插件 {$target->namespace} 创建目标 {$objectType} {$normalizedName} 的所有权状态不可复用"
+                );
+            }
+            $definitionHash = $this->definitionHash($objectType, $definition);
+            $registeredHash = $row['definition_hash'] ?? null;
+            if (($row['migration_version'] ?? null) !== $migrationVersion
+                || !is_string($registeredHash)
+                || !hash_equals($registeredHash, $definitionHash)
+                || $state !== 'active') {
+                $this->conn->executeStatement(
+                    'UPDATE sand_system_plugin_object SET connection_name = :connection_name,'
+                    . ' migration_namespace = :migration_namespace, migration_version = :migration_version,'
+                    . ' definition_hash = :definition_hash, ownership_state = :ownership_state'
+                    . ' WHERE database_identity = :database_identity'
+                    . ' AND schema_name = :schema AND object_type = :type AND object_name = :name',
+                    [
+                        'connection_name' => $target->connectionName,
+                        'migration_namespace' => $target->namespace,
+                        'migration_version' => $migrationVersion,
+                        'definition_hash' => $definitionHash,
+                        'ownership_state' => 'active',
+                        'database_identity' => $target->databaseIdentity,
+                        'schema' => $target->schemaName,
+                        'type' => $objectType,
+                        'name' => $normalizedName,
+                    ],
                 );
             }
 
