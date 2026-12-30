@@ -13,7 +13,7 @@ namespace Sandadmin\Infra\Migration;
  */
 final class MigrationCatalog
 {
-    /** @var list<MigrationFile> 按命名空间、版本排序 */
+    /** @var list<MigrationFile> host 优先，其余按命名空间、版本排序 */
     private array $files = [];
 
     /**
@@ -22,7 +22,16 @@ final class MigrationCatalog
     public static function load(array $sources): self
     {
         $catalog = new self();
-        ksort($sources, SORT_STRING);
+        uksort($sources, static function (string $left, string $right): int {
+            if ($left === 'host') {
+                return $right === 'host' ? 0 : -1;
+            }
+            if ($right === 'host') {
+                return 1;
+            }
+
+            return strcmp($left, $right);
+        });
         foreach ($sources as $namespace => $dir) {
             if (preg_match('/^[a-z0-9][a-z0-9\-]*$/', $namespace) !== 1) {
                 throw new \InvalidArgumentException("迁移命名空间非法：{$namespace}");

@@ -19,7 +19,7 @@ final class MigrationSchema
     /** @param array<string, mixed> $document */
     private function __construct(
         private readonly array $document,
-        private readonly string $rawBytes,
+        private readonly string $manifestHashValue,
         private readonly MigrationDialect $dialect,
     ) {
     }
@@ -30,6 +30,7 @@ final class MigrationSchema
         if ($raw === false) {
             throw new MigrationException("结构清单不可读：{$path}");
         }
+        $manifestHash = hash('sha256', $raw);
         $decoded = json_decode($raw, true);
         if (!is_array($decoded)) {
             throw new MigrationException("结构清单不是合法 JSON：{$path}");
@@ -52,7 +53,7 @@ final class MigrationSchema
             $document[$key] = $value;
         }
 
-        return new self($document, $raw, $dialect);
+        return new self($document, $manifestHash, $dialect);
     }
 
     /** @param array<string, mixed> $document */
@@ -67,12 +68,12 @@ final class MigrationSchema
             throw new MigrationException('结构清单 dialect 不受支持');
         }
 
-        return new self($document, self::encodeCanonical($document), $dialect);
+        return new self($document, self::hashCanonicalDocument($document), $dialect);
     }
 
     public function manifestHash(): string
     {
-        return hash('sha256', $this->rawBytes);
+        return $this->manifestHashValue;
     }
 
     public function dialect(): MigrationDialect
@@ -1171,6 +1172,64 @@ final class MigrationSchema
         $expression = preg_replace('/\(\s+/', '(', $expression) ?? $expression;
 
         return preg_replace('/\s+\)/', ')', $expression) ?? $expression;
+    }
+
+    /**
+     * 合并宿主与插件清单时，完整 canonical JSON 可能有数十 MB。这里按同一字节格式
+     * 流式进哈希上下文，只为 journal 证据得到稳定摘要，不再复制整份 JSON 字符串。
+     *
+     * @param array<string, mixed> $document
+     */
+    private static function hashCanonicalDocument(array $document): string
+    {
+        $context = hash_init('sha256');
+        self::hashCanonicalValue($document, $context, 0);
+        hash_update($context, "\n");
+
+        return hash_final($context);
+    }
+
+    private static function hashCanonicalValue(mixed $value, \HashContext $context, int $level): void
+    {
+        if (!is_array($value)) {
+            hash_update($context, self::canonicalJsonScalar($value));
+
+            return;
+        }
+        if ($value === []) {
+            hash_update($context, '[]');
+
+            return;
+        }
+        $list = array_is_list($value);
+        $keys = array_keys($value);
+        if (!$list) {
+            usort($keys, static fn (mixed $left, mixed $right): int => strcmp((string) $left, (string) $right));
+        }
+        hash_update($context, ($list ? '[' : '{') . "\n");
+        $index = 0;
+        foreach ($keys as $key) {
+            if ($index > 0) {
+                hash_update($context, ",\n");
+            }
+            ++$index;
+            hash_update($context, str_repeat('    ', $level + 1));
+            if (!$list) {
+                hash_update($context, self::canonicalJsonScalar((string) $key) . ': ');
+            }
+            self::hashCanonicalValue($value[$key], $context, $level + 1);
+        }
+        hash_update($context, "\n" . str_repeat('    ', $level) . ($list ? ']' : '}'));
+    }
+
+    private static function canonicalJsonScalar(mixed $value): string
+    {
+        $encoded = json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if (!is_string($encoded)) {
+            throw new MigrationException('结构清单 JSON 编码失败');
+        }
+
+        return $encoded;
     }
 
     /** @return mixed */

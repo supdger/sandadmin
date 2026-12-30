@@ -11,22 +11,17 @@ use Closure;
 use PDO;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Application\Security\CsrfConfig;
-use Sandadmin\Contract\AssemblyRuntime;
-use Sandadmin\Contract\Build\AssemblyPublisher;
-use Sandadmin\Contract\Build\AssemblyVerification;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
-use Sandadmin\Contract\GeneratedIntegrity;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
+use Sandadmin\Infra\AssemblyManifestLoader;
 use Sandadmin\Infra\Auth\WeakPasswordList;
 use Sandadmin\Infra\Auth\WeakPasswordRuntime;
-use Sandadmin\Infra\BuildKind;
+use Sandadmin\Infra\Migration\AssemblyMigrationPlan;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
-use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationRunner;
-use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Module\Auth\AdminInitializer;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginPackageManifest;
@@ -129,9 +124,9 @@ final class SetupService
      *
      * @param array<string, string> $env
      */
-    private static function bootstrapRuntimeBundledPlugins(#[\SensitiveParameter] array $env, string $serverRoot): void
+    public static function bootstrapRuntimeBundledPlugins(#[\SensitiveParameter] array $env, string $serverRoot): void
     {
-        $manifest = self::resolveBundledAssemblyManifest($serverRoot);
+        $manifest = AssemblyManifestLoader::active($serverRoot);
         if ($manifest === null) {
             return;
         }
@@ -288,7 +283,8 @@ final class SetupService
         }
         if ($migrationDirs !== []) {
             try {
-                [$catalog, $schema] = self::bundledMigrationPlan($serverRoot, $driver, $migrationDirs);
+                $dialect = $driver === 'mysql' ? MigrationDialect::Mysql : MigrationDialect::Postgres;
+                [$catalog, $schema] = AssemblyMigrationPlan::forMigrationDirs($serverRoot, $dialect, $migrationDirs);
                 $runner = new MigrationRunner(
                     $dbal,
                     $catalog,
@@ -351,79 +347,6 @@ final class SetupService
         }
 
         return $problems;
-    }
-
-    /**
-     * 宿主与随包插件共用同一迁移账本；执行器必须同时看见宿主已入账迁移和本次插件迁移，
-     * 否则账本一致性检查会把宿主已执行文件误判成缺失。
-     *
-     * @param array<string, string> $pluginMigrationDirs 插件 app => 方言迁移目录
-     * @return array{0: MigrationCatalog, 1: MigrationSchema}
-     */
-    private static function bundledMigrationPlan(string $serverRoot, string $driver, array $pluginMigrationDirs): array
-    {
-        $dialect = $driver === 'mysql' ? MigrationDialect::Mysql : MigrationDialect::Postgres;
-        $hostBase = rtrim($serverRoot, '/') . '/plugin/sandadmin/database/migrations';
-        $hostDir = $driver === 'mysql' ? $hostBase . '/mysql' : $hostBase;
-        $hostSchemaFile = $hostDir . '/schema-contract.json';
-        if (!is_dir($hostDir) || is_link($hostDir) || !is_file($hostSchemaFile) || is_link($hostSchemaFile)) {
-            throw new \RuntimeException('host migration directory or schema contract missing');
-        }
-
-        $hostSchema = MigrationSchema::fromFile($hostSchemaFile, $dialect);
-        $mergedDocument = $hostSchema->document();
-        if (!is_array($mergedDocument['namespaces'] ?? null)) {
-            throw new \RuntimeException('host migration schema contract missing namespaces');
-        }
-        foreach ($pluginMigrationDirs as $app => $migrationDir) {
-            $schemaFile = $migrationDir . '/schema-contract.json';
-            if (!is_file($schemaFile) || is_link($schemaFile)) {
-                throw new \RuntimeException('bundled plugin migration schema contract missing: ' . $app);
-            }
-            $pluginSchema = MigrationSchema::fromFile($schemaFile, $dialect);
-            $pluginDocument = $pluginSchema->document();
-            $pluginNamespaces = $pluginDocument['namespaces'] ?? null;
-            if (!is_array($pluginNamespaces)) {
-                throw new \RuntimeException('bundled plugin migration schema contract missing namespaces: ' . $app);
-            }
-            $namespace = $pluginNamespaces[$app] ?? null;
-            if (!is_array($namespace)) {
-                throw new \RuntimeException('bundled plugin migration schema contract missing namespace: ' . $app);
-            }
-            $mergedDocument['namespaces'][$app] = $namespace;
-        }
-
-        $sources = ['host' => $hostDir];
-        foreach ($pluginMigrationDirs as $app => $migrationDir) {
-            $sources[$app] = $migrationDir;
-        }
-
-        return [MigrationCatalog::load($sources), MigrationSchema::fromDocument($mergedDocument)];
-    }
-
-    /** @return array<string, mixed>|null */
-    private static function resolveBundledAssemblyManifest(string $serverRoot): ?array
-    {
-        $runtime = AssemblyRuntime::current();
-        if ($runtime !== null) {
-            return $runtime->manifest;
-        }
-        $defaultRoot = AssemblyPublisher::defaultRoot($serverRoot);
-        $pointerFile = AssemblyPublisher::pointerFile($defaultRoot);
-        if (!is_file($pointerFile)) {
-            return null;
-        }
-        $compiled = BuildKind::compiledForHost($serverRoot);
-        $trustFile = $compiled ? rtrim($serverRoot, '/') . '/plugin/sandadmin/config/package-trust-root.json' : null;
-
-        return GeneratedIntegrity::assertAssembly(
-            $pointerFile,
-            new AssemblyVerification(
-                trustFile: ($trustFile !== null && is_file($trustFile)) ? $trustFile : null,
-                requireSignature: $compiled,
-                expectedBuildKind: $compiled ? 'compiled' : null,
-            ),
-        );
     }
 
     private static function signalRuntimeReload(string $root): bool

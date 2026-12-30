@@ -45,6 +45,27 @@ final class MigrationSchemaTest extends TestCase
         self::assertContains('结构清单缺少 host/0003 的期望结构', $problems);
     }
 
+    public function testDocumentManifestHashMatchesCanonicalEncoding(): void
+    {
+        $document = [
+            'format_version' => 1,
+            'dialect' => 'postgres',
+            'namespaces' => [
+                'host' => [
+                    'z' => ['b' => 1, 'a' => [3, 2, ['x' => true, '中文' => '/']]],
+                    'a' => null,
+                    'list' => [['b' => 2, 'a' => 1]],
+                    'empty' => [],
+                ],
+            ],
+        ];
+
+        self::assertSame(
+            hash('sha256', MigrationSchema::encodeCanonical($document)),
+            MigrationSchema::fromDocument($document)->manifestHash(),
+        );
+    }
+
     public function testDiffReportsPreciseStablePathsWithCodeFour(): void
     {
         $expected = [

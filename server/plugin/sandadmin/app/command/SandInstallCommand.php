@@ -10,6 +10,7 @@ namespace plugin\sandadmin\app\command;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Module\Auth\AdminInitializer;
 use Sandadmin\Module\Setup\SetupLock;
+use Sandadmin\Module\Setup\SetupService;
 use Sandadmin\Module\Setup\SetupToken;
 use Symfony\Component\Console\Attribute\AsCommand;
 use Symfony\Component\Console\Command\Command;
@@ -173,6 +174,16 @@ final class SandInstallCommand extends Command
             return Command::FAILURE;
         }
         $output->writeln('PASS 数据库迁移完成');
+
+        try {
+            SetupService::bootstrapRuntimeBundledPlugins($env, InstallEnvironment::serverRoot());
+            $output->writeln('PASS 随包插件初始化检查完成');
+        } catch (\Throwable $error) {
+            $message = self::redactSecret($error->getMessage(), $env['DB_PASSWORD'] ?? '');
+            $output->writeln('<error>FAIL 随包插件初始化失败：' . $message . '</error>');
+            $output->writeln('处理：不要启动服务；修好签名制品或插件安装条件后重跑同一条命令。安装锁不会落下。');
+            return Command::FAILURE;
+        }
 
         try {
             $dbal = InstallEnvironment::connectDbal($env);

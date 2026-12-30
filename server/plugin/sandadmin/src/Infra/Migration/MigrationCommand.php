@@ -82,7 +82,6 @@ final class MigrationCommand
                 $conn = $provider->connect($dsn);
             }
             try {
-                $baseDir = $options['migrations'] ?? $serverRoot . '/plugin/sandadmin/database/migrations';
                 $dialect = MigrationDialect::fromConnection($conn);
                 if ($namedProvider instanceof NamedMigrationConnectionProvider) {
                     self::assertNamedTarget(
@@ -93,15 +92,20 @@ final class MigrationCommand
                         $namedProvider->migrationRole($options['connection']),
                     );
                 }
-                $dir = self::resolveMigrationsDir($baseDir, $dialect);
-                $catalog = MigrationCatalog::load(['host' => $dir]);
+                if (isset($options['migrations'])) {
+                    $dir = self::resolveMigrationsDir($options['migrations'], $dialect);
+                    $catalog = MigrationCatalog::load(['host' => $dir]);
+                    $schema = null;
+                } else {
+                    [$catalog, $schema] = AssemblyMigrationPlan::forActiveAssembly($serverRoot, $dialect);
+                }
                 $actor = self::actor($environment);
                 $runner = new MigrationRunner(
                     $conn,
                     $catalog,
                     new ManualRecoveryPoint($options['recovery-point'] ?? ''),
                     $actor,
-                    null,
+                    $schema,
                     $policy,
                 );
 

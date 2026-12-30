@@ -43,6 +43,21 @@ final class MigrationCatalogTest extends TestCase
         );
     }
 
+    public function testHostNamespaceRunsBeforePluginNamespaces(): void
+    {
+        $dir = $this->scratchDir();
+        file_put_contents($dir . '/0001_create_alpha.sql', 'SELECT 1;');
+        file_put_contents($dir . '/0001_create_alpha.down.sql', 'SELECT 1;');
+
+        $catalog = MigrationCatalog::load(['aaa-plugin' => $dir, 'host' => self::FIXTURE_DIR]);
+        $namespaces = array_values(array_unique(array_map(
+            static fn (MigrationFile $file): string => $file->namespace,
+            $catalog->all(),
+        )));
+
+        self::assertSame(['host', 'aaa-plugin'], $namespaces);
+    }
+
     public function testForNamespaceFilters(): void
     {
         $catalog = MigrationCatalog::load(['host' => self::FIXTURE_DIR]);

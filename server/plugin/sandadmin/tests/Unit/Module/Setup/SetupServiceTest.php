@@ -617,10 +617,12 @@ final class SetupServiceTest extends TestCase
                 'namespaces' => ['sand-hello' => ['versions' => [], 'files' => [], 'managed_objects' => []]],
             ], JSON_UNESCAPED_SLASHES) . "\n");
 
-            $method = new \ReflectionMethod(SetupService::class, 'bundledMigrationPlan');
-            $method->setAccessible(true);
             /** @var array{0: \Sandadmin\Infra\Migration\MigrationCatalog, 1: \Sandadmin\Infra\Migration\MigrationSchema} $plan */
-            $plan = $method->invoke(null, $this->root, 'mysql', ['sand-hello' => $pluginDir]);
+            $plan = \Sandadmin\Infra\Migration\AssemblyMigrationPlan::forMigrationDirs(
+                $this->root,
+                \Sandadmin\Infra\Migration\MigrationDialect::Mysql,
+                ['sand-hello' => $pluginDir],
+            );
             $namespaces = array_values(array_unique(array_map(
                 static fn (\Sandadmin\Infra\Migration\MigrationFile $file): string => $file->namespace,
                 $plan[0]->all(),
