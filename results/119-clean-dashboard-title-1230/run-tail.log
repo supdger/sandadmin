@@ -1,0 +1,5 @@
+cleaned title
+  File "<stdin>", line 125
+    proc_txt = "
+                ^
+SyntaxError: EOL while scanning string literal
