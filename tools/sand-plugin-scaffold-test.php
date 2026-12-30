@@ -411,6 +411,20 @@ PHP);
     $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($noMigration), $lines);
     sstAssert($status === 0, '无 migrations 声明的插件不被逼出迁移目录', implode("\n", $lines), $pass, $fail);
 
+    $falseMigration = $workDir . '/false-migration';
+    mkdir($falseMigration, 0755, true);
+    sstMustRun('cp -a ' . escapeshellarg($demoDir) . '/. ' . escapeshellarg($falseMigration) . '/', '准备非法 migrations 负例', $pass, $fail);
+    sstRemoveTree($falseMigration . '/database');
+    $falseManifest = sstJsonFile($falseMigration . '/manifest.json');
+    if (is_array($falseManifest)) {
+        $falseManifest['migrations'] = false;
+        file_put_contents($falseMigration . '/manifest.json', json_encode($falseManifest, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "
+");
+    }
+    $lines = [];
+    $status = sstRun($php . ' ' . escapeshellarg($check) . ' --json ' . escapeshellarg($falseMigration), $lines);
+    sstAssert($status !== 0 && str_contains(implode("\n", $lines), '非法值'), 'migrations 非法值被拦截', implode("\n", $lines), $pass, $fail);
+
     $lines = [];
     $status = sstRun($php . ' ' . escapeshellarg($init) . ' --app=sand-system --out=' . escapeshellarg($workDir . '/reserved'), $lines);
     sstAssert($status !== 0, '宿主保留词 slug 被脚手架拒绝', implode("\n", $lines), $pass, $fail);

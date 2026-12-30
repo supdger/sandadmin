@@ -367,7 +367,11 @@ function spcCheckManifest(string $pluginDir, array $manifest, array &$errors): v
     $migrations = $manifest['migrations'] ?? null;
     $hasMigrationFiles = is_dir($pluginDir . '/database/migrations');
     if (!is_array($migrations)) {
-        if ($hasMigrationFiles) {
+        // null/缺键/空数组才算未声明；false、字符串等非法值必须拦住，
+        // 否则打包放行后安装侧清单解析照样拒绝，包出得去装不上。
+        if (array_key_exists('migrations', $manifest) && $migrations !== null && $migrations !== []) {
+            spcError($errors, 'E_MIGRATION', 'migrations 必须是对象声明（不写即为无迁移），非法值：' . get_debug_type($migrations), 'manifest.json');
+        } elseif ($hasMigrationFiles) {
             spcError($errors, 'E_MIGRATION', '存在 database/migrations 时发行清单必须声明受控 migrations', 'manifest.json');
         }
     } else {
