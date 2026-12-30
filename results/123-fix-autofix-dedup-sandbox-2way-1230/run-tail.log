@@ -1,0 +1,4 @@
+Detected agy extra flags: '<none>'
+auto-fix.sh syntax OK
+Cleared stale auto-fix-seen.txt
+Kicked auto-fix.sh immediately and refreshed live-monitor.sh
