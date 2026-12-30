@@ -19,7 +19,7 @@ use Sandadmin\Infra\Audit\AuditModuleOptions;
  */
 final class AuditModuleOptionsTest extends TestCase
 {
-    private const HOST_COUNT = 20;
+    private const HOST_COUNT = 19;
 
     private Connection $conn;
     private AuditModuleOptions $options;
@@ -57,7 +57,7 @@ final class AuditModuleOptionsTest extends TestCase
         $options = $this->options->options();
         self::assertCount(self::HOST_COUNT, $options);
         self::assertSame(['key' => 'user', 'name' => '用户管理'], $options[0]->jsonSerialize());
-        self::assertSame('sand_ai', $options[self::HOST_COUNT - 1]->key);
+        self::assertSame('client', $options[self::HOST_COUNT - 1]->key);
     }
 
     public function testInstalledPluginsAppendedSortedByCode(): void

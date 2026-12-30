@@ -189,6 +189,9 @@ final class MigrationRunner
                 if (!$file instanceof MigrationFile || !$file->hasDown()) {
                     throw new MigrationException("迁移 {$namespace}/{$version} 没有回退文件，无法回退到 {$to}");
                 }
+                if (MigrationRetirement::isRetired($file)) {
+                    throw new MigrationException("D01 退役迁移 {$namespace}/{$version} 冻结不再执行 down；跨退役区间回退必须先由独立插件接管或从备份恢复");
+                }
                 $plan[] = $file;
             }
             if ($plan === []) {
@@ -241,9 +244,8 @@ final class MigrationRunner
                 : [];
             $applied = $this->appliedKeys($rows);
             $pending = array_values(array_filter(
-                $this->catalog->all(),
-                static fn (MigrationFile $file): bool
-                    => !isset($applied[$file->namespace . "\0" . $file->version]),
+                MigrationRetirement::sequence($this->catalog->all()),
+                static fn (MigrationFile $file): bool => !isset($applied[$file->namespace . "\0" . $file->version]),
             ));
             $target = null;
             try {
@@ -490,7 +492,7 @@ final class MigrationRunner
         $rows = $this->ledger->rows();
         $applied = $this->appliedKeys($rows);
         $pending = [];
-        foreach ($this->catalog->all() as $file) {
+        foreach (MigrationRetirement::sequence($this->catalog->all()) as $file) {
             $key = $file->namespace . "\0" . $file->version;
             if (isset($applied[$key])) {
                 continue;
@@ -552,19 +554,20 @@ final class MigrationRunner
     {
         $checks = [];
         if ($attempt instanceof MigrationAttempt && $attempt->isOpen()) {
-            $checks['开放意图原边界'] = [$attempt->namespace, $this->resolveOriginalBoundary($attempt)];
-            $checks['开放意图终态'] = [$attempt->namespace, $this->resolveTerminalBoundary($attempt)];
+            $historical = MigrationRetirement::isRetiredHostVersion($attempt->namespace, $attempt->version);
+            $checks['开放意图原边界'] = [$attempt->namespace, $this->resolveOriginalBoundary($attempt), $historical];
+            $checks['开放意图终态'] = [$attempt->namespace, $this->resolveTerminalBoundary($attempt), $historical];
         } elseif ($shape === MigrationLedger::SHAPE_MISSING) {
             foreach ($this->resolveAppliedBoundaries([]) as $namespace => $version) {
-                $checks["账本应用边界 {$namespace}"] = [$namespace, $version];
+                $checks["账本应用边界 {$namespace}"] = [$namespace, $version, false];
             }
         } elseif ($shape === MigrationLedger::SHAPE_LEGACY) {
             if ($this->catalog->forNamespace('host') !== []) {
-                $checks['旧账本接管边界 host'] = ['host', '0001'];
+                $checks['旧账本接管边界 host'] = ['host', '0001', false];
             }
         } elseif (in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
             foreach ($this->resolveAppliedBoundaries($rows) as $namespace => $version) {
-                $checks["账本应用边界 {$namespace}"] = [$namespace, $version];
+                $checks["账本应用边界 {$namespace}"] = [$namespace, $version, false];
             }
         }
 
@@ -574,8 +577,8 @@ final class MigrationRunner
         } elseif ($shape === MigrationLedger::SHAPE_LEGACY && $this->ledger->rowCount() !== 0) {
             $problems[] = '旧形账本非空，不能作为空基线接管候选';
         }
-        foreach ($checks as $label => [$namespace, $version]) {
-            foreach ($this->collectStructureProblems($namespace, $version) as $problem) {
+        foreach ($checks as $label => [$namespace, $version, $historical]) {
+            foreach ($this->collectStructureProblems($namespace, $version, $historical) as $problem) {
                 $problems[] = "{$label} {$namespace}/{$version}：{$problem}";
             }
         }
@@ -584,10 +587,10 @@ final class MigrationRunner
     }
 
     /** @return list<string> */
-    private function collectStructureProblems(string $namespace, string $version): array
+    private function collectStructureProblems(string $namespace, string $version, bool $historical = false): array
     {
         try {
-            $this->assertStructureAt($namespace, $version);
+            $this->assertStructureAt($namespace, $version, $historical);
 
             return [];
         } catch (MigrationException $error) {
@@ -1110,15 +1113,20 @@ final class MigrationRunner
         return $this->schema;
     }
 
-    private function assertStructureAt(string $namespace, string $version): void
+    private function assertStructureAt(string $namespace, string $version, bool $historical = false): void
     {
         $schema = $this->requireVerifiedSchema();
-        $expected = $schema->expectedObjects($namespace, $version);
+        $expected = $historical
+            ? $schema->historicalExpectedObjects($namespace, $version)
+            : $schema->expectedObjects($namespace, $version);
         $actualAll = MigrationSchema::probeObjects($this->conn, $this->dialect());
         if ($version === '0000') {
             $this->assertBoundaryObjects($actualAll, []);
         }
-        $actual = MigrationSchema::filterRelevantObjects($actualAll, $schema->managedObjectKeys($namespace));
+        $managedKeys = $historical
+            ? $schema->historicalManagedObjectKeys($namespace)
+            : $schema->managedObjectKeys($namespace);
+        $actual = MigrationSchema::filterRelevantObjects($actualAll, $managedKeys);
         $differences = MigrationSchema::diff($expected, $actual);
         if ($differences !== []) {
             $paths = array_map(
@@ -1155,8 +1163,9 @@ final class MigrationRunner
             throw new MigrationConsistencyException("迁移意图状态 {$attempt->state} 不允许 abort");
         }
         $beforeVersion = $this->resolveOriginalBoundary($attempt);
+        $historical = MigrationRetirement::isRetiredHostVersion($attempt->namespace, $attempt->version);
         $this->assertOriginalLedgerBoundary($attempt);
-        $this->assertStructureAt($attempt->namespace, $beforeVersion);
+        $this->assertStructureAt($attempt->namespace, $beforeVersion, $historical);
         $this->assertProtectedSession();
         $this->conn->beginTransaction();
         try {
@@ -1184,9 +1193,11 @@ final class MigrationRunner
         if (!in_array($attempt->state, [MigrationAttempt::STATE_EXECUTING, MigrationAttempt::STATE_SQL_DONE], true)) {
             throw new MigrationConsistencyException("迁移意图状态 {$attempt->state} 不允许 finalize");
         }
+        $file = $this->fileForAttempt($attempt);
+        $historical = MigrationRetirement::isRetired($file);
         $terminalVersion = $this->resolveTerminalBoundary($attempt);
         $this->assertOriginalLedgerBoundary($attempt);
-        $this->assertStructureAt($attempt->namespace, $terminalVersion);
+        $this->assertStructureAt($attempt->namespace, $terminalVersion, $historical);
         if ($attempt->version === '0007' && $attempt->completedSteps < $attempt->stepCount) {
             throw new MigrationConsistencyException('0007 缺少 DML 回执，完整结构不能代替缺失的提交证据');
         }
@@ -1195,7 +1206,6 @@ final class MigrationRunner
         if ($this->dialect() === MigrationDialect::Postgres && !$isBaseline) {
             throw new MigrationConsistencyException('PostgreSQL 开放意图没有可单独补记账的终态事务证据，禁止 finalize');
         }
-        $file = $this->fileForAttempt($attempt);
         $this->assertProtectedSession();
         if ($this->dialect() === MigrationDialect::Mysql) {
             // MySQL DDL 会隐式提交。finalize 先把单条原子建表/ALTER 做完并复核形状，
@@ -1258,7 +1268,8 @@ final class MigrationRunner
         $terminalVersion = $resolve === 'finalize'
             ? $this->resolveTerminalBoundary($attempt)
             : $this->resolveOriginalBoundary($attempt);
-        $this->assertStructureAt($attempt->namespace, $terminalVersion);
+        $historical = MigrationRetirement::isRetiredHostVersion($attempt->namespace, $attempt->version);
+        $this->assertStructureAt($attempt->namespace, $terminalVersion, $historical);
         if ($resolve === 'abort' && $attempt->operation === 'adopt_baseline') {
             $this->assertOriginalLedgerBoundary($attempt);
         }
@@ -1312,12 +1323,11 @@ final class MigrationRunner
             throw new MigrationConsistencyException('迁移意图绑定的 up checksum 与当前目录不一致');
         }
         $schema = $this->requireVerifiedSchema();
-        if (!hash_equals($schema->manifestHash(), $attempt->manifestHash)) {
-            throw new MigrationConsistencyException('迁移意图绑定的 manifest hash 与当前结构清单不一致');
-        }
+        // 结构清单随制品向前追加版本；跨制品结案时用意图登记的原清单摘要复核原计划，
+        // 终态结构仍按当前审定清单核验。迁移文件本身不可改，逐份 checksum 已在上方比对。
         $target = $this->protectedTarget();
         foreach ($this->candidatePlansForAttempt($attempt) as $plan) {
-            if (hash_equals($this->planHash($attempt->direction, $plan, $schema, $target), $attempt->planHash)) {
+            if (hash_equals($this->planHash($attempt->direction, $plan, $schema, $target, $attempt->manifestHash), $attempt->planHash)) {
                 return;
             }
         }
@@ -1328,16 +1338,14 @@ final class MigrationRunner
      * 用同批次已持久化尝试枚举可能的原计划。plan hash 是单向摘要，不能反解 --to；
      * 但版本空间只有四位连续编号，可以枚举所有包含已创建尝试前缀的连续候选并逐一验摘要。
      * 找不到唯一证据时拒绝结案，绝不按当前目录末尾反向猜测。
+     * 新批次按当前可执行序列生成（与执行阶段一样跳过退役版本）；完整目录序列仅用于复核
+     * 退役规则生效前已持久化的批次，两者都必须与意图里的计划摘要逐字节吻合。
      *
      * @return list<list<MigrationFile>>
      */
     private function candidatePlansForAttempt(MigrationAttempt $attempt): array
     {
         $files = $this->catalog->forNamespace($attempt->namespace);
-        $byVersion = [];
-        foreach ($files as $file) {
-            $byVersion[$file->version] = $file;
-        }
         $batchVersions = [];
         $selfCount = 0;
         foreach ($this->journal->batchAttempts($attempt->batchId) as $item) {
@@ -1355,51 +1363,27 @@ final class MigrationRunner
         }
         $batchVersions = $uniqueVersions;
         sort($batchVersions, SORT_STRING);
+        $lowestBatch = $batchVersions[0];
+        $highestBatch = $batchVersions[count($batchVersions) - 1];
+        $up = $attempt->direction === 'up';
 
         $candidates = [];
-        if ($attempt->direction === 'up') {
-            $start = $batchVersions[0];
-            $highestBatch = $batchVersions[count($batchVersions) - 1];
-            foreach (array_keys($byVersion) as $end) {
-                if ($end < $highestBatch) {
-                    continue;
-                }
-                $plan = [];
-                $continuous = true;
-                for ($version = (int) $start; $version <= (int) $end; ++$version) {
-                    $key = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
-                    if (!isset($byVersion[$key])) {
-                        $continuous = false;
-                        break;
-                    }
-                    $plan[] = $byVersion[$key];
-                }
-                if (!$continuous || !$this->planContainsAttemptPrefix($plan, $batchVersions)) {
-                    continue;
-                }
-                $candidates[] = $plan;
-            }
-
-            return $candidates;
-        }
-
-        $start = $batchVersions[count($batchVersions) - 1];
-        $lowestBatch = $batchVersions[0];
-        for ($end = (int) $lowestBatch; $end >= 1; --$end) {
+        foreach ([MigrationRetirement::sequence($files), $files] as $sequence) {
+            // 从批次入口沿执行方向逐版延伸，每个覆盖到批次末端的前缀都是一个候选。
             $plan = [];
-            $continuous = true;
-            for ($version = (int) $start; $version >= $end; --$version) {
-                $key = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
-                if (!isset($byVersion[$key]) || !$byVersion[$key]->hasDown()) {
-                    $continuous = false;
+            foreach ($up ? $sequence : array_reverse($sequence) as $file) {
+                if ($up ? $file->version < $lowestBatch : $file->version > $highestBatch) {
+                    continue;
+                }
+                if (!$up && !$file->hasDown()) {
                     break;
                 }
-                $plan[] = $byVersion[$key];
+                $plan[] = $file;
+                if (($up ? $file->version >= $highestBatch : $file->version <= $lowestBatch)
+                    && $this->planContainsAttemptPrefix($plan, $batchVersions)) {
+                    $candidates[] = $plan;
+                }
             }
-            if (!$continuous || !$this->planContainsAttemptPrefix($plan, $batchVersions)) {
-                continue;
-            }
-            $candidates[] = $plan;
         }
 
         return $candidates;
@@ -1476,7 +1460,7 @@ final class MigrationRunner
      * @param list<MigrationFile> $files
      * @param array<string, mixed> $target
      */
-    private function planHash(string $direction, array $files, MigrationSchema $schema, array $target): string
+    private function planHash(string $direction, array $files, MigrationSchema $schema, array $target, ?string $manifestHash = null): string
     {
         $items = [];
         foreach ($files as $file) {
@@ -1496,7 +1480,7 @@ final class MigrationRunner
         return self::hashCanonical([
             'dialect' => $this->dialect()->value,
             'target' => $target,
-            'manifest' => $schema->manifestHash(),
+            'manifest' => $manifestHash ?? $schema->manifestHash(),
             'items' => $items,
         ]);
     }

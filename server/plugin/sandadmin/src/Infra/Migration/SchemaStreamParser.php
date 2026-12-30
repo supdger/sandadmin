@@ -22,6 +22,7 @@ use Sandadmin\Infra\Migration\Exception\MigrationException;
  *     managed_objects: mixed,
  *     down_terminal: mixed,
  *     files: mixed,
+ *     historical_variants: mixed,
  *     versions: array<string, VersionIndex|null>,
  *     versions_valid: bool,
  * }
@@ -206,6 +207,7 @@ final class SchemaStreamParser
         $managedObjects = null;
         $downTerminal = null;
         $files = null;
+        $historicalVariants = null;
         $versions = [];
         $versionsValid = false;
 
@@ -217,6 +219,7 @@ final class SchemaStreamParser
                 'managed_objects' => null,
                 'down_terminal' => null,
                 'files' => null,
+                'historical_variants' => null,
                 'versions' => [],
                 'versions_valid' => false,
             ];
@@ -230,6 +233,8 @@ final class SchemaStreamParser
                 $downTerminal = $this->decodeRawValue($this->readRawValue());
             } elseif ($key === 'files') {
                 $files = $this->decodeRawValue($this->readRawValue());
+            } elseif ($key === 'historical_variants') {
+                $historicalVariants = $this->decodeRawValue($this->readRawValue());
             } elseif ($key === 'versions') {
                 $parsedVersions = $this->parseVersions();
                 if ($parsedVersions !== null) {
@@ -259,6 +264,7 @@ final class SchemaStreamParser
             'managed_objects' => $managedObjects,
             'down_terminal' => $downTerminal,
             'files' => $files,
+            'historical_variants' => $historicalVariants,
             'versions' => $versions,
             'versions_valid' => $versionsValid,
         ];
@@ -488,8 +494,9 @@ final class SchemaStreamParser
                     $raw .= substr($this->buf, $this->pos, $span);
                     $this->pos += $span;
                 }
-                if (!$this->ensure(1)) {
-                    throw new MigrationException("结构清单不是合法 JSON：{$this->path}");
+                // 字符串跨缓冲块时先续读，不能把下一块的首字符当转义处理
+                if ($this->pos >= $this->len) {
+                    continue;
                 }
                 $ch = $this->buf[$this->pos];
                 if ($ch === '"') {

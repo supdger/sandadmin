@@ -259,6 +259,26 @@ final class MigrationSchemaTest extends TestCase
         }
     }
 
+    public function testStreamParserKeepsStringsThatCrossReadChunkBoundaries(): void
+    {
+        $path = (string) tempnam(sys_get_temp_dir(), 'sand_schema_chunk_');
+        try {
+            // 长字符串让历史变体跨过 64 KiB 缓冲块，块首字符不得被当成转义序列吞掉
+            $variants = ['d01_retired' => ['managed_objects' => [str_repeat('a', 70_000) . '"b']]];
+            file_put_contents($path, (string) json_encode([
+                'format_version' => 1,
+                'dialect' => 'postgres',
+                'namespaces' => ['host' => ['historical_variants' => $variants]],
+            ]));
+
+            $parsed = \Sandadmin\Infra\Migration\SchemaStreamParser::parseFile($path);
+
+            self::assertSame($variants, $parsed['namespaces']['host']['historical_variants'] ?? null);
+        } finally {
+            unlink($path);
+        }
+    }
+
     public function testStreamParserRejectsMalformedAndIncompleteManifests(): void
     {
         $dir = sys_get_temp_dir() . '/sand_schema_stream_' . bin2hex(random_bytes(6));

@@ -136,6 +136,7 @@ final class MigrationSchema
             } elseif (($versions[$file->version]['complete'] ?? false) !== true) {
                 $problems[] = "结构清单 {$file->namespace}/{$file->version} 未经参考库审定";
             }
+            $this->checkRetiredHistory($file, $namespace['historical_variants'] ?? null, $problems);
             $this->checkFileManifestEntries(
                 $file,
                 $namespace['files'] ?? null,
@@ -167,6 +168,7 @@ final class MigrationSchema
             } elseif (!$versionEntry['complete']) {
                 $problems[] = "结构清单 {$file->namespace}/{$file->version} 未经参考库审定";
             }
+            $this->checkRetiredHistory($file, $namespace['historical_variants'], $problems);
             $this->checkFileManifestEntries(
                 $file,
                 $namespace['files'],
@@ -176,6 +178,40 @@ final class MigrationSchema
         }
 
         return $problems;
+    }
+
+    /** @param list<string> $problems */
+    private function checkRetiredHistory(MigrationFile $file, mixed $historicalVariants, array &$problems): void
+    {
+        if (!MigrationRetirement::isRetired($file)) {
+            return;
+        }
+        $retiredVariant = is_array($historicalVariants) ? ($historicalVariants['d01_retired'] ?? null) : null;
+        $retiredManaged = is_array($retiredVariant) ? ($retiredVariant['managed_objects'] ?? null) : null;
+        $retiredVersions = is_array($retiredVariant) ? ($retiredVariant['versions'] ?? null) : null;
+        if (!is_array($retiredManaged) || $retiredManaged === []) {
+            $problems[] = "结构清单缺少 {$file->namespace} 的历史受管对象清单";
+        }
+        if (!is_array($retiredVersions) || !isset($retiredVersions[$file->version]) || !is_array($retiredVersions[$file->version])) {
+            $problems[] = "结构清单缺少历史 {$file->namespace}/{$file->version} 的期望结构";
+        } elseif (($retiredVersions[$file->version]['complete'] ?? false) !== true
+            || !isset($retiredVersions[$file->version]['added_objects'])
+            || !is_array($retiredVersions[$file->version]['added_objects'])) {
+            $problems[] = "结构清单历史 {$file->namespace}/{$file->version} 未经参考库审定";
+        }
+    }
+
+    private function retiredVariant(string $namespace): mixed
+    {
+        if ($this->document === null) {
+            $historicalVariants = $this->namespaceIndex[$namespace]['historical_variants'] ?? null;
+        } else {
+            $namespaces = $this->document['namespaces'] ?? null;
+            $entry = is_array($namespaces) ? ($namespaces[$namespace] ?? null) : null;
+            $historicalVariants = is_array($entry) ? ($entry['historical_variants'] ?? null) : null;
+        }
+
+        return is_array($historicalVariants) ? ($historicalVariants['d01_retired'] ?? null) : null;
     }
 
     /** @param list<string> $problems */
@@ -278,6 +314,59 @@ final class MigrationSchema
         }
 
         return $objects;
+    }
+
+    /**
+     * 历史退役区间（D01 0015–0040）的可信期望结构：退役版本从 historical_variants.d01_retired 读取，
+     * 其余边界沿用主 versions。
+     *
+     * @return array<string, mixed> 对象路径 => 规范化对象
+     */
+    public function historicalExpectedObjects(string $namespace, string $version): array
+    {
+        if (!MigrationRetirement::isRetiredHostVersion($namespace, $version)) {
+            return $this->expectedObjects($namespace, $version);
+        }
+        $retiredVariant = $this->retiredVariant($namespace);
+        $versions = is_array($retiredVariant) ? ($retiredVariant['versions'] ?? null) : null;
+        $entry = is_array($versions) ? ($versions[$version] ?? null) : null;
+        if (!is_array($entry)
+            || ($entry['complete'] ?? false) !== true
+            || !isset($entry['added_objects'])
+            || !is_array($entry['added_objects'])) {
+            throw new MigrationException("结构清单缺少已审定的历史 {$namespace}/{$version} 期望结构");
+        }
+        $objects = $this->expectedObjects($namespace, $version);
+        foreach ($entry['added_objects'] as $key => $object) {
+            if (is_string($key) && !self::isControlObjectKey($key)) {
+                $objects[$key] = $object;
+            }
+        }
+
+        return self::canonicalObjectMap($objects);
+    }
+
+    /**
+     * 历史退役区间核验使用的受管对象全集：合并当前受管对象与历史退役对象，
+     * 确保 abort 原态能捕获残留的历史对象，finalize 终态能完整校验历史对象。
+     *
+     * @return list<string>
+     */
+    public function historicalManagedObjectKeys(string $namespace): array
+    {
+        $retiredVariant = $this->retiredVariant($namespace);
+        $retiredManaged = is_array($retiredVariant) ? ($retiredVariant['managed_objects'] ?? null) : null;
+        if (!is_array($retiredManaged) || $retiredManaged === []) {
+            throw new MigrationException("结构清单缺少 {$namespace} 的历史受管对象清单");
+        }
+        $keys = $this->managedObjectKeys($namespace);
+        foreach ($retiredManaged as $key) {
+            if (is_string($key) && !self::isControlObjectKey($key)) {
+                $keys[] = $key;
+            }
+        }
+
+        return array_values(array_unique($keys));
     }
 
     /**

@@ -11,6 +11,7 @@ use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationFile;
+use Sandadmin\Infra\Migration\MigrationRetirement;
 use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\SqlStatementSplitter;
 
@@ -28,7 +29,11 @@ foreach (array_slice($argv, 1) as $arg) {
         $options['migrations'] = $match[1];
         continue;
     }
-    fwrite(STDERR, "用法：APP_ENV=test php tests/Integration/Infra/Migration/build-reference-schema-contract.php [--migrations=<dir>]\n");
+    if (preg_match('/^--schema-dump=(.+)$/', $arg, $match) === 1) {
+        $options['schema_dump'] = $match[1];
+        continue;
+    }
+    fwrite(STDERR, "用法：APP_ENV=test php tests/Integration/Infra/Migration/build-reference-schema-contract.php [--migrations=<dir>] [--schema-dump=<file>]\n");
     exit(2);
 }
 $baseDir = $options['migrations'] ?? dirname(__DIR__, 4) . '/database/migrations';
@@ -66,26 +71,93 @@ try {
     }
 
     $snapshots = [];
+    $migrationHashes = [];
     foreach ($files as $file) {
-        executeReferenceSql($conn, $dialect, $file->sql());
+        $migrationHashes[$file->version] = $file->checksum;
+        $retired = MigrationRetirement::isRetired($file);
+        if (!$retired) {
+            executeReferenceSql($conn, $dialect, $file->sql());
+        }
         $snapshot = stripControlObjects(MigrationSchema::probeObjects($conn, $dialect));
         $snapshots[$file->version] = $snapshot;
         $versions[$file->version] = [
             'complete' => true,
-            'evidence' => 'ci-clean-reference-up-and-probe',
+            'evidence' => $retired ? 'd01-frozen-retired-not-executed' : 'ci-clean-reference-up-and-probe',
             'objects' => $snapshot,
         ];
     }
 
-    // down 净结构必须由实际演练证实：从最高版本倒序执行到第一份带 down 的文件，
-    // 每个终态与对应 up 边界逐字节规范化比对；不等价时采集直接失败。
+    if (isset($options['schema_dump'])) {
+        $driver = $dialect === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
+        $installTables = referenceTableNames($snapshot);
+        $dump = [
+            $driver => [
+                'tables' => $installTables,
+                'evidence' => 'actual-empty-install-migration-probe',
+                'migration_files' => count($files),
+                'migration_sha256' => $migrationHashes,
+            ],
+        ];
+        $dumpJson = json_encode($dump, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if (!is_string($dumpJson) || file_put_contents((string) $options['schema_dump'], $dumpJson . "\n") === false) {
+            throw new RuntimeException('空安装实表证据写入失败');
+        }
+    }
+
+    // down 净结构必须由实际演练证实；活跃迁移先从末端回退到退役窗口之前，
+    // 在干净的 0014 边界现场演练 D01 退役区间 0015–0040 的 up/down 以采集可信历史结构，
+    // 再继续回退 0014–0001 验证最终回到 0000。
     $downTerminal = [];
     $downFiles = array_values(array_filter($files, static fn (MigrationFile $file): bool => $file->hasDown()));
     usort($downFiles, static fn (MigrationFile $left, MigrationFile $right): int => strcmp($right->version, $left->version));
+    $retiredFiles = array_values(array_filter($files, static fn (MigrationFile $file): bool => MigrationRetirement::isRetired($file)));
+    $retiredVersions = [];
+    $retiredManaged = [];
+    $retiredProbed = false;
     foreach ($downFiles as $file) {
-        executeReferenceSql($conn, $dialect, $file->downSql());
         $terminal = str_pad((string) ((int) $file->version - 1), 4, '0', STR_PAD_LEFT);
         $downTerminal[$file->version] = $terminal;
+        if (MigrationRetirement::isRetired($file)) {
+            if (!$retiredProbed && $retiredFiles !== []) {
+                $retiredProbed = true;
+                $baseBeforeRetired = $snapshots['0014'] ?? [];
+                $retiredSnapshots = [];
+                foreach ($retiredFiles as $retiredFile) {
+                    executeReferenceSql($conn, $dialect, $retiredFile->sql());
+                    $retiredSnapshot = stripControlObjects(MigrationSchema::probeObjects($conn, $dialect));
+                    $retiredSnapshots[$retiredFile->version] = $retiredSnapshot;
+                    $baseDrift = MigrationSchema::diff($baseBeforeRetired, array_intersect_key($retiredSnapshot, $baseBeforeRetired));
+                    if ($baseDrift !== []) {
+                        throw new RuntimeException("历史退役迁移 {$retiredFile->version} 修改了 0014 核心结构，无法按增量历史变体登记");
+                    }
+                    $addedObjects = array_diff_key($retiredSnapshot, $baseBeforeRetired);
+                    $retiredVersions[$retiredFile->version] = [
+                        'complete' => true,
+                        'evidence' => 'ci-clean-reference-retired-up-and-probe',
+                        'added_objects' => $addedObjects,
+                    ];
+                    foreach (array_keys($addedObjects) as $key) {
+                        $retiredManaged[$key] = true;
+                    }
+                }
+                foreach (array_reverse($retiredFiles) as $retiredFile) {
+                    if (!$retiredFile->hasDown()) {
+                        continue;
+                    }
+                    $retiredTerminal = str_pad((string) ((int) $retiredFile->version - 1), 4, '0', STR_PAD_LEFT);
+                    executeReferenceSql($conn, $dialect, $retiredFile->downSql());
+                    $retiredActual = stripControlObjects(MigrationSchema::probeObjects($conn, $dialect));
+                    $expectedRetired = $retiredSnapshots[$retiredTerminal] ?? ($snapshots[$retiredTerminal] ?? []);
+                    $retiredDrift = MigrationSchema::diff($expectedRetired, $retiredActual);
+                    if ($retiredDrift !== []) {
+                        $paths = array_column($retiredDrift, 'path');
+                        throw new RuntimeException("历史退役迁移 {$retiredFile->version} down 后净结构与 {$retiredTerminal} 不等价，拒绝生成清单：" . implode(',', array_slice($paths, 0, 8)));
+                    }
+                }
+            }
+            continue;
+        }
+        executeReferenceSql($conn, $dialect, $file->downSql());
         $actual = stripControlObjects(MigrationSchema::probeObjects($conn, $dialect));
         $drift = MigrationSchema::diff($snapshots[$terminal] ?? [], $actual);
         if ($drift !== []) {
@@ -102,6 +174,17 @@ try {
     }
     $managedKeys = array_keys($managed);
     sort($managedKeys, SORT_STRING);
+
+    $retiredManagedKeys = array_keys($retiredManaged);
+    sort($retiredManagedKeys, SORT_STRING);
+    $historicalVariants = $retiredVersions !== []
+        ? [
+            'd01_retired' => [
+                'managed_objects' => $retiredManagedKeys,
+                'versions' => $retiredVersions,
+            ],
+        ]
+        : [];
 
     $fileEntries = [];
     foreach ($files as $file) {
@@ -132,7 +215,7 @@ try {
                 'managed_objects' => $managedKeys,
                 'down_terminal' => $downTerminal,
                 'files' => $fileEntries,
-                'historical_variants' => [],
+                'historical_variants' => $historicalVariants,
                 'versions' => $versions,
             ],
         ],
@@ -142,6 +225,29 @@ try {
 } catch (Throwable $error) {
     fwrite(STDERR, '参考库结构采集失败：' . $error::class . ' ' . $error->getMessage() . "\n");
     exit(1);
+}
+
+/**
+ * @param array<string, mixed> $objects
+ * @return list<string>
+ */
+function referenceTableNames(array $objects): array
+{
+    $tables = [];
+    foreach (array_keys($objects) as $key) {
+        $key = (string) $key;
+        if (!str_starts_with($key, 'table:')) {
+            continue;
+        }
+        $name = substr($key, strlen('table:'));
+        $parts = explode('.', $name);
+        $table = end($parts);
+        if ($table !== '') {
+            $tables[] = strtolower($table);
+        }
+    }
+    sort($tables, SORT_STRING);
+    return array_values(array_unique($tables));
 }
 
 function executeReferenceSql(Doctrine\DBAL\Connection $conn, MigrationDialect $dialect, string $sql): void

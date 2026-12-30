@@ -128,7 +128,7 @@ describe('WorkbenchPage', () => {
           data: {
             cards: [
               { key: 'users', value: 128, unit: '人', sub: null, link: '/system/user', error: null },
-              { key: 'ai_usage_month', value: 20, unit: '次', sub: null, link: '/ai/workbench', error: null },
+              { key: 'legacy_usage_month', value: 20, unit: '次', sub: null, link: '/legacy/workbench', error: null },
               { key: 'workflow_pending', value: 3, unit: '件', sub: null, link: '/plugin/workflow', error: null },
             ],
           },
@@ -141,7 +141,7 @@ describe('WorkbenchPage', () => {
           data: {
             charts: [
               { key: 'login_trend', unit: '人', points: [{ day: '2026-01-01', value: 2 }] },
-              { key: 'ai_usage', unit: '次', points: [{ day: '2026-01-01', value: 8 }] },
+              { key: 'legacy_usage', unit: '次', points: [{ day: '2026-01-01', value: 8 }] },
             ],
           },
           request_id: 'legacy',
@@ -150,7 +150,7 @@ describe('WorkbenchPage', () => {
       http.get('/api/admin/v1/dashboard/onboarding', () =>
         HttpResponse.json({
           code: 'OK',
-          data: { done: false, steps: [{ key: 'connect_ai', done: false }, { key: 'add_user', done: false }] },
+          data: { done: false, steps: [{ key: 'connect_legacy', done: false }, { key: 'add_user', done: false }] },
           request_id: 'legacy',
         }),
       ),
@@ -160,11 +160,11 @@ describe('WorkbenchPage', () => {
           data: {
             items: [
               {
-                notice_key: 'legacy-ai',
+                notice_key: 'legacy-plugin',
                 level: 'warning',
-                text_key: 'aiProviderMissing',
+                text_key: 'legacyProviderMissing',
                 params: null,
-                action: { label_key: 'goConnect', link: '/system/ai/providers' },
+                action: { label_key: 'goLegacy', link: '/system/legacy/providers' },
               },
             ],
           },
@@ -178,7 +178,7 @@ describe('WorkbenchPage', () => {
     expect(await screen.findByText('用户')).toBeInTheDocument();
     expect(await screen.findByText('添加用户')).toBeInTheDocument();
     expect(screen.getByText('最近登录人数')).toBeInTheDocument();
-    expect(screen.queryByText(/本月 AI 使用|AI 使用量|连接 AI 服务商|还没有连接 AI 服务商|待处理流程/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/本月旧版使用|旧版使用量|连接旧版服务商|还没有连接旧版服务商|待处理流程/)).not.toBeInTheDocument();
     expect(consoleError).not.toHaveBeenCalled();
     consoleError.mockRestore();
   });

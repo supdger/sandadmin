@@ -172,16 +172,11 @@ final class PluginMenuTest extends TestCase
             $keys[] = $item['key'] ?? null;
         }
         self::assertSame(['home', 'system'], $keys);
-        self::assertNull($this->find($items, 'ai'));
-        self::assertNull($this->find($items, 'ai:conversation'));
-        self::assertNull($this->find($items, 'ai:provider'));
-        self::assertNull($this->find($items, 'ai:knowledge'));
 
         $tree = $this->service()->loadTree(null, null);
-        self::assertNull($this->find($tree['items'], 'ai'));
-        self::assertNull($this->find($tree['items'], 'ai:conversation'));
-        self::assertNull($this->find($tree['items'], 'ai:provider'));
-        self::assertNull($this->find($tree['items'], 'ai:knowledge'));
+        self::assertCount(2, $tree['items']);
+        self::assertSame('home', $tree['items'][0]['key'] ?? null);
+        self::assertSame('system', $tree['items'][1]['key'] ?? null);
     }
 
     public function testDeclaredMenusProduceGroupAndPages(): void
