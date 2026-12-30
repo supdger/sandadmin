@@ -158,6 +158,7 @@ describe('AppShell', () => {
                     icon: null,
                     path: '/data/dict',
                     url: null,
+                    permission: 'system:dict:index',
                   },
                   {
                     key: 'system:file',
@@ -166,6 +167,7 @@ describe('AppShell', () => {
                     icon: null,
                     path: '/data/file',
                     url: null,
+                    permission: 'system:file:index',
                   },
                 ],
               },
@@ -336,9 +338,9 @@ describe('AppShell', () => {
     const { router, nav } = renderShell('/');
     await waitFor(() => expect(nav()).toBeTruthy());
 
-    // Bell with unread badge (mock returns 20 notifications + 3 announcements).
+    // Bell with unread badge (mock returns 19 notifications + 5 announcements).
     expect(await screen.findByRole('button', { name: '消息' })).toBeInTheDocument();
-    expect(await screen.findByText('26')).toBeInTheDocument();
+    expect(await screen.findByText('24')).toBeInTheDocument();
 
     // Open the bell panel: latest items + mark-all + view-all actions.
     await userEvent.click(screen.getByRole('button', { name: '消息' }));

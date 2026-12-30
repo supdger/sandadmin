@@ -116,7 +116,7 @@ final class MigrationCommand
                 if ($dialect === MigrationDialect::Postgres && !MigrationTarget::isValidPgSchema($schemaName)) {
                     throw new \InvalidArgumentException("PostgreSQL schema 非法：{$schemaName}");
                 }
-                $dir = self::resolveMigrationsDir($baseDir, $dialect);
+                $dir = self::resolveMigrationsDir($baseDir, $dialect, $namespace);
                 $retiredRangeMap = [];
                 if ($namespace === 'host' && RetiredMigrationManifest::directoryNeedsManifest($dir)) {
                     $retiredRangeMap['host'] = RetiredMigrationManifest::loadForDirectory($dir, $dialect)->ranges();
@@ -368,7 +368,7 @@ final class MigrationCommand
         }
         $scheme = $driver === 'pdo_mysql' ? 'mysql' : 'pgsql';
 
-        return sprintf(
+        $url = sprintf(
             '%s://%s:%s@%s:%d/%s',
             $scheme,
             $user,
@@ -377,6 +377,65 @@ final class MigrationCommand
             (int) $port,
             $database,
         );
+        $query = self::tlsQueryParams($driver, $environment);
+
+        if ($query === []) {
+            return $url;
+        }
+        // Doctrine DsnParser 会先 rawurldecode 整个 query，parse_str 再解一次；
+        // 与 InstallEnvironment::databaseUrl 保持同一口径，先预编码一层保证路径 round-trip。
+        $encodedQuery = [];
+        foreach ($query as $name => $value) {
+            $encodedQuery[$name] = rawurlencode($value);
+        }
+
+        return $url . '?' . http_build_query($encodedQuery, '', '&', PHP_QUERY_RFC3986);
+    }
+
+    /**
+     * 结构化 DB_TLS_* 配置必须与常驻进程走同一连接语义；迁移 CLI 只接受 URL，
+     * 因此在拼 URL 时显式转成 DatabaseConfig 允许的查询选项。
+     *
+     * @param array<string, string|false>|null $environment
+     * @return array<string, string>
+     */
+    private static function tlsQueryParams(string $driver, ?array $environment): array
+    {
+        $mode = strtolower(trim(self::envValue($environment, 'DB_TLS_MODE') ?? ''));
+        $ca = trim(self::envValue($environment, 'DB_TLS_CA') ?? '');
+        $cert = trim(self::envValue($environment, 'DB_TLS_CERT') ?? '');
+        $key = trim(self::envValue($environment, 'DB_TLS_KEY') ?? '');
+        $query = [];
+        if ($driver === 'pdo_pgsql') {
+            if ($mode !== '') {
+                $query['sslmode'] = $mode;
+            }
+            if ($ca !== '') {
+                $query['sslrootcert'] = $ca;
+            }
+            if ($cert !== '') {
+                $query['sslcert'] = $cert;
+            }
+            if ($key !== '') {
+                $query['sslkey'] = $key;
+            }
+
+            return $query;
+        }
+        if ($mode !== '') {
+            $query['ssl_verify_server_cert'] = $mode === 'disable' ? 'false' : 'true';
+        }
+        if ($ca !== '') {
+            $query['ssl_ca'] = $ca;
+        }
+        if ($cert !== '') {
+            $query['ssl_cert'] = $cert;
+        }
+        if ($key !== '') {
+            $query['ssl_key'] = $key;
+        }
+
+        return $query;
     }
 
     /** @param array<string, string|false>|null $environment */
@@ -479,14 +538,26 @@ final class MigrationCommand
             return rtrim($serverRoot, '/') . '/plugin/sandadmin/database/migrations';
         }
 
-        return rtrim($serverRoot, '/') . '/plugin/' . $namespace . '/migrations';
+        return rtrim($serverRoot, '/') . '/plugin/' . $namespace . '/database/migrations';
     }
 
     /**
-     * 按平台选迁移目录：PG 已发布文件在迁移目录根部；MySQL 对等文件在同名 mysql/ 子目录。
+     * 按平台选迁移目录。宿主沿用「PG 根部、MySQL mysql/」；插件按 D02 包布局
+     * 优先采用 manifest.json 的 migrations.directories 声明，缺省时采用 database/migrations/<driver>。
      */
-    public static function resolveMigrationsDir(string $baseDir, MigrationDialect $dialect): string
+    public static function resolveMigrationsDir(string $baseDir, MigrationDialect $dialect, string $namespace = 'host'): string
     {
+        if ($namespace !== 'host') {
+            $driverKey = $dialect === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
+            $packageRoot = dirname(rtrim($baseDir, '/'), 2);
+            $declared = self::declaredPluginMigrationDir($packageRoot, $namespace, $driverKey);
+            $dir = $declared ?? rtrim($baseDir, '/') . '/' . $driverKey;
+            if (!is_dir($dir)) {
+                throw new MigrationException("插件 {$namespace} 的 {$driverKey} 迁移目录不存在：{$dir}");
+            }
+
+            return $dir;
+        }
         if ($dialect === MigrationDialect::Postgres) {
             return $baseDir;
         }
@@ -499,6 +570,62 @@ final class MigrationCommand
         }
 
         return $mysqlDir;
+    }
+
+    /**
+     * 读取插件包清单声明的方言迁移目录；只接受包内相对路径，拒绝借路径穿越换目录。
+     */
+    private static function declaredPluginMigrationDir(string $packageRoot, string $namespace, string $driverKey): ?string
+    {
+        $manifestPath = rtrim($packageRoot, '/') . '/manifest.json';
+        if (!is_file($manifestPath)) {
+            return null;
+        }
+        $raw = file_get_contents($manifestPath);
+        if (!is_string($raw)) {
+            throw new MigrationException("插件 {$namespace} 的 manifest.json 不可读");
+        }
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            throw new MigrationException("插件 {$namespace} 的 manifest.json 不是合法 JSON");
+        }
+        $migrations = $decoded['migrations'] ?? null;
+        if (!is_array($migrations)) {
+            return null;
+        }
+        $declaredNamespace = $migrations['namespace'] ?? null;
+        if (is_string($declaredNamespace) && $declaredNamespace !== $namespace) {
+            throw new MigrationException(
+                "插件 {$namespace} 的迁移清单命名空间 {$declaredNamespace} 与目标命名空间不一致"
+            );
+        }
+        $directories = $migrations['directories'] ?? null;
+        if (!is_array($directories)) {
+            return null;
+        }
+        $relative = $directories[$driverKey] ?? null;
+        if ($relative === null) {
+            return null;
+        }
+        if (!is_string($relative) || !self::validPackageRelativePath($relative)) {
+            throw new MigrationException("插件 {$namespace} 声明的 {$driverKey} 迁移目录非法");
+        }
+
+        return rtrim($packageRoot, '/') . '/' . $relative;
+    }
+
+    private static function validPackageRelativePath(string $path): bool
+    {
+        if ($path === '' || strlen($path) > 240 || str_starts_with($path, '/') || str_contains($path, "\0")) {
+            return false;
+        }
+        foreach (explode('/', $path) as $segment) {
+            if ($segment === '' || $segment === '.' || $segment === '..' || preg_match('/^[A-Za-z0-9_.-]+$/', $segment) !== 1) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static function status(MigrationRunner $runner): int

@@ -17,6 +17,8 @@ export interface RoleWrite {
   name: string;
   remark?: string | null;
   status?: UserStatus;
+  /** 改写高危角色时的服务端二次确认标记；只在用户确认后由页面置真。 */
+  confirm?: boolean;
 }
 
 export interface RoleListQuery extends AdminQuery {
@@ -40,10 +42,13 @@ export interface RolePermissionsWrite {
   dept_ids: Id[];
   permission_codes: string[];
   base_version: number;
+  /** 角色权限写属于高危面；只在用户确认后由页面置真。 */
+  confirm?: boolean;
 }
 
 export interface RoleCopyBody {
   name: string;
+  confirm?: boolean;
 }
 
 function rolePath(roleId: Id): string {
@@ -70,10 +75,14 @@ export function updateRole(roleId: Id, body: RoleWrite): Promise<Role> {
 export function deleteRole(
   roleId: Id,
   replacementRoleId?: string,
+  confirm = false,
 ): Promise<{ moved_count: number; replacement_role_name: string | null }> {
   return adminDelete<{ moved_count: number; replacement_role_name: string | null }>(
     rolePath(roleId),
-    replacementRoleId ? { replacement_role_id: replacementRoleId } : {},
+    {
+      ...(replacementRoleId ? { replacement_role_id: replacementRoleId } : {}),
+      ...(confirm ? { confirm: true } : {}),
+    },
   );
 }
 
@@ -83,7 +92,7 @@ export function copyRole(roleId: Id, body: RoleCopyBody, idempotencyKey?: string
 
 export function updateRoleStatus(
   roleId: Id,
-  body: { status: UserStatus },
+  body: { status: UserStatus; confirm?: boolean },
 ): Promise<EmptyResult> {
   return adminPut<EmptyResult>(`${rolePath(roleId)}/status`, body);
 }

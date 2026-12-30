@@ -1,6 +1,6 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 // SAND-DEV-BEGIN
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
 // SAND-DEV-END
 
 import { Button, Card, Form, Modal, Typography } from '@douyinfe/semi-ui';
@@ -68,6 +68,7 @@ export function LoginPage() {
   // SAND-DEV-END
 
   const [submitting, setSubmitting] = useState(false);
+  const submitInFlight = useRef(false);
   let devSubmitting = false;
   // SAND-DEV-BEGIN
   const [devSubmittingValue, setDevSubmitting] = useState(false);
@@ -102,6 +103,10 @@ export function LoginPage() {
   };
 
   const submitLogin = async (values: LoginFormValues) => {
+    if (submitInFlight.current) {
+      return;
+    }
+    submitInFlight.current = true;
     setSubmitting(true);
     setError(null);
     setLastValues(values);
@@ -120,12 +125,17 @@ export function LoginPage() {
       }
       setError(e);
     } finally {
+      submitInFlight.current = false;
       setSubmitting(false);
     }
   };
 
   // SAND-DEV-BEGIN
   const enterDev = async () => {
+    if (submitInFlight.current) {
+      return;
+    }
+    submitInFlight.current = true;
     setDevSubmitting(true);
     setError(null);
     try {
@@ -137,6 +147,7 @@ export function LoginPage() {
     } catch (e) {
       setError(e);
     } finally {
+      submitInFlight.current = false;
       setDevSubmitting(false);
     }
   };

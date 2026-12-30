@@ -22,10 +22,10 @@ final class LedgerConsistency
     {
         $problems = [];
         $fileByKey = [];
-        $versionsByNs = [];
+        $filesByNs = [];
         foreach ($files as $file) {
             $fileByKey[$file->namespace . '' . $file->version] = $file;
-            $versionsByNs[$file->namespace][] = $file->version;
+            $filesByNs[$file->namespace][] = $file;
         }
 
         $rowsByNs = [];
@@ -60,7 +60,7 @@ final class LedgerConsistency
             }
         }
 
-        foreach ($versionsByNs as $namespace => $versions) {
+        foreach ($filesByNs as $namespace => $namespaceFiles) {
             $applied = [];
             $recorded = [];
             foreach ($rowsByNs[$namespace] ?? [] as $row) {
@@ -71,7 +71,12 @@ final class LedgerConsistency
             }
             sort($applied, SORT_STRING);
             sort($recorded, SORT_STRING);
-            $prefix = array_slice($versions, 0, count($applied));
+            $version = static fn (MigrationFile $file): string => $file->version;
+            $prefix = array_slice(
+                array_map($version, MigrationRetirement::sequence($namespaceFiles, $applied)),
+                0,
+                count($applied),
+            );
             if ($applied !== $prefix) {
                 $problems[] = "命名空间 {$namespace} 账本与迁移序列对不上："
                     . 'applied=[' . implode(',', $applied) . ']，'
@@ -79,9 +84,9 @@ final class LedgerConsistency
             }
             if ($recorded !== []) {
                 $boundary = $recorded[count($recorded) - 1];
-                foreach ($versions as $version) {
-                    if ($version <= $boundary && !in_array($version, $recorded, true)) {
-                        $problems[] = "命名空间 {$namespace} 的版本 {$version}"
+                foreach (array_map($version, MigrationRetirement::sequence($namespaceFiles, $recorded)) as $expected) {
+                    if ($expected <= $boundary && !in_array($expected, $recorded, true)) {
+                        $problems[] = "命名空间 {$namespace} 的版本 {$expected}"
                             . '排在已记账版本之前却没有账本行（账本可能丢行）';
                     }
                 }
@@ -176,7 +181,29 @@ final class LedgerConsistency
                 continue;
             }
             foreach ($retiredRanges as $range) {
-                if ($range->containsVersion($row->version) && !$range->isVerifiedRetiredRow($row->filename, $row->checksum)) {
+                if (!$range->containsVersion($row->version)) {
+                    continue;
+                }
+                $stateProblem = null;
+                if ($row->status === 'failed') {
+                    $stateProblem = 'failed 记录证明原迁移执行中断，checksum 只能证明文件身份，不能证明 SQL 已完成';
+                } elseif (!in_array($row->status, ['applied', 'rolled_back'], true)) {
+                    $stateProblem = "status 非法：{$row->status}";
+                } elseif ($row->status === 'applied' && $row->direction !== 'up') {
+                    $stateProblem = "applied 行 direction 非法：{$row->direction}";
+                } elseif ($row->status === 'rolled_back' && $row->direction !== 'down') {
+                    $stateProblem = "rolled_back 行 direction 非法：{$row->direction}";
+                } elseif ($row->status === 'applied' && str_ends_with($row->filename, '.down.sql')) {
+                    $stateProblem = 'applied 行不得绑定 down 文件';
+                } elseif ($row->status === 'rolled_back' && !str_ends_with($row->filename, '.down.sql')) {
+                    $stateProblem = 'rolled_back 行必须绑定 down 文件';
+                }
+                if ($stateProblem !== null) {
+                    $diagnostics[] = "账本 {$row->namespace}/{$row->version}（{$row->filename}）"
+                        . "落在宿主退役编号区间 {$range->label()} 内且状态证据不完整：{$stateProblem}";
+                    break;
+                }
+                if (!$range->isVerifiedRetiredRow($row->filename, $row->checksum)) {
                     $diagnostics[] = "账本 {$row->namespace}/{$row->version}（{$row->filename}）"
                         . "落在宿主退役编号区间 {$range->label()} 内且未通过可信退役清单核验：需先完成历史接管，禁止复用编号";
                     break;

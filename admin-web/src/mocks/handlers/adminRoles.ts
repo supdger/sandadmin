@@ -40,6 +40,18 @@ function permissionsOf(roleId: string): RolePermissions {
   };
 }
 
+function permissionTreeCodes(): Set<string> {
+  const codes = new Set<string>();
+  for (const group of mockPermissionTree) {
+    for (const menu of group.menus) {
+      for (const action of menu.actions) {
+        codes.add(action.code);
+      }
+    }
+  }
+  return codes;
+}
+
 export default [
   http.get(`${v1Base}/roles`, ({ request }) => {
     const auth = requirePermission(request, ROLE_PERMS.index);
@@ -167,6 +179,11 @@ export default [
     if (moved > 0 && !replacement) {
       return failV1(404, 'NOT_FOUND', '要操作的角色不存在或已被删除');
     }
+    if (replacement && replacement.status === 'disabled') {
+      return failV1(422, 'VALIDATION_FAILED', '停用的角色不能接手这些人', {
+        replacement_role_id: ['停用的角色不能接手这些人'],
+      });
+    }
     for (const member of mockUsers) {
       const idx = member.role_ids.indexOf(role.id);
       if (idx >= 0 && replacement) {
@@ -265,10 +282,12 @@ export default [
         base_version: ['权限配置已被他人修改，请刷新后重试'],
       });
     }
+    const knownCodes = permissionTreeCodes();
+    const hiddenGrants = current.permission_codes.filter((code) => !knownCodes.has(code));
     mockRolePermissions.set(role.id, {
       data_scope: body.data_scope,
       dept_ids: body.dept_ids ?? [],
-      permission_codes: body.permission_codes ?? [],
+      permission_codes: Array.from(new Set([...(body.permission_codes ?? []), ...hiddenGrants])),
       base_version: current.base_version + 1,
     });
     bumpAuthzVersion();

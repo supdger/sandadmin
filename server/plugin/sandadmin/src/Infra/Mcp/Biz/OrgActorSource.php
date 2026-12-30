@@ -18,8 +18,7 @@ use Sandadmin\Module\Org\OrgSql;
  * 权限口径与开发期身份一致：账号 is_super 给全量，否则取角色权限码并集；
  * 再按凭据 permissions 收窄（U-3/M-01：scope 只能缩小不能放大）——
  * 收窄后 is_super 必须落 false，否则 OrgActor::can 会跳过码清单。
- * 与开发期身份同一判定面：只看 delete_time，账号停用的联动失效
- * 随机器令牌（authz_version）接通时补齐。
+ * 与开发期身份同一判定面：删除或停用账号一律落不到 actor。
  */
 final class OrgActorSource implements McpActorSource
 {
@@ -27,7 +26,7 @@ final class OrgActorSource implements McpActorSource
     {
         $row = $connection->fetchAssociative(
             'SELECT id, nickname, dept_id, is_super FROM sand_system_user'
-            . ' WHERE lower(username) = lower(:name) AND delete_time IS NULL',
+            . ' WHERE lower(username) = lower(:name) AND delete_time IS NULL AND status = 1',
             ['name' => $identity->subject],
         );
         if ($row === false) {

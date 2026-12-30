@@ -16,6 +16,7 @@ use Dotenv\Repository\Adapter\ServerConstAdapter;
 use Dotenv\Repository\RepositoryBuilder;
 use Sandadmin\Domain\Http\OutboundRequest;
 use Sandadmin\Infra\Http\CurlOutboundClient;
+use Sandadmin\Module\Setup\SetupLayout;
 
 /**
  * 单实例发版序列：readiness 置 0、等待外部 LB 摘流、graceful reload、
@@ -79,7 +80,7 @@ final class ReleaseSequence
             'server_root' => $serverRoot,
             'base_url' => 'http://127.0.0.1:' . $port,
             'probe_path' => '/health/release',
-            'flag_file' => $serverRoot . '/runtime/release/drain.json',
+            'flag_file' => SetupLayout::fromServerRoot($serverRoot)->runtimePath('release/drain.json'),
             'lb_wait_seconds' => 10,
             'ready_timeout_seconds' => 5,
             'reload_timeout_seconds' => null,
@@ -137,7 +138,7 @@ final class ReleaseSequence
         }
 
         if (!$flagFileProvided) {
-            $options['flag_file'] = $options['server_root'] . '/runtime/release/drain.json';
+            $options['flag_file'] = SetupLayout::fromServerRoot($options['server_root'])->runtimePath('release/drain.json');
         }
         if (!str_starts_with($options['probe_path'], '/health/')) {
             throw new \InvalidArgumentException('probe-path 必须以 /health/ 开头');
@@ -156,7 +157,7 @@ final class ReleaseSequence
     /** @return array{port:string|null,listen:string|null} */
     private static function readDotenvSettings(string $serverRoot): array
     {
-        $envFile = $serverRoot . '/.env';
+        $envFile = SetupLayout::fromServerRoot($serverRoot)->envFile;
         if (!is_file($envFile)) {
             return ['port' => null, 'listen' => null];
         }
@@ -168,7 +169,7 @@ final class ReleaseSequence
             ->immutable()
             ->make();
         try {
-            $values = Dotenv::create($repository, $serverRoot)->load();
+            $values = Dotenv::create($repository, dirname($envFile), basename($envFile))->load();
         } catch (InvalidPathException) {
             return ['port' => null, 'listen' => null];
         }
@@ -336,7 +337,7 @@ final class ReleaseSequence
             throw new \RuntimeException('vendor/autoload.php 不存在，先执行 composer install');
         }
         $serverConfig = self::serverConfig($serverRoot);
-        $pidFile = $serverRoot . '/runtime/webman.pid';
+        $pidFile = SetupLayout::fromServerRoot($serverRoot)->pidPath();
         $masterPid = self::readPidFile($pidFile);
         if ($masterPid === null || !self::processAlive($masterPid)) {
             throw new \RuntimeException('webman pid 文件缺失或 master 不存活');

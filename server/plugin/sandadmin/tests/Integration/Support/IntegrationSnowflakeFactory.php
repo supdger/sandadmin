@@ -32,6 +32,8 @@ final class IntegrationSnowflakeFactory
 
     private static ?IdNodeCommand $activeCommand = null;
 
+    private static ?int $nextNode = null;
+
     private function __construct()
     {
     }
@@ -59,9 +61,14 @@ final class IntegrationSnowflakeFactory
             $command->registerRange(self::registrationEvidence($target));
         }
         $window = null;
-        for ($nodeId = self::RANGE_START; $nodeId <= self::RANGE_END; $nodeId++) {
+        // 轮换起点：刚释放的节点仍带着未来窗口上界，立刻重领会得到尚未开放的发号窗口。
+        $span = self::RANGE_END - self::RANGE_START + 1;
+        $firstNode = self::$nextNode ?? self::RANGE_START;
+        for ($offset = 0; $offset < $span; $offset++) {
+            $nodeId = self::RANGE_START + (($firstNode - self::RANGE_START + $offset) % $span);
             try {
                 $window = $command->acquire($nodeId);
+                self::$nextNode = $nodeId >= self::RANGE_END ? self::RANGE_START : $nodeId + 1;
                 break;
             } catch (SnowflakeUnavailableException $error) {
                 if (!in_array($error->reason, [SnowflakeUnavailableReason::NodeBusy, SnowflakeUnavailableReason::WindowExhausted], true)) {
@@ -95,8 +102,10 @@ final class IntegrationSnowflakeFactory
         if (SnowflakeRuntime::hasGenerator()) {
             try {
                 $generator = SnowflakeRuntime::generator();
-                $remainingMs = $generator->window()->deadlineMonoMs - intdiv(hrtime(true), 1_000_000);
-                if (!$generator->stopped() && $remainingMs > 0) {
+                $leaseMs = $generator->window()->deadlineMonoMs - intdiv(hrtime(true), 1_000_000);
+                // 时间窗比本地租约先到期，只看租约会复用马上过期的许可。
+                $remainingMs = min($leaseMs, $generator->window()->endMs - (int) floor(microtime(true) * 1000));
+                if (!$generator->stopped() && $leaseMs > 0) {
                     if (!$generator->isReady() || $remainingMs < 5_000) {
                         $generator->renew();
                     }

@@ -1,0 +1,156 @@
+{
+    "dialect": "mysql",
+    "format_version": 1,
+    "namespaces": {
+        "sand-probe": {
+            "down_terminal": {
+                "0001": "0000"
+            },
+            "files": {
+                "0001": {
+                    "down": {
+                        "name": "0001_create_record.down.sql",
+                        "sha256": "fb1b98affbcfd5391fd15503b0ed96edd7c01c0963dea115229a79d519093d8b",
+                        "steps": [
+                            {
+                                "kind": "drop_table",
+                                "seq": 1,
+                                "sha256": "37f83b893b4a288178ce6940af5fb2751019404d88fac2b55c8cf522cb091ac4"
+                            }
+                        ]
+                    },
+                    "up": {
+                        "name": "0001_create_record.sql",
+                        "sha256": "216672bfa424eda39a060c086ea991450ff606667cbacc68b84b9f9eacb8f0f3",
+                        "steps": [
+                            {
+                                "kind": "create_table",
+                                "seq": 1,
+                                "sha256": "3c2ef042638a5e1f1a7c919253165f4a4c3c4e0f1397e9ed292f21313c0d16e1"
+                            }
+                        ]
+                    }
+                }
+            },
+            "managed_objects": [
+                "table:mysql.sand_probe_record"
+            ],
+            "versions": {
+                "0000": {
+                    "complete": true,
+                    "evidence": "plugin-scaffold-empty-boundary",
+                    "objects": []
+                },
+                "0001": {
+                    "complete": true,
+                    "evidence": "plugin-scaffold-reference-shape",
+                    "objects": {
+                        "table:mysql.sand_probe_record": {
+                            "collation": "utf8mb4_bin",
+                            "columns": {
+                                "content": {
+                                    "collation": "utf8mb4_bin",
+                                    "comment": null,
+                                    "default": null,
+                                    "extra": "",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "text"
+                                },
+                                "create_time": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": "CURRENT_TIMESTAMP",
+                                    "extra": "default_generated",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "datetime"
+                                },
+                                "delete_time": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": null,
+                                    "extra": "",
+                                    "generation": null,
+                                    "nullable": true,
+                                    "type": "datetime"
+                                },
+                                "id": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": null,
+                                    "extra": "",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "bigint"
+                                },
+                                "status": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": "1",
+                                    "extra": "",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "smallint"
+                                },
+                                "title": {
+                                    "collation": "utf8mb4_bin",
+                                    "comment": null,
+                                    "default": null,
+                                    "extra": "",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "varchar(128)"
+                                },
+                                "update_time": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": "CURRENT_TIMESTAMP",
+                                    "extra": "default_generated",
+                                    "generation": null,
+                                    "nullable": false,
+                                    "type": "datetime"
+                                }
+                            },
+                            "comment": null,
+                            "constraints": {
+                                "PRIMARY": {
+                                    "check_clause": null,
+                                    "columns": [
+                                        "id"
+                                    ],
+                                    "delete_rule": null,
+                                    "enforced": true,
+                                    "referenced_columns": [],
+                                    "referenced_table": null,
+                                    "type": "primary_key",
+                                    "update_rule": null
+                                }
+                            },
+                            "engine": "InnoDB",
+                            "indexes": {
+                                "PRIMARY": {
+                                    "keys": [
+                                        {
+                                            "column": "id",
+                                            "direction": "A",
+                                            "expression": null,
+                                            "prefix_length": null
+                                        }
+                                    ],
+                                    "type": "btree",
+                                    "unique": true,
+                                    "visible": true
+                                }
+                            },
+                            "triggers": [],
+                            "type": "table"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "x_n00_transition": "插件迁移发行接入前的脚手架参考结构；发行 ZIP 暂不携带 migrations，仅限源码与测试夹具入口使用"
+}
+

@@ -8,6 +8,7 @@ import { adminErrorMessage } from '@/lib/adminError';
 import { formatDateTime } from '@/lib/format';
 import { saveDownloadedFile } from '@/pages/org/shared/download';
 import { TaskStateTag } from './TaskStateTag';
+import { taskStageLabel, taskTypeLabel } from './taskTypeText';
 
 export interface TaskDetailDrawerProps {
   /** null 表示抽屉关闭；任务在打开期间按 id 重新拉取。 */
@@ -16,6 +17,12 @@ export interface TaskDetailDrawerProps {
 }
 
 const POLL_INTERVAL_MS = 2000;
+
+function humanTaskError(message: string): string {
+  const hasChinese = /[\u4e00-\u9fff]/.test(message);
+  const hasTechnicalText = /[A-Za-z_\\/]/.test(message);
+  return hasChinese && !hasTechnicalText ? message : '';
+}
 
 /** 任务详情抽屉；排队中/执行中的任务持续轮询，让进度自己走完。 */
 export function TaskDetailDrawer({ taskId, onClose }: TaskDetailDrawerProps) {
@@ -64,7 +71,7 @@ export function TaskDetailDrawer({ taskId, onClose }: TaskDetailDrawerProps) {
             <Descriptions.Item itemKey={t('detail.id')}>
               <Typography.Text copyable={{ content: task.id }}>{task.id}</Typography.Text>
             </Descriptions.Item>
-            <Descriptions.Item itemKey={t('columns.type')}>{task.type}</Descriptions.Item>
+            <Descriptions.Item itemKey={t('columns.type')}>{taskTypeLabel(task.type)}</Descriptions.Item>
             <Descriptions.Item itemKey={t('columns.state')}>
               <TaskStateTag state={task.state} />
             </Descriptions.Item>
@@ -72,7 +79,7 @@ export function TaskDetailDrawer({ taskId, onClose }: TaskDetailDrawerProps) {
               {task.progress === null ? '—' : `${task.progress}%`}
             </Descriptions.Item>
             <Descriptions.Item itemKey={t('columns.stage')}>
-              {task.stage ?? '—'}
+              {taskStageLabel(task.stage, t(`states.${task.state}`))}
             </Descriptions.Item>
             <Descriptions.Item itemKey={t('columns.createTime')}>
               {formatDateTime(task.create_time)}
@@ -88,7 +95,9 @@ export function TaskDetailDrawer({ taskId, onClose }: TaskDetailDrawerProps) {
             </Descriptions.Item>
           </Descriptions>
           {task.error ? (
-            <Typography.Paragraph type="danger">{task.error.message}</Typography.Paragraph>
+            <Typography.Paragraph type="danger">
+              {humanTaskError(task.error.message) || t('common:errors.system.message')}
+            </Typography.Paragraph>
           ) : null}
           {task.state === 'succeeded' ? (
             <Button theme="solid" onClick={() => void handleDownload(task)}>

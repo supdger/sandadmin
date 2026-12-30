@@ -27,6 +27,12 @@ import { formatDateTime } from '@/lib/format';
 import { saveDownloadedFile } from '@/pages/org/shared/download';
 import { TaskDetailDrawer } from './TaskDetailDrawer';
 import { TaskStateTag } from './TaskStateTag';
+import {
+  taskStageLabel,
+  taskTypeFilterValue,
+  taskTypeInputValue,
+  taskTypeLabel,
+} from './taskTypeText';
 
 const PAGE_SIZE = 20;
 
@@ -53,17 +59,17 @@ export function TasksPage() {
   const mine = values.mine === true;
   const page = (values.page as number | undefined) ?? 1;
 
-  const [typeInput, setTypeInput] = useState(type);
+  const [typeInput, setTypeInput] = useState(taskTypeInputValue(type));
   const lastPushed = useRef(type);
   useEffect(() => {
     if (type !== lastPushed.current) {
       lastPushed.current = type;
-      setTypeInput(type);
+      setTypeInput(taskTypeInputValue(type));
     }
   }, [type]);
   useEffect(() => {
     const timer = setTimeout(() => {
-      const next = typeInput.trim();
+      const next = taskTypeFilterValue(typeInput);
       if (next !== type) {
         lastPushed.current = next;
         setValues({ type: next || undefined, page: 1 });
@@ -71,6 +77,13 @@ export function TasksPage() {
     }, 300);
     return () => clearTimeout(timer);
   }, [typeInput, type, setValues]);
+
+  const hasFilters = Boolean(type || state || mine);
+  const clearFilters = () => {
+    lastPushed.current = '';
+    setTypeInput('');
+    setValues({ type: undefined, state: undefined, mine: undefined, page: 1 });
+  };
 
   const listQuery = useQuery({
     queryKey: ['v1', 'tasks', { type: type || undefined, state, mine, page }],
@@ -106,7 +119,7 @@ export function TasksPage() {
     {
       title: t('columns.type'),
       dataIndex: 'type',
-      render: (value) => <Typography.Text code>{String(value ?? '')}</Typography.Text>,
+      render: (value) => <Typography.Text>{taskTypeLabel(String(value ?? ''))}</Typography.Text>,
     },
     {
       title: t('columns.state'),
@@ -131,7 +144,8 @@ export function TasksPage() {
     {
       title: t('columns.stage'),
       dataIndex: 'stage',
-      render: (value) => (value ? String(value) : '—'),
+      render: (value, task) =>
+        taskStageLabel(value ? String(value) : null, t(`states.${task.state}`)),
     },
     {
       title: t('columns.createTime'),
@@ -190,7 +204,7 @@ export function TasksPage() {
       <div className="flex flex-wrap items-center gap-3">
         <Input
           value={typeInput}
-          placeholder={t('search.typePlaceholder')}
+          placeholder="输入类型名称，如 用户导出"
           style={{ width: 220 }}
           showClear
           onChange={(value) => setTypeInput(value)}
@@ -214,6 +228,11 @@ export function TasksPage() {
         >
           {t('search.mineOnly')}
         </Checkbox>
+        {hasFilters ? (
+          <Button type="tertiary" size="small" onClick={clearFilters}>
+            {t('common:actions.reset')}
+          </Button>
+        ) : null}
       </div>
 
       {listQuery.isPending ? (
@@ -232,7 +251,13 @@ export function TasksPage() {
             dataSource={tasks}
             rowKey="id"
             pagination={false}
-            empty={<Empty title={t('empty')} description={t('emptyDesc')} />}
+            empty={
+              <Empty title={t('empty')} description={t('emptyDesc')}>
+                {hasFilters ? (
+                  <Button onClick={clearFilters}>{t('common:actions.reset')}</Button>
+                ) : null}
+              </Empty>
+            }
           />
           {total > PAGE_SIZE ? (
             <div className="flex justify-end">

@@ -12,6 +12,8 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Http\HealthController;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Health\ReadinessChecker;
+use Sandadmin\Infra\Migration\MigrationFile;
+use Sandadmin\Infra\Migration\MigrationRetirement;
 use support\Request;
 
 /** 隔离 MySQL 上的迁移版本与可写状态就绪判定；改坏账本的用例全程在事务内并回滚。 */
@@ -31,7 +33,7 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $database = self::database();
         $database->beginUse();
         $catalog = ReadinessChecker::loadHostCatalog($database);
-        $files = $catalog->forNamespace('host');
+        $files = self::activeHostFiles($catalog->forNamespace('host'));
         $expectedVersion = $files === [] ? null : $files[array_key_last($files)]->version;
         $status = ReadinessChecker::migrationStatus($database, $catalog);
 
@@ -55,7 +57,7 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $database = self::database();
         $database->beginUse();
         $catalog = ReadinessChecker::loadHostCatalog($database);
-        $files = $catalog->forNamespace('host');
+        $files = self::activeHostFiles($catalog->forNamespace('host'));
         $expectedVersion = $files === [] ? null : $files[array_key_last($files)]->version;
         $checker = new ReadinessChecker(
             static fn (): bool => ReadinessChecker::isDatabaseWritable($database),
@@ -110,11 +112,11 @@ final class ReadinessCheckerMysqlTest extends TestCase
         $dbal->beginTransaction();
         try {
             $catalog = ReadinessChecker::loadHostCatalog($database);
-            $files = $catalog->forNamespace('host');
+            $files = self::activeHostFiles($catalog->forNamespace('host'));
             $expectedVersion = $files === [] ? null : $files[array_key_last($files)]->version;
             self::assertIsString($expectedVersion);
             $changed = $dbal->executeStatement(
-                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = :version",
+                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace IN ('host', 'host:expand') AND version = :version",
                 ['version' => $expectedVersion],
             );
             self::assertSame(1, $changed);
@@ -127,6 +129,61 @@ final class ReadinessCheckerMysqlTest extends TestCase
         self::assertTrue(
             ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database))['ok'],
         );
+    }
+
+    public function testVerifiedRetiredRowsKeepReadinessAndFailedRetiredRowsRejectIt(): void
+    {
+        $database = self::database();
+        $database->beginUse();
+        $dbal = $database->dbal();
+        $dbal->beginTransaction();
+        try {
+            $catalog = ReadinessChecker::loadHostCatalog($database);
+            $retiredFile = $catalog->retiredFilesForNamespace('host')[0] ?? null;
+            self::assertNotNull($retiredFile);
+            $dbal->executeStatement(
+                'INSERT INTO sand_system_schema_migration'
+                . ' (namespace, version, filename, checksum, direction, status, release_version, applied_by, execution_ms)'
+                . ' VALUES (:namespace, :version, :filename, :checksum, :direction, :status, :release_version, :applied_by, :execution_ms)',
+                [
+                    'namespace' => 'host',
+                    'version' => $retiredFile->version,
+                    'filename' => $retiredFile->name,
+                    'checksum' => $retiredFile->checksum,
+                    'direction' => 'up',
+                    'status' => 'applied',
+                    'release_version' => $retiredFile->releaseVersion,
+                    'applied_by' => 'legacy',
+                    'execution_ms' => 1,
+                ],
+            );
+            self::assertTrue(ReadinessChecker::migrationStatus($database, $catalog)['ok'], '经可信清单核验的退役行不得误报未就绪');
+
+            $dbal->executeStatement(
+                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = :version",
+                ['version' => $retiredFile->version],
+            );
+            self::assertFalse(ReadinessChecker::migrationStatus($database, $catalog)['ok'], '退役区间 failed 行必须继续阻断就绪');
+        } finally {
+            $dbal->rollBack();
+        }
+
+        self::assertTrue(
+            ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database))['ok'],
+        );
+    }
+
+    /**
+     * @param list<MigrationFile> $files
+     *
+     * @return list<MigrationFile>
+     */
+    private static function activeHostFiles(array $files): array
+    {
+        return array_values(array_filter(
+            $files,
+            static fn (MigrationFile $file): bool => !MigrationRetirement::isRetired($file),
+        ));
     }
 
     private static function database(): ProcessDatabase

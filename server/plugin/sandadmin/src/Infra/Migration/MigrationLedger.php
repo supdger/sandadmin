@@ -18,6 +18,15 @@ final class MigrationLedger
 {
     public const TABLE = 'sand_system_schema_migration';
 
+    /**
+     * 宿主 0042 起的扩展版本在账本里单列命名空间：上一版制品只核对 host 行，
+     * 升级后不执行 down 直接切回仍能就绪。对外读写一律还原为 host；
+     * 冒号不在目录命名空间字符集内，不会与插件撞名。
+     */
+    public const HOST_EXPAND_NAMESPACE = 'host:expand';
+
+    private const HOST_EXPAND_FROM = '0042';
+
     public const SHAPE_MISSING = 'missing';
     public const SHAPE_LEGACY = 'legacy';
     public const SHAPE_CURRENT_CREATED = 'current_created';
@@ -136,8 +145,9 @@ final class MigrationLedger
         );
         $result = [];
         foreach ($rows as $row) {
+            $namespace = self::str($row['namespace']);
             $result[] = new LedgerRow(
-                self::str($row['namespace']),
+                $namespace === self::HOST_EXPAND_NAMESPACE ? 'host' : $namespace,
                 self::str($row['version']),
                 self::str($row['filename']),
                 self::str($row['checksum']),
@@ -272,7 +282,9 @@ final class MigrationLedger
             throw new MigrationException('新失败只允许记录在迁移意图表，禁止新增 failed 账本行');
         }
         $this->conn->executeStatement($this->dialect()->ledgerUpsertSql(), [
-            'namespace' => $file->namespace,
+            'namespace' => $file->namespace === 'host' && $file->version >= self::HOST_EXPAND_FROM
+                ? self::HOST_EXPAND_NAMESPACE
+                : $file->namespace,
             'version' => $file->version,
             'filename' => $filename,
             'checksum' => $checksum,

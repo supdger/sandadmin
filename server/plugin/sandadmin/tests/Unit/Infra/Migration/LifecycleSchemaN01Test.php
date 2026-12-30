@@ -15,7 +15,7 @@ use Sandadmin\Infra\Migration\MigrationSchema;
 require_once dirname(__DIR__, 7) . '/tools/check-db-schema.php';
 
 /**
- * 施工包 N01 契约核验：D01 历史 AI 迁移编号冻结、0041–0104 双库结构扩展、
+ * 施工包 N01 契约核验：D01 历史 AI 迁移编号冻结、0042–0102 双库结构扩展、
  * 对象所有权登记表与两套 schema-contract.json 一致性。
  */
 final class LifecycleSchemaN01Test extends TestCase
@@ -103,12 +103,11 @@ final class LifecycleSchemaN01Test extends TestCase
 
     public function testPostgresSchemaContractCoversN01TablesAndColumns(): void
     {
-        ini_set('memory_limit', '512M');
         $catalog = MigrationCatalog::load(['host' => self::PG_DIR]);
         $schema = MigrationSchema::fromFile(self::PG_DIR . '/schema-contract.json', MigrationDialect::Postgres);
         self::assertSame([], $schema->catalogProblems($catalog));
 
-        $objects = $schema->expectedObjects('host', '0104');
+        $objects = $schema->expectedObjects('host', '0102');
         $this->assertPluginTableContract($objects['table:public.sand_system_plugin'] ?? null);
         $this->assertLifecycleRequestContract($objects['table:public.sand_system_lifecycle_request'] ?? null);
         $this->assertPluginObjectContract($objects['table:public.sand_system_plugin_object'] ?? null);
@@ -117,12 +116,11 @@ final class LifecycleSchemaN01Test extends TestCase
 
     public function testMysqlSchemaContractCoversN01TablesAndColumns(): void
     {
-        ini_set('memory_limit', '512M');
         $catalog = MigrationCatalog::load(['host' => self::MYSQL_DIR]);
         $schema = MigrationSchema::fromFile(self::MYSQL_DIR . '/schema-contract.json', MigrationDialect::Mysql);
         self::assertSame([], $schema->catalogProblems($catalog));
 
-        $objects = $schema->expectedObjects('host', '0104');
+        $objects = $schema->expectedObjects('host', '0102');
         $this->assertPluginTableContract($objects['table:mysql.sand_system_plugin'] ?? null);
         $this->assertLifecycleRequestContract($objects['table:mysql.sand_system_lifecycle_request'] ?? null);
         $this->assertPluginObjectContract($objects['table:mysql.sand_system_plugin_object'] ?? null);
@@ -131,13 +129,12 @@ final class LifecycleSchemaN01Test extends TestCase
 
     public function testEveryForeignKeyColumnHasLeadingSupportIndexInBothContracts(): void
     {
-        ini_set('memory_limit', '512M');
         foreach ([
             [MigrationDialect::Postgres, self::PG_DIR],
             [MigrationDialect::Mysql, self::MYSQL_DIR],
         ] as [$dialect, $dir]) {
             $schema = MigrationSchema::fromFile($dir . '/schema-contract.json', $dialect);
-            $objects = $schema->expectedObjects('host', '0104');
+            $objects = $schema->expectedObjects('host', '0102');
             $foreignKeys = 0;
             foreach ($objects as $objectKey => $table) {
                 if (!str_starts_with($objectKey, 'table:') || !is_array($table)) {
@@ -188,11 +185,32 @@ final class LifecycleSchemaN01Test extends TestCase
         self::assertIsString($sql);
         self::assertStringContainsString('UPDATE sand_system_plugin', $sql);
         self::assertStringContainsString("WHERE state = 'installed'", $sql);
-        self::assertStringContainsString("'plugin_install', 'plugin_enable', 'plugin_disable'", $sql);
-        self::assertStringContainsString("= 'plugin_disable' THEN 'disabled'", $sql);
-        self::assertStringContainsString("ELSE 'enabled'", $sql);
-        self::assertStringContainsString('state_version = state_version + 1', $sql);
-        self::assertStringNotContainsString("SET state = 'enabled',", $sql, '禁止再把全部历史记录一刀切为 enabled');
+        self::assertSame($sql, file_get_contents(self::MYSQL_DIR . '/backfill/legacy_plugin_state_to_enabled.sql'), '双库回填必须同文');
+        $statements = \Sandadmin\Infra\Migration\SqlStatementSplitter::split($sql);
+        self::assertCount(1, $statements);
+        self::assertStringContainsString("SET state = 'enabled'", $statements[0]);
+        foreach (['sand_system_menu_override', 'm.visible = FALSE', 's.enabled = TRUE', 'suspend_time'] as $inference) {
+            self::assertStringNotContainsString($inference, $statements[0], '隐藏菜单、定时任务开关或残留停用痕迹不得推断整插件停用');
+        }
+        self::assertStringNotContainsString("SET state = 'disabled'", $statements[0], '旧 installed 不得推断停用');
+        self::assertStringContainsString("WHERE state = 'installed'", $statements[0]);
+        self::assertStringContainsString('state_version = state_version + 1', $statements[0]);
+        self::assertStringNotContainsString(
+            'sand_system_lifecycle_request',
+            $statements[0],
+            '旧版申请单没有启停动作，不能当启停证据',
+        );
+
+        foreach ([self::PG_DIR, self::MYSQL_DIR] as $dir) {
+            $catalog = MigrationCatalog::load(['host' => $dir]);
+            foreach ($catalog->forNamespace('host') as $file) {
+                self::assertNotSame(
+                    'up',
+                    $file->backfillDirection,
+                    "Expand 版本迁移 {$file->name} 不得在 up 阶段自动改写旧 installed 状态",
+                );
+            }
+        }
     }
 
     private function assertPluginTableContract(mixed $table): void
@@ -229,14 +247,13 @@ final class LifecycleSchemaN01Test extends TestCase
         self::assertIsArray($stateConstraint);
         $rawDef = $stateConstraint['definition'] ?? $stateConstraint['check_clause'] ?? '';
         $stateDef = is_string($rawDef) ? $rawDef : '';
-        foreach (['installing', 'disabled', 'enabled', 'upgrading', 'uninstalling', 'uninstalled', 'broken'] as $state) {
+        foreach (['installing', 'disabled', 'enabled', 'upgrading', 'uninstalling', 'uninstalled', 'broken', 'installed'] as $state) {
             self::assertStringContainsString($state, $stateDef);
         }
-        self::assertStringNotContainsString("'installed'", $stateDef, '最终七态 CHECK 不得保留旧 installed 漏网');
 
         $stateColumn = $columns['state'] ?? null;
         self::assertIsArray($stateColumn);
-        self::assertContains($stateColumn['default'] ?? null, ["'disabled'", 'disabled'], 'state 默认值必须是 disabled');
+        self::assertContains($stateColumn['default'] ?? null, ["'installed'", 'installed'], 'Expand 阶段 state 默认值必须保留 installed 以兼容旧版制品回滚');
     }
 
     private function assertLifecycleRequestContract(mixed $table): void

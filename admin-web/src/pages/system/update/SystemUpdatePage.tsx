@@ -52,6 +52,17 @@ function rolledBackDescKey(request: LifecycleRequest): string {
   return 'rolledBackDescNoVersion';
 }
 
+function humanFailureReason(message: string | null): string | null {
+  if (!message) {
+    return null;
+  }
+  // 升级失败原因可能拼接底层异常；只把确定是白话中文的原因直接展示，
+  // 其余保留通用白话说明，避免把路径和异常类名抛给使用者。
+  const hasChinese = /[\u4e00-\u9fff]/.test(message);
+  const hasTechnicalText = /[A-Za-z_\\/]/.test(message);
+  return hasChinese && !hasTechnicalText ? message : null;
+}
+
 /** 系统升级固定五阶段，顺序即展示顺序（stage_key → 文案）。 */
 const STAGE_KEYS = ['check', 'backup', 'download', 'switch', 'verify'] as const;
 
@@ -94,7 +105,7 @@ function UpgradeStepsView({ request }: { request: LifecycleRequest }) {
         showInfo
         motion={false}
         format={(percent) => `${percent}%`}
-        aria-label="upgrade-progress"
+        aria-label={t('actions.upgradeSystem')}
       />
     </div>
   );
@@ -144,6 +155,7 @@ function UpgradeResult({
       url: `/lifecycle-requests/${request.id}`,
       system: true,
     });
+    const failureReason = humanFailureReason(request.error_message);
     if (request.rolled_back) {
       return (
         <div className="flex flex-col gap-3">
@@ -161,8 +173,8 @@ function UpgradeResult({
                       : '',
                   })}
                 </span>
-                {request.error_message ? (
-                  <span>{t('failureReason', { reason: request.error_message })}</span>
+                {failureReason ? (
+                  <span>{t('failureReason', { reason: failureReason })}</span>
                 ) : null}
               </div>
             }
@@ -188,8 +200,8 @@ function UpgradeResult({
           description={
             <div className="flex flex-col gap-1">
               <span>{t(canRetry ? 'notRecoveredDesc' : 'notRecoveredDescReadonly')}</span>
-              {request.error_message ? (
-                <span>{t('failureReason', { reason: request.error_message })}</span>
+              {failureReason ? (
+                <span>{t('failureReason', { reason: failureReason })}</span>
               ) : null}
             </div>
           }
@@ -259,7 +271,7 @@ export function SystemUpdatePage() {
       Toast.error(t('uploadInvalid'));
       return;
     }
-    Toast.error(adminErrorMessage(error, t('loadFailed')));
+    Toast.error(adminErrorMessage(error, t('common:errors.system.message')));
   };
 
   const start = useMutation({

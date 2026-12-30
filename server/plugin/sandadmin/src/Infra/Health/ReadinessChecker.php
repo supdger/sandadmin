@@ -9,6 +9,8 @@ namespace Sandadmin\Infra\Health;
 
 use Closure;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Db\ConnectionBudget;
+use Sandadmin\Infra\Db\DatabaseControl;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\Migration\LedgerConsistency;
 use Sandadmin\Infra\Migration\LedgerRow;
@@ -16,6 +18,7 @@ use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationLedger;
+use Sandadmin\Infra\Migration\MigrationRetirement;
 use Sandadmin\Infra\Migration\RetiredMigrationManifest;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
@@ -38,18 +41,28 @@ final class ReadinessChecker
     /** @var Closure(): bool */
     private readonly Closure $idGeneratorProbe;
 
+    /** @var Closure(): bool|null null 表示未启用运行预算就绪探针 */
+    private readonly ?Closure $budgetProbe;
+
     /**
      * @param callable(): bool $databaseProbe
      * @param callable(): array{ok: bool, applied: int, pending: int, current: ?string, expected: ?string} $migrationProbe
      * @param callable(): bool|null $redisProbe
      * @param callable(): bool|null $idGeneratorProbe 测试注入；空读当前 worker 的唯一发号许可
+     * @param callable(): bool|null $budgetProbe 可选连接预算与装配就绪探针
      */
-    public function __construct(callable $databaseProbe, callable $migrationProbe, ?callable $redisProbe, ?callable $idGeneratorProbe = null)
-    {
+    public function __construct(
+        callable $databaseProbe,
+        callable $migrationProbe,
+        ?callable $redisProbe,
+        ?callable $idGeneratorProbe = null,
+        ?callable $budgetProbe = null,
+    ) {
         $this->databaseProbe = Closure::fromCallable($databaseProbe);
         $this->migrationProbe = Closure::fromCallable($migrationProbe);
         $this->redisProbe = $redisProbe === null ? null : Closure::fromCallable($redisProbe);
         $this->idGeneratorProbe = $idGeneratorProbe === null ? self::defaultIdGeneratorReady(...) : Closure::fromCallable($idGeneratorProbe);
+        $this->budgetProbe = $budgetProbe === null ? null : Closure::fromCallable($budgetProbe);
     }
 
     /** 发号许可与存量编号策略作为同一组运行依赖同步校验，缺一即未就绪。 */
@@ -83,10 +96,54 @@ final class ReadinessChecker
                     return self::migrationStatus($database, $catalog);
                 },
                 self::redisProbe(),
+                null,
+                static function () use ($database, $registry): bool {
+                    return self::connectionBudgetReady($database, $registry);
+                },
             );
         } catch (\Throwable) {
             return null;
         }
+    }
+
+    /** 就绪探针复算数据库 max_connections 红线；装配账本越界或预算文件缺失都按未就绪。 */
+    private static function connectionBudgetReady(ProcessDatabase $database, ConnectionRegistry $registry): bool
+    {
+        try {
+            $driver = $database->pdo()->getAttribute(\PDO::ATTR_DRIVER_NAME);
+            $sql = $driver === 'mysql' ? 'SELECT @@max_connections' : 'SHOW max_connections';
+            $statement = DatabaseControl::query($database->pdo(), $sql);
+            $maxConnections = $statement instanceof \PDOStatement ? $statement->fetchColumn() : null;
+            if (!is_numeric($maxConnections) || (int) $maxConnections < 1) {
+                return false;
+            }
+            $budgetFile = base_path() . '/plugin/sandadmin/config/connection-budget.generated.json';
+            $report = ConnectionBudget::evaluateFile($budgetFile, self::configuredProcessCount(), (int) $maxConnections);
+            $budget = $registry->connectionBudget();
+
+            return $report['ok'] && $budget->active() <= $budget->capacity();
+        } catch (\Throwable) {
+            return false;
+        }
+    }
+
+    private static function configuredProcessCount(): int
+    {
+        $total = 0;
+        foreach ([config('process', []), config('plugin.sandadmin.process', [])] as $group) {
+            if (!is_array($group)) {
+                continue;
+            }
+            foreach ($group as $process) {
+                if (!is_array($process) || !isset($process['handler'])) {
+                    continue;
+                }
+                $count = $process['count'] ?? 1;
+                $total += is_int($count) && $count > 0 ? $count : 1;
+            }
+        }
+
+        return max(1, $total);
     }
 
     /** 真实部署配置决定是否检查 Redis；redis.php 文件存在不等于启用。 */
@@ -157,6 +214,15 @@ final class ReadinessChecker
             $idGenerator = false;
         }
 
+        $runtimeBudget = null;
+        if ($this->budgetProbe instanceof Closure) {
+            try {
+                $runtimeBudget = ($this->budgetProbe)() === true;
+            } catch (\Throwable) {
+                $runtimeBudget = false;
+            }
+        }
+
         return new ReadinessReport(
             $database,
             $redis,
@@ -166,11 +232,12 @@ final class ReadinessChecker
             is_string($migration['current']) ? $migration['current'] : null,
             is_string($migration['expected']) ? $migration['expected'] : null,
             $idGenerator,
+            $runtimeBudget,
         );
     }
 
     /**
-     * 宿主迁移版本就绪：账本形状/校验和/序列无违例，且目录中每个版本
+     * 宿主迁移版本就绪：账本形状/校验和/序列无违例，且目录中每个未退役版本
      * 都有 direction=up、status=applied 的账本行。
      *
      * @return array{ok: bool, applied: int, pending: int, current: ?string, expected: ?string}
@@ -182,7 +249,13 @@ final class ReadinessChecker
             (new MigrationLedger($database->dbal()))->rows(),
             static fn (LedgerRow $row): bool => $row->namespace === 'host',
         ));
-        $consistent = LedgerConsistency::problems($files, $rows) === [];
+        $consistent = LedgerConsistency::problemsForNamespace(
+            'host',
+            $files,
+            $rows,
+            $catalog->retiredRangesForNamespace('host'),
+        ) === [];
+        $activeFiles = MigrationRetirement::sequence($files);
         $rowsByVersion = [];
         foreach ($rows as $row) {
             $rowsByVersion[$row->version] = $row;
@@ -191,7 +264,7 @@ final class ReadinessChecker
         $pending = 0;
         $current = null;
         $expected = null;
-        foreach ($files as $file) {
+        foreach ($activeFiles as $file) {
             $expected = $file->version;
             $row = $rowsByVersion[$file->version] ?? null;
             if ($row instanceof LedgerRow && $row->direction === 'up' && $row->status === 'applied') {

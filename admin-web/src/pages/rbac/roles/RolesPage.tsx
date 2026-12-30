@@ -131,7 +131,7 @@ export function RolesPage() {
 
   const statusMutation = useMutation({
     mutationFn: ({ role, next }: { role: Role; next: UserStatus }) =>
-      updateRoleStatus(role.id, { status: next }),
+      updateRoleStatus(role.id, { status: next, confirm: true }),
     onSuccess: (_result, { role, next }) => {
       void invalidateRoles();
       Toast.success(
@@ -141,19 +141,19 @@ export function RolesPage() {
       );
     },
     onError: (error) => {
-      Toast.error(adminErrorMessage(error, t('roles.loadFailed')));
+      Toast.error(adminErrorMessage(error, t('common:errors.system.message')));
     },
   });
 
   const replacementRoles = useQuery({
     queryKey: ['rbac', 'roles', 'replacement'],
-    queryFn: () => listRoles({ page: 1, page_size: 100 }),
+    queryFn: () => listRoles({ page: 1, page_size: 100, status: 'enabled' }),
     enabled: reassignRole !== null,
   });
 
   const deleteMutation = useMutation({
     mutationFn: ({ role, nextRoleId }: { role: Role; nextRoleId?: string }) =>
-      deleteRole(role.id, nextRoleId),
+      deleteRole(role.id, nextRoleId, true),
     onSuccess: (result, { role }) => {
       void invalidateRoles();
       setReassignRole(null);
@@ -170,7 +170,7 @@ export function RolesPage() {
       );
     },
     onError: (error) => {
-      Toast.error(adminErrorMessage(error, t('roles.loadFailed')));
+      Toast.error(adminErrorMessage(error, t('common:errors.system.message')));
     },
   });
 
@@ -227,11 +227,14 @@ export function RolesPage() {
   const hasFilters = Boolean(keyword || status);
   const items = roles.data?.items ?? [];
 
+  const clearFilters = () => {
+    setKeywordInput('');
+    setValues({ keyword: undefined, status: undefined, page: 1 });
+  };
+
   const emptyNode = hasFilters ? (
     <Empty title={t('roles.emptyFiltered')}>
-      <Button
-        onClick={() => setValues({ keyword: undefined, status: undefined, page: 1 })}
-      >
+      <Button onClick={clearFilters}>
         {t('roles.clearFilters')}
       </Button>
     </Empty>
@@ -476,6 +479,11 @@ export function RolesPage() {
                 </Select.Option>
               ))}
             </Select>
+            {hasFilters ? (
+              <Button type="tertiary" size="small" onClick={clearFilters}>
+                {t('roles.clearFilters')}
+              </Button>
+            ) : null}
           </>
         }
         toolbar={
@@ -501,7 +509,7 @@ export function RolesPage() {
                 pageSize,
                 total: roles.data.total,
                 onChange: (nextPage, nextSize) =>
-                  setValues({ page: nextPage, page_size: nextSize }),
+                  setValues({ page: nextSize === pageSize ? nextPage : 1, page_size: nextSize }),
               }
             : undefined
         }
@@ -529,12 +537,13 @@ export function RolesPage() {
           okText={t('roles.confirm.reassignOk')}
           cancelText={t('roles.confirm.thinkAgain')}
           okButtonProps={{ type: 'danger', disabled: !replacementId }}
+          confirmLoading={deleteMutation.isPending}
           onCancel={() => {
             setReassignRole(null);
             setReplacementId(undefined);
           }}
           onOk={() => {
-            if (!replacementId) {
+            if (!replacementId || deleteMutation.isPending) {
               return;
             }
             deleteMutation.mutate({ role: reassignRole, nextRoleId: replacementId });

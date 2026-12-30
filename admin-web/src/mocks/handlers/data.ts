@@ -573,7 +573,7 @@ export default [
     if ('denied' in auth) return auth.denied;
     const keyword = new URL(request.url).searchParams.get('keyword')?.trim() ?? '';
     const items = dictTypes
-      .filter((t) => !keyword || t.name.includes(keyword))
+      .filter((t) => !keyword || t.name.includes(keyword) || t.code.includes(keyword))
       .map(dictTypeView);
     return okV1({ items });
   }),
@@ -581,21 +581,29 @@ export default [
   http.post(`${base}/dicts`, async ({ request }) => {
     const auth = requireUser(request, 'system:dict:create');
     if ('denied' in auth) return auth.denied;
-    const body = (await request.json()) as { name?: string; remark?: string | null };
+    const body = (await request.json()) as { name?: string; code?: string | null; remark?: string | null };
     const name = body.name?.trim() ?? '';
+    const code = body.code?.trim() ?? '';
     if (!name || name.length > 20) {
       return failV1(422, 'VALIDATION_FAILED', '请填写组名称，且不超过 20 个字', {
         name: ['请填写组名称'],
       });
     }
     if (dictTypes.some((t) => t.name === name)) {
-      return failV1(409, 'DICT_TYPE_TAKEN', `已经有叫“${name}”的选项组了，换个名字`);
+      return failV1(409, 'DICT_TYPE_TAKEN', `已经有叫“${name}”的选项组了，换个名字`, {
+        name: ['这个组名称已经用过了'],
+      });
+    }
+    if (code && dictTypes.some((t) => t.code === code)) {
+      return failV1(409, 'DICT_TYPE_TAKEN', `已经有编码“${code}”的选项组了，换个编码`, {
+        code: ['这个编码已经用过了'],
+      });
     }
     dictTypeSeq += 1;
     const created: DictTypeRecord = {
       id: `dict-type-${dictTypeSeq}`,
       name,
-      code: `custom_${dictTypeSeq}`,
+      code: code || `custom_${dictTypeSeq}`,
       remark: body.remark?.trim() || null,
       is_system: false,
       source: { kind: 'custom', plugin_label: null },
@@ -633,7 +641,9 @@ export default [
       });
     }
     if (dictTypes.some((t) => t.id !== type.id && t.name === name)) {
-      return failV1(409, 'DICT_TYPE_TAKEN', `已经有叫“${name}”的选项组了，换个名字`);
+      return failV1(409, 'DICT_TYPE_TAKEN', `已经有叫“${name}”的选项组了，换个名字`, {
+        name: ['这个组名称已经用过了'],
+      });
     }
     type.name = name;
     type.remark = body.remark?.trim() || null;
@@ -669,18 +679,27 @@ export default [
     }
     const body = (await request.json()) as {
       label?: string;
+      value?: string | null;
       color?: string | null;
       is_default?: boolean;
       status?: 'enabled' | 'disabled';
     };
     const label = body.label?.trim() ?? '';
+    const value = body.value?.trim() ?? '';
     if (!label || label.length > 20) {
       return failV1(422, 'VALIDATION_FAILED', '请填写选项名称，且不超过 20 个字', {
         label: ['请填写选项名称'],
       });
     }
     if (dictLabelTaken(type.id, label)) {
-      return failV1(409, 'DICT_ITEM_TAKEN', `这个组里已经有叫“${label}”的选项了，换个名字`);
+      return failV1(409, 'DICT_ITEM_TAKEN', `这个组里已经有叫“${label}”的选项了，换个名字`, {
+        label: ['这个选项名称已经用过了'],
+      });
+    }
+    if (value && dictItems.some((i) => i.type_id === type.id && i.value === value)) {
+      return failV1(409, 'DICT_ITEM_TAKEN', `这个组里已经有编码“${value}”的选项了，换个编码`, {
+        value: ['这个编码已经用过了'],
+      });
     }
     dictItemSeq += 1;
     const maxSort = Math.max(0, ...dictItems.filter((i) => i.type_id === type.id).map((i) => i.sort));
@@ -688,7 +707,7 @@ export default [
       id: `dict-item-${dictItemSeq}`,
       type_id: type.id,
       label,
-      value: `opt_${dictItemSeq}`,
+      value: value || `opt_${dictItemSeq}`,
       color: body.color ?? null,
       is_default: body.is_default === true,
       is_system: false,
@@ -759,7 +778,9 @@ export default [
       });
     }
     if (dictLabelTaken(item.type_id, label, item.id)) {
-      return failV1(409, 'DICT_ITEM_TAKEN', `这个组里已经有叫“${label}”的选项了，换个名字`);
+      return failV1(409, 'DICT_ITEM_TAKEN', `这个组里已经有叫“${label}”的选项了，换个名字`, {
+        label: ['这个选项名称已经用过了'],
+      });
     }
     item.label = label;
     item.color = body.color ?? null;

@@ -6,17 +6,20 @@ chdir(__DIR__);
 require_once __DIR__ . '/vendor/autoload.php';
 
 use Dotenv\Dotenv;
-use support\App;
+use Sandadmin\Bootstrap\KernelApp as App;
 use Workerman\Worker;
 
 ini_set('display_errors', 'on');
 error_reporting(E_ALL);
 
-if (class_exists('Dotenv\Dotenv') && file_exists(base_path() . '/.env')) {
+$setupLayout = \Sandadmin\Module\Setup\SetupLayout::fromServerRoot(base_path(false));
+if (class_exists('Dotenv\Dotenv') && file_exists($setupLayout->envFile)) {
+    $envDirectory = dirname($setupLayout->envFile);
+    $envName = basename($setupLayout->envFile);
     if (method_exists('Dotenv\Dotenv', 'createUnsafeImmutable')) {
-        Dotenv::createUnsafeImmutable(base_path())->load();
+        Dotenv::createUnsafeImmutable($envDirectory, $envName)->load();
     } else {
-        Dotenv::createMutable(base_path())->load();
+        Dotenv::createMutable($envDirectory, $envName)->load();
     }
 }
 
@@ -52,7 +55,11 @@ foreach (config('process', []) as $processName => $config) {
     $processFiles[] = write_process_file($runtimeProcessPath, $processName, '');
 }
 
+$blockedPlugins = \Sandadmin\Bootstrap\PluginActivation::blocked(\Sandadmin\Bootstrap\KernelLocationGuard::assert(base_path()));
 foreach (config('plugin', []) as $firm => $projects) {
+    if (isset($blockedPlugins[$firm])) {
+        continue;
+    }
     foreach ($projects as $name => $project) {
         if (!is_array($project)) {
             continue;
@@ -70,14 +77,17 @@ function write_process_file($runtimeProcessPath, $processName, $firm): string
 {
     $processParam = $firm ? "plugin.$firm.$processName" : $processName;
     $configParam = $firm ? "config('plugin.$firm.process')['$processName']" : "config('process')['$processName']";
+    // runtime 目录可外置在宿主树外（SANDADMIN_RUNTIME_DIR），脚本里的 autoload
+    // 必须嵌 server 根 vendor 的绝对路径，不能按 __DIR__ 相对层级回推。
+    $autoloadFile = var_export(__DIR__ . '/vendor/autoload.php', true);
     $fileContent = <<<EOF
 <?php
-require_once __DIR__ . '/../../vendor/autoload.php';
+require_once $autoloadFile;
 
 use Workerman\Worker;
 use Workerman\Connection\TcpConnection;
 use Webman\Config;
-use support\App;
+use Sandadmin\Bootstrap\KernelApp as App;
 
 ini_set('display_errors', 'on');
 error_reporting(E_ALL);
@@ -86,15 +96,17 @@ if (is_callable('opcache_reset')) {
     opcache_reset();
 }
 
+App::loadAllConfig(['route']);
+
 if (!\$appConfigFile = config_path('app.php')) {
     throw new RuntimeException('Config file not found: app.php');
 }
-\$appConfig = require \$appConfigFile;
+\$appConfig = \\Sandadmin\\Infra\\AssemblyConfig::snapshot() !== null
+    ? \\Sandadmin\\Infra\\AssemblyConfig::readFile(\$appConfigFile)
+    : require \$appConfigFile;
 if (\$timezone = \$appConfig['default_timezone'] ?? '') {
     date_default_timezone_set(\$timezone);
 }
-
-App::loadAllConfig(['route']);
 
 worker_start('$processParam', $configParam);
 
@@ -118,11 +130,12 @@ if ($monitorConfig = config('process.monitor.constructor')) {
 
 function popen_processes($processFiles)
 {
-    $cmd = '"' . PHP_BINARY . '" ' . implode(' ', $processFiles);
+    // 数组命令由 PHP 逐参数转义，server 或 runtime 路径含空格时不需要手工 quoting。
+    $command = array_merge([PHP_BINARY], $processFiles);
     $descriptorspec = [STDIN, STDOUT, STDOUT];
-    $resource = proc_open($cmd, $descriptorspec, $pipes, null, null, ['bypass_shell' => true]);
+    $resource = proc_open($command, $descriptorspec, $pipes, null, null, ['bypass_shell' => true]);
     if (!$resource) {
-        exit("Can not execute $cmd\r\n");
+        exit('Can not execute ' . implode(' ', $command) . "\r\n");
     }
     return $resource;
 }

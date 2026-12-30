@@ -69,6 +69,8 @@ const DEV_REF_WHITELIST = [
     'admin-web/README.md',
     // TypePHP 整改盘点报告，逐条点名开发专用类作保留项说明，纯文档
     'tools/typephp-盘点.md',
+    // 生产路由表核查工具必须点名被禁符号；它随制品用于部署前 fail-closed 校验
+    'tools/check-production-routes.php',
     // 构建插件负责把 mockServiceWorker.js 从产物剔除，属构建工具逻辑
     'admin-web/vite.config.ts',
     // lint 配置的忽略项点名 mock worker 产物文件
@@ -94,14 +96,33 @@ const DEV_REF_AUDIT_METADATA = [
 /** @return list<string> 命中说明，形如 "<pattern>@<行号>" */
 function findDevRefs(string $content): array
 {
+    $matchedPatterns = [];
+    foreach (DEV_REF_PATTERNS as $pattern) {
+        if (str_contains($content, $pattern)) {
+            $matchedPatterns[] = $pattern;
+        }
+    }
+    if ($matchedPatterns === []) {
+        return [];
+    }
+
     $hits = [];
-    $lines = explode("\n", $content);
-    foreach ($lines as $number => $line) {
-        foreach (DEV_REF_PATTERNS as $pattern) {
+    $offset = 0;
+    $lineNumber = 1;
+    $length = strlen($content);
+    while ($offset <= $length) {
+        $newline = strpos($content, "\n", $offset);
+        $line = $newline === false ? substr($content, $offset) : substr($content, $offset, $newline - $offset);
+        foreach ($matchedPatterns as $pattern) {
             if (str_contains($line, $pattern)) {
-                $hits[] = $pattern . '@' . ($number + 1);
+                $hits[] = $pattern . '@' . $lineNumber;
             }
         }
+        if ($newline === false) {
+            break;
+        }
+        $offset = $newline + 1;
+        $lineNumber++;
     }
 
     return $hits;

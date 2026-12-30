@@ -64,8 +64,23 @@ final class McpKernel
     /** @param array<string, mixed> $arguments */
     private function invoke(ToolSpec $spec, array $arguments, ?string $idempotencyKey): ToolOutcome
     {
-        if (!$this->identity->can($spec->permission)) {
-            return ToolOutcome::fail(ErrorCodeRegistry::MCP_FORBIDDEN, ['message' => '该凭据没有这个工具需要的权限码', 'permission' => $spec->permission]);
+        $permissions = $spec->requiredPermissions();
+        $allowed = false;
+        foreach ($permissions as $permission) {
+            if ($this->identity->can($permission)) {
+                $allowed = true;
+                break;
+            }
+        }
+        if (!$allowed) {
+            return ToolOutcome::fail(ErrorCodeRegistry::MCP_FORBIDDEN, [
+                'message' => '该凭据没有这个工具需要的权限码',
+                'permission' => $spec->permission,
+                'permissions' => $permissions,
+            ]);
+        }
+        if ($spec->tier !== ToolTier::Read && $idempotencyKey === null) {
+            return ToolOutcome::fail(ErrorCodeRegistry::MCP_IDEMPOTENCY_REQUIRED, ['message' => '普通写工具必须带幂等键 idempotency_key']);
         }
         if ($spec->tier === ToolTier::HighRisk) {
             // 高危写永不直接执行（M-02）：只给「待确认请求」形状，本期未开放。
@@ -73,9 +88,6 @@ final class McpKernel
                 'message' => '高危写工具本期未开放，只能生成待确认请求',
                 'pending_request' => new PendingRequest($spec->name, McpCall::digestOf($arguments), PendingState::Pending),
             ]);
-        }
-        if ($spec->tier === ToolTier::Write && $idempotencyKey === null) {
-            return ToolOutcome::fail(ErrorCodeRegistry::MCP_IDEMPOTENCY_REQUIRED, ['message' => '普通写工具必须带幂等键 idempotency_key']);
         }
         $bucket = 'mcp:tool:' . $this->identity->credential . ':' . $spec->name;
         if (!$this->limiter->hit($bucket, $this->toolLimit, $this->windowSeconds)) {
@@ -85,7 +97,18 @@ final class McpKernel
         if ($spec->tier === ToolTier::Write && $dryRun) {
             unset($arguments['idempotency_key'], $arguments['dry_run']);
 
-            return ToolOutcome::ok(['dry_run' => true, 'tool' => $spec->name, 'arguments' => $arguments]);
+            return ToolOutcome::ok([
+                'dry_run' => true,
+                'tool' => $spec->name,
+                'plan' => [
+                    'tier' => $spec->tier->value,
+                    'method' => $spec->method,
+                    'route' => $spec->route,
+                    'permission' => $spec->permission,
+                    'permissions' => $spec->requiredPermissions(),
+                ],
+                'arguments' => $arguments,
+            ]);
         }
         try {
             return $spec->runner->run($this->identity, $arguments, new CallContext($this->requestId, $this->ip, McpIdentity::CHANNEL));

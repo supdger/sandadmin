@@ -30,6 +30,32 @@ final class McpGate
             && !self::hasForwardedHeaders($request);
     }
 
+    /**
+     * APP_ENV=prod/production 时整条开发 MCP 链硬关闭，不能用 env 再放行。
+     *
+     * @param list<string> $denyEnvs
+     */
+    public static function envAllowed(?string $appEnv, array $denyEnvs = ['prod', 'production']): bool
+    {
+        if ($appEnv === null || trim($appEnv) === '') {
+            return true;
+        }
+        $denied = ['prod', 'production'];
+        foreach ($denyEnvs as $denyEnv) {
+            $denied[] = strtolower(trim($denyEnv));
+        }
+
+        return !in_array(strtolower(trim($appEnv)), $denied, true);
+    }
+
+    /** @param list<string> $denyEnvs */
+    public static function runtimeAllowed(array $denyEnvs = ['prod', 'production']): bool
+    {
+        $appEnv = getenv('APP_ENV');
+
+        return self::envAllowed(is_string($appEnv) ? $appEnv : null, $denyEnvs);
+    }
+
     public static function isLoopback(string $remoteIp): bool
     {
         return in_array($remoteIp, self::LOOPBACK_IPS, true);

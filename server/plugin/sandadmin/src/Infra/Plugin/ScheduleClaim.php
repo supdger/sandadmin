@@ -35,10 +35,10 @@ final readonly class ScheduleClaim
             . ' AND s.suspend_time IS NULL'
             . ' AND s.next_run_time IS NOT NULL'
             . ' AND s.next_run_time <= ?'
-            . ' AND (s.plugin_code IS NULL OR p.state = ?)'
+            . ' AND (s.plugin_code IS NULL OR p.state IN (?, ?))'
             . ' ORDER BY s.next_run_time, s.code',
-            [$now, 'enabled'],
-            [Types::DATETIME_IMMUTABLE, ParameterType::STRING],
+            [$now, 'enabled', 'installed'],
+            [Types::DATETIME_IMMUTABLE, ParameterType::STRING, ParameterType::STRING],
         );
 
         $codes = [];

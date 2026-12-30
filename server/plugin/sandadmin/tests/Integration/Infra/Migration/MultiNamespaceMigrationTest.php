@@ -13,9 +13,12 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
+use Sandadmin\Infra\Migration\MigrationAttempt;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
+use Sandadmin\Infra\Migration\MigrationJournal;
+use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationTarget;
@@ -235,32 +238,7 @@ final class MultiNamespaceMigrationTest extends TestCase
             ['host' => $hostDir],
             ['host' => RetiredMigrationManifest::loadForDirectory($hostDir, $dialect)->ranges()],
         );
-        $checksums = [];
-        $legacyStoredVersions = [];
-        foreach ($catalog->historicalFilesForNamespace('host') as $file) {
-            if ((int) $file->version > 40) {
-                continue;
-            }
-            foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
-                $conn->executeStatement($statement);
-            }
-            $checksums[$file->version] = $file->checksum;
-            $legacyStoredVersions[$file->version] = $file->version === '0015' ? $file->name : $file->version;
-        }
-        self::assertCount(40, $checksums);
-        $this->createLegacyLedger($dialect);
-        foreach ($checksums as $version => $checksum) {
-            $conn->executeStatement(
-                'INSERT INTO sand_system_schema_migration (version, checksum, release_version, execution_ms)'
-                . ' VALUES (:version, :checksum, :release_version, :execution_ms)',
-                [
-                    'version' => $legacyStoredVersions[$version],
-                    'checksum' => $checksum,
-                    'release_version' => '1.0.0',
-                    'execution_ms' => 7,
-                ],
-            );
-        }
+        $checksums = $this->seedLegacyD01Database($catalog);
 
         $target = MigrationTarget::forHost('default', $dialect, $identity, $hostDir, $targetProbe['schema']);
         $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-adopt'), 'phpunit');
@@ -293,6 +271,136 @@ final class MultiNamespaceMigrationTest extends TestCase
         self::assertTrue($this->tableExists('sand_ai_legacy_d01'));
         self::assertTrue($this->tableExists('sand_ai_legacy_d01_40'));
         self::assertTrue($this->tableExists('sand_system_plugin_object'));
+    }
+
+    public function testD01InterruptedHistoricalAdoptionCanFinalizeOrAbort(): void
+    {
+        $conn = $this->conn;
+        $dialect = self::$dialect;
+        self::assertInstanceOf(Connection::class, $conn);
+        self::assertInstanceOf(MigrationDialect::class, $dialect);
+        $targetProbe = MigrationDownPolicy::probeTarget($conn, $dialect);
+        $identity = $targetProbe['server_id'] . '/' . $targetProbe['database'];
+
+        $hostDir = $this->buildFixtureDir($conn, $dialect, 'host', $this->d01HostSpecs($dialect));
+        $this->writeFrozenAiManifest($hostDir);
+        $catalog = MigrationCatalog::load(
+            ['host' => $hostDir],
+            ['host' => RetiredMigrationManifest::loadForDirectory($hostDir, $dialect)->ranges()],
+        );
+        $target = MigrationTarget::forHost('default', $dialect, $identity, $hostDir, $targetProbe['schema']);
+
+        // 先完成一次接管以取得真实 plan/target/manifest 证据模板，再在同样物理库上重放中断现场。
+        $this->seedLegacyD01Database($catalog);
+        $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-template'), 'phpunit');
+        $runner->adoptLegacyBaseline('d01-template-recovery', 'd01-template-evidence');
+        $template = $conn->fetchAssociative(
+            "SELECT * FROM sand_system_migration_attempt WHERE operation = 'adopt_baseline'"
+        );
+        self::assertIsArray($template);
+        self::assertSame('0040', $template['version'] ?? null);
+
+        $this->resetTestObjects();
+        $this->seedLegacyD01Database($catalog);
+        $attemptId = $this->seedInterruptedD01Adoption($template);
+        $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-finalize'), 'phpunit');
+        $runner->reconcile($attemptId, 'finalize', 'd01-interrupted-finalize');
+        self::assertSame(0, (int) $conn->fetchOne('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
+        self::assertSame(40, (int) $conn->fetchOne('SELECT COUNT(*) FROM sand_system_schema_migration'));
+        $continued = $runner->upgrade();
+        self::assertSame(['0041'], array_column($continued['executed'], 'version'));
+
+        $this->resetTestObjects();
+        $this->seedLegacyD01Database($catalog);
+        $attemptId = $this->seedInterruptedD01Adoption($template);
+        // 明确模拟 MySQL 最危险的中断面：账本已升形，但历史行元数据尚未全部回填。
+        $this->convertSeededLegacyLedger($catalog);
+        $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-abort'), 'phpunit');
+        $runner->reconcile($attemptId, 'abort', 'd01-interrupted-abort');
+        $runner->reconcile($attemptId, 'abort', 'd01-interrupted-abort');
+        self::assertSame(0, (int) $conn->fetchOne('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
+        self::assertSame(40, (int) $conn->fetchOne('SELECT COUNT(*) FROM sand_system_schema_migration'));
+        self::assertSame(0, (int) $conn->fetchOne("SELECT COUNT(*) FROM sand_system_schema_migration WHERE filename = ''"));
+    }
+
+    /** @param array<string, mixed> $template */
+    private function seedInterruptedD01Adoption(array $template): string
+    {
+        $conn = $this->conn;
+        $dialect = self::$dialect;
+        self::assertInstanceOf(Connection::class, $conn);
+        self::assertInstanceOf(MigrationDialect::class, $dialect);
+        $batchId = self::templateString($template, 'batch_id');
+        $version = self::templateString($template, 'version');
+        $filename = self::templateString($template, 'filename');
+        $checksum = self::templateString($template, 'checksum');
+        $upChecksum = self::templateString($template, 'up_checksum');
+        $targetHash = self::templateString($template, 'target_hash');
+        $manifestHash = self::templateString($template, 'manifest_hash');
+        $planHash = self::templateString($template, 'plan_hash');
+        $recoveryRef = self::templateString($template, 'recovery_ref');
+        $actor = self::templateString($template, 'actor');
+        $stepCount = $template['step_count'] ?? null;
+        if (!is_int($stepCount) && !(is_string($stepCount) && ctype_digit($stepCount))) {
+            self::fail('接管模板缺少有效 step_count');
+        }
+        $journal = new MigrationJournal($conn);
+        $journal->bootstrap();
+        $attempt = MigrationAttempt::prepared(
+            $batchId,
+            'host',
+            $version,
+            'up',
+            'adopt_baseline',
+            $filename,
+            $checksum,
+            $upChecksum,
+            $targetHash,
+            $manifestHash,
+            $planHash,
+            $recoveryRef,
+            $actor,
+            (int) $stepCount,
+            $dialect,
+        );
+        $journal->insertPrepared($attempt);
+        $journal->markExecuting($attempt);
+
+        return $attempt->id;
+    }
+
+    /** @param array<string, mixed> $template */
+    private static function templateString(array $template, string $key): string
+    {
+        $value = $template[$key] ?? null;
+        if (!is_string($value)) {
+            self::fail("接管模板缺少 {$key}");
+        }
+
+        return $value;
+    }
+
+    /** 用当前旧账本行重新推导绑定并升形，模拟转换中断后的已升形边界。 */
+    private function convertSeededLegacyLedger(MigrationCatalog $catalog): void
+    {
+        $conn = $this->conn;
+        self::assertInstanceOf(Connection::class, $conn);
+        $filesByVersion = [];
+        foreach ($catalog->historicalFilesForNamespace('host') as $file) {
+            if ((int) $file->version <= 40) {
+                $filesByVersion[$file->version] = $file;
+            }
+        }
+        $ledger = new MigrationLedger($conn);
+        $binding = [];
+        foreach ($ledger->legacyRows() as $row) {
+            $rawVersion = $row['version'];
+            $version = preg_match('/^(\d{4})/', $rawVersion, $match) === 1 ? $match[1] : '';
+            $file = $version !== '' ? ($filesByVersion[$version] ?? null) : null;
+            self::assertNotNull($file);
+            $binding[$rawVersion] = ['version' => $version, 'filename' => $file->name];
+        }
+        $ledger->upgradeLegacyShapeRows($binding);
     }
 
     /** @param list<string> $tables */
@@ -451,6 +559,47 @@ final class MultiNamespaceMigrationTest extends TestCase
         return $specs;
     }
 
+    /**
+     * 建出 D01 接管前的真实旧库：0015 使用旧账本常见的完整文件名，其余版本使用纯编号。
+     *
+     * @return array<string, string> 规范化版本 => up checksum
+     */
+    private function seedLegacyD01Database(MigrationCatalog $catalog): array
+    {
+        $conn = $this->conn;
+        $dialect = self::$dialect;
+        self::assertInstanceOf(Connection::class, $conn);
+        self::assertInstanceOf(MigrationDialect::class, $dialect);
+        $checksums = [];
+        $legacyStoredVersions = [];
+        foreach ($catalog->historicalFilesForNamespace('host') as $file) {
+            if ((int) $file->version > 40) {
+                continue;
+            }
+            foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+                $conn->executeStatement($statement);
+            }
+            $checksums[$file->version] = $file->checksum;
+            $legacyStoredVersions[$file->version] = $file->version === '0015' ? $file->name : $file->version;
+        }
+        self::assertCount(40, $checksums);
+        $this->createLegacyLedger($dialect);
+        foreach ($checksums as $version => $checksum) {
+            $conn->executeStatement(
+                'INSERT INTO sand_system_schema_migration (version, checksum, release_version, execution_ms)'
+                . ' VALUES (:version, :checksum, :release_version, :execution_ms)',
+                [
+                    'version' => $legacyStoredVersions[$version],
+                    'checksum' => $checksum,
+                    'release_version' => '1.0.0',
+                    'execution_ms' => 7,
+                ],
+            );
+        }
+
+        return $checksums;
+    }
+
     private function writeFrozenAiManifest(string $dir): void
     {
         $upPath = $dir . '/0015_create_ai_legacy.sql';
@@ -543,8 +692,9 @@ final class MultiNamespaceMigrationTest extends TestCase
             self::fail('D01 测试结构清单 0014 objects 非法');
         }
 
-        $cumulativeObjects = $baseObjects;
         $retiredObjects = [];
+        $retiredManagedObjects = [];
+        $historicalVersions = [];
         $previous = '0014';
         for ($version = 15; $version <= 40; ++$version) {
             $ver = str_pad((string) $version, 4, '0', STR_PAD_LEFT);
@@ -568,9 +718,11 @@ final class MultiNamespaceMigrationTest extends TestCase
             self::assertNotSame([], $introducedObjects);
             $conn->executeStatement('DROP TABLE ' . $table);
 
-            $cumulativeObjects = array_merge($cumulativeObjects, $introducedObjects);
             $retiredObjects = array_merge($retiredObjects, $introducedObjects);
-            $versions[$ver] = ['complete' => true, 'objects' => $cumulativeObjects];
+            // 活动 versions 的退役编号只表示“这些对象不随新安装创建”的宿主边界；
+            // 旧库实际存在的历史对象放入 historical_variants.d01_retired 逐版累计。
+            $versions[$ver] = ['complete' => true, 'objects' => $baseObjects];
+            $historicalVersions[$ver] = ['complete' => true, 'added_objects' => $retiredObjects];
             $files[$ver] = [
                 'up' => [
                     'name' => basename($upPath),
@@ -585,27 +737,23 @@ final class MultiNamespaceMigrationTest extends TestCase
             ];
             $downTerminal[$ver] = $previous;
             foreach (array_keys($introducedObjects) as $objectKey) {
-                if (!in_array($objectKey, $managedObjects, true)) {
-                    $managedObjects[] = $objectKey;
+                if (!in_array($objectKey, $retiredManagedObjects, true)) {
+                    $retiredManagedObjects[] = $objectKey;
                 }
             }
             $previous = $ver;
         }
 
-        $continuedVersion = $versions['0041'] ?? null;
-        if (!is_array($continuedVersion)) {
-            self::fail('D01 测试结构清单缺少 0041');
-        }
-        $continuedObjects = $continuedVersion['objects'] ?? null;
-        if (!is_array($continuedObjects)) {
-            self::fail('D01 测试结构清单 0041 objects 非法');
-        }
-        $continuedVersion['objects'] = array_merge($continuedObjects, $retiredObjects);
-        $versions['0041'] = $continuedVersion;
         $host['versions'] = $versions;
         $host['files'] = $files;
         $host['down_terminal'] = $downTerminal;
         $host['managed_objects'] = $managedObjects;
+        $host['historical_variants'] = [
+            'd01_retired' => [
+                'managed_objects' => $retiredManagedObjects,
+                'versions' => $historicalVersions,
+            ],
+        ];
         $namespaces['host'] = $host;
         $doc['namespaces'] = $namespaces;
         file_put_contents($contractPath, MigrationSchema::encodeCanonical($doc));

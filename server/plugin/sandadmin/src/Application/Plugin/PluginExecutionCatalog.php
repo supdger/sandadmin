@@ -14,7 +14,7 @@ namespace Sandadmin\Application\Plugin;
  */
 final readonly class PluginExecutionCatalog
 {
-    /** @var array<string, array{handler: string, plugin: string, invoker: ?PluginHttpInvokerInterface}> */
+    /** @var array<string, array{handler: string, plugin: string, invoker: ?PluginHttpInvokerInterface, permission_kind: string, permission_codes: list<string>}> */
     private array $httpRoutes;
 
     /** @var array<string, string> */
@@ -24,7 +24,7 @@ final readonly class PluginExecutionCatalog
     private array $fileUsages;
 
     /**
-     * @param list<array{method: string, path: string, handler: string, plugin: string, invoker?: mixed}> $httpBindings
+     * @param list<array{method: string, path: string, handler: string, plugin: string, invoker?: mixed, permission_kind?: mixed, permission_codes?: mixed}> $httpBindings
      * @param array<string, string> $taskBindings 任务类型 => 插件标识
      * @param array<array-key, mixed> $fileUsageBindings 文件用途键 => 宿主登记的 plugin+handler 绑定
      */
@@ -49,7 +49,17 @@ final readonly class PluginExecutionCatalog
             if ($invoker !== null && !$invoker instanceof PluginHttpInvokerInterface) {
                 throw new \InvalidArgumentException('invalid plugin HTTP static invoker type');
             }
-            $httpRoutes[$routeKey] = ['handler' => $handler, 'plugin' => $plugin, 'invoker' => $invoker];
+            [$permissionKind, $permissionCodes] = self::permissionRequirement(
+                $binding['permission_kind'] ?? null,
+                $binding['permission_codes'] ?? null,
+            );
+            $httpRoutes[$routeKey] = [
+                'handler' => $handler,
+                'plugin' => $plugin,
+                'invoker' => $invoker,
+                'permission_kind' => $permissionKind,
+                'permission_codes' => $permissionCodes,
+            ];
         }
 
         $taskTypes = [];
@@ -97,6 +107,8 @@ final readonly class PluginExecutionCatalog
                 'path' => is_string($row['path'] ?? null) ? $row['path'] : '',
                 'handler' => is_string($row['handler'] ?? null) ? $row['handler'] : '',
                 'plugin' => is_string($row['plugin'] ?? null) ? $row['plugin'] : '',
+                'permission_kind' => $row['permission_kind'] ?? null,
+                'permission_codes' => $row['permission_codes'] ?? null,
             ];
         }
 
@@ -212,6 +224,21 @@ final readonly class PluginExecutionCatalog
         return $binding['invoker'];
     }
 
+    /**
+     * 已登记路由声明的权限门槛；处理器身份不符时视同未登记。
+     *
+     * @return array{kind: string, codes: list<string>}|null
+     */
+    public function httpPermission(string $method, string $path, string $handler): ?array
+    {
+        $binding = $this->httpRoutes[self::httpRouteKey(strtoupper($method), $path)] ?? null;
+        if ($binding === null || $binding['handler'] !== $handler) {
+            return null;
+        }
+
+        return ['kind' => $binding['permission_kind'], 'codes' => $binding['permission_codes']];
+    }
+
     public function pluginForTask(string $type): ?string
     {
         return $this->taskTypes[$type] ?? null;
@@ -279,6 +306,37 @@ final readonly class PluginExecutionCatalog
     private static function isHandlerKey(string $handler): bool
     {
         return preg_match('/^[A-Za-z_][A-Za-z0-9_\\\\]*::[A-Za-z_][A-Za-z0-9_]*$/', $handler) === 1;
+    }
+
+    /** @return array{string, list<string>} */
+    private static function permissionRequirement(mixed $kind, mixed $codes): array
+    {
+        if (!is_string($kind) || !in_array($kind, ['public', 'authenticated', 'super', 'single', 'any_of', 'all_of'], true)) {
+            throw new \InvalidArgumentException('invalid plugin HTTP permission requirement');
+        }
+        if (!is_array($codes) || !array_is_list($codes)) {
+            throw new \InvalidArgumentException('invalid plugin HTTP permission codes');
+        }
+        $normalized = [];
+        foreach ($codes as $code) {
+            if (!is_string($code) || preg_match('/^[a-z][a-z0-9_]*(:[a-z0-9][a-z0-9_-]*)+$/', $code) !== 1) {
+                throw new \InvalidArgumentException('invalid plugin HTTP permission code');
+            }
+            $normalized[] = $code;
+        }
+        if (in_array($kind, ['public', 'authenticated', 'super'], true)) {
+            if ($normalized !== []) {
+                throw new \InvalidArgumentException('reserved plugin HTTP permission kind must not carry codes');
+            }
+        } elseif ($kind === 'single') {
+            if (count($normalized) !== 1) {
+                throw new \InvalidArgumentException('single plugin HTTP permission must carry exactly one code');
+            }
+        } elseif (count($normalized) < 2) {
+            throw new \InvalidArgumentException('compound plugin HTTP permission must carry at least two codes');
+        }
+
+        return [$kind, $normalized];
     }
 
     private static function pluginCode(mixed $plugin, string $field): string

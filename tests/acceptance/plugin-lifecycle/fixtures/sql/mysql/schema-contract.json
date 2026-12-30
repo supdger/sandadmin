@@ -1,0 +1,11 @@
+{
+  "dialect": "mysql",
+  "fixture_only": true,
+  "objects": [
+    "table:sand_plc_main_entry",
+    "table:sand_plc_main_marker",
+    "table:sand_plc_main_failure_residue",
+    "table:sand_plc_base_entry",
+    "table:sand_plc_dependent_entry"
+  ]
+}

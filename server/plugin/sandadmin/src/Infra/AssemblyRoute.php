@@ -1,0 +1,35 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Infra;
+
+use Sandadmin\Bootstrap\KernelLocationGuard;
+use Sandadmin\Bootstrap\PluginActivation;
+
+/**
+ * 只装载装配快照登记的路由文件。
+ *
+ * 调用 load([]) 不向 Webman 传任何目录；框架收尾的注解扫描会遍历全部控制器，
+ * 在这里换成逐个装载已登记文件，注解路由因此不生效。
+ */
+final class AssemblyRoute extends HostRoute
+{
+    #[\Override]
+    protected static function loadAnnotationRoutes(): void
+    {
+        $snapshot = AssemblyConfig::snapshot();
+        if ($snapshot === null) {
+            throw KernelLocationException::invalidAssembly('routes', '装配快照未就位，拒绝加载路由');
+        }
+        $blocked = PluginActivation::blocked(KernelLocationGuard::assert(base_path()));
+        foreach ($snapshot->routeFiles as $file) {
+            if (!PluginActivation::skipsRouteFile($file, $blocked)) {
+                AssemblyConfig::readFile($file);
+            }
+        }
+    }
+}

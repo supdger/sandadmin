@@ -50,7 +50,7 @@ export function ProfileBasicTab({ onDirtyChange }: ProfileBasicTabProps) {
       .trim()
       .min(1, t('basic.nicknameRequired'))
       .max(20, t('basic.nicknameTooLong')),
-    phone: z.string().regex(/^\d{11}$/, t('basic.phoneInvalid')),
+    phone: z.string().regex(/^1\d{10}$/, t('basic.phoneInvalid')),
     email: z
       .string()
       .refine((v) => v === '' || EMAIL_PATTERN.test(v), t('basic.emailInvalid')),
@@ -227,7 +227,7 @@ export function ProfileBasicTab({ onDirtyChange }: ProfileBasicTabProps) {
             style={{ width: FIELD_PHONE_WIDTH }}
             placeholder={t('basic.phonePlaceholder')}
             prefix="+86"
-            maxLength={13}
+            maxLength={11}
             rules={[{ required: true, message: t('basic.phoneInvalid') }]}
           />
           <Form.Input

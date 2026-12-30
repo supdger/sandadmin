@@ -1,0 +1,148 @@
+{
+    "dialect": "postgres",
+    "format_version": 1,
+    "namespaces": {
+        "sand-probe-dependent": {
+            "down_terminal": {
+                "0001": "0000"
+            },
+            "files": {
+                "0001": {
+                    "down": {
+                        "name": "0001_create_record.down.sql",
+                        "sha256": "31ae68e466ffabcbc064cc58fb20a9bc92869ea2617ef76d5c650986a93afa20",
+                        "steps": [
+                            {
+                                "kind": "drop_table",
+                                "seq": 1,
+                                "sha256": "54ba90814b17c52f17c8cdf9d464c0e6a5e7563dd426c5f3c29b5a4ef322c39f"
+                            }
+                        ]
+                    },
+                    "up": {
+                        "name": "0001_create_record.sql",
+                        "sha256": "f3d9b9b740307fbce0f99888d50094289ca5787d72fcfc2062809bdb00b833f2",
+                        "steps": [
+                            {
+                                "kind": "create_table",
+                                "seq": 1,
+                                "sha256": "8fd08a4421eaa1f0f5cb1ad4975ccf7df8154dc2619112e9bd572f5f0904d3be"
+                            }
+                        ]
+                    }
+                }
+            },
+            "managed_objects": [
+                "table:public.sand_probe_dependent_record"
+            ],
+            "versions": {
+                "0000": {
+                    "complete": true,
+                    "evidence": "plugin-scaffold-empty-boundary",
+                    "objects": []
+                },
+                "0001": {
+                    "complete": true,
+                    "evidence": "plugin-scaffold-reference-shape",
+                    "objects": {
+                        "table:public.sand_probe_dependent_record": {
+                            "columns": {
+                                "content": {
+                                    "collation": "default",
+                                    "comment": null,
+                                    "default": null,
+                                    "generated": "",
+                                    "identity": "",
+                                    "nullable": false,
+                                    "type": "text"
+                                },
+                                "create_time": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": "CURRENT_TIMESTAMP",
+                                    "generated": "",
+                                    "identity": "",
+                                    "nullable": false,
+                                    "type": "timestamp(0) with time zone"
+                                },
+                                "delete_time": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": null,
+                                    "generated": "",
+                                    "identity": "",
+                                    "nullable": true,
+                                    "type": "timestamp(0) with time zone"
+                                },
+                                "id": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": null,
+                                    "generated": "",
+                                    "identity": "",
+                                    "nullable": false,
+                                    "type": "bigint"
+                                },
+                                "status": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": "1",
+                                    "generated": "",
+                                    "identity": "",
+                                    "nullable": false,
+                                    "type": "smallint"
+                                },
+                                "title": {
+                                    "collation": "default",
+                                    "comment": null,
+                                    "default": null,
+                                    "generated": "",
+                                    "identity": "",
+                                    "nullable": false,
+                                    "type": "character varying(128)"
+                                },
+                                "update_time": {
+                                    "collation": null,
+                                    "comment": null,
+                                    "default": "CURRENT_TIMESTAMP",
+                                    "generated": "",
+                                    "identity": "",
+                                    "nullable": false,
+                                    "type": "timestamp(0) with time zone"
+                                }
+                            },
+                            "comment": null,
+                            "constraints": {
+                                "pk_sand_probe_dependent_record": {
+                                    "deferrable": false,
+                                    "definition": "PRIMARY KEY (id)",
+                                    "initially_deferred": false,
+                                    "referenced_table": null,
+                                    "type": "primary_key",
+                                    "validated": true
+                                }
+                            },
+                            "indexes": {
+                                "pk_sand_probe_dependent_record": {
+                                    "definition": "CREATE UNIQUE INDEX pk_sand_probe_dependent_record ON public.sand_probe_dependent_record USING btree (id)",
+                                    "method": "btree",
+                                    "predicate": null,
+                                    "primary": true,
+                                    "ready": true,
+                                    "unique": true,
+                                    "valid": true
+                                }
+                            },
+                            "persistence": "p",
+                            "relation_kind": "r",
+                            "triggers": [],
+                            "type": "table"
+                        }
+                    }
+                }
+            }
+        }
+    },
+    "x_n00_transition": "插件迁移发行接入前的脚手架参考结构；发行 ZIP 暂不携带 migrations，仅限源码与测试夹具入口使用"
+}
+

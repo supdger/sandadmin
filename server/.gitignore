@@ -7,9 +7,11 @@
 !/plugin/sandadmin/
 *.log
 .env
+.sand-perf-isolation
 /tests/tmp
 /tests/.phpunit.result.cache
 /.phpunit.result.cache
 /.phpunit.cache
 /.phpunit.cache/
+/plugin/sandadmin/.phpunit.cache/
 .deptrac.cache

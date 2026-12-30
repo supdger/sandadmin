@@ -50,7 +50,7 @@ x-error-catalog:
   MENU_LOCKED:         {http_status: 409, summary: 菜单被锁，不能这样操作}
   MENU_URL_INVALID:    {http_status: 422, summary: 链接地址不正确，只能是 http 或 https 开头}
   MENU_DEPTH_EXCEEDED: {http_status: 422, summary: 菜单最多两级，不能再往里放}
-  DICT_TYPE_TAKEN:     {http_status: 409, summary: 这个分组名称已经存在了}
+  DICT_TYPE_TAKEN:     {http_status: 409, summary: 这个分组已经存在了}
   DICT_ITEM_TAKEN:     {http_status: 409, summary: 这个选项已经存在了}
   TASK_NOT_FOUND:      {http_status: 404, summary: 要找的内容不存在或已被删除}
   TASK_RUN_NOT_FOUND:  {http_status: 404, summary: 任务不存在或已过期}
@@ -115,8 +115,8 @@ x-error-catalog:
 
 # ── N00 冻结契约段：插件全生命周期、运行清单、二次验证、清单规范、命名规范、装配代次与历史迁移接管 ──
 # 说明：以下 x-* 扩展段与 components.schemas 构成 N01–N12、S01–S15 的唯一冻结契约；
-# 现有 paths（含内置 AI 路由）在 N00 阶段保持不删不改，待 N08/N09 实现新控制器方法、
-# N10/N11 集成切换时再将 x-target-paths 正式迁入 paths 并摘除内置 AI 路由。
+# 宿主 paths 已切换为纯核心零内置 AI 面；x-target-paths 中的目标新增端点在对应控制器落地后
+# 再正式迁入 paths。
 
 x-plugin-lifecycle:
   contract_version: "1.0.0"
@@ -131,7 +131,7 @@ x-plugin-lifecycle:
       - uninstalled
       - broken
     legacy_alias:
-      installed: "历史字段值；N01 迁移后按既有启用关系映射为 enabled 或 disabled，禁止新代码再写入 installed"
+      installed: "历史字段值；N01 迁移后按旧两态执行语义一律映射为 enabled，禁止新代码再写入 installed"
     derived_runtime:
       - ready
       - draining
@@ -156,7 +156,7 @@ x-plugin-lifecycle:
     - purge_offline
   transitions:
     - {from: null, to: installing, action: install, note: 首次安装登记}
-    - {from: installing, to: disabled, action: install, note: 安装、迁移与装配全部成功}
+    - {from: installing, to: disabled, action: install, note: 首装与重装完成后保持停用，经独立启用入口放行}
     - {from: installing, to: broken, action: install, note: 已产生无法确认的数据库或文件副作用}
     - {from: installing, to: null, action: recover, note: 确认完全无副作用后回退清理}
     - {from: disabled, to: enabled, action: enable, note: 兼容性、依赖、连接预算、前端资源与二次验证全部通过}
@@ -182,6 +182,7 @@ x-plugin-lifecycle:
     get_read_only: "GET /api/admin/v1/lifecycle-requests/{request_id} 严禁调用 advance() 或产生任何写副作用"
     purge_data_policy: "D03：卸载永远保留业务数据；1.0 网页通道提交 purge_data=true 一律返回 422 PLUGIN_PURGE_FORBIDDEN"
     disable_consistency: "停用事务提交后新进入的插件 HTTP 读写请求、任务认领、新 SSE 建连立即返回 403 PLUGIN_DISABLED，严禁依赖 5 秒 TTL 放行"
+    install_activation: "首装与重装成功后落账本 disabled；离线 CLI tools/package-ops enable <app> 校验本代文件、兼容性与契约后调用 recordEnable，失败保持 disabled 可重试；HTTP enable 仍为 N09 目标入口"
     system_update_demo: "1.0 退役演示性质的在线系统升级写入口，仅保留真实当前版本查询与离线发布说明"
 
 x-target-paths:
@@ -481,10 +482,12 @@ x-permissions:
   - {code: system:task:index,   title: 查看全部后台任务,   note: TaskActor.viewAll 等效码}
   - {code: system:plugin:index, title: 查看全部插件申请,   note: LifecycleActor viewAll 等效码}
   - {code: system:update:index, title: 查看全部更新申请,   note: LifecycleActor viewAll 等效码}
+# SAND-DEV-BEGIN
   - {code: mcp:dev:routes,      title: dev 路由检查工具,   note: MCP 凭据 scope，不进权限树}
   - {code: mcp:dev:errors,      title: dev 错误摘要工具,   note: MCP 凭据 scope，不进权限树}
   - {code: mcp:dev:phpunit,     title: dev 跑测试工具,     note: MCP 凭据 scope，不进权限树}
   - {code: mcp:dev:gate,        title: dev 跑门禁工具,     note: MCP 凭据 scope，不进权限树}
+# SAND-DEV-END
 
 # ── 权限树（顶掉 RoleService::MENUS；menu_key:action 拼成权限码）
 x-permission-tree:
@@ -538,6 +541,18 @@ x-permission-tree:
       - {action: update, label: 编辑}
       - {action: delete, label: 删除}
       - {action: reset, label: 恢复默认}
+  - group_key: system
+    group_title: 系统
+    menu_key: system:login-log
+    title: 登录日志
+    actions:
+      - {action: index, label: 查看}
+  - group_key: system
+    group_title: 系统
+    menu_key: system:audit-log
+    title: 操作日志
+    actions:
+      - {action: index, label: 查看}
   # 说明：system:file/task/plugin/update 的码仍在注册表（路由与顶层 x-permissions
   # 声明），但按现状不进权限树——这些能力目前不可经角色配置授予。
   - group_key: data
@@ -561,58 +576,6 @@ x-permission-tree:
       - {action: publish, label: 发布}
       - {action: revoke, label: 收回}
 
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:provider
-    title: 模型供应商
-    actions:
-      - {action: index, label: 查看}
-      - {action: create, label: 添加}
-      - {action: update, label: 编辑}
-      - {action: delete, label: 删除}
-      - {action: test, label: 测试连接}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:conversation
-    title: AI 对话工作台
-    actions:
-      - {action: index, label: 查看}
-      - {action: create, label: 添加}
-      - {action: update, label: 编辑}
-      - {action: delete, label: 删除}
-      - {action: chat, label: 对话}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:health
-    title: AI 系统健康工具
-    actions:
-      - {action: index, label: 查看}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:audit
-    title: AI 审计摘要工具
-    actions:
-      - {action: index, label: 查看}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:task
-    title: AI 任务状态工具
-    actions:
-      - {action: index, label: 查看}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:org
-    title: AI 组织统计工具
-    actions:
-      - {action: index, label: 查看}
-  - group_key: ai
-    group_title: SandAI
-    menu_key: ai:knowledge
-    title: 知识库管理
-    actions:
-      - {action: index, label: 查看}
-      - {action: search, label: 检索}
-
 # ── 侧栏菜单 key（顶掉 MenuService 手写键；key 也是权限绑定键）
 x-sidebar-menus:
   - {key: system:user,         title: 用户管理, icon: user,    path: /system/user}
@@ -622,11 +585,10 @@ x-sidebar-menus:
   - {key: system:dict,         title: 选项管理, icon: dict,    path: /data/dict}
   - {key: system:announcement, title: 公告管理, icon: notice,  path: /data/notice}
   - {key: system:menu,         title: 菜单管理, icon: menu,    path: /system/menu}
+  - {key: system:login-log,    title: 登录日志, icon: clock,   path: /system/logs/login}
+  - {key: system:audit-log,    title: 操作日志, icon: list,    path: /system/logs/audit}
   - {key: system:plugin,       title: 插件管理, icon: plugin,  path: /system/plugins}
   - {key: system:update,       title: 系统更新, icon: refresh, path: /system/update}
-  - {key: ai:conversation,     title: AI 对话工作台, icon: mail,    path: /ai/workbench}
-  - {key: ai:provider,         title: 模型供应商,   icon: setting, path: /system/ai/providers}
-  - {key: ai:knowledge,        title: 知识库管理,   icon: book,    path: /ai/knowledge}
 
 # ── 管理员高危码清单（顶掉 UserService::ADMIN_CODES）
 x-admin-permissions:
@@ -637,6 +599,7 @@ x-admin-permissions:
   - system:role:permission:update
 
 # ── 独立 MCP 工具（不绑 v1 接口，只许 dev_only:true）
+# SAND-DEV-BEGIN
 x-mcp-tools:
   - name: dev_inspect_routes
     tier: read
@@ -679,154 +642,12 @@ x-mcp-tools:
       type: object
       properties: {}
       additionalProperties: false
+# SAND-DEV-END
 
 # dev 说明：开发构建私有的 5 条免登录路由不进 paths——
 # 契约面之外，继续在 route.php 哨兵段手写，由开发构建剔除。
 
 paths:
-  # ── SandAI 内置核心能力（Sandadmin\Module\Ai\AiAdminController）──
-  /api/admin/v1/ai/providers:
-    get:
-      operationId: aiProvidersIndex
-      summary: AI 模型供应商列表
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providersIndex'
-      x-permission: ai:provider:index
-      responses: {'200': {description: 契约信封}}
-    post:
-      operationId: aiProvidersStore
-      summary: 新增 AI 模型供应商
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providersStore'
-      x-permission: ai:provider:create
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/providers/enabled:
-    get:
-      operationId: aiProviderOptionsIndex
-      summary: 可选择且已启用的 AI 模型供应商
-      description: 供对话工作台选择供应商；只返回 id、名称、驱动、模型与启停状态，不返回服务地址或密钥痕迹。
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providerOptionsIndex'
-      x-permission: ai:conversation:index
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/providers/{provider_id}:
-    put:
-      operationId: aiProvidersUpdate
-      summary: 编辑 AI 模型供应商
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providersUpdate'
-      x-permission: ai:provider:update
-      x-error-codes: [NOT_FOUND, STALE_VERSION]
-      parameters:
-        - {name: provider_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-    delete:
-      operationId: aiProvidersDestroy
-      summary: 删除 AI 模型供应商
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providersDestroy'
-      x-permission: ai:provider:delete
-      x-error-codes: [NOT_FOUND]
-      parameters:
-        - {name: provider_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/providers/{provider_id}/test:
-    post:
-      operationId: aiProvidersTest
-      summary: 测试 AI 模型供应商连接
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::providersTest'
-      x-permission: ai:provider:test
-      x-error-codes: [NOT_FOUND]
-      parameters:
-        - {name: provider_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/agents:
-    get:
-      operationId: aiAgentsIndex
-      summary: 当前操作人可用的 AI 助手（Agent）列表
-      description: 含宿主默认助手与业务插件登记的领域 Agent；只列操作人具备 Agent 权限码的条目。
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::agentsIndex'
-      x-permission: ai:conversation:index
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/knowledge/collections:
-    get:
-      operationId: aiKnowledgeCollectionsIndex
-      summary: AI 知识库集合列表
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeCollectionsIndex'
-      x-permission: ai:knowledge:index
-      parameters:
-        - {name: scope, in: query, required: false, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/knowledge/search:
-    post:
-      operationId: aiKnowledgeSearch
-      summary: AI 知识库检索（返回引用来源）
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::knowledgeSearch'
-      x-permission: ai:knowledge:search
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/conversations:
-    get:
-      operationId: aiConversationsIndex
-      summary: AI 会话列表
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsIndex'
-      x-permission: ai:conversation:index
-      responses: {'200': {description: 契约信封}}
-    post:
-      operationId: aiConversationsStore
-      summary: 新建 AI 会话
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsStore'
-      x-permission: ai:conversation:create
-      x-error-codes: [NOT_FOUND]
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/conversations/stream:
-    post:
-      operationId: aiConversationsStream
-      summary: AI SSE 流式对话
-      description: 成功建立后以 text/event-stream 输出 delta、tool_start、tool_result、citation、a2ui、error 与 done 事件；不是契约信封。
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsStream'
-      x-permission: ai:conversation:chat
-      x-error-codes: [NOT_FOUND, STREAM_LIMIT_REACHED, IDEMPOTENCY_KEY_REUSED]
-      responses: {'200': {description: SSE 流式应答（非契约信封）}}
-  /api/admin/v1/ai/conversations/{conversation_id}:
-    put:
-      operationId: aiConversationsUpdate
-      summary: 重命名 AI 会话
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsUpdate'
-      x-permission: ai:conversation:update
-      x-error-codes: [NOT_FOUND, STALE_VERSION]
-      parameters:
-        - {name: conversation_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-    delete:
-      operationId: aiConversationsDestroy
-      summary: 删除 AI 会话
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsDestroy'
-      x-permission: ai:conversation:delete
-      x-error-codes: [NOT_FOUND]
-      parameters:
-        - {name: conversation_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-  /api/admin/v1/ai/conversations/{conversation_id}/messages:
-    get:
-      operationId: aiConversationsMessages
-      summary: AI 会话消息分页
-      tags: [ai]
-      x-handler: 'Sandadmin\Module\Ai\AiAdminController::conversationsMessages'
-      x-permission: ai:conversation:index
-      x-error-codes: [NOT_FOUND]
-      parameters:
-        - {name: conversation_id, in: path, required: true, schema: {type: string}}
-      responses: {'200': {description: 契约信封}}
-
   # ── 存活探针（Sandadmin\Http\HealthController，宿主独占 /health/ 前缀）──
   /health/live:
     get:
@@ -1255,6 +1076,16 @@ paths:
       x-handler: 'Sandadmin\Http\AuthController::logout'
       x-permission: authenticated
       responses: {'200': {description: 契约信封}}
+  /api/admin/v1/sudo/confirm:
+    post:
+      operationId: sudoConfirm
+      summary: 确认 sudo 二次验证
+      description: 重输当前账号密码，把当前会话提权到 10 分钟 sudo 窗口；窗口只绑定本会话，会话吊销或轮换即失效。
+      tags: [auth]
+      x-handler: 'Sandadmin\Http\AuthController::sudoConfirm'
+      x-permission: authenticated
+      x-error-codes: [CREDENTIAL_INVALID]
+      responses: {'200': {description: 契约信封}}
   /api/admin/v1/auth/me:
     get:
       operationId: authMe
@@ -1314,11 +1145,56 @@ paths:
       x-permission: authenticated
       responses: {'200': {description: 契约信封}}
 
+  # ── 登录日志与操作审计日志：只读查询，无修改、删除与导出入口 ──
+  /api/admin/v1/login-logs:
+    get:
+      operationId: loginLogsIndex
+      summary: 登录日志列表
+      description: >-
+        查询登录日志。查询参数：keyword（string，可选，最多 64 字，按登录账号精确匹配；账号展示仍脱敏）、
+        result（string，可选，success/failed）、start_time/end_time（string，可选，
+        YYYY-MM-DD 或 ISO 8601 时间；日期分别按 UTC 当天开始与结束，start_time 不得晚于 end_time）、
+        page（integer，默认 1，最小 1）、page_size（integer，默认 20，1-100）。
+        返回账号与 IP 已脱敏；本接口只读，不提供修改、删除或导出。
+      tags: [logs]
+      x-handler: 'Sandadmin\Http\LogController::loginLogs'
+      x-permission: system:login-log:index
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/audit-logs:
+    get:
+      operationId: auditLogsIndex
+      summary: 操作审计日志列表
+      description: >-
+        查询操作审计日志。查询参数：keyword（string，可选，最多 64 字，匹配操作人、说明、
+        对象名称与 request_id）、module（string，可选，最多 64 字，取 module-options 返回的 value）、
+        result（string，可选，success/failed）、start_time/end_time（string，可选，
+        YYYY-MM-DD 或 ISO 8601 时间；日期分别按 UTC 当天开始与结束，start_time 不得晚于 end_time）、
+        page（integer，默认 1，最小 1）、page_size（integer，默认 20，1-100）。
+        返回 IP 已脱敏，变更内容按审计脱敏规则输出；本接口只读，不提供修改、删除或导出。
+      tags: [logs]
+      x-handler: 'Sandadmin\Http\LogController::auditLogs'
+      x-permission: system:audit-log:index
+      responses: {'200': {description: 契约信封}}
+  /api/admin/v1/audit-logs/module-options:
+    get:
+      operationId: auditLogsModuleOptions
+      summary: 操作审计日志模块选项
+      description: >-
+        返回审计日志 module 筛选可用选项；宿主核心模块固定清单加当前已安装插件。
+        本接口无查询参数，返回内容只读。
+      tags: [logs]
+      x-handler: 'Sandadmin\Http\LogController::auditModuleOptions'
+      x-permission: system:audit-log:index
+      responses: {'200': {description: 契约信封}}
+
   # ── 菜单管理 ──
   /api/admin/v1/menus/tree:
     get:
       operationId: menusTree
       summary: 菜单树
+      description: >-
+        查询菜单树。查询参数：keyword（string，可选，最多 64 字，按菜单名称模糊匹配，
+        命中节点会保留上级路径）、source（system/plugin/custom，可选）。
       tags: [menus]
       x-handler: 'Sandadmin\Http\MenuController::tree'
       x-permission: system:menu:index
@@ -1374,6 +1250,7 @@ paths:
     post:
       operationId: menusMove
       summary: 移动菜单
+      description: index 是目标上级同级中的零起插入位置；服务端会先取出移动项再插入，并把同级排序重排为连续序号，超出末尾按追加处理。工作台固定第一位；内置页面可以在分组间移动，但不能移到顶层。
       tags: [menus]
       x-handler: 'Sandadmin\Http\MenuController::move'
       x-permission: system:menu:update
@@ -1464,6 +1341,10 @@ paths:
     get:
       operationId: usersIndex
       summary: 用户列表
+      description: >-
+        分页查询用户。查询参数：keyword（string，可选，最多 64 字，按姓名、手机号或登录账号模糊匹配）、
+        status（enabled/disabled，可选）、dept_id/role_id/post_id（正整数 ID 字符串，可选；
+        dept_id 会包含下级部门）、page（integer，默认 1，最小 1）、page_size（integer，默认 20，1-100）。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersIndex'
       x-permission: system:user:index
@@ -1471,10 +1352,11 @@ paths:
     post:
       operationId: usersStore
       summary: 新建用户
+      description: 新建用户。dept_id/post_id/role_ids 必须指向启用项；停用的部门、岗位或角色不能新分配。分配高危角色时请求体必须带 confirm=true 作为二次确认。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersStore'
       x-permission: system:user:create
-      x-error-codes: [USERNAME_TAKEN, IDEMPOTENCY_KEY_REUSED]
+      x-error-codes: [USERNAME_TAKEN, IDEMPOTENCY_KEY_REUSED, SUDO_REQUIRED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/users/export:
     post:
@@ -1483,6 +1365,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersExport'
       x-permission: system:user:export
+      x-error-codes: [SUDO_REQUIRED]
       responses: {'200': {description: 契约信封（TaskAccepted）}}
   /api/admin/v1/users/{user_id}:
     get:
@@ -1498,10 +1381,11 @@ paths:
     put:
       operationId: usersUpdate
       summary: 编辑用户
+      description: 编辑用户。dept_id/post_id/role_ids 中新分配的项必须启用；用户原来已经挂着的停用项允许保留。目标或拟授角色含高危权限时请求体必须带 confirm=true 作为二次确认。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersUpdate'
       x-permission: system:user:update
-      x-error-codes: [USER_NOT_FOUND, USERNAME_TAKEN, STALE_VERSION]
+      x-error-codes: [USER_NOT_FOUND, USERNAME_TAKEN, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1511,7 +1395,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersDestroy'
       x-permission: system:user:delete
-      x-error-codes: [USER_NOT_FOUND, LAST_ADMIN, STALE_VERSION]
+      x-error-codes: [USER_NOT_FOUND, LAST_ADMIN, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1522,7 +1406,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersStatus'
       x-permission: system:user:update
-      x-error-codes: [USER_NOT_FOUND, USER_DISABLE_BLOCKED, LAST_ADMIN, STALE_VERSION]
+      x-error-codes: [USER_NOT_FOUND, USER_DISABLE_BLOCKED, LAST_ADMIN, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1546,7 +1430,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersResetPassword'
       x-permission: system:user:reset-password
-      x-error-codes: [USER_NOT_FOUND, LAST_ADMIN]
+      x-error-codes: [USER_NOT_FOUND, LAST_ADMIN, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1554,10 +1438,11 @@ paths:
     put:
       operationId: usersRoles
       summary: 分配用户角色
+      description: 整体替换用户角色。新分配的角色必须启用；用户原来已经挂着的停用角色允许保留。目标或拟授角色含高危权限时请求体必须带 confirm=true 作为二次确认。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::usersRoles'
       x-permission: system:user:assign-role
-      x-error-codes: [USER_NOT_FOUND, NOT_FOUND]
+      x-error-codes: [USER_NOT_FOUND, NOT_FOUND, SUDO_REQUIRED]
       parameters:
         - {name: user_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1581,6 +1466,9 @@ paths:
     get:
       operationId: deptsTree
       summary: 部门树
+      description: >-
+        查询部门树。查询参数：keyword（string，可选，最多 64 字，按部门名称模糊匹配；
+        命中节点会保留上级路径）、status（enabled/disabled，可选）。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::deptsTree'
       x-permission: system:dept:index
@@ -1653,6 +1541,10 @@ paths:
     get:
       operationId: rolesIndex
       summary: 角色列表
+      description: >-
+        分页查询角色。查询参数：keyword（string，可选，最多 64 字，按角色名称模糊匹配）、
+        status（enabled/disabled，可选）、page（integer，默认 1，最小 1）、
+        page_size（integer，默认 20，1-100）。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesIndex'
       x-permission: system:role:index
@@ -1682,17 +1574,18 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesUpdate'
       x-permission: system:role:update
-      x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, SYSTEM_ROLE_READONLY, STALE_VERSION, DEPT_REQUIRED, DATA_SCOPE_INVALID]
+      x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, SYSTEM_ROLE_READONLY, STALE_VERSION, DEPT_REQUIRED, DATA_SCOPE_INVALID, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
     delete:
       operationId: rolesDestroy
       summary: 删除角色
+      description: 删除角色。仍有人持有时必须提供 replacement_role_id，且接替角色必须启用。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesDestroy'
       x-permission: system:role:delete
-      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION]
+      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1703,7 +1596,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesCopy'
       x-permission: system:role:create
-      x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, IDEMPOTENCY_KEY_REUSED]
+      x-error-codes: [NOT_FOUND, ROLE_NAME_TAKEN, IDEMPOTENCY_KEY_REUSED, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1714,7 +1607,7 @@ paths:
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesStatus'
       x-permission: system:role:update
-      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION]
+      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1732,10 +1625,11 @@ paths:
     put:
       operationId: rolesSavePermissions
       summary: 保存角色权限
+      description: 保存权限和数据范围。data_scope=custom 时 dept_ids 至少一个且必须全部存在；其他范围会忽略并清空 dept_ids。当前或拟授权限含高危项时请求体必须带 confirm=true 作为二次确认。
       tags: [org]
       x-handler: 'Sandadmin\Http\OrgController::rolesSavePermissions'
       x-permission: system:role:permission:update
-      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, SELF_LOCKOUT, STALE_VERSION]
+      x-error-codes: [NOT_FOUND, SYSTEM_ROLE_READONLY, SELF_LOCKOUT, STALE_VERSION, SUDO_REQUIRED]
       parameters:
         - {name: role_id, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1790,6 +1684,8 @@ paths:
     get:
       operationId: dictsIndex
       summary: 选项组列表
+      description: >-
+        查询选项组。查询参数：keyword（string，可选，最多 64 字，同时按组名称和组编码模糊匹配）。
       tags: [dicts]
       x-handler: 'Sandadmin\Http\DictController::index'
       x-permission: system:dict:index
@@ -1797,6 +1693,10 @@ paths:
     post:
       operationId: dictsStore
       summary: 新建选项组
+      description: >-
+        新建选项组。请求体：name（string，必填，最多 20 字，全局唯一）、code（string，可选，最多 64 位，
+        只能小写字母开头并跟字母、数字、下划线、点或短横线，全局唯一；不传自动生成）、remark（string，可选，最多 100 字）。
+        code 创建成功后不再修改。
       tags: [dicts]
       x-handler: 'Sandadmin\Http\DictController::store'
       x-permission: system:dict:create
@@ -1837,6 +1737,11 @@ paths:
     post:
       operationId: dictsStoreItem
       summary: 新建选项
+      description: >-
+        新建选项。请求体：label（string，必填，最多 20 字，同组唯一）、value（string，可选，最多 64 位，
+        只能用字母、数字、下划线、点或短横线，首字符不能是点或短横线，同组唯一；不传自动生成）、color（string，可选，必须是预设色）、
+        is_default（boolean，默认 false）、status（enabled/disabled，默认 enabled）、sort（integer，默认 0）。
+        value 创建成功后不再修改。
       tags: [dicts]
       x-handler: 'Sandadmin\Http\DictController::storeItem'
       x-permission: system:dict:create
@@ -1918,7 +1823,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upgradeAll'
       x-permission: super
-      x-error-codes: [PLUGIN_BUSY, UPDATE_NOT_AVAILABLE, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_BUSY, UPDATE_NOT_AVAILABLE, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/plugins/upload:
     post:
@@ -1927,7 +1832,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upload'
       x-permission: super
-      x-error-codes: [PLUGIN_PACKAGE_INVALID, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, PLUGIN_ALREADY_INSTALLED]
+      x-error-codes: [PLUGIN_PACKAGE_INVALID, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, PLUGIN_ALREADY_INSTALLED, SUDO_REQUIRED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/plugins/{plugin_code}:
     get:
@@ -1947,7 +1852,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::install'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_ALREADY_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_ALREADY_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1958,7 +1863,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upgrade'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1969,7 +1874,7 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::uninstall'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN]
+      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -2008,7 +1913,7 @@ paths:
       tags: [system]
       x-handler: 'Sandadmin\Http\PackageController::startUpdate'
       x-permission: super
-      x-error-codes: [SYSTEM_UPDATE_OPERATION_FORBIDDEN, PLUGIN_BUSY, UPDATE_NOT_AVAILABLE]
+      x-error-codes: [SYSTEM_UPDATE_OPERATION_FORBIDDEN, PLUGIN_BUSY, UPDATE_NOT_AVAILABLE, SUDO_REQUIRED]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/scheduled-tasks/{code}:
     put:

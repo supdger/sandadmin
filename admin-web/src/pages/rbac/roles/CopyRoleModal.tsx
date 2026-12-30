@@ -31,6 +31,9 @@ export function CopyRoleModal({ role, onClose, onCopied }: CopyRoleModalProps) {
   const submitKey = useFormIdempotencyKey(true);
 
   const submit = async () => {
+    if (pending) {
+      return;
+    }
     const trimmed = name.trim();
     if (!trimmed) {
       setError(t('roles.copyModal.nameRequired'));
@@ -43,16 +46,12 @@ export function CopyRoleModal({ role, onClose, onCopied }: CopyRoleModalProps) {
     setPending(true);
     setError('');
     try {
-      const copied = await copyRole(role.id, { name: trimmed }, submitKey);
+      const copied = await copyRole(role.id, { name: trimmed, confirm: true }, submitKey);
       onCopied(copied);
       onClose();
     } catch (err) {
-      if (isAdminApiError(err)) {
-        const fieldMessage = err.fields?.name?.[0];
-        setError(fieldMessage ?? adminErrorMessage(err, ''));
-      } else {
-        setError(adminErrorMessage(err, t('roles.loadFailed')));
-      }
+      const fieldMessage = isAdminApiError(err) ? err.fields?.name?.[0] : undefined;
+      setError(fieldMessage ?? adminErrorMessage(err, t('common:errors.system.message')));
     } finally {
       setPending(false);
     }

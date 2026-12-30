@@ -171,16 +171,16 @@ x-connections:
 本节至第 15 节对应施工包 N00 冻结的 1.x 插件全生命周期与核心剥离全局契约
 （依据 D01–D05 拍板）。
 
-- **现有运行态**：`contract/openapi.yaml` 的 `paths` 段当前仍保留既有 129 条运行
-  路由（含内置 SandAI 路由），以确保在独立插件候选与历史接管工具就绪前不中断主干
-  运行与门禁；最终摘除内置 AI 契约并切换至纯核心由集成阶段 `N10/N11` 统一完成。
+- **现有运行态**：`contract/openapi.yaml` 的 `paths` 段已切换为纯核心宿主路由，
+  不再保留内置 SandAI 管理或对话端点；历史 AI 数据、权限映射与接管路径仍由
+  `x-migration-bridge-contract` 冻结，独立 sand-ai 插件声明自己的契约片段。
 - **目标冻结态**：新增端点（`/api/admin/v1/plugins/runtime`、`/{plugin_code}/enable`、
   `/{plugin_code}/disable`、`/api/admin/v1/security/sudo/challenges`、`verify`）
   已在 `contract/openapi.yaml` 的 `x-target-paths`、`x-plugin-lifecycle`、
   `x-plugin-manifest-contract`、`x-plugin-naming-rules`、`x-assembly-contract`、
   `x-migration-bridge-contract` 与 `components.schemas` 冻结；对应错误码已进入
   `x-error-catalog`。`N08/N09` 落地控制器方法后，由 `N11` 正式将 `x-target-paths`
-  迁入 `paths` 并删除内置 AI 路由。
+  迁入 `paths`。
 
 ## 9. 插件全生命周期状态机、锁顺序与错误码
 
@@ -188,7 +188,13 @@ x-connections:
 
 - **插件持久状态（7 态，替代旧 `installed`）**：`installing`、`disabled`、`enabled`、
   `upgrading`、`uninstalling`、`uninstalled`、`broken`。历史账本中的 `installed`
-  在 N01 迁移后映射为 `enabled` 或 `disabled`，新代码禁止再写入 `installed`。
+  在 N01 迁移后映射为 `enabled`，新代码禁止再写入 `installed`。
+  旧版没有插件级停用动作，也不存在明确且无歧义的旧版插件停用记录：旧 `installed` 一律
+  映射为 `enabled`，`uninstalled` 保持不变。隐藏菜单与定时任务开关在旧版是两项独立配置，
+  插件仍可能继续执行，不作整插件停用证据。
+- **启停归属**：首装与卸载后重装在受控安装闭环完成后落账本为 `disabled`，
+  经独立启用入口校验后才转入 `enabled`；升级、升级失败和卸载失败的恢复保留动作前的状态、
+  期望状态和执行资格。旧账本迁移的 `installed → enabled` 不作为新安装的启用规则。
 - **派生运行状态（仅诊断展示，不得覆盖持久状态）**：`ready`、`draining`、`blocked`、
   `files_missing`、`assembly_mismatch`、`recovery_required`。
 - **生命周期申请状态**：`queued`、`running`、`succeeded`、`failed`、`recovering`、
@@ -217,8 +223,10 @@ x-connections:
 
 - `GET /api/admin/v1/lifecycle-requests/{request_id}` 必须纯只读，严禁调用 `advance()`
   或产生任何写副作用。
-- 源码态网页主操作「安装并启用」后台拆为两步：安装至 `disabled`，验收通过后再 `enable`；
-  第二步失败不得要求重装。
+- 首装与重装成功后保持 `disabled`。正式离线入口为 `php tools/package-ops enable <app>`，
+  沿用安装时的账本与路径选项；启用前校验本代文件的插件标识、版本与清单摘要、兼容性、
+  已启用依赖及生成契约，然后调用 `recordEnable()`。启用失败不提前放行，修复原因后可重试。
+  网页元数据登记不替代实际包安装与文件校验；HTTP 启用入口仍按 N09/N11 的目标端点计划接入。
 - 1.0 退役演示性质的在线系统升级写入口（`/api/admin/v1/system/update/start` 等），仅
   保留真实版本信息与离线发布指引。
 
@@ -313,6 +321,11 @@ x-connections:
   `permissions.json`、`permission-tree.json`、`errors.json`、`mcp-tools.json`、
   `connection-budget.json`、`frontend-manifest.json`、`translations/` 与静态
   `PluginHttpInvoker.php`。
+- **宿主文件登记**：清单字段 `host_file_sha256`（宿主相对路径 → SHA-256，纳入签名）必须
+  登记 `config/` 与各 `plugin/*/config/` 下全部 PHP 文件、自动加载文件和启动回调类文件；
+  启用装配后只按该集合逐个加载配置与路由，不扫描目录，注解路由不生效。
+- **启用开关**：仅由 `assembly.php` 的字面量 `enabled` 决定；激活指针、激活路径、环境变量与
+  目录存在性均不能启用装配，宿主写明 `false` 时一律关闭。
 - **fail-closed 完整性门禁**：缺失清单、任一成员哈希不匹配、存在未登记路由入口或连接
   预算超限时拒绝激活与启动；生产环境取消回退扫描 `server/plugin/*/config/route.php`。
 - **reload 与整实例替换边界**：已发布插件启停原则上无需 reload；纯 Worker 内路由/业务

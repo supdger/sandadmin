@@ -355,6 +355,45 @@ final class MultiNamespaceMigratorTest extends TestCase
         self::assertStringContainsString('退役编号区间 0015–0040', $diagnostics[0]);
     }
 
+    public function testRetiredLedgerRowsRejectFailedOrMismatchedStateEvidence(): void
+    {
+        $upHash = hash('sha256', 'up-0015');
+        $downHash = hash('sha256', 'down-0015');
+        $range = new RetiredVersionRange(15, 15, 'test', [
+            '0015_create_alpha.sql' => $upHash,
+            '0015_create_alpha.down.sql' => $downHash,
+        ]);
+        $row = static fn (string $status, string $direction, string $filename, string $checksum): LedgerRow => new LedgerRow(
+            'host',
+            '0015',
+            $filename,
+            $checksum,
+            $direction,
+            $status,
+            '1.0.0',
+            'legacy',
+            '2026-12-21 00:00:00+00',
+            1,
+        );
+
+        self::assertSame([], LedgerConsistency::retiredLedgerDiagnostics('host', [
+            $row('applied', 'up', '0015_create_alpha.sql', $upHash),
+        ], [$range]));
+        self::assertSame([], LedgerConsistency::retiredLedgerDiagnostics('host', [
+            $row('rolled_back', 'down', '0015_create_alpha.down.sql', $downHash),
+        ], [$range]));
+
+        foreach ([
+            'failed 行不得被 checksum 放行' => $row('failed', 'up', '0015_create_alpha.sql', $upHash),
+            'applied 行方向不符' => $row('applied', 'down', '0015_create_alpha.down.sql', $downHash),
+            'rolled_back 行方向不符' => $row('rolled_back', 'up', '0015_create_alpha.sql', $upHash),
+        ] as $label => $badRow) {
+            $diagnostics = LedgerConsistency::retiredLedgerDiagnostics('host', [$badRow], [$range]);
+            self::assertCount(1, $diagnostics, $label);
+            self::assertStringContainsString('状态证据不完整', $diagnostics[0], $label);
+        }
+    }
+
     public function testPluginSqlValidatorAllowsScopedDdlAndBlocksForbiddenOperations(): void
     {
         $scope = MigrationOwnershipScope::forPlugin('sand-ai', 'sand_ai_', [
@@ -1017,13 +1056,63 @@ final class MultiNamespaceMigratorTest extends TestCase
         );
         self::assertSame(2, $migrationOverrideCode);
         self::assertSame(
-            '/srv/plugin/sand-ai/migrations',
+            '/srv/plugin/sand-ai/database/migrations',
             MigrationCommand::defaultMigrationsDir('/srv', 'sand-ai'),
         );
         self::assertSame(
             '/srv/plugin/sandadmin/database/migrations',
             MigrationCommand::defaultMigrationsDir('/srv', 'host'),
         );
+    }
+
+    public function testPluginMigrationDirectoryUsesManifestDeclarationAndSafeFallback(): void
+    {
+        $serverRoot = $this->makeTempDir();
+        $packageRoot = $serverRoot . '/plugin/sand-ai';
+        mkdir($packageRoot . '/database/db-pg', 0700, true);
+        mkdir($packageRoot . '/database/migrations/mysql', 0700, true);
+        file_put_contents($packageRoot . '/manifest.json', json_encode([
+            'app' => 'sand-ai',
+            'migrations' => [
+                'namespace' => 'sand-ai',
+                'directories' => [
+                    'pgsql' => 'database/db-pg',
+                    'mysql' => 'database/migrations/mysql',
+                ],
+            ],
+        ], JSON_THROW_ON_ERROR));
+        $baseDir = MigrationCommand::defaultMigrationsDir($serverRoot, 'sand-ai');
+
+        self::assertSame(
+            $packageRoot . '/database/db-pg',
+            MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::Postgres, 'sand-ai'),
+        );
+        self::assertSame(
+            $packageRoot . '/database/migrations/mysql',
+            MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::Mysql, 'sand-ai'),
+        );
+
+        $fallbackRoot = $serverRoot . '/plugin/sand-beta';
+        mkdir($fallbackRoot . '/database/migrations/pgsql', 0700, true);
+        self::assertSame(
+            $fallbackRoot . '/database/migrations/pgsql',
+            MigrationCommand::resolveMigrationsDir(
+                MigrationCommand::defaultMigrationsDir($serverRoot, 'sand-beta'),
+                MigrationDialect::Postgres,
+                'sand-beta',
+            ),
+        );
+
+        file_put_contents($packageRoot . '/manifest.json', json_encode([
+            'app' => 'sand-ai',
+            'migrations' => [
+                'namespace' => 'sand-ai',
+                'directories' => ['pgsql' => '../outside'],
+            ],
+        ], JSON_THROW_ON_ERROR));
+        $this->expectException(MigrationException::class);
+        $this->expectExceptionMessage('迁移目录非法');
+        MigrationCommand::resolveMigrationsDir($baseDir, MigrationDialect::Postgres, 'sand-ai');
     }
 
     /**

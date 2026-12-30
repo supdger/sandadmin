@@ -41,23 +41,27 @@ export function RoleFormSheet({ role, onClose, onSaved }: RoleFormSheetProps) {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['rbac', 'roles'] });
     },
-    onError: (error) => {
-      // 字段级原因（重名、校验失败）留在输入框下；
-      // 其余一律原样 toast。
-      if (isAdminApiError(error)) {
-        const fieldMessage = error.fields?.name?.[0];
-        if (fieldMessage || error.code === 'ROLE_NAME_TAKEN') {
-          setNameError(fieldMessage ?? error.message);
-          return;
-        }
-      }
-      Toast.error(adminErrorMessage(error, t('roles.loadFailed')));
-    },
   });
+
+
+  const showSaveError = (error: unknown) => {
+    // 字段级原因（重名、校验失败）留在输入框下；其余一律原样 toast。
+    if (isAdminApiError(error)) {
+      const fieldMessage = error.fields?.name?.[0];
+      if (fieldMessage || error.code === 'ROLE_NAME_TAKEN') {
+        setNameError(fieldMessage ?? error.message);
+        return;
+      }
+    }
+    Toast.error(adminErrorMessage(error, t('common:errors.system.message')));
+  };
 
   const trimmedName = name.trim();
 
   const submit = (goPermission: boolean) => {
+    if (save.isPending) {
+      return;
+    }
     if (!trimmedName) {
       setNameError(t('roles.form.nameRequired'));
       return;
@@ -74,6 +78,12 @@ export function RoleFormSheet({ role, onClose, onSaved }: RoleFormSheetProps) {
     };
     save.mutate(body, {
       onSuccess: (saved) => onSaved(saved, { goPermission }),
+      onError: (error) => {
+        if (isAdminApiError(error) && error.code === 'SUDO_REQUIRED') {
+          return;
+        }
+        showSaveError(error);
+      },
     });
   };
 

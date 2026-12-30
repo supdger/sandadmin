@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Org;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\PermissionRegistry;
 use Sandadmin\Http\BizKernel;
 use Sandadmin\Http\ScheduleHttp;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
@@ -18,6 +19,7 @@ use Sandadmin\Module\Dict\DictException;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Task\StoredExportResolver;
 use Sandadmin\Task\TaskRun;
@@ -108,7 +110,31 @@ final class OrgFlowTest extends TestCase
     {
         IntegrationSnowflakeFactory::ensureRuntime();
         self::wipe();
-        $this->actor = new OrgActor(0, '测试账号', null, true, ['*']);
+        $this->actor = $this->newSudoActor('flowroot', '13700009901', '测试账号');
+    }
+
+    public function testScopedAdminCanConfigureCreatedRoleWithinOwnScope(): void
+    {
+        $limitedActor = $this->newScopedSudoActor([
+            PermissionRegistry::ROLE_CREATE,
+            PermissionRegistry::ROLE_PERMISSION_UPDATE,
+            PermissionRegistry::USER_INDEX,
+        ]);
+
+        $created = self::$kernel->roles->create(['name' => '受限新角色'], $limitedActor, 'req-scoped-role-create', '127.0.0.1', null);
+        self::assertSame('self', $created['data_scope']);
+        $roleId = OrgSql::int($created['id']);
+
+        self::$kernel->roles->savePermissions($roleId, [
+            'data_scope' => 'self',
+            'permission_codes' => [PermissionRegistry::USER_INDEX],
+            'base_version' => 1,
+        ], $limitedActor, 'req-scoped-role-save', '127.0.0.1', null);
+
+        self::assertSame(
+            [PermissionRegistry::USER_INDEX],
+            self::$conn->fetchFirstColumn('SELECT permission_code FROM sand_system_role_permission WHERE role_id = ?', [$roleId]),
+        );
     }
 
     public function testUserRenameRereadAndDuplicates(): void
@@ -373,19 +399,49 @@ final class OrgFlowTest extends TestCase
         );
         $this->assertSame('disabled', $postKept['status']);
 
+        $userDept = self::$kernel->depts->create(
+            ['name' => '甲测保留部门'],
+            $this->actor,
+            'req-st-d3',
+            '127.0.0.1',
+            null,
+        );
+        $userRole = self::$kernel->roles->create(
+            ['name' => '甲测保留角色'],
+            $this->actor,
+            'req-st-r3',
+            '127.0.0.1',
+            null,
+        );
         $user = self::$kernel->users->create([
             'nickname' => '甲测停用用户',
             'phone' => '13700009021',
             'password' => 'temp-pass-1',
-            'dept_id' => $dept['id'],
-            'role_ids' => [$role['id']],
+            'dept_id' => $userDept['id'],
+            'role_ids' => [$userRole['id']],
             'status' => 'disabled',
         ], $this->actor, 'req-st-u1', '127.0.0.1', null);
+        self::$kernel->depts->update(
+            OrgSql::int($userDept['id']),
+            ['name' => '甲测保留部门', 'status' => 'disabled'],
+            $this->actor,
+            'req-st-d4',
+            '127.0.0.1',
+            null,
+        );
+        self::$kernel->roles->update(
+            OrgSql::int($userRole['id']),
+            ['name' => '甲测保留角色', 'status' => 'disabled'],
+            $this->actor,
+            'req-st-r4',
+            '127.0.0.1',
+            null,
+        );
         $userKept = self::$kernel->users->update(OrgSql::int($user['id']), [
             'nickname' => '甲测停用用户改',
             'phone' => '13700009021',
-            'dept_id' => $dept['id'],
-            'role_ids' => [$role['id']],
+            'dept_id' => $userDept['id'],
+            'role_ids' => [$userRole['id']],
         ], $this->actor, 'req-st-u2', '127.0.0.1', null);
         $this->assertSame('disabled', $userKept['status']);
 
@@ -731,7 +787,7 @@ final class OrgFlowTest extends TestCase
                 for ($step = 0; $step < 4; $step++) {
                     $ops->advance($requestId);
                 }
-                $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow' AND state = 'enabled'"));
+                $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow' AND state = 'disabled'"));
                 $this->assertSame('1.0.0', self::$conn->fetchOne("SELECT version FROM sand_system_plugin WHERE code = 'flow'"));
                 $started = $ops->startUpdate($owner, 'req-up');
                 $this->assertSame(200, $started['status']);
@@ -783,7 +839,7 @@ final class OrgFlowTest extends TestCase
             $requestId = $data['request_id'] ?? '';
             $this->assertIsString($requestId);
             $this->finishPackageRequest($ops, $requestId);
-            $pluginId = self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow' AND state = 'enabled'");
+            $pluginId = self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow'");
             $this->assertNotFalse($pluginId);
             self::$conn->executeStatement(
                 "INSERT INTO sand_system_plugin_extension (plugin_code, kind, extension_key, enabled, sort)"
@@ -804,14 +860,14 @@ final class OrgFlowTest extends TestCase
             $backId = $back['request_id'] ?? '';
             $this->assertIsString($backId);
             $this->finishPackageRequest($ops, $backId);
-            $this->assertSame($pluginId, self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow' AND state = 'enabled'"));
+            $this->assertSame($pluginId, self::$conn->fetchOne("SELECT id FROM sand_system_plugin WHERE code = 'flow'"));
             $this->assertSame(1, $this->rowsMatching(
                 "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND extension_key = 'flow.pending' AND enabled = false AND sort = 3",
             ));
         });
     }
 
-    public function testUninstallWithoutPurgeSuspendsResidueAndReinstallResumes(): void
+    public function testUninstallWithoutPurgeSuspendsResidueAndEnableResumes(): void
     {
         $this->withPackageOpsEnabled(function (): void {
             $owner = $this->ownerActor('13700009072', 'pkgsusp', '甲测停用人');
@@ -852,6 +908,10 @@ final class OrgFlowTest extends TestCase
             $this->assertIsString($backId);
             $this->finishPackageRequest($ops, $backId);
             $this->assertSame(1, $this->rowsMatching(
+                "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND suspend_time IS NOT NULL",
+            ));
+            (new DbalPluginRegistry(self::$conn))->recordEnable('flow');
+            $this->assertSame(1, $this->rowsMatching(
                 "SELECT COUNT(*) FROM sand_system_plugin_extension WHERE plugin_code = 'flow' AND suspend_time IS NULL",
             ));
             $this->assertSame(1, $this->rowsMatching(
@@ -888,7 +948,71 @@ final class OrgFlowTest extends TestCase
             'role_ids' => [$role['id']],
         ], $this->actor, 'req-' . $username . '-u', '127.0.0.1', null);
 
-        return new OrgActor(OrgSql::int($user['id']), $nickname, null, true, ['*']);
+        $ownerId = OrgSql::int($user['id']);
+        $sessionId = $this->addSudoSession($ownerId);
+
+        return new OrgActor($ownerId, $nickname, null, true, ['*'], $sessionId);
+    }
+
+    /** @param list<string> $permissions */
+    private function newScopedSudoActor(array $permissions): OrgActor
+    {
+        self::$conn->insert('sand_system_dept', [
+            'name' => '甲测受限管理员部门',
+            'status' => 1,
+        ]);
+        $deptId = (int) self::$conn->lastInsertId();
+        self::$conn->insert('sand_system_user', [
+            'username' => 'scopedadmin',
+            'phone' => '13700009902',
+            'nickname' => '受限管理员',
+            'password_hash' => password_hash('temp-pass-1', PASSWORD_ARGON2ID),
+            'dept_id' => $deptId,
+            'is_super' => 0,
+            'is_admin' => 1,
+            'status' => 1,
+        ]);
+        $userId = (int) self::$conn->lastInsertId();
+        $sessionId = $this->addSudoSession($userId);
+
+        return new OrgActor($userId, '受限管理员', $deptId, false, $permissions, $sessionId);
+    }
+
+    private function newSudoActor(string $username, string $phone, string $nickname): OrgActor
+    {
+        self::$conn->insert('sand_system_dept', [
+            'name' => '根操作者部门',
+            'status' => 1,
+        ]);
+        $deptId = (int) self::$conn->lastInsertId();
+        self::$conn->insert('sand_system_user', [
+            'username' => $username,
+            'phone' => $phone,
+            'nickname' => $nickname,
+            'password_hash' => password_hash('temp-pass-1', PASSWORD_ARGON2ID),
+            'dept_id' => $deptId,
+            'is_super' => true,
+            'is_admin' => true,
+            'status' => 1,
+        ]);
+        $userId = (int) self::$conn->lastInsertId();
+        $sessionId = $this->addSudoSession($userId);
+
+        return new OrgActor($userId, $nickname, $deptId, true, ['*'], $sessionId);
+    }
+
+    private function addSudoSession(int $userId): int
+    {
+        self::$conn->insert('sand_system_session', [
+            'user_id' => $userId,
+            'token_hash' => hash('sha256', bin2hex(random_bytes(32))),
+            'auth_method' => 'password',
+            'ip' => '127.0.0.1',
+            'expire_time' => gmdate('Y-m-d H:i:s', time() + 86400),
+            'sudo_until_time' => gmdate('Y-m-d H:i:s', time() + 600),
+        ]);
+
+        return (int) self::$conn->lastInsertId();
     }
 
     /** @param callable(): void $work */
@@ -936,7 +1060,7 @@ final class OrgFlowTest extends TestCase
         self::$conn->executeStatement("DELETE FROM sand_system_user WHERE phone LIKE '13700009%'");
         self::$conn->executeStatement("DELETE FROM sand_system_role WHERE name LIKE '甲测%' OR name LIKE '幂等%'");
         self::$conn->executeStatement("DELETE FROM sand_system_post WHERE name LIKE '甲测%' OR name LIKE '幂等%'");
-        self::$conn->executeStatement("DELETE FROM sand_system_dept WHERE name LIKE '甲测%' OR name LIKE '幂等%'");
+        self::$conn->executeStatement("DELETE FROM sand_system_dept WHERE name LIKE '甲测%' OR name LIKE '幂等%' OR name = '根操作者部门'");
         self::$conn->executeStatement("DELETE FROM sand_system_dict_type WHERE name LIKE '甲测%' OR name LIKE '幂等%'");
         self::$conn->executeStatement("DELETE FROM sand_system_schedule WHERE code LIKE 'host.biz-a%'");
         self::$conn->executeStatement("DELETE FROM sand_system_audit_log WHERE actor_name = '测试账号' OR actor_name = '幂等操作人'");

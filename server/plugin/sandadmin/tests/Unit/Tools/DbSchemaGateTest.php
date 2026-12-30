@@ -645,8 +645,76 @@ final class DbSchemaGateTest extends TestCase
             $this->dir . '/pg/retired-host-migrations.json',
             json_encode($decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
         );
-        self::assertContains('RETIRED_MANIFEST_INVALID', $this->reasons());
+        self::assertContains('RETIRED_FILES_MISMATCH', $this->reasons());
     }
 
+    public function testShrunkManifestScopeFailsEvenWhenFilesShrinkTogether(): void
+    {
+        $path = $this->dir . '/pg/retired-host-migrations.json';
+        $decoded = json_decode((string) file_get_contents($path), true);
+        self::assertIsArray($decoded);
+        $frozenFiles = $decoded['frozen_files'] ?? null;
+        self::assertIsArray($frozenFiles);
+        // 范围、续编号、两库条目一起缩到 0015–0038，清单自身完全自洽
+        $decoded['retired_ranges'] = [['from' => '0015', 'to' => '0038', 'next_host_version' => '0039']];
+        $removed = [];
+        foreach (['pgsql', 'mysql'] as $dialect) {
+            $entries = $frozenFiles[$dialect] ?? null;
+            self::assertIsArray($entries);
+            foreach (array_keys($entries) as $name) {
+                if (preg_match('/^00(39|40)_/', (string) $name) === 1) {
+                    unset($entries[$name]);
+                    $removed[(string) $name] = true;
+                }
+            }
+            self::assertCount(48, $entries);
+            $frozenFiles[$dialect] = $entries;
+        }
+        $decoded['frozen_files'] = $frozenFiles;
+        file_put_contents($path, json_encode($decoded, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
 
+        $reasons = $this->reasons();
+        self::assertContains('RETIRED_RANGE_MISMATCH', $reasons);
+        self::assertContains('RETIRED_FILES_MISMATCH', $reasons);
+
+        self::assertCount(4, $removed);
+        foreach (array_keys($removed) as $name) {
+            unlink($this->dir . '/pg/' . $name);
+            unlink($this->dir . '/mysql/' . $name);
+        }
+        self::assertContains('FROZEN_FILE_MISSING', $this->reasons());
+    }
+
+    public function testManifestDigestChangedWithFileFailsClosed(): void
+    {
+        $name = '0040_add_ai_knowledge_chunk_org_collection_index.sql';
+        file_put_contents($this->dir . '/mysql/' . $name, "\n-- changed\n", FILE_APPEND);
+        $path = $this->dir . '/pg/retired-host-migrations.json';
+        $manifest = (string) file_get_contents($path);
+        file_put_contents($path, str_replace(
+            DBGATE_RETIRED_HASHES['mysql'][$name],
+            (string) hash_file('sha256', $this->dir . '/mysql/' . $name),
+            $manifest,
+        ));
+
+        $reasons = $this->reasons();
+        self::assertContains('RETIRED_FILES_MISMATCH', $reasons);
+        self::assertContains('FROZEN_BYTES_CHANGED', $reasons);
+    }
+
+    public function testRetiredAnchorCoversWholeDualDatabaseRange(): void
+    {
+        self::assertSame(['0015', '0040', '0041'], [DBGATE_RETIRED_FROM, DBGATE_RETIRED_TO, DBGATE_RETIRED_NEXT]);
+        foreach (['pgsql', 'mysql'] as $dialect) {
+            $names = array_keys(DBGATE_RETIRED_HASHES[$dialect]);
+            self::assertCount(52, $names);
+            for ($version = 15; $version <= 40; $version++) {
+                self::assertCount(2, preg_grep('/^' . sprintf('%04d', $version) . '_/', $names) ?: []);
+            }
+        }
+        self::assertSame([], array_values(array_filter(
+            $this->reasons(),
+            static fn (string $reason): bool => str_starts_with($reason, 'RETIRED_') || str_starts_with($reason, 'FROZEN_'),
+        )));
+    }
 }

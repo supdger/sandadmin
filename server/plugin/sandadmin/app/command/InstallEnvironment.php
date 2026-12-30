@@ -8,9 +8,7 @@ declare(strict_types=1);
 namespace plugin\sandadmin\app\command;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\DriverManager;
 use PDO;
-use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Module\Auth\AdminInitializer;
 use Sandadmin\Module\Setup\SetupEnvironment;
 
@@ -30,6 +28,11 @@ final class InstallEnvironment
     public static function envPath(): string
     {
         return SetupEnvironment::envPath();
+    }
+
+    public static function runtimePath(string $suffix = ''): string
+    {
+        return SetupEnvironment::runtimePath($suffix);
     }
 
     /** @return array<string, string> */
@@ -213,7 +216,7 @@ final class InstallEnvironment
      */
     public static function connectDbal(#[\SensitiveParameter] array $values): Connection
     {
-        return DriverManager::getConnection(DatabaseUrlParser::parse(self::databaseUrl($values)));
+        return SetupEnvironment::connectDbal($values);
     }
 
     /**

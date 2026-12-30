@@ -45,6 +45,7 @@ final readonly class DeptDeletion
     public function delete(int $deptId, ?int $expectedVersion = null): void
     {
         $this->connection->transactional(function () use ($deptId, $expectedVersion): void {
+            OrgWriteLock::acquire($this->connection);
             $locked = $this->depts->lockForUpdate($deptId);
             if ($locked === null) {
                 throw new DeptNotFoundException('dept does not exist or has been deleted');

@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:9d1a1abd950ba9c458ff0b080067cea7cd286ad32e9c449632f018d731480d10
+// 源哈希: sha256:1adbacf3b217bbc5bac1a3913f378a37455d81d2780cd1c53abf4a66268f8508
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -16,6 +16,7 @@ use Sandadmin\Http\FileController;
 use Sandadmin\Http\HealthController;
 use Sandadmin\Http\HostReadController;
 use Sandadmin\Http\LifecycleController;
+use Sandadmin\Http\LogController;
 use Sandadmin\Http\MeController;
 use Sandadmin\Http\MenuController;
 use Sandadmin\Http\MetricsController;
@@ -25,7 +26,6 @@ use Sandadmin\Http\PackageController;
 use Sandadmin\Http\SetupController;
 use Sandadmin\Http\TaskController;
 use Sandadmin\Http\UpdateProbeController;
-use Sandadmin\Module\Ai\AiAdminController;
 use Webman\Route;
 
 // Config::loadFromDir 会按 *.php 误包本表（只排除基名 route.php）：
@@ -36,21 +36,6 @@ if (!defined('SAND_CONTRACT_ROUTE_LOAD')) {
     return [];
 }
 
-Route::get('/api/admin/v1/ai/providers', [AiAdminController::class, 'providersIndex']);
-Route::post('/api/admin/v1/ai/providers', [AiAdminController::class, 'providersStore']);
-Route::get('/api/admin/v1/ai/providers/enabled', [AiAdminController::class, 'providerOptionsIndex']);
-Route::put('/api/admin/v1/ai/providers/{provider_id}', [AiAdminController::class, 'providersUpdate']);
-Route::delete('/api/admin/v1/ai/providers/{provider_id}', [AiAdminController::class, 'providersDestroy']);
-Route::post('/api/admin/v1/ai/providers/{provider_id}/test', [AiAdminController::class, 'providersTest']);
-Route::get('/api/admin/v1/ai/agents', [AiAdminController::class, 'agentsIndex']);
-Route::get('/api/admin/v1/ai/knowledge/collections', [AiAdminController::class, 'knowledgeCollectionsIndex']);
-Route::post('/api/admin/v1/ai/knowledge/search', [AiAdminController::class, 'knowledgeSearch']);
-Route::get('/api/admin/v1/ai/conversations', [AiAdminController::class, 'conversationsIndex']);
-Route::post('/api/admin/v1/ai/conversations', [AiAdminController::class, 'conversationsStore']);
-Route::post('/api/admin/v1/ai/conversations/stream', [AiAdminController::class, 'conversationsStream']);
-Route::put('/api/admin/v1/ai/conversations/{conversation_id}', [AiAdminController::class, 'conversationsUpdate']);
-Route::delete('/api/admin/v1/ai/conversations/{conversation_id}', [AiAdminController::class, 'conversationsDestroy']);
-Route::get('/api/admin/v1/ai/conversations/{conversation_id}/messages', [AiAdminController::class, 'conversationsMessages']);
 Route::get('/health/live', [HealthController::class, 'live']);
 Route::get('/health/ready', [HealthController::class, 'ready']);
 Route::get('/health/release', [HealthController::class, 'release']);
@@ -87,6 +72,7 @@ Route::get('/api/admin/v1/auth/captcha', [AuthController::class, 'captcha']);
 Route::post('/api/admin/v1/auth/captcha/verify', [AuthController::class, 'verifyCaptcha']);
 Route::post('/api/admin/v1/auth/login', [AuthController::class, 'login']);
 Route::post('/api/admin/v1/auth/logout', [AuthController::class, 'logout']);
+Route::post('/api/admin/v1/sudo/confirm', [AuthController::class, 'sudoConfirm']);
 Route::get('/api/admin/v1/auth/me', [AuthController::class, 'me']);
 Route::get('/api/admin/v1/auth/password-policy', [MeController::class, 'passwordPolicy']);
 Route::post('/api/admin/v1/auth/password/change', [MeController::class, 'changePassword']);
@@ -94,6 +80,9 @@ Route::get('/api/admin/v1/me', [MeController::class, 'me']);
 Route::get('/api/admin/v1/me/profile', [MeController::class, 'profile']);
 Route::put('/api/admin/v1/me/profile', [MeController::class, 'updateProfile']);
 Route::get('/api/admin/v1/me/menus', [MeController::class, 'menus']);
+Route::get('/api/admin/v1/login-logs', [LogController::class, 'loginLogs']);
+Route::get('/api/admin/v1/audit-logs', [LogController::class, 'auditLogs']);
+Route::get('/api/admin/v1/audit-logs/module-options', [LogController::class, 'auditModuleOptions']);
 Route::get('/api/admin/v1/menus/tree', [MenuController::class, 'tree']);
 Route::post('/api/admin/v1/menus/groups', [MenuController::class, 'storeGroup']);
 Route::post('/api/admin/v1/menus/links', [MenuController::class, 'storeLink']);

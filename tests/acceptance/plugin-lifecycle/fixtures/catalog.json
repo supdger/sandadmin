@@ -1,0 +1,40 @@
+{
+  "contract_version": "1.0.0",
+  "plugins": {
+    "main": {
+      "app": "sand-plc-main",
+      "compact": "sandplcmain",
+      "table_prefix": "sand_plc_main_",
+      "business_table": "sand_plc_main_entry",
+      "marker_table": "sand_plc_main_marker",
+      "requires": {},
+      "versions": {
+        "1.0.0": ["0001_create_entry"],
+        "1.1.0": ["0001_create_entry", "0002_create_marker"],
+        "1.2.0": ["0001_create_entry", "0002_create_marker", "0003_failure_probe"]
+      }
+    },
+    "base": {
+      "app": "sand-plc-base",
+      "compact": "sandplcbase",
+      "table_prefix": "sand_plc_base_",
+      "business_table": "sand_plc_base_entry",
+      "requires": {},
+      "versions": {
+        "1.0.0": ["0001_create_base_entry"]
+      }
+    },
+    "dependent": {
+      "app": "sand-plc-dependent",
+      "compact": "sandplcdependent",
+      "table_prefix": "sand_plc_dependent_",
+      "business_table": "sand_plc_dependent_entry",
+      "requires": {
+        "sand-plc-base": "^1.0.0"
+      },
+      "versions": {
+        "1.0.0": ["0001_create_dependent_entry"]
+      }
+    }
+  }
+}

@@ -17,7 +17,6 @@ use support\Log;
 use Webman\Bootstrap;
 use Webman\Config;
 use Webman\Middleware;
-use Webman\Route;
 use Webman\Util;
 use Workerman\Events\Select;
 use Workerman\Worker;
@@ -42,11 +41,14 @@ if ($worker) {
     }, time());
 }
 
-if (class_exists('Dotenv\Dotenv') && file_exists(base_path(false) . '/.env')) {
+$setupLayout = \Sandadmin\Module\Setup\SetupLayout::fromServerRoot(base_path(false));
+if (class_exists('Dotenv\Dotenv') && file_exists($setupLayout->envFile)) {
+    $envDirectory = dirname($setupLayout->envFile);
+    $envName = basename($setupLayout->envFile);
     if (method_exists('Dotenv\Dotenv', 'createUnsafeMutable')) {
-        Dotenv::createUnsafeMutable(base_path(false))->load();
+        Dotenv::createUnsafeMutable($envDirectory, $envName)->load();
     } else {
-        Dotenv::createMutable(base_path(false))->load();
+        Dotenv::createMutable($envDirectory, $envName)->load();
     }
 }
 
@@ -59,31 +61,81 @@ require_once __DIR__ . '/gssencmode.php';
 defined('SAND_DEV_BUILD') || define('SAND_DEV_BUILD', is_file(base_path() . '/.sand-dev-build'));
 // SAND-DEV-END
 
+// 内核落位与双模互斥预检：在任何内核配置、中间件与路由加载之前执行（fail-closed）。
+if (!class_exists(\Sandadmin\Bootstrap\KernelLocationGuard::class)) {
+    throw new \RuntimeException('SandAdmin 内核缺失：未检测到可用内核源码或正式发包内核，拒绝启动。');
+}
+$kernelPaths = \Sandadmin\Bootstrap\KernelLocationGuard::assert(base_path());
+// 主进程首次验证后代次被冻结在进程启动上下文；Worker fork 继承这份快照，不再重读激活指针。
+$assemblySnapshot = \Sandadmin\Infra\AssemblyConfig::snapshot()
+    ?? \Sandadmin\Infra\AssemblyIntegrityGuard::verify($kernelPaths);
+
 Config::clear();
-support\App::loadAllConfig(['route']);
+if ($assemblySnapshot !== null) {
+    \Sandadmin\Infra\AssemblyConfig::mount($assemblySnapshot, ['route']);
+} else {
+    support\App::loadAllConfig(['route']);
+    // 正式发包模式（模式 V）下内核位于 vendor/，需显式挂载其 config/ 到 plugin.sandadmin 命名空间。
+    if ($kernelPaths->isVendor() && is_dir($kernelPaths->kernelConfigDir())) {
+        Config::load($kernelPaths->kernelConfigDir(), ['route'], 'plugin.sandadmin');
+    }
+    // 自定义 SAND_PLUGIN_DIR 指向非默认目录时，补充加载业务插件配置。
+    $defaultPluginDir = rtrim(str_replace('\\', '/', base_path() . '/plugin'), '/');
+    if ($kernelPaths->pluginDir() !== $defaultPluginDir && is_dir($kernelPaths->pluginDir())) {
+        foreach (Util::scanDir($kernelPaths->pluginDir(), false) as $pluginName) {
+            if ($pluginName === 'sandadmin') {
+                continue;
+            }
+            $pluginConfigDir = $kernelPaths->pluginDir($pluginName . '/config');
+            if (is_dir($pluginConfigDir)) {
+                Config::load($pluginConfigDir, ['route'], "plugin.$pluginName");
+            }
+        }
+    }
+}
+// 停用插件不得执行任何启动代码：下面各装载段跳过账本未启用的插件包。
+$blockedPlugins = \Sandadmin\Bootstrap\PluginActivation::blocked($kernelPaths);
 if ($timezone = config('app.default_timezone')) {
     date_default_timezone_set($timezone);
 }
 
 foreach (config('autoload.files', []) as $file) {
+    if ($assemblySnapshot !== null) {
+        require_once \Sandadmin\Infra\AssemblyFileStream::uriFor($file);
+        continue;
+    }
     include_once $file;
 }
 foreach (config('plugin', []) as $firm => $projects) {
+    if (isset($blockedPlugins[$firm])) {
+        continue;
+    }
     foreach ($projects as $name => $project) {
         if (!is_array($project)) {
             continue;
         }
         foreach ($project['autoload']['files'] ?? [] as $file) {
+            if ($assemblySnapshot !== null) {
+                require_once \Sandadmin\Infra\AssemblyFileStream::uriFor($file);
+                continue;
+            }
             include_once $file;
         }
     }
     foreach ($projects['autoload']['files'] ?? [] as $file) {
+        if ($assemblySnapshot !== null) {
+            require_once \Sandadmin\Infra\AssemblyFileStream::uriFor($file);
+            continue;
+        }
         include_once $file;
     }
 }
 
 Middleware::load(config('middleware', []));
 foreach (config('plugin', []) as $firm => $projects) {
+    if (isset($blockedPlugins[$firm])) {
+        continue;
+    }
     foreach ($projects as $name => $project) {
         if (!is_array($project) || $name === 'static') {
             continue;
@@ -109,6 +161,9 @@ foreach (config('bootstrap', []) as $className) {
 }
 
 foreach (config('plugin', []) as $firm => $projects) {
+    if (isset($blockedPlugins[$firm])) {
+        continue;
+    }
     foreach ($projects as $name => $project) {
         if (!is_array($project)) {
             continue;
@@ -124,6 +179,7 @@ foreach (config('plugin', []) as $firm => $projects) {
             $className::start($worker);
         }
     }
+
     foreach ($projects['bootstrap'] ?? [] as $className) {
         /** @var string $className */
         if (!class_exists($className)) {
@@ -137,32 +193,50 @@ foreach (config('plugin', []) as $firm => $projects) {
     }
 }
 
-// 插件路由入口不再扫目录，走契约构建期生成的 JSON 清单
-// （plugin/sandadmin/config/plugin-routes.generated.json，不用 require 装载——
-// 变量路径会被 TypePHP 门禁判动态加载）；无契约片段的插件
-// 在清单里仍指向旧 config/route.php，由构建期 warning 记录。
+if ($assemblySnapshot !== null) {
+    \Sandadmin\Infra\AssemblyRoute::load([]);
+
+    return;
+}
+
+// 插件路由入口走契约构建期 JSON 清单，不用 require 变量路径，避免触碰 TypePHP 动态加载禁令。
 $paths = [config_path()];
-$pluginRouteManifest = base_path() . '/plugin/sandadmin/config/plugin-routes.generated.json';
+$pluginRouteManifest = $kernelPaths->kernelConfigDir('plugin-routes.generated.json');
 if (is_file($pluginRouteManifest)) {
     $manifestRaw = file_get_contents($pluginRouteManifest);
     $manifest = $manifestRaw === false ? null : json_decode($manifestRaw, true);
-    $pluginRoutes = is_array($manifest) && is_array($manifest['routes'] ?? null) ? $manifest['routes'] : [];
+    if (!is_array($manifest) || !is_array($manifest['routes'] ?? null)) {
+        throw new \RuntimeException('插件路由清单缺失、损坏或缺少 routes 登记，拒绝启动：' . $pluginRouteManifest);
+    }
+    $pluginRoutes = $manifest['routes'];
     foreach ($pluginRoutes as $entry) {
         if (!is_string($entry)) {
             continue;
         }
-        $dir = base_path() . '/' . dirname($entry);
+        $dir = $entry === 'plugin/sandadmin/config/route.php'
+            ? $kernelPaths->kernelConfigDir()
+            : $kernelPaths->hostRoot(dirname($entry));
         if (is_dir($dir)) {
             $paths[] = $dir;
         }
     }
 } else {
-    // 清单缺失时回退旧扫描，避免升级途中的半成品状态起不来
-    $directory = base_path() . '/plugin';
-    foreach (Util::scanDir($directory) as $path) {
-        if (is_dir($path = "$path/config")) {
-            $paths[] = $path;
+    if (\Sandadmin\Infra\BuildKind::compiled($kernelPaths)) {
+        throw new \RuntimeException('生产构建缺少插件路由清单（plugin-routes.generated.json），拒绝回退扫描 plugin 目录。');
+    }
+    // 仅开发构建在清单缺失时回退扫描，避免升级途中的半成品状态起不来
+    if ($kernelPaths->isVendor() && is_dir($kernelPaths->kernelConfigDir())) {
+        $paths[] = $kernelPaths->kernelConfigDir();
+    }
+    if (is_dir($kernelPaths->pluginDir())) {
+        foreach (Util::scanDir($kernelPaths->pluginDir()) as $path) {
+            if (is_dir($path = "$path/config")) {
+                $paths[] = $path;
+            }
         }
     }
 }
-Route::load($paths);
+\Sandadmin\Infra\HostRoute::load(array_values(array_filter(
+    $paths,
+    static fn (string $path): bool => !\Sandadmin\Bootstrap\PluginActivation::skipsRouteFile($path . '/route.php', $blockedPlugins),
+)));

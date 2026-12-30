@@ -330,6 +330,16 @@ export const mockPermissionTree: PermissionGroup[] = [
         ],
       },
       {
+        menu_key: 'system:login-log',
+        title: '登录日志',
+        actions: [{ code: 'system:login-log:index', action: 'index', label: '查看' }],
+      },
+      {
+        menu_key: 'system:audit-log',
+        title: '操作日志',
+        actions: [{ code: 'system:audit-log:index', action: 'index', label: '查看' }],
+      },
+      {
         menu_key: 'system:task',
         title: '任务中心',
         actions: [{ code: 'system:task:index', action: 'index', label: '查看' }],
@@ -350,28 +360,11 @@ export const mockPermissionTree: PermissionGroup[] = [
       },
     ],
   },
-  {
-    group_key: 'ai',
-    group_title: 'SandAI',
-    menus: [
-      {
-        menu_key: 'ai:provider',
-        title: '模型供应商',
-        actions: [
-          { code: 'ai:provider:index', action: 'index', label: '查看' },
-          { code: 'ai:provider:create', action: 'create', label: '新增' },
-          { code: 'ai:provider:update', action: 'update', label: '编辑' },
-          { code: 'ai:provider:delete', action: 'delete', label: '删除' },
-          { code: 'ai:provider:test', action: 'test', label: '测试连接' },
-        ],
-      },
-    ],
-  },
 ];
 
 export function buildMenuTree(): MenuTree {
   return {
-    menu_version: 7,
+    menu_version: 8,
     items: [
       {
         key: 'home',
@@ -397,6 +390,8 @@ export function buildMenuTree(): MenuTree {
           { key: 'system:post', type: 'page', title: '岗位管理', icon: 'idcard', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/post' },
           { key: 'system:role', type: 'page', title: '角色权限', icon: 'safe', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/role' },
           { key: 'system:menu', type: 'page', title: '菜单管理', icon: 'menu', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/menu' },
+          { key: 'system:login-log', type: 'page', title: '登录日志', icon: 'clock', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/logs/login' },
+          { key: 'system:audit-log', type: 'page', title: '操作日志', icon: 'list', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/logs/audit' },
         ],
       },
       {
@@ -411,20 +406,6 @@ export function buildMenuTree(): MenuTree {
           { key: 'system:dict', type: 'page', title: '选项管理', icon: 'list', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/data/dict' },
           { key: 'system:file', type: 'page', title: '文件管理', icon: 'folder', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/data/file' },
           { key: 'system:announcement', type: 'page', title: '公告管理', icon: 'bell', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/data/notice' },
-        ],
-      },
-      {
-        key: 'ai',
-        type: 'group',
-        title: 'SandAI',
-        icon: 'star',
-        source: { kind: 'system' },
-        visible: true,
-        locked: { move: false, hide: false },
-        children: [
-          { key: 'ai:conversation', type: 'page', title: 'AI 对话工作台', icon: 'mail', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ai/workbench' },
-          { key: 'ai:provider', type: 'page', title: '模型供应商', icon: 'setting', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/system/ai/providers' },
-          { key: 'ai:knowledge', type: 'page', title: '知识库管理', icon: 'book', source: { kind: 'system' }, visible: true, locked: { move: false, hide: false }, url: '/ai/knowledge' },
         ],
       },
       {

@@ -2,10 +2,14 @@
 !.github/workflows/
 !.github/CODEOWNERS
 !.github/workflows/dependency-audit.yml
-/docs/
 
-# Composer-generated private runtime configuration
+# Local environment secrets
+/.env
+/.env.compose
 
 # Internal dev-process artifacts (repo-content-hygiene: not for repo consumers)
 /openspec/
 /dist/
+
+# 包管理器本地缓存
+.pnpm-store/

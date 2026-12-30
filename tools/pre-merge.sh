@@ -6,6 +6,8 @@
 #   tools/pre-merge.sh                    # 同 --fast
 #   tools/pre-merge.sh --fast             # 快档：php -l + 模块测试目录检查
 #                                         #       + 契约一致性 + 路由权限门禁
+#                                         #       + 生产部署基线（附件鉴权/witness/日志容量）
+#                                         #       + 生产 Compose 模板渲染与首装脚本检查
 #                                         #       + 危险函数白名单扫描
 #                                         #       + 输入输出三条禁令扫描
 #                                         #       + 出站 HTTP 原语扫描
@@ -119,6 +121,14 @@ php tools/contract-build --check || fail "contract-build --check"
 step "路由权限门禁（x-permission 声明 + handler 判定 + dev 路由）"
 php tools/check-route-permission.php || fail "check-route-permission"
 
+# ---------- 4.1 生产部署基线 ----------
+step "生产部署基线（附件鉴权、witness 挂载、MySQL TLS、日志容量）"
+php tools/check-production-baseline.php || fail "check-production-baseline"
+
+# ---------- 4.2 生产 Compose 模板渲染与首装脚本 ----------
+step "生产 Compose 模板渲染与首装脚本（bash -n + docker compose config）"
+bash tests/prod-compose-template-test.sh || fail "prod-compose-template-test"
+
 # ---------- 5. 危险函数白名单扫描 ----------
 step "危险函数白名单扫描"
 (cd server && php plugin/sandadmin/tests/security/scan-dangerous-functions.php) || fail "scan-dangerous-functions"
@@ -142,6 +152,13 @@ bash tests/pre-merge-db-config-test.sh || fail "pre-merge-db-config-test"
 # ---------- 9. dev-only 引用门禁 ----------
 step "dev-only 引用门禁（tools/dev-only-paths.txt）"
 php tools/check-dev-refs.php || fail "check-dev-refs"
+
+# ---------- 8.2 核心纯净度与发行制品门禁自测 ----------
+step "核心纯净度与发行制品检查器自测（含 strict 阻断夹具）"
+php tests/purity/run.php || fail "tests/purity/run.php"
+
+# strict 阻断门禁在 merge-gates.yml 的 purity-release-gates job 中，使用
+# PG/MySQL 真实空安装实表证据执行；本地快档不用手写表名夹具替代。
 
 # ---------- 9. 双库迁移内容门禁 ----------
 step "双库迁移内容门禁（连续序号、配对、冻结摘要、结构单元、外键同型）"

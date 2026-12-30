@@ -49,7 +49,12 @@ final class SetupEnvironment
 
     public static function envPath(): string
     {
-        return self::serverRoot() . '/.env';
+        return SetupLayout::fromServerRoot(self::serverRoot())->envFile;
+    }
+
+    public static function runtimePath(string $suffix = ''): string
+    {
+        return SetupLayout::fromServerRoot(self::serverRoot())->runtimePath($suffix);
     }
 
     /**
@@ -550,6 +555,30 @@ final class SetupEnvironment
     }
 
     /**
+     * 检查传入的 .env 键值表是否混入固定框架配置项（违反「.env 只放环境差异项」铁律）。
+     * 返回不该出现在 .env 中的非法键名列表。
+     *
+     * @param array<string, string> $values
+     * @return list<string>
+     */
+    public static function forbiddenEnvKeys(array $values): array
+    {
+        $forbidden = [];
+        foreach (array_keys($values) as $key) {
+            if (in_array($key, [
+                'SAND_ADMIN_TOTP_REQUIRED',
+                'SAND_SECURITY_LOG_RETENTION_DAYS',
+                'SAND_SKIP_SIGNATURE_VERIFY',
+                'SAND_ALLOW_UNSIGNED_PLUGIN',
+            ], true)) {
+                $forbidden[] = $key;
+            }
+        }
+
+        return $forbidden;
+    }
+
+    /**
      * @param array<string, string> $values
      * @return list<string>
      */
@@ -676,7 +705,12 @@ final class SetupEnvironment
      */
     public static function connectDbal(#[\SensitiveParameter] array $values): Connection
     {
-        return DriverManager::getConnection(DatabaseUrlParser::parse(self::databaseUrl($values)));
+        $params = DatabaseUrlParser::parse(self::databaseUrl($values));
+        // Doctrine 的 pdo_mysql DSN 只保留 host/port/dbname/charset；TLS 参数必须作为
+        // PDO driverOptions 传入，否则初始管理员链路会退成明文并被 require_secure_transport 拒绝。
+        $params['driverOptions'] = self::databaseTransport($values)->pdoOptions();
+
+        return DriverManager::getConnection($params);
     }
 
     /**

@@ -60,6 +60,8 @@ final class PluginHttpEntryTest extends TestCase
                 'method' => 'GET',
                 'path' => '/plugin/inventory/notes',
                 'handler' => self::HANDLER,
+                'permission_kind' => 'single',
+                'permission_codes' => ['sand_inventory:note:read'],
             ]],
         ], JSON_UNESCAPED_SLASHES));
         try {
@@ -68,6 +70,10 @@ final class PluginHttpEntryTest extends TestCase
             self::assertSame('inventory', $catalog->pluginForHttp('GET', '/plugin/inventory/notes', self::HANDLER));
             self::assertNull($catalog->pluginForHttp('GET', '/plugin/inventory/notes', 'plugin\\inventory\\controller\\NoteController::forged'));
             self::assertTrue($catalog->hasHttpRoute('GET', '/plugin/inventory/notes'));
+            self::assertSame(
+                ['kind' => 'single', 'codes' => ['sand_inventory:note:read']],
+                $catalog->httpPermission('GET', '/plugin/inventory/notes', self::HANDLER),
+            );
         } finally {
             @unlink($file);
         }

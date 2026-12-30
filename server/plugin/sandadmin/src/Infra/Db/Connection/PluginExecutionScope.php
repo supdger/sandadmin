@@ -212,6 +212,11 @@ final class PluginExecutionScope
         return $this->plugins === $registry;
     }
 
+    public function enabledVersion(string $pluginCode): ?string
+    {
+        return $this->plugins->enabledVersion($pluginCode);
+    }
+
     private function assertExecutable(string $pluginCode): void
     {
         if (preg_match('/^[a-z][a-z0-9\-]{0,63}$/', $pluginCode) !== 1) {

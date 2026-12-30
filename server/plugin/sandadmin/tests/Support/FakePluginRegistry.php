@@ -8,12 +8,18 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Support;
 
 use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Module\Package\PluginSnapshot;
 
 /** 内存版 PluginRegistry：单元测试用，连 row 状态一起记，方便断言 uninstalled。 */
 final class FakePluginRegistry implements PluginRegistry
 {
-    /** @var array<string, array{name: string, version: string, sha256: string, state: string}> */
+    /** @var array<string, array{name: string, version: string, sha256: string, state: string, state_version: int}> */
     private array $rows = [];
+
+    private bool $restoreFails = false;
+
+    /** 账本记完卸载后立即回调，故障注入用。 */
+    public ?\Closure $onUninstall = null;
 
     public function installedVersion(string $app): ?string
     {
@@ -49,25 +55,30 @@ final class FakePluginRegistry implements PluginRegistry
 
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
+        $state = $this->stateOf($app) ?? 'uninstalled';
         $this->rows[$app] = [
             'name' => $name,
             'version' => $version,
             'sha256' => $manifestSha256,
-            'state' => 'enabled',
+            'state' => $state === 'uninstalled' ? 'disabled' : $state,
+            'state_version' => ($this->rows[$app]['state_version'] ?? 0) + 1,
         ];
     }
 
-    public function recordEnable(string $app): void
+    public function recordEnable(string $app, ?int $expectedStateVersion = null): void
     {
-        if (isset($this->rows[$app])) {
+        if (($this->rows[$app]['state'] ?? null) === 'disabled'
+            && ($expectedStateVersion === null || $this->rows[$app]['state_version'] === $expectedStateVersion)) {
             $this->rows[$app]['state'] = 'enabled';
+            ++$this->rows[$app]['state_version'];
         }
     }
 
     public function recordDisable(string $app): void
     {
-        if (isset($this->rows[$app])) {
+        if (($this->rows[$app]['state'] ?? null) === 'enabled') {
             $this->rows[$app]['state'] = 'disabled';
+            ++$this->rows[$app]['state_version'];
         }
     }
 
@@ -80,6 +91,47 @@ final class FakePluginRegistry implements PluginRegistry
         }
         if (isset($this->rows[$app])) {
             $this->rows[$app]['state'] = 'uninstalled';
+            ++$this->rows[$app]['state_version'];
+        }
+        $this->onUninstall?->__invoke();
+    }
+
+    public function snapshot(string $app): ?PluginSnapshot
+    {
+        $row = $this->rows[$app] ?? null;
+
+        return $row === null ? null : new PluginSnapshot(
+            $row['name'],
+            $row['version'],
+            $row['sha256'],
+            $row['state'],
+            $row['state'] === 'enabled' ? 'enabled' : 'disabled',
+            null,
+            $row['state_version'],
+        );
+    }
+
+    public function failRestore(bool $fails = true): void
+    {
+        $this->restoreFails = $fails;
+    }
+
+    public function restore(string $app, PluginSnapshot $snapshot, ?int $expectedStateVersion = null): void
+    {
+        if ($this->restoreFails) {
+            throw new \RuntimeException('注入账本回写故障');
+        }
+        if (isset($this->rows[$app])) {
+            if ($expectedStateVersion !== null && $this->rows[$app]['state_version'] !== $expectedStateVersion) {
+                throw new \RuntimeException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
+            }
+            $this->rows[$app] = [
+                'name' => $snapshot->name,
+                'version' => $snapshot->version,
+                'sha256' => $snapshot->manifestSha256,
+                'state' => $snapshot->state,
+                'state_version' => $this->rows[$app]['state_version'] + 1,
+            ];
         }
     }
 

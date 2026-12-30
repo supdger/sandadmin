@@ -41,8 +41,8 @@ import { confirmAction, confirmDanger } from '@/lib/confirmAction';
 const URL_FIELDS: UrlQueryFields = {
   keyword: {},
   status: {},
-  page: { defaultValue: 1 },
-  page_size: { defaultValue: 10 },
+  page: { kind: 'number', defaultValue: 1 },
+  page_size: { kind: 'number', defaultValue: 10 },
 };
 
 export function PostsPage() {

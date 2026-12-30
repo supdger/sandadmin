@@ -20,7 +20,7 @@ final class ContractIntegrityGuard implements Bootstrap
     public static function start(mixed $worker): void
     {
         try {
-            GeneratedIntegrity::assert(base_path());
+            GeneratedIntegrity::assert(base_path(), null, KernelLocationGuard::assert(base_path())->pluginDir());
         } catch (RuntimeException $error) {
             // bootstrap 异常会让进程退出；先把原因打到 stderr 再抛
             \Sandadmin\Bootstrap\Stderr::write('[contract] ' . $error->getMessage() . PHP_EOL);

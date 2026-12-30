@@ -1,7 +1,7 @@
 import '@douyinfe/semi-ui/react19-adapter';
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -22,6 +22,12 @@ function renderPage() {
       </MemoryRouter>
     </QueryClientProvider>,
   );
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
 }
 
 /** 找到包含指定文本的表格行。 */
@@ -77,6 +83,24 @@ describe('DictPage', () => {
     expect(screen.getAllByText('系统自带').length).toBeGreaterThan(0);
   });
 
+  it('清空搜索后旧关键词不会过一会儿又回来', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    const input = await screen.findByPlaceholderText('搜索选项组');
+    await userEvent.type(input, '不存在');
+    expect(await screen.findByText('没有找到这个选项组')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '清空搜索' }));
+    await act(async () => {
+      await sleep(450);
+    });
+
+    expect(input).toHaveValue('');
+    expect(screen.queryByText('没有找到这个选项组')).not.toBeInTheDocument();
+    expect(await screen.findByText('客户来源')).toBeInTheDocument();
+  });
+
   it('creates a new option group', async () => {
     setToken('mock-admin-token');
     renderPage();
@@ -97,6 +121,41 @@ describe('DictPage', () => {
     expect(await screen.findByText('这个组还没有选项')).toBeInTheDocument();
     // 左栏与右侧标题都会出现组名。
     expect((await screen.findAllByText('回访渠道')).length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('creates explicit codes, shows them, and maps duplicate errors back to fields', async () => {
+    setToken('mock-admin-token');
+    renderPage();
+
+    await screen.findByText('客户来源');
+    await userEvent.click(screen.getByRole('button', { name: /添加选项组/ }));
+    await userEvent.type(await screen.findByPlaceholderText('例如：客户来源'), '回款渠道');
+    await userEvent.type(screen.getByPlaceholderText('例如：customer_source'), 'payment_channel');
+    await clickDialogButton('保存');
+
+    expect(await screen.findByText('组编码：payment_channel')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /添加选项组/ }));
+    await userEvent.type(await screen.findByPlaceholderText('例如：客户来源'), '另一个渠道组');
+    await userEvent.type(screen.getByPlaceholderText('例如：customer_source'), 'payment_channel');
+    await clickDialogButton('保存');
+    expect(await screen.findByText('这个编码已经用过了')).toBeInTheDocument();
+    await clickDialogButton('取消');
+
+    await userEvent.click(await screen.findByText('客户来源'));
+    await screen.findByText('电话咨询');
+    expect(screen.getByText('v_item-src-1')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '添加选项' }));
+    await userEvent.type(await screen.findByPlaceholderText('例如：展会'), '直播带货');
+    await userEvent.type(screen.getByPlaceholderText('例如：exhibition'), 'live_streaming');
+    await clickDialogButton('保存');
+    expect(await screen.findByText('live_streaming')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: '添加选项' }));
+    await userEvent.type(await screen.findByPlaceholderText('例如：展会'), '直播别名');
+    await userEvent.type(screen.getByPlaceholderText('例如：exhibition'), 'live_streaming');
+    await clickDialogButton('保存');
+    expect(await screen.findByText('这个编码已经用过了')).toBeInTheDocument();
   });
 
   it('warns before deleting an option that may be in use', async () => {
