@@ -1,20 +1,21 @@
 # 本机自动巡检审合最新快照
 
-- 更新时间：2026-12-30 18:41:08 EST
+- 更新时间：2026-12-30 19:10:15 EST
 - 本轮合入主干：无
-- 本轮退回/未合：#255(Sol_reject)
+- 本轮退回/未合：#264(Sol_reject)
 
-## Sol 批次 (255)
+## Sol 批次 (264)
 - 审定顺序：MERGE_ORDER: NONE
 
 MERGE_ORDER: NONE
 
-**PR #255 · P1 阻断：迁移未结案时，宿主可执行新版插件。** 升级先将新版放入运行目录，再执行数据库迁移和登记。宿主只检查清单是否存在及旧账本是否启用，因此开发宿主热重载或重启后，新版可在旧结构或部分迁移的结构上运行。迁移失败保留新版目录时，这个窗口会持续到恢复结案。[PackageExecutor.php:418–451](https://github.com/supdger/sandadmin/blob/d158731dfa4258871f48e3ac7bfacdf90906a450/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php#L418-L451) · [PackageExecutor.php:741–754](https://github.com/supdger/sandadmin/blob/d158731dfa4258871f48e3ac7bfacdf90906a450/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php#L741-L754) · [PluginActivation.php:332–342](https://github.com/supdger/sandadmin/blob/d158731dfa4258871f48e3ac7bfacdf90906a450/server/plugin/sandadmin/src/Bootstrap/PluginActivation.php#L332-L342)
+**PR #264 — 不通过，确认 1 项 P1。** 已核验 `8cfd656` 相对本地 `origin/main`（`c5e8199`）的实际差异。Git 三方检查显示零冲突。
 
-**最低验收标准**：在 MySQL 8.4 和 PostgreSQL 上分别验证已启用插件的升级。在迁移等待或中断后，宿主启动、热重载、请求和后台任务均不得执行新版。迁移、账本和契约产物一致并结案后，才恢复原有启用状态。
+- **P1｜PostgreSQL 插件迁移可越过表所有权校验。** 校验器沿用 MySQL 的分句规则，可能把 PostgreSQL 的多条语句当作一条，只核验首条语句的目标。执行器仍提交原始 SQL，事后仅核对插件声明管理的对象，因此宿主或其他插件的数据可能被改动。 [校验入口，第 54 行](https://github.com/supdger/sandadmin/blob/8cfd656ec72e1f3ab2193ec112e916bd834a9586/server/plugin/sandadmin/src/Module/Package/PluginMigrationSqlValidator.php#L54) · [分句规则，第 64 行](https://github.com/supdger/sandadmin/blob/8cfd656ec72e1f3ab2193ec112e916bd834a9586/server/plugin/sandadmin/src/Infra/Migration/SqlStatementSplitter.php#L64) · [执行入口，第 717 行](https://github.com/supdger/sandadmin/blob/8cfd656ec72e1f3ab2193ec112e916bd834a9586/server/plugin/sandadmin/src/Infra/Migration/MigrationRunner.php#L717) · [PostgreSQL 官方词法规则](https://www.postgresql.org/docs/17/sql-syntax-lexical.html#SQL-SYNTAX-STRINGS-ESCAPE)
+- **最低验收标准**：按实际数据库方言分句，逐条完整校验，遇到无法完整解析的语句时拒绝执行。双库回归须证明 PostgreSQL 在执行前拒绝越权语句、宿主和其他插件数据保持原样，MySQL 可执行注释仍被拦截。
 
-已核对实际 diff 及最新源码。`origin/main`（`c5e81994`）是 PR 头（`d158731d`）的祖先，Git 层面可快进且无冲突。同一头提交的依赖审计、安全回归及双库集成 CI 均绿，源码审查未确认其他 P0/P1。本轮仅只读核验，工作树保持干净，未本地重跑集成测试，未合并或部署。[合并门禁](https://github.com/supdger/sandadmin/actions/runs/52859357024) · [依赖审计](https://github.com/supdger/sandadmin/actions/runs/52859357004)
+队列并发、租约恢复、权限复核和宿主装配未发现其他 P0/P1。两库的 `0103` 均有升级及回退脚本。本轮为静态只读审查，未改动仓库、执行测试、合并或部署。CI 全绿采用题示状态，GitHub CLI 未能在线复核。
 
-主 Agent 实际为 `gpt-6.2-sol / high / openai`。子任务 `solhigh__archive_and_trust`、`solhigh__migration_dual_db`、`solhigh__lifecycle_recovery`、`solhigh__merge_and_contracts` 的请求配置均为 `gpt-6.1-sol / high`，实际记录均为 `gpt-6.1-sol / high / openai`。
+模型记录均为 OpenAI。主 Agent 为 `gpt-6.2-sol / high`。`solhigh__migration`、`solhigh__lifecycle`、`solhigh__assembly` 请求与实际均为 `gpt-6.1-sol / high`。`astramedium__pg_review` 请求与实际均为 `gpt-6-astra / medium`。
 
 === RUN COMPLETE ===
