@@ -15,6 +15,13 @@ use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Module\Auth\SudoService;
+use Sandadmin\Module\Lifecycle\DatabaseSudoStore;
+use Sandadmin\Module\Lifecycle\DatabaseSudoVerifier;
+use Sandadmin\Module\Lifecycle\LifecycleRequestBinding;
+use Sandadmin\Module\Lifecycle\SudoException;
+use Sandadmin\Module\Lifecycle\SudoOperation;
+use Sandadmin\Module\Lifecycle\SudoScope;
+use Sandadmin\Module\Lifecycle\SudoService as LifecycleSudoService;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgException;
@@ -46,9 +53,14 @@ final class PackageOps
 
     private readonly LifecycleAuthorization $authorization;
 
+    /**
+     * @param list<string>|null $trustedCidrs
+     */
     public function __construct(
         private readonly Connection $connection,
         ?LifecycleAuthorization $authorization = null,
+        private readonly ?LifecycleSudoService $sudoService = null,
+        private readonly ?array $trustedCidrs = null,
     ) {
         $this->authorization = $authorization ?? new SessionLifecycleAuthorization($connection);
     }
@@ -168,9 +180,9 @@ final class PackageOps
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
-    public function uninstall(string $code, bool $deletePluginRow, OrgActor $actor, string $requestId): array
+    public function uninstall(string $code, bool $deletePluginRow, OrgActor $actor, string $requestId, ?PackageWriteProof $proof = null): array
     {
-        $denied = $this->guard($actor, $requestId, false);
+        $denied = $this->guard($actor, $requestId, false, $proof === null);
         if ($denied !== null) {
             return $denied;
         }
@@ -180,7 +192,7 @@ final class PackageOps
         }
         $current = $this->installedVersion($code);
 
-        return $this->enqueue($actor, 'plugin_uninstall', $code, 'official', $current, null, $deletePluginRow, null, null, $requestId);
+        return $this->enqueue($actor, 'plugin_uninstall', $code, 'official', $current, null, $deletePluginRow, null, null, $requestId, null, $proof);
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
@@ -273,7 +285,7 @@ final class PackageOps
     }
 
     /** @return array{status: int, body: array<string, mixed>}|null */
-    private function guard(OrgActor $actor, string $requestId, bool $update): ?array
+    private function guard(OrgActor $actor, string $requestId, bool $update, bool $sessionSudo = true): ?array
     {
         if ($actor->userId <= 0) {
             return ApiOutcome::fail(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', [], $requestId);
@@ -293,31 +305,33 @@ final class PackageOps
         if ($busy !== false && $busy !== null) {
             return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_BUSY, '刚才已经有别的安装或升级开始了，做完后再试', [], $requestId);
         }
-        try {
-            (new SudoService($this->connection, new OrgAudit($this->connection)))->assertActive($actor);
-        } catch (OrgException $error) {
-            if ($error->errorCode === ErrorCodeRegistry::SUDO_REQUIRED) {
-                try {
-                    (new OrgAudit($this->connection))->record(
-                        $actor,
-                        'security',
-                        'sudo-required',
-                        ErrorText::detail('audit_sudo_denied'),
-                        $update ? 'system' : 'plugin',
-                        $update ? 'host' : 'package',
-                        ErrorText::detail($update ? 'audit_system_update_label' : 'audit_plugin_operation_label'),
-                        $requestId,
-                        null,
-                        null,
-                        ['result' => 'denied', 'code' => $error->errorCode],
-                        false,
-                    );
-                } catch (\Throwable $auditError) {
-                    error_log('高危操作 sudo 拒绝审计失败 ' . $auditError::class . ': ' . $auditError->getMessage());
+        if ($sessionSudo) {
+            try {
+                (new SudoService($this->connection, new OrgAudit($this->connection)))->assertActive($actor);
+            } catch (OrgException $error) {
+                if ($error->errorCode === ErrorCodeRegistry::SUDO_REQUIRED) {
+                    try {
+                        (new OrgAudit($this->connection))->record(
+                            $actor,
+                            'security',
+                            'sudo-required',
+                            ErrorText::detail('audit_sudo_denied'),
+                            $update ? 'system' : 'plugin',
+                            $update ? 'host' : 'package',
+                            ErrorText::detail($update ? 'audit_system_update_label' : 'audit_plugin_operation_label'),
+                            $requestId,
+                            null,
+                            null,
+                            ['result' => 'denied', 'code' => $error->errorCode],
+                            false,
+                        );
+                    } catch (\Throwable $auditError) {
+                        error_log('高危操作 sudo 拒绝审计失败 ' . $auditError::class . ': ' . $auditError->getMessage());
+                    }
                 }
-            }
 
-            return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+                return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId);
+            }
         }
 
         return null;
@@ -364,6 +378,7 @@ final class PackageOps
         ?int $packageFileId,
         string $requestId,
         ?string $packageSha256 = null,
+        ?PackageWriteProof $proof = null,
     ): array {
         $unsupported = $this->rejectUnexecutable($kind, $requestId);
         if ($unsupported !== null) {
@@ -377,6 +392,45 @@ final class PackageOps
         }
         // 网页与 CLI 都登记同一种统一生命周期申请；网页进程绝不在这里直接执行包。
         $clientKey = 'pkg_' . bin2hex(random_bytes(16));
+        $binding = null;
+        if ($proof !== null) {
+            if (!PackageWriteProof::validKey($proof->clientKey)) {
+                return ApiOutcome::fail(
+                    422,
+                    ErrorCodeRegistry::VALIDATION_FAILED,
+                    ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED),
+                    ['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]],
+                    $requestId,
+                );
+            }
+            if (!PackageGate::isTrustedNetwork($proof->clientIp, $this->trustedCidrs)) {
+                return ApiOutcome::fail(403, ErrorCodeRegistry::NETWORK_BOUNDARY_REJECTED, ErrorText::forCode(ErrorCodeRegistry::NETWORK_BOUNDARY_REJECTED), [], $requestId);
+            }
+            $operation = SudoOperation::tryFrom($kind);
+            if ($operation === null) {
+                return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), [], $requestId);
+            }
+            try {
+                $approvalId = $this->lifecycleSudo()->consumeApproval($proof->sudoToken, new SudoScope(
+                    $actor->userId,
+                    (string) $authorization['session_id'],
+                    $authorization['authz_version'],
+                    $operation,
+                    $target,
+                    $toVersion,
+                    $packageSha256,
+                    $proof->requestHash,
+                ));
+            } catch (SudoException $error) {
+                return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), [], $requestId);
+            }
+            $clientKey = $proof->clientKey;
+            $binding = new LifecycleRequestBinding(
+                $authorization['session_id'],
+                $authorization['authz_version'],
+                is_numeric($approvalId) ? (int) $approvalId : null,
+            );
+        }
         $payload = [
             'package_file_id' => $packageFileId,
             'package_sha256' => $packageSha256,
@@ -408,6 +462,7 @@ final class PackageOps
                 $fromVersion,
                 $toVersion,
                 $deletePluginRow,
+                $binding,
             );
         } catch (LifecycleException $error) {
             $status = in_array($error->errorCode, [ErrorCodeRegistry::PLUGIN_BUSY, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED], true) ? 409 : 422;
@@ -425,6 +480,14 @@ final class PackageOps
             'request_id' => $task->publicId,
             'state' => 'queued',
         ], $requestId);
+    }
+
+    private function lifecycleSudo(): LifecycleSudoService
+    {
+        return $this->sudoService ?? new LifecycleSudoService(
+            new DatabaseSudoStore($this->connection),
+            new DatabaseSudoVerifier($this->connection),
+        );
     }
 
     /** @return array{status: int, body: array<string, mixed>}|null */

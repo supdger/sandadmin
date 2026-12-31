@@ -39,7 +39,7 @@ final readonly class LifecycleRequest
 
     public function visibleTo(LifecycleActor $actor): bool
     {
-        if ($this->requestedBy === null) {
+        if ($this->requestedBy === null || $this->requestedBy <= 0) {
             return $actor->viewAll;
         }
 

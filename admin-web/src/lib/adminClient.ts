@@ -444,7 +444,7 @@ async function requestDownload(
         method: 'GET',
         headers,
         credentials: 'include',
-        signal: requestOptions?.signal,
+        signal: options?.signal,
       });
     } catch {
       throw systemError({ code: 'NETWORK_ERROR', method: 'GET', url, httpStatus: 0 });
@@ -558,7 +558,7 @@ export async function adminUpload<T>(
         headers,
         credentials: 'include',
         body: form,
-        signal: requestOptions?.signal,
+        signal: options?.signal,
       });
     } catch {
       throw systemError({ code: 'NETWORK_ERROR', method: 'POST', url, httpStatus: 0 });
@@ -617,7 +617,7 @@ export async function adminUpload<T>(
     const envelope = payload as SuccessEnvelope;
     const data = envelope.data as T;
     try {
-      return requestOptions?.schema ? requestOptions.schema.parse(data) : data;
+      return options?.schema ? options.schema.parse(data) : data;
     } catch {
       throw systemError({
         requestId: envelope.request_id ?? headerRequestId,
