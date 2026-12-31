@@ -1510,11 +1510,15 @@ final class MigrationRunner
         $historical = MigrationRetirement::isRetiredHostVersion($attempt->namespace, $attempt->version);
         $this->assertOriginalLedgerBoundary($attempt);
         $this->assertStructureAt($attempt->namespace, $beforeVersion, $historical);
+        $repairAdoptionRows = $attempt->operation === 'adopt_baseline'
+            && in_array($this->ledger->shape(), [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true);
+        if ($repairAdoptionRows) {
+            $this->ledger->dropMysqlLegacyDefaults();
+        }
         $this->assertProtectedSession();
         $this->conn->beginTransaction();
         try {
-            if ($attempt->operation === 'adopt_baseline'
-                && in_array($this->ledger->shape(), [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
+            if ($repairAdoptionRows) {
                 // abort 不回抹已经开始的账本升形；但中断留下的空 filename 行必须与结案写同事务补齐，
                 // 否则开放意图虽然关闭，账本却仍处于无法审计的半绑定状态。
                 $this->repairAdoptionLedgerRows($this->adoptionFilesForAttempt($attempt));
@@ -1634,6 +1638,7 @@ final class MigrationRunner
             if (!in_array($this->ledger->shape(), [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true)) {
                 throw new MigrationConsistencyException('MySQL 基线接管账本 DDL 后形状核验失败，finalize 拒绝结案');
             }
+            $this->ledger->dropMysqlLegacyDefaults();
         }
         $this->assertProtectedSession();
         $this->conn->beginTransaction();

@@ -234,19 +234,33 @@ final class MigrationLedger
         $this->dropMysqlLegacyDefaults();
     }
 
-    private function dropMysqlLegacyDefaults(): void
+    public function dropMysqlLegacyDefaults(): void
     {
         if ($this->dialect() !== MigrationDialect::Mysql) {
             return;
         }
-        $this->conn->executeStatement(
-            'ALTER TABLE ' . self::TABLE
-            . ' ALTER COLUMN namespace DROP DEFAULT,'
-            . ' ALTER COLUMN filename DROP DEFAULT,'
-            . ' ALTER COLUMN direction DROP DEFAULT,'
-            . ' ALTER COLUMN status DROP DEFAULT,'
-            . ' ALTER COLUMN applied_by DROP DEFAULT'
-        );
+        $defaultedColumns = [];
+        foreach ($this->conn->fetchFirstColumn(
+            'SELECT column_name FROM information_schema.columns'
+            . ' WHERE table_schema = DATABASE() AND table_name = :table'
+            . " AND column_name IN ('namespace', 'filename', 'direction', 'status', 'applied_by')"
+            . ' AND column_default IS NOT NULL',
+            ['table' => self::TABLE],
+        ) as $columnName) {
+            if (is_string($columnName)) {
+                $defaultedColumns[$columnName] = true;
+            }
+        }
+        $clauses = [];
+        foreach (['namespace', 'filename', 'direction', 'status', 'applied_by'] as $column) {
+            if (isset($defaultedColumns[$column])) {
+                $clauses[] = 'ALTER COLUMN ' . $column . ' DROP DEFAULT';
+            }
+        }
+        if ($clauses === []) {
+            return;
+        }
+        $this->conn->executeStatement('ALTER TABLE ' . self::TABLE . ' ' . implode(',', $clauses));
     }
 
     public function rowCount(): int
