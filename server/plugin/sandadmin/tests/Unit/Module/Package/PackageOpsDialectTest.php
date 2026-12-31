@@ -23,10 +23,16 @@ use Sandadmin\Tests\Support\FakeSnowflakeFactory;
 use Sandadmin\Tests\Support\IdTestFactory;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Module\Lifecycle\MemorySudoStore;
+use Sandadmin\Module\Lifecycle\SudoOperation;
+use Sandadmin\Module\Lifecycle\SudoScope;
+use Sandadmin\Module\Lifecycle\SudoService as LifecycleSudoService;
+use Sandadmin\Module\Lifecycle\SudoVerifier;
 use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\LifecycleAuthorization;
 use Sandadmin\Module\Package\LifecycleTask;
 use Sandadmin\Module\Package\PackageOps;
+use Sandadmin\Module\Package\PackageWriteProof;
 use Sandadmin\Task\SystemClock;
 
 /** PackageOps 落到两库时的 SQL 形状；不建真实连接，只录下 DBAL 入参。 */
@@ -152,6 +158,56 @@ final class PackageOpsDialectTest extends TestCase
         self::assertSame('1.0.0', $row['from_version']);
     }
 
+    /** 一次性 sudo 授权编号必须落 approval_id 列，session 绑定同行落库，其余绑定列不被错占。 */
+    public function testUninstallWithSudoProofBindsApprovalToLifecycleRequest(): void
+    {
+        $connection = $this->sqliteConnection();
+        $connection->insert('sand_system_plugin', ['code' => 'flow', 'name' => '流程审批', 'version' => '1.0.0', 'state' => 'enabled']);
+        $store = new MemorySudoStore();
+        $sudoToken = 'sudo_' . bin2hex(random_bytes(32));
+        $requestHash = SudoScope::hashPayload([]);
+        $store->saveApproval(hash('sha256', $sudoToken), [
+            'approval_id' => '123456789',
+            'user_id' => 7,
+            'session_id' => '99',
+            'authz_version' => 1,
+            'operation' => SudoOperation::PluginUninstall->value,
+            'plugin_code' => 'flow',
+            'target_version' => null,
+            'package_sha256' => null,
+            'request_hash' => $requestHash,
+            'consumed_at' => null,
+        ], new \DateTimeImmutable('+300 seconds', new \DateTimeZone('UTC')));
+        $sudo = new LifecycleSudoService($store, new class implements SudoVerifier {
+            public function verify(int $userId, int $authzVersion, string $method, string $credential, \DateTimeImmutable $now): bool
+            {
+                return false;
+            }
+
+            public function availableMethods(int $userId): array
+            {
+                return ['password'];
+            }
+        });
+        $proof = new PackageWriteProof('uninstall-flow-1', '127.0.0.1', $requestHash, $sudoToken);
+
+        $accepted = (new PackageOps($connection, $this->standingAuthorization(), $sudo, ['127.0.0.1/32']))
+            ->uninstall('flow', false, $this->actor(), 'req-proof', $proof);
+
+        self::assertSame(200, $accepted['status']);
+        $data = $accepted['body']['data'] ?? null;
+        self::assertIsArray($data);
+        $publicId = $data['request_id'] ?? null;
+        self::assertIsString($publicId);
+        $row = $connection->fetchAssociative('SELECT * FROM sand_system_lifecycle_request WHERE public_id = ?', [$publicId]);
+        self::assertIsArray($row);
+        self::assertEquals(123456789, $row['approval_id']);
+        self::assertEquals(99, $row['session_id']);
+        self::assertEquals(1, $row['authz_version']);
+        self::assertNull($row['expected_state_version']);
+        self::assertNull($row['reason']);
+    }
+
     #[DataProvider('publicIdTextCases')]
     public function testRunningUpdateSelectsPublicIdAsText(bool $mysql, string $expected): void
     {
@@ -243,6 +299,8 @@ final class PackageOpsDialectTest extends TestCase
             . ' fence_token INTEGER, attempt_no INTEGER NOT NULL DEFAULT 0, release_id VARCHAR(64),'
             . ' previous_release_id VARCHAR(64), migration_batch_id VARCHAR(64), recovery_ref VARCHAR(255),'
             . ' recovery_required INTEGER NOT NULL DEFAULT 0, requested_by INTEGER,'
+            . ' approval_id INTEGER, session_id INTEGER, authz_version INTEGER,'
+            . ' expected_state_version INTEGER, reason TEXT,'
             . ' start_time DATETIME, heartbeat_time DATETIME, finish_time DATETIME)');
 
         $connection->executeStatement('CREATE TABLE sand_system_audit_log ('

@@ -17,7 +17,6 @@ use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Module\Auth\SudoService;
 use Sandadmin\Module\Lifecycle\DatabaseSudoStore;
 use Sandadmin\Module\Lifecycle\DatabaseSudoVerifier;
-use Sandadmin\Module\Lifecycle\LifecycleRequestBinding;
 use Sandadmin\Module\Lifecycle\SudoException;
 use Sandadmin\Module\Lifecycle\SudoOperation;
 use Sandadmin\Module\Lifecycle\SudoScope;
@@ -426,9 +425,9 @@ final class PackageOps
             }
             $clientKey = $proof->clientKey;
             $binding = new LifecycleRequestBinding(
-                $authorization['session_id'],
-                $authorization['authz_version'],
-                is_numeric($approvalId) ? (int) $approvalId : null,
+                sessionId: $authorization['session_id'],
+                authzVersion: $authorization['authz_version'],
+                approvalId: is_numeric($approvalId) ? (int) $approvalId : null,
             );
         }
         $payload = [

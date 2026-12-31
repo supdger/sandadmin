@@ -20,6 +20,10 @@ use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Http\PackageController;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\Id\SnowflakeRuntime;
+use Sandadmin\Module\Lifecycle\DatabaseSudoStore;
+use Sandadmin\Module\Lifecycle\SudoOperation;
+use Sandadmin\Module\Lifecycle\SudoScope;
 use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\LifecycleTask;
 use Psr\Container\ContainerInterface;
@@ -337,7 +341,7 @@ final class PackageOpsTest extends TestCase
         $userId = UserFixture::ensureUser(self::$conn, '13900002008', '网页超管', '插件操作部');
         self::$conn->executeStatement('UPDATE sand_system_user SET is_super = TRUE WHERE id = ?', [$userId]);
         $token = bin2hex(random_bytes(32));
-        $this->addSudoSession($userId, $token);
+        $sessionId = $this->addSudoSession($userId, $token);
         $dir = sys_get_temp_dir() . '/sand-package-http-' . bin2hex(random_bytes(4));
         self::assertTrue(mkdir($dir, 0700));
         // Config::load 只加载同目录带 app.php 的配置文件
@@ -362,9 +366,23 @@ final class PackageOpsTest extends TestCase
         Config::load($dir);
         try {
             $controller = new PackageController();
-            $post = static fn (string $path): Request => new Request(
-                "POST {$path} HTTP/1.1\r\nHost: example.test\r\nCookie: " . SessionCookie::NAME . "={$token}\r\n\r\n",
-            );
+            // 受理路径要求来源在受信任管理网络内：裸 Request 没有对端连接，
+            // 不做替换时 getRemoteIp 恒为 0.0.0.0，必被网络边界拒绝。
+            $post = static function (string $path, array $headers = []) use ($token): Request {
+                /** @var array<string, string> $headers */
+                $buffer = "POST {$path} HTTP/1.1\r\nHost: example.test\r\nCookie: " . SessionCookie::NAME . "={$token}\r\n";
+                foreach ($headers as $name => $value) {
+                    $buffer .= "{$name}: {$value}\r\n";
+                }
+                $buffer .= "\r\n";
+
+                return new class($buffer) extends Request {
+                    public function getRemoteIp(): string
+                    {
+                        return '127.0.0.1';
+                    }
+                };
+            };
 
             $denied = $controller->install($post('/api/admin/v1/plugins/flow/install'), 'flow');
             self::assertSame(403, $denied->getStatusCode());
@@ -377,7 +395,38 @@ final class PackageOpsTest extends TestCase
             self::assertSame(403, $controller->upgradeAll($post('/api/admin/v1/plugins/upgrade-all'))->getStatusCode());
             self::assertSame(0, OrgSql::int(self::$conn->fetchOne('SELECT COUNT(*) FROM sand_system_lifecycle_request')));
 
-            self::assertSame(200, $controller->uninstall($post('/api/admin/v1/plugins/flow/uninstall'), 'flow')->getStatusCode());
+            // 网页卸载走一次性操作级二次验证：只有幂等键、没有有效凭据时按 SUDO_REQUIRED 拒绝且不入队，
+            // 补齐与请求绑定一致的凭据后才受理。
+            $clientKey = 'uninstall-flow-' . bin2hex(random_bytes(4));
+            $rejected = $controller->uninstall($post('/api/admin/v1/plugins/flow/uninstall', [
+                'Idempotency-Key' => $clientKey,
+            ]), 'flow');
+            self::assertSame(403, $rejected->getStatusCode());
+            self::assertStringContainsString(ErrorCodeRegistry::SUDO_REQUIRED, $rejected->rawBody());
+            self::assertSame(0, OrgSql::int(self::$conn->fetchOne('SELECT COUNT(*) FROM sand_system_lifecycle_request')));
+
+            $authzVersion = OrgSql::int(self::$conn->fetchOne('SELECT authz_version FROM sand_system_user WHERE id = ?', [$userId]));
+            $requestHash = SudoScope::hashPayload([]);
+            $sudoToken = 'sudo_' . bin2hex(random_bytes(32));
+            (new DatabaseSudoStore(self::$conn))->saveApproval(hash('sha256', $sudoToken), [
+                'approval_id' => (string) SnowflakeRuntime::next(),
+                'user_id' => $userId,
+                'session_id' => (string) $sessionId,
+                'authz_version' => $authzVersion,
+                'operation' => SudoOperation::PluginUninstall->value,
+                'plugin_code' => 'flow',
+                'target_version' => null,
+                'package_sha256' => null,
+                'request_hash' => $requestHash,
+                'consumed_at' => null,
+            ], new \DateTimeImmutable('+300 seconds', new \DateTimeZone('UTC')));
+
+            // 前端补完二次验证后带同一幂等键重试：被拒的申请不消耗幂等键，重试必须受理。
+            $accepted = $controller->uninstall($post('/api/admin/v1/plugins/flow/uninstall', [
+                'Idempotency-Key' => $clientKey,
+                'X-Sudo-Token' => $sudoToken,
+            ]), 'flow');
+            self::assertSame(200, $accepted->getStatusCode());
             $queue = new DbalLifecycleQueue(self::$conn);
             $claimed = $queue->claim('executor-http', PHP_INT_MAX - 1);
             self::assertNotNull($claimed);

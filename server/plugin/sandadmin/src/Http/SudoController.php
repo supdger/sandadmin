@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Lifecycle\DatabaseSudoStore;
 use Sandadmin\Module\Lifecycle\DatabaseSudoVerifier;
@@ -35,99 +36,107 @@ final class SudoController
 
     public function createChallenge(Request $request): Response
     {
-        return $this->run($request, function (BizKernel $kernel, OrgActor $actor, string $requestId) use ($request): array {
-            $denied = $this->guardActor($actor, $request, $requestId);
-            if ($denied !== null) {
-                return $denied;
-            }
-            $body = $this->body($request);
-            $operationValue = is_string($body['operation'] ?? null) ? trim((string) $body['operation']) : '';
-            $operation = SudoOperation::tryFrom($operationValue);
-            $pluginCode = is_string($body['plugin_code'] ?? null) ? trim((string) $body['plugin_code']) : '';
-            $requestHash = is_string($body['request_hash'] ?? null) ? trim((string) $body['request_hash']) : '';
-            $targetVersion = $body['target_version'] ?? null;
-            $packageHash = $body['package_sha256'] ?? null;
-            $fields = [];
-            if ($operation === null) {
-                $fields[] = 'operation';
-            }
-            if (preg_match('/\A[a-z0-9]+(-[a-z0-9]+)*\z/', $pluginCode) !== 1) {
-                $fields[] = 'plugin_code';
-            }
-            if (preg_match('/\A[a-f0-9]{64}\z/', $requestHash) !== 1) {
-                $fields[] = 'request_hash';
-            }
-            if ($targetVersion !== null && (!is_string($targetVersion) || strlen($targetVersion) > 64)) {
-                $fields[] = 'target_version';
-            }
-            if ($packageHash !== null && (!is_string($packageHash) || preg_match('/\A[a-f0-9]{64}\z/', $packageHash) !== 1)) {
-                $fields[] = 'package_sha256';
-            }
-            if ($fields !== [] || $operation === null) {
-                return $this->validationFailure($fields, $requestId);
-            }
-            if (!$operation->allowedInCompiled() && !PackageGate::opsEnabled()) {
-                return ApiOutcome::fail(403, ErrorCodeRegistry::WEB_CHANNEL_DISABLED, ErrorText::forCode(ErrorCodeRegistry::WEB_CHANNEL_DISABLED), [], $requestId);
-            }
-            $authorization = $this->authorization($kernel, $actor);
-            if ($authorization === null) {
-                return ApiOutcome::fail(403, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN), [], $requestId);
-            }
-            $scope = new SudoScope(
-                $actor->userId,
-                (string) $authorization['session_id'],
-                $authorization['authz_version'],
-                $operation,
-                $pluginCode,
-                is_string($targetVersion) ? $targetVersion : null,
-                is_string($packageHash) ? $packageHash : null,
-                $requestHash,
-            );
-
-            return ApiOutcome::ok($this->service($kernel)->createChallenge($scope), $requestId);
-        });
+        return $this->run($request, 'challenge');
     }
 
     public function verify(Request $request): Response
     {
-        return $this->run($request, function (BizKernel $kernel, OrgActor $actor, string $requestId) use ($request): array {
-            $denied = $this->guardActor($actor, $request, $requestId);
-            if ($denied !== null) {
-                return $denied;
-            }
-            $body = $this->body($request);
-            $challengeId = is_string($body['challenge_id'] ?? null) ? trim((string) $body['challenge_id']) : '';
-            $method = is_string($body['method'] ?? null) ? trim((string) $body['method']) : '';
-            $credential = is_string($body['credential'] ?? null) ? (string) $body['credential'] : '';
-            $fields = [];
-            if (preg_match('/\Asch_[a-f0-9]{32}\z/', $challengeId) !== 1) {
-                $fields[] = 'challenge_id';
-            }
-            if ($method !== 'password' && $method !== 'totp') {
-                $fields[] = 'method';
-            }
-            if ($credential === '') {
-                $fields[] = 'credential';
-            }
-            if ($fields !== []) {
-                return $this->validationFailure($fields, $requestId);
-            }
-            $authorization = $this->authorization($kernel, $actor);
-            if ($authorization === null) {
-                return ApiOutcome::fail(403, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN), [], $requestId);
-            }
+        return $this->run($request, 'verify');
+    }
 
-            /** @var 'password'|'totp' $method */
-            return ApiOutcome::ok($this->service($kernel)->verifyChallenge(
-                $challengeId,
-                $method,
-                $credential,
-                $actor->userId,
-                (string) $authorization['session_id'],
-                $authorization['authz_version'],
-                ClientIpResolver::clientIp($request),
-            ), $requestId);
-        });
+    /** @return array{status: int, body: array<string, mixed>} */
+    private function challengeOutcome(BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array
+    {
+        $denied = $this->guardActor($actor, $request, $requestId);
+        if ($denied !== null) {
+            return $denied;
+        }
+        $body = $this->body($request);
+        $operationValue = is_string($body['operation'] ?? null) ? trim((string) $body['operation']) : '';
+        $operation = SudoOperation::tryFrom($operationValue);
+        $pluginCode = is_string($body['plugin_code'] ?? null) ? trim((string) $body['plugin_code']) : '';
+        $requestHash = is_string($body['request_hash'] ?? null) ? trim((string) $body['request_hash']) : '';
+        $targetVersion = $body['target_version'] ?? null;
+        $packageHash = $body['package_sha256'] ?? null;
+        $fields = [];
+        if ($operation === null) {
+            $fields[] = 'operation';
+        }
+        if (preg_match('/\A[a-z0-9]+(-[a-z0-9]+)*\z/', $pluginCode) !== 1) {
+            $fields[] = 'plugin_code';
+        }
+        if (preg_match('/\A[a-f0-9]{64}\z/', $requestHash) !== 1) {
+            $fields[] = 'request_hash';
+        }
+        if ($targetVersion !== null && (!is_string($targetVersion) || strlen($targetVersion) > 64)) {
+            $fields[] = 'target_version';
+        }
+        if ($packageHash !== null && (!is_string($packageHash) || preg_match('/\A[a-f0-9]{64}\z/', $packageHash) !== 1)) {
+            $fields[] = 'package_sha256';
+        }
+        if ($fields !== []) {
+            return $this->validationFailure($fields, $requestId);
+        }
+        if (!$operation->allowedInCompiled() && !PackageGate::opsEnabled()) {
+            return ApiOutcome::fail(403, ErrorCodeRegistry::WEB_CHANNEL_DISABLED, ErrorText::forCode(ErrorCodeRegistry::WEB_CHANNEL_DISABLED), [], $requestId);
+        }
+        $authorization = $this->authorization($kernel, $actor);
+        if ($authorization === null) {
+            return ApiOutcome::fail(403, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN), [], $requestId);
+        }
+        $scope = new SudoScope(
+            $actor->userId,
+            (string) $authorization['session_id'],
+            $authorization['authz_version'],
+            $operation,
+            $pluginCode,
+            is_string($targetVersion) ? $targetVersion : null,
+            is_string($packageHash) ? $packageHash : null,
+            $requestHash,
+        );
+
+        return ApiOutcome::ok($this->service($kernel)->createChallenge($scope), $requestId);
+    }
+
+    /** @return array{status: int, body: array<string, mixed>} */
+    private function verifyOutcome(BizKernel $kernel, OrgActor $actor, Request $request, string $requestId): array
+    {
+        $denied = $this->guardActor($actor, $request, $requestId);
+        if ($denied !== null) {
+            return $denied;
+        }
+        $body = $this->body($request);
+        $challengeId = is_string($body['challenge_id'] ?? null) ? trim((string) $body['challenge_id']) : '';
+        $method = is_string($body['method'] ?? null) ? trim((string) $body['method']) : '';
+        $credential = is_string($body['credential'] ?? null) ? (string) $body['credential'] : '';
+        $fields = [];
+        if (preg_match('/\Asch_[a-f0-9]{32}\z/', $challengeId) !== 1) {
+            $fields[] = 'challenge_id';
+        }
+        if ($method !== 'password' && $method !== 'totp') {
+            $fields[] = 'method';
+        }
+        if ($credential === '') {
+            $fields[] = 'credential';
+        }
+        if ($fields !== []) {
+            return $this->validationFailure($fields, $requestId);
+        }
+        $authorization = $this->authorization($kernel, $actor);
+        if ($authorization === null) {
+            return ApiOutcome::fail(403, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN), [], $requestId);
+        }
+
+        /** @var 'password'|'totp' $method */
+        return ApiOutcome::ok($this->service($kernel)->verifyChallenge(
+            $challengeId,
+            $method,
+            $credential,
+            $actor->userId,
+            (string) $authorization['session_id'],
+            $authorization['authz_version'],
+            ClientIpResolver::clientIp($request),
+        ), $requestId);
     }
 
     /** @return array{status: int, body: array<string, mixed>}|null */
@@ -153,7 +162,11 @@ final class SudoController
         return (new SessionLifecycleAuthorization($kernel->connection))->snapshot($actor->userId, $actor->sessionId);
     }
 
-    /** @param list<string> $fields */
+    /**
+     * @param list<string> $fields
+     *
+     * @return array{status: int, body: array<string, mixed>}
+     */
     private function validationFailure(array $fields, string $requestId): array
     {
         $details = [];
@@ -165,9 +178,11 @@ final class SudoController
     }
 
     /**
-     * @param callable(BizKernel, OrgActor, string): array{status: int, body: array<string, mixed>} $work
+     * TypePHP 静态可分派要求：不用变量闭包回调，两个动作按显式 match 分支。
+     *
+     * @param 'challenge'|'verify' $action
      */
-    private function run(Request $request, callable $work): Response
+    private function run(Request $request, string $action): Response
     {
         $requestId = $this->contexts->ensure($request)->requestId;
         try {
@@ -179,8 +194,12 @@ final class SudoController
             if ($actor === null) {
                 throw OrgException::unauthenticated();
             }
+            $outcome = match ($action) {
+                'challenge' => $this->challengeOutcome($kernel, $actor, $request, $requestId),
+                'verify' => $this->verifyOutcome($kernel, $actor, $request, $requestId),
+            };
 
-            return $this->send($work($kernel, $actor, $requestId));
+            return $this->send($outcome);
         } catch (OrgException $error) {
             return $this->send(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $requestId));
         } catch (SudoException $error) {
