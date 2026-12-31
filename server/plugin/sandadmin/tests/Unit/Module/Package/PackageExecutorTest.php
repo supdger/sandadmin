@@ -388,7 +388,6 @@ final class PackageExecutorTest extends TestCase
     public function testTargetChangeBeforeUpgradeBeginBlocksRegistryWrite(): void
     {
         $migrations = $this->installedWithMigrations();
-        $target = $migrations->target;
         $migrations->commits = ['0001', '0002'];
         $inspections = 0;
         $beginCalled = false;
@@ -408,11 +407,32 @@ final class PackageExecutorTest extends TestCase
         self::assertFalse($beginCalled, '目标核验失败时不得写升级开始状态');
         self::assertSame('0.1.0', $this->pluginVersion());
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
-        // 目标核验不上时 journal 必须保留：早期回滚没有核验凭据就删 journal，
-        // 重连异库会误判已还原，原库插件就此卡在 upgrading
+        // 预检失败证明写入从未开始，本操作不得留下恢复现场；
+        // 写入后结果未知的普通故障在目标漂移时必须保留 journal。
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+    }
+
+    public function testMigrationBeginWriteFailureKeepsJournalWhenTargetDrifts(): void
+    {
+        $migrations = $this->installedWithMigrations();
+        $target = $migrations->target;
+        $migrations->commits = ['0001', '0002'];
+        $this->registry->onBeginUpgrade = static function () use ($migrations): void {
+            $migrations->target = str_repeat('2', 64);
+        };
+        $this->registry->failBegin();
+
+        $result = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('begin-write-fails-v2', version: '0.2.0'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('extract', $result['stage']);
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
         self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
 
-        $migrations->afterInspect = null;
+        $this->registry->onBeginUpgrade = null;
+        $this->registry->failBegin(false);
         $migrations->target = $target;
         $recovered = $this->executor(migrationExecutor: $migrations)->recover();
         self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));

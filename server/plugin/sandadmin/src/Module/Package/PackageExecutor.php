@@ -481,7 +481,7 @@ final class PackageExecutor
         $executor->ledgerState($app, function (array $state) use ($app, $before, $write): void {
             $problem = self::migrationProblem($app, $before['target'], $before['applied'], $state);
             if ($problem !== null) {
-                throw new \RuntimeException($problem);
+                throw new RegistryWritePrecheckException($problem);
             }
             $write->__invoke();
         });
@@ -765,9 +765,20 @@ final class PackageExecutor
             $this->ensurePluginDir();
             if ($upgradeSnapshot !== null) {
                 if ($state !== null) {
-                    $this->writeRegistryLocked($this->migrationExecutor, $app, $state, function () use ($app, $upgradeSnapshot): void {
-                        $this->registry->beginUpgrade($app, $upgradeSnapshot);
-                    });
+                    try {
+                        $this->writeRegistryLocked($this->migrationExecutor, $app, $state, function () use ($app, $upgradeSnapshot): void {
+                            $this->registry->beginUpgrade($app, $upgradeSnapshot);
+                        });
+                    } catch (RegistryWritePrecheckException $error) {
+                        // 预检异常证明 beginUpgrade 从未调用：本操作只有 journal 这一处副作用。
+                        $journal->finish($id);
+                        $problems = [$error->getMessage()];
+                        if ($journal->isPending($id)) {
+                            $problems[] = PackageText::message('journal_retained', ['id' => $id]);
+                        }
+
+                        return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
+                    }
                 } else {
                     $this->registry->beginUpgrade($app, $upgradeSnapshot);
                 }
