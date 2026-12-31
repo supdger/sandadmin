@@ -11,15 +11,15 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Lifecycle\LifecycleActor;
 use Sandadmin\Module\Lifecycle\LifecycleKind;
 use Sandadmin\Module\Lifecycle\LifecycleRequest;
+use Sandadmin\Module\Lifecycle\LifecycleRequestState;
 use Sandadmin\Module\Lifecycle\LifecycleStage;
-use Sandadmin\Task\TaskState;
 
 /** 生命周期申请值对象：可见性判定与对外 API 形状。 */
 final class LifecycleRequestTest extends TestCase
 {
     private const ID = '1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed';
 
-    private function request(int $requestedBy = 9, ?LifecycleStage $stageKey = LifecycleStage::Check): LifecycleRequest
+    private function request(?int $requestedBy = 9, ?LifecycleStage $stageKey = LifecycleStage::Check): LifecycleRequest
     {
         return new LifecycleRequest(
             publicId: self::ID,
@@ -30,7 +30,7 @@ final class LifecycleRequestTest extends TestCase
             toVersion: '1.1.0',
             deletePluginRow: false,
             items: [['code' => 'flow', 'from_version' => '1.0.0', 'to_version' => '1.1.0', 'state' => 'queued']],
-            state: TaskState::Running,
+            state: LifecycleRequestState::Running,
             stage: '正在检查环境',
             stageKey: $stageKey,
             progress: 20,
@@ -57,6 +57,13 @@ final class LifecycleRequestTest extends TestCase
     public function testVisibleToViewAllActor(): void
     {
         self::assertTrue($this->request()->visibleTo(new LifecycleActor(8, true)));
+    }
+
+    public function testCliRequestVisibleOnlyToViewAllActor(): void
+    {
+        self::assertFalse($this->request(0)->visibleTo(new LifecycleActor(0, false)));
+        self::assertTrue($this->request(null)->visibleTo(new LifecycleActor(8, true)));
+        self::assertFalse($this->request(null)->visibleTo(new LifecycleActor(8, false)));
     }
 
     public function testToApiShape(): void
@@ -93,7 +100,7 @@ final class LifecycleRequestTest extends TestCase
             toVersion: '1.2.0',
             deletePluginRow: false,
             items: null,
-            state: TaskState::Cancelled,
+            state: LifecycleRequestState::Cancelled,
             stage: null,
             stageKey: null,
             progress: 40,

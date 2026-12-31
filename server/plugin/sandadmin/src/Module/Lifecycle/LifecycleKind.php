@@ -13,6 +13,10 @@ enum LifecycleKind: string
     case PluginInstall = 'plugin_install';
     case PluginUpgrade = 'plugin_upgrade';
     case PluginUninstall = 'plugin_uninstall';
+    case PluginEnable = 'plugin_enable';
+    case PluginDisable = 'plugin_disable';
+    case PluginRecover = 'plugin_recover';
+    case PluginPurgeOffline = 'plugin_purge_offline';
     case PluginUpgradeBatch = 'plugin_upgrade_batch';
     case SystemUpgrade = 'system_upgrade';
 }

@@ -315,16 +315,19 @@ async function request<T>(
   body: unknown,
   options?: AdminRequestOptions<T>,
 ): Promise<T> {
-  const url = buildUrl(path, options?.query);
+  const requestOptions = method !== 'GET' && options?.idempotencyKey === undefined
+    ? { ...options, idempotencyKey: crypto.randomUUID() }
+    : options;
+  const url = buildUrl(path, requestOptions?.query);
   eventBus.emit('request:begin', { url, method });
   try {
-    const headers: Record<string, string> = { Accept: 'application/json', ...(options?.headers ?? {}) };
+    const headers: Record<string, string> = { Accept: 'application/json', ...(requestOptions?.headers ?? {}) };
     headers[env.csrfHeaderName] = env.csrfHeaderValue;
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
     }
-    if (method !== 'GET') {
-      headers['Idempotency-Key'] = options?.idempotencyKey ?? crypto.randomUUID();
+    if (method !== 'GET' && requestOptions?.idempotencyKey !== undefined) {
+      headers['Idempotency-Key'] = requestOptions.idempotencyKey;
     }
     Object.assign(headers, buildDevAuthorization());
 
@@ -335,7 +338,7 @@ async function request<T>(
         headers,
         credentials: 'include',
         body: body === undefined ? undefined : JSON.stringify(body),
-        signal: options?.signal,
+        signal: requestOptions?.signal,
       });
     } catch {
       throw systemError({ code: 'NETWORK_ERROR', method, url, httpStatus: 0 });
@@ -392,8 +395,8 @@ async function request<T>(
       });
       return retryAfterSudo(
         error,
-        (sudoToken) => request(method, path, body, withSudoToken(options, sudoToken)),
-        options?.sudo ? { context: options.sudo, body } : undefined,
+        (sudoToken) => request(method, path, body, withSudoToken(requestOptions, sudoToken)),
+        requestOptions?.sudo ? { context: requestOptions.sudo, body } : undefined,
       );
     }
 
@@ -415,7 +418,7 @@ async function request<T>(
     const envelope = payload as SuccessEnvelope;
     const data = envelope.data as T;
     try {
-      return options?.schema ? options.schema.parse(data) : data;
+      return requestOptions?.schema ? requestOptions.schema.parse(data) : data;
     } catch {
       throw systemError({ requestId: envelope.request_id ?? headerRequestId, method, url, httpStatus: status });
     }
@@ -441,7 +444,7 @@ async function requestDownload(
         method: 'GET',
         headers,
         credentials: 'include',
-        signal: options?.signal,
+        signal: requestOptions?.signal,
       });
     } catch {
       throw systemError({ code: 'NETWORK_ERROR', method: 'GET', url, httpStatus: 0 });
@@ -555,7 +558,7 @@ export async function adminUpload<T>(
         headers,
         credentials: 'include',
         body: form,
-        signal: options?.signal,
+        signal: requestOptions?.signal,
       });
     } catch {
       throw systemError({ code: 'NETWORK_ERROR', method: 'POST', url, httpStatus: 0 });
@@ -614,7 +617,7 @@ export async function adminUpload<T>(
     const envelope = payload as SuccessEnvelope;
     const data = envelope.data as T;
     try {
-      return options?.schema ? options.schema.parse(data) : data;
+      return requestOptions?.schema ? requestOptions.schema.parse(data) : data;
     } catch {
       throw systemError({
         requestId: envelope.request_id ?? headerRequestId,

@@ -14,8 +14,8 @@ use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Lifecycle\LifecycleKind;
 use Sandadmin\Module\Lifecycle\LifecycleRepository;
+use Sandadmin\Module\Lifecycle\LifecycleRequestState;
 use Sandadmin\Module\Lifecycle\LifecycleStage;
-use Sandadmin\Task\TaskState;
 use Sandadmin\Tests\Support\LifecycleFixture;
 
 /**
@@ -73,7 +73,7 @@ final class LifecycleRepositoryTest extends TestCase
 
         self::assertNotNull($item);
         self::assertSame(LifecycleKind::PluginUpgradeBatch, $item->kind);
-        self::assertSame(TaskState::Running, $item->state);
+        self::assertSame(LifecycleRequestState::Running, $item->state);
         self::assertSame(LifecycleStage::Verify, $item->stageKey);
         self::assertTrue($item->deletePluginRow);
         self::assertTrue($item->rolledBack);
@@ -122,6 +122,24 @@ final class LifecycleRepositoryTest extends TestCase
         }
 
         self::assertNull($this->requests->findByPublicId(self::PUBLIC_ID));
+    }
+
+
+    public function testHydratesCliRecoveringRequest(): void
+    {
+        LifecycleFixture::insert(self::$conn, self::PUBLIC_ID, [
+            'kind' => 'plugin_enable',
+            'state' => 'recovering',
+            'stage_key' => 'recover',
+            'requested_by' => null,
+        ]);
+        $item = $this->requests->findByPublicId(self::PUBLIC_ID);
+
+        self::assertNotNull($item);
+        self::assertSame(LifecycleKind::PluginEnable, $item->kind);
+        self::assertSame(LifecycleRequestState::Recovering, $item->state);
+        self::assertSame(LifecycleStage::Recover, $item->stageKey);
+        self::assertNull($item->requestedBy);
     }
 
     public function testFindByPublicIdMissesReturnNull(): void

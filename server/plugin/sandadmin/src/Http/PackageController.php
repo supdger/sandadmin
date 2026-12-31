@@ -8,8 +8,11 @@ declare(strict_types=1);
 namespace Sandadmin\Http;
 
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Application\Security\ClientIpResolver;
+use Sandadmin\Module\Lifecycle\SudoScope;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Package\PackageOps;
+use Sandadmin\Module\Package\PackageWriteProof;
 use support\Request;
 use support\Response;
 use Throwable;
@@ -39,8 +42,16 @@ final class PackageController
     {
         $body = $request->post();
         $purge = is_array($body) && ($body['purge_data'] ?? null) === true;
+        $key = $request->header('idempotency-key');
+        $sudoToken = $request->header('x-sudo-token');
+        $proof = new PackageWriteProof(
+            clientKey: is_string($key) ? trim($key) : '',
+            clientIp: ClientIpResolver::clientIp($request),
+            requestHash: SudoScope::hashPayload(is_array($body) ? $body : []),
+            sudoToken: is_string($sudoToken) && trim($sudoToken) !== '' ? trim($sudoToken) : null,
+        );
 
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->uninstall($plugin_code, $purge, $actor, $requestId));
+        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->uninstall($plugin_code, $purge, $actor, $requestId, $proof));
     }
 
     public function upgradeAll(Request $request): Response

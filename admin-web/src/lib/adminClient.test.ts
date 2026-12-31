@@ -438,6 +438,31 @@ describe('adminClient', () => {
     unsubscribe();
   });
 
+  it('keeps one idempotency key across the automatic sudo retry', async () => {
+    const keys: (string | null)[] = [];
+    server.use(
+      http.post(`${base}/test/sudo-idempotency`, ({ request }) => {
+        keys.push(request.headers.get('idempotency-key'));
+        if (keys.length === 1) {
+          return fail(403, { code: 'SUDO_REQUIRED', message: '该操作需要再次验证' });
+        }
+        return ok({ continued: true });
+      }),
+    );
+    const unsubscribe = onAppEvent('sudo:required', (prompt) => {
+      prompt.accept();
+      queueMicrotask(() => {
+        void prompt.retry('one-shot-token');
+      });
+    });
+
+    await expect(adminPost('/test/sudo-idempotency', {})).resolves.toEqual({ continued: true });
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    unsubscribe();
+  });
+
   it('merges X-Sudo-Token only into the retried request', async () => {
     const seen: (string | null)[] = [];
     server.use(
