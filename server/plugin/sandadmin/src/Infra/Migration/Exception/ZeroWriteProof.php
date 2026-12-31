@@ -10,6 +10,6 @@ namespace Sandadmin\Infra\Migration\Exception;
 /**
  * 迁移调用方能证明本次调用没有改变迁移账本、意图表或业务结构。
  */
-interface MigrationZeroWriteProof
+interface ZeroWriteProof
 {
 }

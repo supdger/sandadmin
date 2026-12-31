@@ -21,7 +21,7 @@ interface PluginMigrationExecutor
      * @param ?string $expectedTarget 迁移前记录的目标摘要；执行前须在迁移锁内复核
      *
      * 只有能证明意图账本与业务结构都未写入时，实现才允许抛带
-     * MigrationZeroWriteProof 的异常；其他失败一律按可能已动库保守恢复。
+     * ZeroWriteProof 的异常；其他失败一律按可能已动库保守恢复。
      */
     public function apply(PluginPackageManifest $manifest, string $payloadRoot, ?string $expectedTarget = null): void;
 

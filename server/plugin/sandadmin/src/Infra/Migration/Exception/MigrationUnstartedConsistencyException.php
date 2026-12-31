@@ -10,6 +10,6 @@ namespace Sandadmin\Infra\Migration\Exception;
 /**
  * 写入前的迁移一致性拒绝；保留一致性类型供 CLI 与调用方分类。
  */
-final class MigrationNotStartedConsistencyException extends MigrationConsistencyException implements MigrationZeroWriteProof
+final class MigrationUnstartedConsistencyException extends MigrationConsistencyException implements ZeroWriteProof
 {
 }

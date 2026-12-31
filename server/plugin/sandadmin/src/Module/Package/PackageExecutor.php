@@ -910,7 +910,7 @@ final class PackageExecutor
                 $journal->mark($id, 'migration_invoked');
                 try {
                     $this->migrationExecutor->apply($manifest, $materialRoot, $state['target']);
-                } catch (\Sandadmin\Infra\Migration\Exception\MigrationZeroWriteProof $error) {
+                } catch (\Sandadmin\Infra\Migration\Exception\ZeroWriteProof $error) {
                     // 执行器能证明连迁移意图都没有写入时，才允许把“库仍在基线”解释为未动过。
                     $journal->mark($id, 'migration_untouched');
                     throw $error;

@@ -13,9 +13,9 @@ use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationDownDeniedException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
-use Sandadmin\Infra\Migration\Exception\MigrationNotStartedConsistencyException;
+use Sandadmin\Infra\Migration\Exception\MigrationUnstartedConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationNotStartedException;
-use Sandadmin\Infra\Migration\Exception\MigrationZeroWriteProof;
+use Sandadmin\Infra\Migration\Exception\ZeroWriteProof;
 
 /**
  * 统一迁移执行器：先持久化意图，再执行迁移；主账本更新与意图结案同事务。
@@ -153,9 +153,9 @@ final class MigrationRunner
             $specific = $error instanceof Exception\MigrationBusyException
                 || $error instanceof Exception\MigrationFailedException
                 || $error instanceof Exception\MigrationDownDeniedException;
-            if (!$writePossible && !$error instanceof MigrationZeroWriteProof) {
+            if (!$writePossible && !$error instanceof ZeroWriteProof) {
                 if ($error instanceof Exception\MigrationConsistencyException) {
-                    throw new MigrationNotStartedConsistencyException('迁移未进入写入阶段：' . $error->getMessage(), 0, $error);
+                    throw new MigrationUnstartedConsistencyException('迁移未进入写入阶段：' . $error->getMessage(), 0, $error);
                 }
                 if (!$specific) {
                     throw new MigrationNotStartedException('迁移未进入写入阶段：' . $error->getMessage(), 0, $error);

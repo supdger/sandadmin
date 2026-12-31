@@ -11,7 +11,7 @@ use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractBuild;
-use Sandadmin\Infra\Migration\Exception\MigrationNotStartedConsistencyException;
+use Sandadmin\Infra\Migration\Exception\MigrationUnstartedConsistencyException;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageArchive;
@@ -607,7 +607,7 @@ final class PackageExecutorTest extends TestCase
     {
         $migrations = $this->installedWithMigrations();
         $this->registry->recordEnable('sand-hello');
-        $migrations->applyThrowable = new MigrationNotStartedConsistencyException('迁移未进入写入阶段：已应用迁移文件被修改');
+        $migrations->applyThrowable = new MigrationUnstartedConsistencyException('迁移未进入写入阶段：已应用迁移文件被修改');
 
         $result = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('precheck-v2', version: '0.2.0'), null, allowUnsigned: true);
 
