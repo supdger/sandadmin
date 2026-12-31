@@ -259,6 +259,32 @@ final class MigrationSchemaTest extends TestCase
         }
     }
 
+    /** 回归：表对象嵌套的索引必须占 index: 登记键，否则带独立 CREATE INDEX
+     * 的包过得了验包 ownership 却过不了执行前核验，迁移永远开不了工。 */
+    public function testManagedObjectKeysIncludeNestedIndexes(): void
+    {
+        $schema = MigrationSchema::fromDocument([
+            'format_version' => 1,
+            'dialect' => 'postgres',
+            'namespaces' => [
+                'sand-hello' => [
+                    'versions' => [
+                        '0001' => ['objects' => [
+                            'table:public.sand_hello_item' => [
+                                'columns' => [],
+                                'indexes' => ['ix_sand_hello_item_name' => ['columns' => []]],
+                            ],
+                        ]],
+                    ],
+                ],
+            ],
+        ]);
+
+        $keys = $schema->managedObjectKeys('sand-hello');
+        self::assertContains('table:public.sand_hello_item', $keys);
+        self::assertContains('index:public.ix_sand_hello_item_name', $keys);
+    }
+
     public function testStreamParserKeepsStringsThatCrossReadChunkBoundaries(): void
     {
         $path = (string) tempnam(sys_get_temp_dir(), 'sand_schema_chunk_');

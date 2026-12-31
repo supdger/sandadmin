@@ -411,6 +411,9 @@ final class MigrationSchema
                             $keys[] = $key;
                         }
                     }
+                    foreach (self::indexKeysOf($rawObjects) as $key) {
+                        $keys[] = $key;
+                    }
                 }
             }
 
@@ -443,6 +446,40 @@ final class MigrationSchema
                     if (is_string($key) && !self::isControlObjectKey($key)) {
                         $keys[] = $key;
                     }
+                }
+                foreach (self::indexKeysOf($versionEntry['objects']) as $key) {
+                    $keys[] = $key;
+                }
+            }
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * 表对象下嵌套的索引也占 index: 登记键：验包 ownership 按同一口径合成，
+     * 否则带独立 CREATE INDEX 的包过得了验包却过不了执行前核验。
+     *
+     * @param array<array-key, mixed> $objects
+     * @return list<string>
+     */
+    private static function indexKeysOf(array $objects): array
+    {
+        $keys = [];
+        foreach ($objects as $objectKey => $object) {
+            if (!is_string($objectKey) || !str_starts_with($objectKey, 'table:') || !is_array($object)) {
+                continue;
+            }
+            $schemaPart = substr($objectKey, strlen('table:'));
+            $schemaDot = strrpos($schemaPart, '.');
+            $objectSchema = $schemaDot === false ? $schemaPart : substr($schemaPart, 0, $schemaDot);
+            $indexes = $object['indexes'] ?? null;
+            if (!is_array($indexes)) {
+                continue;
+            }
+            foreach (array_keys($indexes) as $indexName) {
+                if (is_string($indexName) && preg_match('/^[a-z_][a-z0-9_]*$/', strtolower($indexName)) === 1) {
+                    $keys[] = 'index:' . strtolower($objectSchema) . '.' . strtolower($indexName);
                 }
             }
         }
