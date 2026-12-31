@@ -413,6 +413,31 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
     }
 
+    public function testLedgerReadFailureBeforeUpgradeBeginLeavesNoRecoveryFiles(): void
+    {
+        $migrations = $this->installedWithMigrations();
+        $migrations->commits = ['0001', '0002'];
+        $inspections = 0;
+        $beginCalled = false;
+        $migrations->afterInspect = static function () use ($migrations, &$inspections): void {
+            ++$inspections;
+            if ($inspections === 1) {
+                $migrations->ledgerFailure = '迁移账本读取失败';
+            }
+        };
+        $this->registry->onBeginUpgrade = static function () use (&$beginCalled): void {
+            $beginCalled = true;
+        };
+
+        $result = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('begin-read-fails-v2', version: '0.2.0'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertFalse($beginCalled, '迁移账本读取失败时不得写升级开始状态');
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+    }
+
     public function testMigrationBeginWriteFailureKeepsJournalWhenTargetDrifts(): void
     {
         $migrations = $this->installedWithMigrations();

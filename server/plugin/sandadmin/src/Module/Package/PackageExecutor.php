@@ -765,12 +765,17 @@ final class PackageExecutor
             $this->ensurePluginDir();
             if ($upgradeSnapshot !== null) {
                 if ($state !== null) {
+                    $writeStarted = false;
                     try {
-                        $this->writeRegistryLocked($this->migrationExecutor, $app, $state, function () use ($app, $upgradeSnapshot): void {
+                        $this->writeRegistryLocked($this->migrationExecutor, $app, $state, function () use ($app, $upgradeSnapshot, &$writeStarted): void {
+                            $writeStarted = true;
                             $this->registry->beginUpgrade($app, $upgradeSnapshot);
                         });
-                    } catch (RegistryWritePrecheckException $error) {
-                        // 预检异常证明 beginUpgrade 从未调用：本操作只有 journal 这一处副作用。
+                    } catch (\Throwable $error) {
+                        if ($writeStarted) {
+                            throw $error;
+                        }
+                        // 写入闭包尚未调用时，本操作只有 journal 这一处副作用。
                         $journal->finish($id);
                         $problems = [$error->getMessage()];
                         if ($journal->isPending($id)) {
