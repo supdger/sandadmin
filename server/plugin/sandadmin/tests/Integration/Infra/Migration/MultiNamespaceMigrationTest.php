@@ -393,7 +393,7 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
         self::assertSame(0, $this->fetchCount('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
         self::assertSame(40, $this->fetchCount('SELECT COUNT(*) FROM sand_system_schema_migration'));
         self::assertSame(0, $this->fetchCount("SELECT COUNT(*) FROM sand_system_schema_migration WHERE filename = ''"));
-        $this->assertMysqlLegacyDefaultsDropped();
+        $this->assertMysqlDefaultsDropped();
     }
 
     /** @return array<string, array{backfill_count: int}> */
@@ -630,7 +630,7 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
     {
         $conn = $this->conn;
         self::assertInstanceOf(Connection::class, $conn);
-        $this->assertMysqlLegacyDefaultsDropped();
+        $this->assertMysqlDefaultsDropped();
         self::assertSame(0, $this->fetchCount('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
         self::assertSame(40, $this->fetchCount('SELECT COUNT(*) FROM sand_system_schema_migration'));
         self::assertSame(0, $this->fetchCount("SELECT COUNT(*) FROM sand_system_schema_migration WHERE filename = ''"));
@@ -670,7 +670,7 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
         }
     }
 
-    private function assertMysqlLegacyDefaultsDropped(): void
+    private function assertMysqlDefaultsDropped(): void
     {
         if (self::$dialect !== MigrationDialect::Mysql) {
             return;
