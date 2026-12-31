@@ -147,7 +147,13 @@ final class MigrationRunner
                 $this->releaseLockAfter($primaryError);
             }
         } catch (\Throwable $error) {
-            if (!$writePossible && !$error instanceof MigrationNotStartedException) {
+            // 锁占用/未结案意图等具体类型原样透出：CLI 按类型给退出码，
+            // 包层对它们本就保守结案，不需要零写证据
+            $specific = $error instanceof Exception\MigrationBusyException
+                || $error instanceof Exception\MigrationConsistencyException
+                || $error instanceof Exception\MigrationFailedException
+                || $error instanceof Exception\MigrationDownDeniedException;
+            if (!$writePossible && !$error instanceof MigrationNotStartedException && !$specific) {
                 throw new MigrationNotStartedException('迁移未进入写入阶段：' . $error->getMessage(), 0, $error);
             }
             throw $error;
