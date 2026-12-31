@@ -83,7 +83,7 @@ final class PackageExecutor
             return $this->fail($app, null, 'gate', [PackageText::message('executor_enable_invalid_app')], false);
         }
         try {
-            $lock = PackageLifecycleLock::acquire($this->workDir);
+            $lock = PackageLifecycleLock::acquire($this->workDir, $this->pluginDir);
         } catch (\Throwable $error) {
             return $this->fail($app, null, 'journal', [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])], false);
         }
@@ -155,7 +155,7 @@ final class PackageExecutor
     public function uninstall(string $app, string $dataPolicy = 'keep'): array
     {
         try {
-            $lock = PackageLifecycleLock::acquire($this->workDir);
+            $lock = PackageLifecycleLock::acquire($this->workDir, $this->pluginDir);
         } catch (\Throwable $error) {
             return $this->fail($app, null, 'journal', [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])], false);
         }
@@ -276,7 +276,7 @@ final class PackageExecutor
     public function recover(): array
     {
         try {
-            $lock = PackageLifecycleLock::acquire($this->workDir);
+            $lock = PackageLifecycleLock::acquire($this->workDir, $this->pluginDir);
         } catch (\Throwable $error) {
             return [
                 'result' => 'failed',
@@ -361,6 +361,20 @@ final class PackageExecutor
                 }
             }
         }
+        $materials = glob($this->workDir . '/material-*');
+        if ($materials !== false) {
+            foreach ($materials as $dir) {
+                if (!is_dir($dir) || $journal->isPending(substr(basename($dir), strlen('material-')))) {
+                    continue;
+                }
+                try {
+                    SafeFs::removeTreeGuarded($dir, [$this->workDir]);
+                    $notes[] = '清掉无 journal 的迁移材料目录 ' . $dir;
+                } catch (\Throwable $error) {
+                    $notes[] = '迁移材料目录清理失败需人工核查 ' . $dir . '：' . $error->getMessage();
+                }
+            }
+        }
         $this->recoverOrphanBackups($notes);
         $problems = array_map(
             static fn (string $id): string => PackageText::message('journal_retained', ['id' => $id]),
@@ -430,15 +444,22 @@ final class PackageExecutor
         }
         $note = PackageText::message('operation_retained', ['app' => $app]);
         try {
-            $before = $this->migrationExecutor->ledgerState($app, static function (array $state) use ($migration, $target, $app, $journal, $id, $forward, &$note): void {
+            $before = $this->migrationExecutor->ledgerState($app, function (array $state) use ($migration, $target, $app, $journal, $id, $forward, &$note): void {
                 $baseline = $migration['baseline'];
                 $problem = self::migrationProblem($app, $target, $baseline, $state);
                 if ($problem !== null) {
                     $note = $problem;
                     return;
                 }
-                if ($migration['committed'] || $state['applied'] === $baseline) {
+                if ($migration['committed']) {
+                    $consistency = $this->committedMigrationProblem($migration, $state);
+                    $note = $consistency ?? ($journal->rollback($id, $target) ?? PackageText::message('operation_journal_lost', ['id' => $id]));
+                } elseif ($state['applied'] === $baseline && (!$migration['apply_started'] || $migration['apply_untouched'])) {
                     $note = $journal->rollback($id, $target) ?? PackageText::message('operation_journal_lost', ['id' => $id]);
+                } elseif ($state['applied'] === $baseline) {
+                    // 数据库恢复备份后也会回到基线；只要执行已经开跑且没有“零写入”证明，
+                    // 就不能删除文件、登记或 journal 来假装这次安装从未发生。
+                    $note = PackageText::message('operation_ledger_unconfirmed', ['app' => $app]);
                 } elseif ($forward) {
                     // 前滚交给 upgrade 重新取锁、核对原目标，不能在查账锁内嵌套执行。
                     $note = null;
@@ -465,6 +486,35 @@ final class PackageExecutor
         }
         if (array_slice($state['applied'], 0, count($baseline)) !== $baseline) {
             return PackageText::message('operation_ledger_unconfirmed', ['app' => $app]);
+        }
+
+        return null;
+    }
+
+    /**
+     * committed 只表示“提交决定已落盘”，不证明数据库仍保存那次提交。
+     * 结案前在迁移锁内同时核对插件登记行、清单摘要与迁移账本版本；原库被恢复回
+     * 迁移前恢复点时三者必然不齐，必须保留 journal，而不能凭插件目录存在清案。
+     *
+     * @param PendingMigration $migration
+     * @param MigrationState $state
+     */
+    private function committedMigrationProblem(array $migration, array $state): ?string
+    {
+        $app = $migration['app'];
+        try {
+            $row = $this->registry->snapshot($app);
+        } catch (\Throwable) {
+            $row = null;
+        }
+        $versions = PackageMigrationMaterial::migrationVersions($migration['materials']);
+        if ($row === null || $versions === null || !hash_equals($migration['digest'], $row->manifestSha256)) {
+            return PackageText::message('operation_committed_inconsistent', ['app' => $app]);
+        }
+        foreach (array_values(array_unique(array_merge($migration['baseline'], $versions))) as $version) {
+            if (!in_array($version, $state['applied'], true)) {
+                return PackageText::message('operation_committed_inconsistent', ['app' => $app]);
+            }
         }
 
         return null;
@@ -515,20 +565,43 @@ final class PackageExecutor
         if ($manifest === null || $manifest->app !== $app || $manifest->migrations === null) {
             return PackageText::message('operation_material_missing', ['app' => $app]);
         }
+        $materialRoot = $this->workDir . '/material-' . $id;
+        $forwardError = null;
+        $cleanupError = null;
+        $settled = null;
         try {
-            $executor->apply($manifest, $pluginPath, $before['target']);
+            PackageMigrationMaterial::assertVerified($manifest, $migration['materials']);
+            PackageMigrationMaterial::assertLiveMatches($pluginPath, $manifest, $migration['materials']);
+            if (is_dir($materialRoot)) {
+                SafeFs::removeTreeGuarded($materialRoot, [$this->workDir]);
+            }
+            PackageMigrationMaterial::write($materialRoot, $raw, $migration['materials']);
+            $executor->apply($manifest, $materialRoot, $before['target']);
             $this->registerMigrated($executor, $manifest, $migration['digest'], $before);
             $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
             if ($report['result'] !== 'ok') {
                 throw new \RuntimeException(implode('；', array_merge($report['problems'], $report['conflicts'])));
             }
             $journal->mark($id, 'committed');
-            $settled = null;
             $this->writeRegistryLocked($executor, $app, $before, function () use ($journal, $id, $before, &$settled): void {
                 $settled = $journal->rollback($id, $before['target']);
             });
         } catch (\Throwable $error) {
-            return PackageText::message('operation_forward_failed', ['app' => $app, 'message' => $error->getMessage()]);
+            $forwardError = $error;
+        } finally {
+            if (is_dir($materialRoot)) {
+                try {
+                    SafeFs::removeTreeGuarded($materialRoot, [$this->workDir]);
+                } catch (\Throwable $error) {
+                    $cleanupError = $error;
+                }
+            }
+        }
+        if ($forwardError instanceof \Throwable) {
+            return PackageText::message('operation_forward_failed', ['app' => $app, 'message' => $forwardError->getMessage()]);
+        }
+        if ($cleanupError instanceof \Throwable) {
+            return PackageText::message('operation_forward_failed', ['app' => $app, 'message' => $cleanupError->getMessage()]);
         }
         if ($settled === null) {
             return PackageText::message('operation_journal_lost', ['id' => $id]);
@@ -607,7 +680,7 @@ final class PackageExecutor
         string $kind,
     ): array {
         try {
-            $lock = PackageLifecycleLock::acquire($this->workDir);
+            $lock = PackageLifecycleLock::acquire($this->workDir, $this->pluginDir);
         } catch (\Throwable $error) {
             return $this->fail(null, null, 'journal', [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])], false);
         }
@@ -758,6 +831,7 @@ final class PackageExecutor
         }
         $staged = $this->workDir . '/staged-' . $id;
         $backup = $this->workDir . '/backup-' . $app . '-' . $id;
+        $materialRoot = $this->workDir . '/material-' . $id;
         $collected = false;
         $stage = 'extract';
         $pending = [];
@@ -772,10 +846,11 @@ final class PackageExecutor
                             $this->registry->beginUpgrade($app, $upgradeSnapshot);
                         });
                     } catch (\Throwable $error) {
-                        if ($writeStarted) {
+                        if ($writeStarted && !$error instanceof PluginRegistryConflictException) {
                             throw $error;
                         }
-                        // 写入闭包尚未调用时，本操作只有 journal 这一处副作用。
+                        // 条件更新未命中或写入闭包尚未调用时，本操作只有 journal 这一处副作用；
+                        // 绝不能走普通 rollback 把另一进程已占有的 upgrading 状态写回旧快照。
                         $journal->finish($id);
                         $problems = [$error->getMessage()];
                         if ($journal->isPending($id)) {
@@ -785,7 +860,17 @@ final class PackageExecutor
                         return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
                     }
                 } else {
-                    $this->registry->beginUpgrade($app, $upgradeSnapshot);
+                    try {
+                        $this->registry->beginUpgrade($app, $upgradeSnapshot);
+                    } catch (PluginRegistryConflictException $error) {
+                        $journal->finish($id);
+                        $problems = [$error->getMessage()];
+                        if ($journal->isPending($id)) {
+                            $problems[] = PackageText::message('journal_retained', ['id' => $id]);
+                        }
+
+                        return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
+                    }
                 }
                 $journal->mark($id, 'upgrading');
             }
@@ -793,7 +878,14 @@ final class PackageExecutor
             $journal->setPaths($id, staged: $staged);
             $journal->mark($id, 'staged');
             if ($state !== null) {
-                $journal->markMigrating($id, $this->manifestDigest($staged), $state['applied'], $state['target']);
+                $materials = PackageMigrationMaterial::capture($staged, $manifest);
+                PackageMigrationMaterial::assertVerified($manifest, $materials);
+                $manifestRaw = file_get_contents($staged . '/manifest.json');
+                if (!is_string($manifestRaw)) {
+                    throw new \RuntimeException(PackageText::message('operation_material_missing', ['app' => $app]));
+                }
+                PackageMigrationMaterial::write($materialRoot, $manifestRaw, $materials);
+                $journal->markMigrating($id, $this->manifestDigest($staged), $state['applied'], $state['target'], $materials);
             }
             $stage = 'place';
             if ($kind === 'upgrade' && is_dir($pluginPath)) {
@@ -813,7 +905,14 @@ final class PackageExecutor
             $stage = 'migrate';
             $placedDigest = $this->manifestDigest($pluginPath);
             if ($state !== null) {
-                $this->migrationExecutor->apply($manifest, $pluginPath, $state['target']);
+                $journal->mark($id, 'migration_invoked');
+                try {
+                    $this->migrationExecutor->apply($manifest, $materialRoot, $state['target']);
+                } catch (\Sandadmin\Infra\Migration\Exception\MigrationNotStartedException $error) {
+                    // 执行器能证明连迁移意图都没有写入时，才允许把“库仍在基线”解释为未动过。
+                    $journal->mark($id, 'migration_untouched');
+                    throw $error;
+                }
                 $journal->mark($id, 'migrated');
                 $stage = 'register';
                 $this->registerMigrated($this->migrationExecutor, $manifest, $placedDigest, $state);
@@ -834,6 +933,13 @@ final class PackageExecutor
         } catch (\Throwable $error) {
             $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
             $this->undoPlace($id, $pluginPath, $problems);
+            if (!$journal->isPending($id) && is_dir($materialRoot)) {
+                try {
+                    SafeFs::removeTreeGuarded($materialRoot, [$this->workDir]);
+                } catch (\Throwable $cleanup) {
+                    $problems[] = '迁移材料清理失败需人工核查 ' . $materialRoot . '：' . $cleanup->getMessage();
+                }
+            }
             if ($collected) {
                 $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
                 $problems = array_merge($problems, $report['problems'], $report['conflicts']);
@@ -860,6 +966,9 @@ final class PackageExecutor
         try {
             if (is_dir($backup)) {
                 SafeFs::removeTreeGuarded($backup, [$this->workDir]);
+            }
+            if (is_dir($materialRoot)) {
+                SafeFs::removeTreeGuarded($materialRoot, [$this->workDir]);
             }
             $journal->finish($id);
         } catch (\Throwable $error) {

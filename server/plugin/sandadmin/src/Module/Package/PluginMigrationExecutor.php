@@ -17,8 +17,11 @@ interface PluginMigrationExecutor
     public function preflight(PluginPackageManifest $manifest): array;
 
     /**
-     * @param string $payloadRoot 解包后的插件载荷根目录
+     * @param string $payloadRoot 解包或恢复材料物化后的插件载荷根目录
      * @param ?string $expectedTarget 迁移前记录的目标摘要；执行前须在迁移锁内复核
+     *
+     * 只有能证明意图账本与业务结构都未写入时，实现才允许抛
+     * MigrationNotStartedException；其他失败一律按可能已动库保守恢复。
      */
     public function apply(PluginPackageManifest $manifest, string $payloadRoot, ?string $expectedTarget = null): void;
 

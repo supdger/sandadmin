@@ -15,8 +15,8 @@ use Sandadmin\Infra\File\SafeFs;
  * committed（契约收集已通过）且没有 rollback 只向前清备份；其余先持久化 rollback 再把目录、
  * 账本、契约恢复到动作前同一代，任一步无法确认就保留 journal。
  *
- * @phpstan-type JournalEntry array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>, target: ?string, migration: bool}
- * @phpstan-type PendingMigration array{app: string, digest: string, baseline: list<string>, target: ?string, backup: ?string, committed: bool}
+ * @phpstan-type JournalEntry array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>, target: ?string, migration: bool, materials: array<string, string>}
+ * @phpstan-type PendingMigration array{app: string, digest: string, baseline: list<string>, target: ?string, backup: ?string, committed: bool, apply_started: bool, apply_untouched: bool, materials: array<string, string>}
  */
 final class PackageJournal
 {
@@ -48,6 +48,7 @@ final class PackageJournal
             'baseline' => null,
             'target' => null,
             'migration' => false,
+            'materials' => [],
         ]);
 
         return $id;
@@ -68,8 +69,9 @@ final class PackageJournal
      * 迁移开跑前落盘：有 baseline 即代表库可能已被本次操作改动。
      *
      * @param list<string> $baseline
+     * @param array<string, string> $materials 验包后的迁移文件（相对路径 => base64）
      */
-    public function markMigrating(string $id, string $digest, array $baseline, string $target): void
+    public function markMigrating(string $id, string $digest, array $baseline, string $target, array $materials = []): void
     {
         $data = $this->read($id);
         if ($data === null) {
@@ -79,6 +81,9 @@ final class PackageJournal
         $data['baseline'] = $baseline;
         $data['target'] = $target;
         $data['migration'] = true;
+        if ($materials !== []) {
+            $data['materials'] = $materials;
+        }
         $this->write($id, $data);
     }
 
@@ -115,6 +120,9 @@ final class PackageJournal
             'target' => $data['target'],
             'backup' => $data['backup'],
             'committed' => in_array('committed', $data['steps'], true),
+            'apply_started' => in_array('migration_invoked', $data['steps'], true),
+            'apply_untouched' => in_array('migration_untouched', $data['steps'], true),
+            'materials' => $data['materials'],
         ];
     }
 
@@ -490,6 +498,15 @@ final class PackageJournal
             }
             if ($current !== null && self::sameSnapshot($current, $snapshot)) {
                 return true;
+            }
+            if ($data['kind'] === 'upgrade'
+                && !in_array('upgrading', $data['steps'], true)
+                && $current !== null && $current->state === 'upgrading') {
+                // upgrading 步骤是本次条件写入已成功落盘的唯一本地证据。没有它却看到
+                // upgrading 现态，说明更可能是另一进程占有升级，绝不能用旧快照覆盖。
+                $notes[] = PackageText::message('journal_registry_generation_mismatch');
+
+                return false;
             }
             $maxAdvance = $data['kind'] === 'upgrade' && in_array('upgrading', $data['steps'], true) ? 2 : 1;
             if ($current === null || $snapshot->stateVersion === null || $current->stateVersion === null
@@ -912,6 +929,22 @@ final class PackageJournal
             // 损坏的迁移基线不能降级成普通文件回滚；非迁移升级也会登记 digest，不能据此误判。
             return null;
         }
+        $materials = [];
+        $rawMaterials = $data['materials'] ?? [];
+        if (!is_array($rawMaterials) || ($rawMaterials !== [] && array_is_list($rawMaterials))) {
+            return null;
+        }
+        foreach ($rawMaterials as $path => $encoded) {
+            if (!is_string($path) || !is_string($encoded)) {
+                return null;
+            }
+            $materials[$path] = $encoded;
+        }
+        if ($baseline !== null && ($data['migration'] ?? false) === true && $materials === [] && in_array('migrated', $steps, true)) {
+            // 新版 journal 一旦进入迁移执行就必须带验包材料；缺失时保留人工核查，
+            // 不许退回读取可被替换的运行目录 SQL。
+            return null;
+        }
 
         return [
             'kind' => $data['kind'],
@@ -928,6 +961,7 @@ final class PackageJournal
             'baseline' => $baseline,
             'target' => is_string($data['target'] ?? null) ? $data['target'] : null,
             'migration' => ($data['migration'] ?? false) === true,
+            'materials' => $materials,
         ];
     }
 

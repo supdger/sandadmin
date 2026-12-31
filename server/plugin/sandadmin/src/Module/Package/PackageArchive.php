@@ -899,6 +899,38 @@ final class PackageArchive
     }
 
     /**
+     * 核验一组已脱离 zip 的迁移材料：结构清单、SQL 摘要/steps 与对象归属必须
+     * 重新成立。恢复前调用，不能只信运行目录当前内容。
+     *
+     * @param array<string, string> $sqlFiles 迁移目录直属 SQL 文件：文件名 => 内容
+     * @return list<string>
+     */
+    public static function validateMigrationMaterial(
+        string $rawContract,
+        string $driver,
+        PluginPackageManifest $manifest,
+        array $sqlFiles,
+        string $dirPrefix,
+    ): array {
+        $contract = self::validateMigrationSchemaContract($rawContract, $driver, $manifest, $sqlFiles, $dirPrefix);
+        $problems = $contract['problems'];
+        if ($contract['ownership'] !== []) {
+            foreach ($sqlFiles as $sub => $sql) {
+                try {
+                    PackageMigrationSql::assertAllowed($sql, $manifest->app, $driver, $contract['ownership']);
+                } catch (\RuntimeException $error) {
+                    $problems[] = PackageText::message('archive_migration_sql_rejected', [
+                        'name' => $dirPrefix . $sub,
+                        'detail' => $error->getMessage(),
+                    ]);
+                }
+            }
+        }
+
+        return array_values(array_unique($problems));
+    }
+
+    /**
      * 严格核验迁移结构清单，口径对齐 N02 MigrationSchema：
      * format_version/dialect/namespace、非空受管对象、每个迁移版本的 complete=true 期望结构、
      * up/down 文件名与 sha256、规范化 steps 摘要都必须与包内真实 SQL 一致。

@@ -82,7 +82,7 @@ final class DbalPluginRegistry implements PluginRegistry
     {
         $resume = self::resumeState($app, $snapshot);
         if ($snapshot->stateVersion === null) {
-            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
         }
         $changed = $this->connection->executeStatement(
             'UPDATE sand_system_plugin SET state = \'upgrading\', resume_state = :resume,'
@@ -100,7 +100,7 @@ final class DbalPluginRegistry implements PluginRegistry
             ],
         );
         if ((int) $changed !== 1) {
-            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
         }
     }
 
@@ -112,7 +112,7 @@ final class DbalPluginRegistry implements PluginRegistry
             [$app],
         );
         if (!is_array($row)) {
-            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
         }
         $targetMatches = $row['version'] === $version && $row['manifest_sha256'] === $manifestSha256;
         if ($row['state'] !== 'upgrading') {
@@ -120,10 +120,10 @@ final class DbalPluginRegistry implements PluginRegistry
             if ($targetMatches && $row['resume_state'] === null) {
                 return;
             }
-            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
         }
         if (!$targetMatches || $row['resume_state'] !== $resume || !is_numeric($row['state_version'])) {
-            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
         }
         $changed = $this->connection->executeStatement(
             'UPDATE sand_system_plugin SET state = :state, desired_state = :desired_state, resume_state = NULL,'
@@ -141,7 +141,7 @@ final class DbalPluginRegistry implements PluginRegistry
             ],
         );
         if ((int) $changed !== 1) {
-            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
         }
     }
 
@@ -258,7 +258,7 @@ final class DbalPluginRegistry implements PluginRegistry
                 ] + ($expectedStateVersion !== null ? ['expected_state_version' => $expectedStateVersion] : []),
             );
             if ($expectedStateVersion !== null && $changed !== 1) {
-                throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+                throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
             }
             $residue = new PluginResidue($connection);
             if ($snapshot->state === 'uninstalled') {
@@ -281,7 +281,7 @@ final class DbalPluginRegistry implements PluginRegistry
         if ($snapshot->state === 'disabled' && $snapshot->desiredState === 'disabled') {
             return 'disabled';
         }
-        throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
     }
 
     /** @param array<string, mixed> $row */

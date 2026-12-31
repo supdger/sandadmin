@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Support;
 
 use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Module\Package\PluginRegistryConflictException;
 use Sandadmin\Module\Package\PluginSnapshot;
 
 /** 内存版 PluginRegistry：单元测试用，连 row 状态一起记，方便断言 uninstalled。 */
@@ -87,7 +88,7 @@ final class FakePluginRegistry implements PluginRegistry
             || $row['state'] !== $snapshot->state || $row['desired_state'] !== $snapshot->desiredState
             || $row['version'] !== $snapshot->version || $row['sha256'] !== $snapshot->manifestSha256
             || $row['state_version'] !== $snapshot->stateVersion || $row['resume_state'] !== null) {
-            throw new \RuntimeException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
+            throw new PluginRegistryConflictException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
         }
         $row['state'] = 'upgrading';
         $row['resume_state'] = $resume;
@@ -104,17 +105,17 @@ final class FakePluginRegistry implements PluginRegistry
         $resume = self::stableState($snapshot);
         $row = $this->rows[$app] ?? null;
         if ($row === null) {
-            throw new \RuntimeException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
+            throw new PluginRegistryConflictException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
         }
         $targetMatches = $row['version'] === $version && $row['sha256'] === $manifestSha256;
         if ($row['state'] !== 'upgrading') {
             if ($targetMatches && $row['resume_state'] === null) {
                 return;
             }
-            throw new \RuntimeException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
+            throw new PluginRegistryConflictException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
         }
         if (!$targetMatches || $row['resume_state'] !== $resume) {
-            throw new \RuntimeException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
+            throw new PluginRegistryConflictException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
         }
         $row['state'] = $snapshot->state;
         $row['desired_state'] = $snapshot->desiredState;
@@ -221,7 +222,7 @@ final class FakePluginRegistry implements PluginRegistry
         }
         if (isset($this->rows[$app])) {
             if ($expectedStateVersion !== null && $this->rows[$app]['state_version'] !== $expectedStateVersion) {
-                throw new \RuntimeException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
+                throw new PluginRegistryConflictException('插件账本已变更，保留当前状态并等待重新核查：' . $app);
             }
             $this->rows[$app] = [
                 'name' => $snapshot->name,

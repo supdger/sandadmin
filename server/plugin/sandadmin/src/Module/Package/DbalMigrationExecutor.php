@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationFile;
 use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationSchema;
 
@@ -65,7 +66,22 @@ final class DbalMigrationExecutor implements PluginMigrationExecutor
         $dialect = $this->dialect();
         $catalog = MigrationCatalog::load([$decl->namespace => $migrationDir]);
         $schema = MigrationSchema::fromFile($migrationDir . '/schema-contract.json', $dialect);
-        $this->runner($catalog, $schema)->upgrade(expectedTarget: $expectedTarget);
+        $managedObjects = null;
+        $indexTableResolver = $this->postgresIndexTableResolver();
+        $validator = function (string $sql, MigrationFile $file, string $direction) use ($manifest, $schema, &$managedObjects, $indexTableResolver): void {
+            if ($file->namespace !== ($manifest->migrations?->namespace ?? '')) {
+                throw new \RuntimeException('迁移命名空间与插件清单不一致');
+            }
+            $managedObjects ??= $schema->managedObjectKeys($file->namespace);
+            PackageMigrationSql::assertAllowed(
+                $sql,
+                $manifest->app,
+                $this->driverKey(),
+                $managedObjects,
+                $indexTableResolver,
+            );
+        };
+        $this->runner($catalog, $schema, $validator)->upgrade(expectedTarget: $expectedTarget);
     }
 
     public function ledgerState(string $namespace, ?\Closure $inspect = null): array
@@ -73,7 +89,37 @@ final class DbalMigrationExecutor implements PluginMigrationExecutor
         return $this->runner(new MigrationCatalog())->ledgerState($namespace, $inspect);
     }
 
-    private function runner(MigrationCatalog $catalog, ?MigrationSchema $schema = null): MigrationRunner
+    /**
+     * PostgreSQL catalog 同步探针。migration session 固定 search_path 后，
+     * current_schema 与结构清单登记的 public schema 一致；查不到索引或查询失败都按失败处理，
+     * 绝不回退到只信包内自报名称。
+     */
+    private function postgresIndexTableResolver(): ?\Closure
+    {
+        if ($this->dialect() !== MigrationDialect::Postgres) {
+            return null;
+        }
+
+        return function (string $index): ?string {
+            $row = $this->connection->fetchAssociative(
+                'SELECT t.relname AS table_name'
+                . ' FROM pg_index ix'
+                . ' JOIN pg_class i ON i.oid = ix.indexrelid'
+                . ' JOIN pg_namespace ni ON ni.oid = i.relnamespace'
+                . ' JOIN pg_class t ON t.oid = ix.indrelid'
+                . ' WHERE ni.nspname = current_schema() AND i.relname = :index',
+                ['index' => $index],
+            );
+            if (!is_array($row) || !is_string($row['table_name'] ?? null)) {
+                return null;
+            }
+
+            return strtolower($row['table_name']);
+        };
+    }
+
+    /** @param (\Closure(string, MigrationFile, string): void)|null $statementValidator */
+    private function runner(MigrationCatalog $catalog, ?MigrationSchema $schema = null, ?\Closure $statementValidator = null): MigrationRunner
     {
         return new MigrationRunner(
             $this->connection,
@@ -81,6 +127,9 @@ final class DbalMigrationExecutor implements PluginMigrationExecutor
             new ManualRecoveryPoint(trim($this->recoveryPoint)),
             $this->actor,
             $schema,
+            null,
+            null,
+            $statementValidator,
         );
     }
 

@@ -136,9 +136,16 @@ final class PackageMigrationSql
      * 校验整份插件迁移 SQL 只触达已登记对象。空 SQL、无法完整解析或越权都抛错。
      *
      * @param list<string> $ownedObjects table:/sequence:/index:schema.name 形式的登记键
+     * @param (\Closure(string): ?string)|null $postgresIndexTableResolver
+     *        PostgreSQL 执行前 catalog 探针：索引名 => 实际所属表名；查无对象必须返回 null
      */
-    public static function assertAllowed(string $sql, string $app, string $dialect, array $ownedObjects): void
-    {
+    public static function assertAllowed(
+        string $sql,
+        string $app,
+        string $dialect,
+        array $ownedObjects,
+        ?\Closure $postgresIndexTableResolver = null,
+    ): void {
         $statements = self::split($sql);
         $hasExecutable = false;
         foreach ($statements as $statement) {
@@ -146,15 +153,24 @@ final class PackageMigrationSql
                 continue;
             }
             $hasExecutable = true;
-            self::assertStatementAllowed($statement, $app, $dialect, $ownedObjects);
+            self::assertStatementAllowed($statement, $app, $dialect, $ownedObjects, $postgresIndexTableResolver);
         }
         if (!$hasExecutable) {
             self::reject($app, 'empty migration sql');
         }
     }
 
-    /** @param list<string> $ownedObjects */
-    private static function assertStatementAllowed(string $statement, string $app, string $dialect, array $ownedObjects): void
+    /**
+     * @param list<string> $ownedObjects
+     * @param (\Closure(string): ?string)|null $postgresIndexTableResolver
+     */
+    private static function assertStatementAllowed(
+        string $statement,
+        string $app,
+        string $dialect,
+        array $ownedObjects,
+        ?\Closure $postgresIndexTableResolver = null,
+    ): void
     {
         if ($ownedObjects === []) {
             self::reject($app, 'missing ownership registry');
@@ -174,6 +190,7 @@ final class PackageMigrationSql
         $scanLine = self::maskStringLiterals($singleLine);
         $upper = strtoupper($scanLine);
         self::assertNoForbiddenConstructs($upper, $app);
+        self::assertSequenceFunctionsAllowed($singleLine, $scanLine, $app, $dialect, $ownedObjects);
 
         if (preg_match('/^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+/i', $singleLine) === 1) {
             $rest = preg_replace('/^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+/i', '', $singleLine) ?? '';
@@ -183,8 +200,11 @@ final class PackageMigrationSql
                 self::reject($app, 'CREATE TABLE shape is not fully parseable');
             }
             self::assertReferencesAllowed($scanLine, $app, $ownedObjects);
-            if (preg_match('/\b(?:INHERITS|LIKE|NEXTVAL)\b/i', $scanLine) === 1) {
-                self::reject($app, 'CREATE TABLE inheritance/copy/external sequence dependency');
+            if (preg_match('/\b(?:INHERITS|LIKE)\b/i', $scanLine) === 1) {
+                self::reject($app, 'CREATE TABLE inheritance/copy dependency');
+            }
+            if ($dialect === 'mysql') {
+                self::assertMysqlMergeOptionsAllowed($afterName, $app, $ownedObjects);
             }
 
             return;
@@ -245,6 +265,14 @@ final class PackageMigrationSql
             }
             foreach (self::parseIdentifierList($rest, $app, 'DROP INDEX') as $index) {
                 self::assertIndexNameAllowed($index, $app, $ownedObjects, 'DROP INDEX');
+                if ($postgresIndexTableResolver !== null) {
+                    $owningTable = $postgresIndexTableResolver(strtolower($index));
+                    if (!is_string($owningTable)
+                        || !PluginNamingGuard::allowsTableName($app, strtolower($owningTable))
+                        || !PluginNamingGuard::ownsRegisteredObject($app, 'table', strtolower($owningTable), $ownedObjects)) {
+                        self::reject($app, 'DROP INDEX catalog owner is not a plugin-owned table: ' . strtolower($index));
+                    }
+                }
             }
 
             return;
@@ -297,13 +325,256 @@ final class PackageMigrationSql
             '/\bUSING\s+INDEX\b/' => 'USING INDEX',
             '/\bSET\s+SCHEMA\b/' => 'SET SCHEMA',
             '/\bSELECT\b/' => 'embedded SELECT',
-            '/\bNEXTVAL\b/' => 'external sequence dependency',
         ];
         foreach ($forbiddenAnywhere as $pattern => $detail) {
             if (preg_match($pattern, $upper) === 1) {
                 self::reject($app, 'forbidden construct ' . $detail);
             }
         }
+    }
+
+    /**
+     * MySQL MERGE 表不是普通前缀能约束的对象：UNION 逐项必须是未跨库限定的、
+     * 已登记为本插件所有的底层表。没有完整 UNION 清单、跨库引用或名单外的表一律拒绝；
+     * 非 MERGE 表中出现 UNION 表选项也按不可解析的越权形状拒绝。
+     *
+     * @param list<string> $ownedObjects
+     */
+    private static function assertMysqlMergeOptionsAllowed(string $afterName, string $app, array $ownedObjects): void
+    {
+        $options = self::createTableOptions($afterName);
+        if ($options === null) {
+            self::reject($app, 'mysql CREATE TABLE options are not fully parseable');
+        }
+        $scanOptions = self::maskStringLiterals($options);
+        $hasMerge = preg_match('/\bENGINE\s*=\s*MERGE\b/i', $scanOptions) === 1;
+        $unionMatch = [];
+        $hasUnion = preg_match('/\bUNION\s*=\s*\(/i', $scanOptions, $unionMatch, PREG_OFFSET_CAPTURE) === 1;
+        if (!$hasMerge) {
+            if ($hasUnion) {
+                self::reject($app, 'mysql UNION table option outside MERGE table');
+            }
+
+            return;
+        }
+        if (!$hasUnion) {
+            self::reject($app, 'mysql MERGE table misses parseable UNION table list');
+        }
+        $openOffset = (int) $unionMatch[0][1] + strlen((string) $unionMatch[0][0]) - 1;
+        $tables = self::callArguments($options, $openOffset);
+        if ($tables === null || $tables === []) {
+            self::reject($app, 'mysql MERGE UNION table list is not fully parseable');
+        }
+        foreach ($tables as $tableReference) {
+            $table = self::parseMysqlUnderlyingTable(trim($tableReference));
+            if ($table === null) {
+                self::reject($app, 'mysql MERGE UNION table reference is cross-database or unparseable');
+            }
+            self::assertOwnedTable($table, $app, $ownedObjects, 'mysql MERGE UNION');
+        }
+    }
+
+    /** CREATE TABLE 名称后的第一个顶层右括号之后即表选项；括号/引号无法配平则返回 null。 */
+    private static function createTableOptions(string $afterName): ?string
+    {
+        $offset = 0;
+        $length = strlen($afterName);
+        while ($offset < $length && ctype_space($afterName[$offset])) {
+            ++$offset;
+        }
+        if (($afterName[$offset] ?? '') !== '(') {
+            return null;
+        }
+        $depth = 0;
+        $state = 'normal';
+        for ($i = $offset; $i < $length; ++$i) {
+            $char = $afterName[$i];
+            $next = $i + 1 < $length ? $afterName[$i + 1] : '';
+            if ($state !== 'normal') {
+                $quote = $state === 'single' ? "'" : ($state === 'double' ? '"' : '`');
+                if ($char === '\\' && $state === 'single' && $next !== '') {
+                    ++$i;
+                    continue;
+                }
+                if ($char === $quote) {
+                    if ($next === $quote) {
+                        ++$i;
+                        continue;
+                    }
+                    $state = 'normal';
+                }
+                continue;
+            }
+            if ($char === "'" || $char === '"' || $char === '`') {
+                $state = $char === "'" ? 'single' : ($state === 'double' ? 'double' : 'backtick');
+                continue;
+            }
+            if ($char === '(') {
+                ++$depth;
+            } elseif ($char === ')') {
+                --$depth;
+                if ($depth === 0) {
+                    return substr($afterName, $i + 1);
+                }
+                if ($depth < 0) {
+                    return null;
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /** 只允许当前库内裸表名；任何 db.table 形式都按跨库引用拒绝。 */
+    private static function parseMysqlUnderlyingTable(string $reference): ?string
+    {
+        $identifier = '(?:`(?:[^`]|``)+`|[A-Za-z_][A-Za-z0-9_$]*)';
+        if (preg_match('/^' . $identifier . '$/', $reference, $match) !== 1) {
+            return null;
+        }
+        if (str_contains($reference, '.')) {
+            return null;
+        }
+
+        return self::unquoteIdentifier($reference);
+    }
+
+    /**
+     * 序列函数是唯一允许进入 DDL 表达式的对象引用类函数：nextval/currval
+     * 必须能用结构清单证明目标序列归插件所有；setval 即使在事务里也不会随 DDL
+     * 回滚恢复序列状态，一律拒绝。字符串内容、cast、模式限定与大小写都必须可解析，
+     * 解析不了按越权处理，不靠“没见过函数名”放行。
+     *
+     * @param list<string> $ownedObjects
+     */
+    private static function assertSequenceFunctionsAllowed(
+        string $sql,
+        string $scanLine,
+        string $app,
+        string $dialect,
+        array $ownedObjects,
+    ): void {
+        if (preg_match_all('/\b(NEXTVAL|SETVAL|CURRVAL)"?\s*\(/i', $scanLine, $matches, PREG_OFFSET_CAPTURE) === 0) {
+            return;
+        }
+        foreach ($matches[1] as $index => $functionMatch) {
+            $function = strtoupper((string) $functionMatch[0]);
+            $fullMatch = $matches[0][$index];
+            $openOffset = (int) $fullMatch[1] + strlen((string) $fullMatch[0]) - 1;
+            if ($function === 'SETVAL') {
+                self::reject($app, 'setval sequence side effect');
+            }
+            if ($dialect !== 'pgsql') {
+                self::reject($app, 'sequence function outside postgres migration');
+            }
+            $arguments = self::callArguments($sql, $openOffset);
+            if ($arguments === null || count($arguments) !== 1) {
+                self::reject($app, 'sequence function argument list is not fully parseable');
+            }
+            $reference = self::parseSequenceReference($arguments[0]);
+            if ($reference === null) {
+                self::reject($app, 'sequence reference is not a literal regclass');
+            }
+            [$schema, $name] = $reference;
+            $key = 'sequence:' . strtolower($schema) . '.' . strtolower($name);
+            $registered = false;
+            foreach ($ownedObjects as $owned) {
+                if (hash_equals(strtolower($owned), $key)) {
+                    $registered = true;
+                    break;
+                }
+            }
+            if (!$registered || !PluginNamingGuard::allowsTableName($app, strtolower($name))) {
+                self::reject($app, 'sequence reference is not registered as plugin-owned: ' . $key);
+            }
+        }
+    }
+
+    /** @return list<string>|null */
+    private static function callArguments(string $sql, int $openOffset): ?array
+    {
+        if (($sql[$openOffset] ?? '') !== '(') {
+            return null;
+        }
+        $depth = 0;
+        $state = 'normal';
+        $length = strlen($sql);
+        for ($i = $openOffset; $i < $length; ++$i) {
+            $char = $sql[$i];
+            $next = $i + 1 < $length ? $sql[$i + 1] : '';
+            if ($state !== 'normal') {
+                $quote = $state === 'single' ? "'" : ($state === 'double' ? '"' : '`');
+                if ($char === '\\' && $state === 'single' && $next !== '') {
+                    ++$i;
+                    continue;
+                }
+                if ($char === $quote) {
+                    if ($next === $quote) {
+                        ++$i;
+                        continue;
+                    }
+                    $state = 'normal';
+                }
+                continue;
+            }
+            if ($char === "'" || $char === '"' || $char === '`') {
+                $state = $char === "'" ? 'single' : ($char === '"' ? 'double' : 'backtick');
+                continue;
+            }
+            if ($char === '(') {
+                ++$depth;
+                continue;
+            }
+            if ($char !== ')') {
+                continue;
+            }
+            --$depth;
+            if ($depth === 0) {
+                return self::splitTopLevel(substr($sql, $openOffset + 1, $i - $openOffset - 1));
+            }
+            if ($depth < 0) {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    /** @return array{string, string}|null schema、sequence */
+    private static function parseSequenceReference(string $argument): ?array
+    {
+        $trimmed = trim($argument);
+        $withoutCast = preg_replace('/\s*::\s*(?:pg_catalog\s*\.\s*)?regclass\s*$/i', '', $trimmed) ?? $trimmed;
+        if (preg_match("/^'((?:''|[^'])*)'$/s", $withoutCast, $literal) !== 1) {
+            return null;
+        }
+        $text = str_replace("''", "'", $literal[1]);
+        if ($text === '' || str_contains($text, "\0") || str_contains($text, '\\')) {
+            return null;
+        }
+        $identifier = '(?:"((?:[^"]|"")+)"|([A-Za-z_][A-Za-z0-9_$]*))';
+        if (preg_match('/^' . $identifier . '(?:\.' . $identifier . ')?$/', trim($text), $parts) !== 1) {
+            return null;
+        }
+        $readPart = static function (int $quotedIndex, int $bareIndex) use ($parts): ?string {
+            $quoted = $parts[$quotedIndex] ?? '';
+            if ($quoted !== '') {
+                return str_replace('""', '"', $quoted);
+            }
+            $bare = $parts[$bareIndex] ?? null;
+
+            return is_string($bare) && $bare !== '' ? strtolower($bare) : null;
+        };
+        $first = $readPart(1, 2);
+        $second = $readPart(3, 4);
+        if ($first === null) {
+            return null;
+        }
+        if ($second === null) {
+            return ['public', $first];
+        }
+
+        return [$first, $second];
     }
 
     /** @param list<string> $ownedObjects */

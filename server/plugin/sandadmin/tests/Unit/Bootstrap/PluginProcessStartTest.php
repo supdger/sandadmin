@@ -45,6 +45,16 @@ final class PluginProcessStartTest extends TestCase
         self::assertSame(['active'], $this->startHost(), $this->startOutput());
     }
 
+    public function testDevelopmentBuildBlocksAllPluginProcessesWhenLedgerIsEmpty(): void
+    {
+        $this->prepareHost(false, [], true);
+        $this->host->write('build-manifest.json', '{"build_kind":"development"}');
+
+        $ran = $this->startHost('host');
+        sort($ran, SORT_STRING);
+        self::assertSame(['host'], $ran, $this->startOutput());
+    }
+
     /** 「act-ive」已停用，去掉连字符后与已启用的「active」同名：整机拒绝启动，两边的进程都不执行。 */
     #[DataProvider('assemblyModes')]
     public function testStartRefusesPluginsThatDifferOnlyByHyphen(bool $assembly): void
@@ -60,8 +70,8 @@ final class PluginProcessStartTest extends TestCase
         return (string) file_get_contents($this->host->root . '/start.out');
     }
 
-    /** @return list<string> 已执行自定义进程的插件 */
-    private function startHost(): array
+    /** @return list<string> 已执行自定义进程的标识 */
+    private function startHost(string $waitFor = 'active'): array
     {
         $pipes = [];
         $process = proc_open(
@@ -74,10 +84,10 @@ final class PluginProcessStartTest extends TestCase
         $log = $this->host->root . '/process.log';
         try {
             $deadline = microtime(true) + 10;
-            while (!str_contains((string) @file_get_contents($log), 'active') && proc_get_status($process)['running'] && microtime(true) < $deadline) {
+            while (!str_contains((string) @file_get_contents($log), $waitFor) && proc_get_status($process)['running'] && microtime(true) < $deadline) {
                 usleep(20000);
             }
-            // 已启用进程就绪后再留一段时间，让本不该启动的进程有机会露头
+            // 预期进程就绪后再留一段时间，让本不该启动的进程有机会露头
             usleep(700000);
         } finally {
             proc_terminate($process);
@@ -96,7 +106,7 @@ final class PluginProcessStartTest extends TestCase
     }
 
     /** @param list<string> $stopped 额外的停用插件 */
-    private function prepareHost(bool $assembly, array $stopped = []): void
+    private function prepareHost(bool $assembly, array $stopped = [], bool $emptyLedger = false): void
     {
         $server = dirname(__DIR__, 5);
         $this->host->write('start.php', (string) file_get_contents($server . '/start.php'));
@@ -152,7 +162,10 @@ return [
     'max_package_size' => 1048576,
 ];
 PHP);
-        $this->host->write('config/process.php', "<?php\nreturn [];\n");
+        $processConfig = $emptyLedger
+            ? "<?php\nreturn ['tick' => ['handler' => TraceProcess::class, 'constructor' => ['plugin' => 'host']]];\n"
+            : "<?php\nreturn [];\n";
+        $this->host->write('config/process.php', $processConfig);
         $this->host->write('config/container.php', "<?php\nreturn new Webman\\Container();\n");
         $this->host->write('config/database.php', <<<'PHP'
 <?php
@@ -182,6 +195,9 @@ PHP);
             $this->host->write("plugin/$plugin/config/process.php", "<?php\nreturn ['tick' => ['handler' => TraceProcess::class, 'constructor' => ['plugin' => '$plugin']]];\n");
             $ledger->recordInstall($plugin, $plugin, '1.0.0', str_repeat('a', 64));
         }
+        $this->host->write('plugin/unregistered/manifest.json', '{}');
+        $this->host->write('plugin/unregistered/config/app.php', "<?php\nreturn ['enable' => true];\n");
+        $this->host->write('plugin/unregistered/config/process.php', "<?php\nreturn ['tick' => ['handler' => TraceProcess::class, 'constructor' => ['plugin' => 'unregistered']]];\n");
         foreach (['stopped', ...$stopped] as $plugin) {
             $ledger->recordEnable($plugin);
             $ledger->recordDisable($plugin);
@@ -192,7 +208,9 @@ PHP);
         self::assertNotNull($snapshot);
         $ledger->beginUpgrade('upgrading', $snapshot);
         self::assertFalse($ledger->isExecutable('upgrading'));
-        self::assertTrue(copy($this->host->root . '/seed.state', $this->host->root . '/ledger.state'));
+        if (!$emptyLedger) {
+            self::assertTrue(copy($this->host->root . '/seed.state', $this->host->root . '/ledger.state'));
+        }
         $this->host->signAssembly(['plugin/sandadmin/config/route.php']);
     }
 }

@@ -17,9 +17,11 @@ use Sandadmin\Module\Package\PackageArchive;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Module\Package\PackageLifecycleLock;
+use Sandadmin\Module\Package\PackageMigrationMaterial;
 use Sandadmin\Module\Package\PluginDatabaseFacts;
 use Sandadmin\Module\Package\PluginMigrationExecutor;
 use Sandadmin\Module\Package\PluginPackageManifest;
+use Sandadmin\Module\Package\PluginSnapshot;
 use Sandadmin\Tests\Support\FakeMigrationExecutor;
 use Sandadmin\Tests\Support\FakePluginRegistry;
 use Sandadmin\Tests\Support\FileKit;
@@ -344,7 +346,8 @@ final class PackageExecutorTest extends TestCase
         $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('hello-controlled'), null, allowUnsigned: true);
 
         self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
-        self::assertSame([$this->pluginPath('sand-hello')], $migrations->appliedPayloadRoots);
+        self::assertCount(1, $migrations->appliedPayloadRoots);
+        self::assertStringStartsWith($this->dir . '/work/material-', $migrations->appliedPayloadRoots[0]);
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
         self::assertFileExists($this->pluginPath('sand-hello') . '/database/migrations/0001_create_item.sql');
     }
@@ -574,7 +577,8 @@ final class PackageExecutorTest extends TestCase
 
         self::assertSame('failed', $result['result']);
         self::assertSame('migrate', $result['stage']);
-        self::assertSame([$this->pluginPath('sand-hello')], $migrations->appliedPayloadRoots);
+        self::assertCount(1, $migrations->appliedPayloadRoots);
+        self::assertStringStartsWith($this->dir . '/work/material-', $migrations->appliedPayloadRoots[0]);
         self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
         self::assertNull($this->registry->installedVersion('sand-hello'));
     }
@@ -1925,13 +1929,16 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('0.2.0', $this->pluginVersion());
         self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
 
-        // 人工结案并把库恢复到原账本后，回到旧版
+        // 开放意图人工结案、账本数值回到基线，仍不能证明数据库不是从备份恢复来的；
+        // 没有执行器给出的“零写入”证明时必须保留现场，而不是删除新版文件结案。
         $migrations->open = false;
         $recovered = $this->executor(migrationExecutor: $migrations)->recover();
 
-        self::assertSame('ok', $recovered['result'], implode("\n", $recovered['notes']));
-        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('failed', $recovered['result']);
+        self::assertStringContainsString('迁移账本与原记录不符', implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+        self::assertSame('0.2.0', $this->pluginVersion());
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
     }
 
     public function testMigrationFailureThatTouchedNothingRollsBackImmediately(): void
@@ -2111,7 +2118,7 @@ final class PackageExecutorTest extends TestCase
         $this->assertRecoveryMaterialRetained($migrations);
     }
 
-    public function testRecoveryChoosesRollbackInsideLedgerInspection(): void
+    public function testBaselineLedgerAloneDoesNotRollbackStartedMigration(): void
     {
         $migrations = $this->pendingMigrationUpgrade();
         $migrations->applied = ['0001'];
@@ -2123,16 +2130,18 @@ final class PackageExecutorTest extends TestCase
         };
         $migrations->afterInspect = function () use ($migrations): void {
             self::assertTrue($migrations->inspecting);
-            self::assertSame('0.1.0', $this->pluginVersion(), '数据库锁释放前必须完成文件回退');
-            self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+            self::assertSame('0.2.0', $this->pluginVersion(), '账本仅回到基线时不得在迁移锁内回退文件');
+            self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+            self::assertCount(1, glob($this->dir . '/work/backup-*') ?: []);
         };
 
         $result = $this->executor(migrationExecutor: $migrations)->recover();
 
-        self::assertSame('ok', $result['result'], implode("\n", $result['notes']));
+        self::assertSame('failed', $result['result']);
         self::assertSame(1, $inspections);
-        self::assertSame('0.1.0', $this->pluginVersion());
-        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+        self::assertStringContainsString('迁移账本与原记录不符', implode("\n", array_merge($result['problems'], $result['notes'])));
+        self::assertSame('0.2.0', $this->pluginVersion());
+        self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
     }
 
     public function testLifecycleLockIsHeldWhileMigrationRuns(): void

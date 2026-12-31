@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Support;
 
+use Sandadmin\Infra\Migration\Exception\MigrationNotStartedException;
 use Sandadmin\Module\Package\PluginMigrationExecutor;
 use Sandadmin\Module\Package\PluginPackageManifest;
 
@@ -55,7 +56,10 @@ final class FakeMigrationExecutor implements PluginMigrationExecutor
     public function apply(PluginPackageManifest $manifest, string $payloadRoot, ?string $expectedTarget = null): void
     {
         if ($expectedTarget !== null && $expectedTarget !== $this->target) {
-            throw new \RuntimeException('迁移目标与恢复日志不符');
+            throw new MigrationNotStartedException('迁移目标与恢复日志不符');
+        }
+        if ($this->applyFailure === '取锁失败') {
+            throw new MigrationNotStartedException($this->applyFailure);
         }
         $this->appliedPayloadRoots[] = $payloadRoot;
         $this->applied = array_values(array_unique(array_merge($this->applied, $this->commits)));

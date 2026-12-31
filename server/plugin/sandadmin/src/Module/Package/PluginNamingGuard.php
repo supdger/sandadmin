@@ -119,6 +119,12 @@ final class PluginNamingGuard
             $registeredName = substr($lowerKey, strlen($objectType) + 1);
             $dot = strrpos($registeredName, '.');
             if ($dot !== false) {
+                // 登记键带 schema 时只允许插件契约承认的受控 schema（pgsql public、
+                // mysql 逻辑库键 mysql）。不能把 other_schema.obj 截尾后当成同名插件对象。
+                $schema = substr($registeredName, 0, $dot);
+                if (!in_array($schema, ['public', 'mysql'], true)) {
+                    continue;
+                }
                 $registeredName = substr($registeredName, $dot + 1);
             }
             if (hash_equals($registeredName, $objectName)) {
