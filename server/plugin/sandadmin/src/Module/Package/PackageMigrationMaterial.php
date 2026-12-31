@@ -62,7 +62,7 @@ final class PackageMigrationMaterial
     /**
      * journal 中的材料形状与 base64 必须全部可逆；任一损坏都不允许降级读取运行目录。
      *
-     * @param array<string, string> $materials
+     * @param array<array-key, mixed> $materials
      * @return array<string, string>|null 包内相对路径 => 原始字节
      */
     public static function decode(array $materials): ?array
@@ -113,7 +113,8 @@ final class PackageMigrationMaterial
                 $versions[$match[1]] = true;
             }
         }
-        $result = array_keys($versions);
+        // 纯数字键在 PHP 数组里会坍成 int，账本版本比较统一按字符串
+        $result = array_map(static fn (int|string $key): string => (string) $key, array_keys($versions));
         sort($result, SORT_STRING);
 
         return $result;
@@ -143,6 +144,18 @@ final class PackageMigrationMaterial
                 }
                 $sub = substr($path, strlen($prefix));
                 if (str_contains($sub, '/')) {
+                    // 与验包同口径：子路径属于另一个已声明且嵌套的方言目录时归那个目录管
+                    $nestedCovered = false;
+                    foreach ($manifest->migrations->directories as $otherDirectory) {
+                        if ($otherDirectory !== $directory && str_starts_with($otherDirectory, $directory . '/')
+                            && str_starts_with($path, $otherDirectory . '/')) {
+                            $nestedCovered = true;
+                            break;
+                        }
+                    }
+                    if ($nestedCovered) {
+                        continue;
+                    }
                     throw new \RuntimeException(PackageText::message('operation_material_missing', ['app' => $manifest->app]));
                 }
                 if (str_ends_with($sub, '.sql')) {
@@ -221,7 +234,7 @@ final class PackageMigrationMaterial
     {
         $decoded = self::decode($materials);
         if ($decoded === null) {
-            throw new \RuntimeException('迁移恢复材料不可解码');
+            throw new \RuntimeException(PackageText::message('operation_material_undecodable'));
         }
         $safe = SafeFs::open($root, 0700);
         $safe->writeBytes('manifest.json', $manifestRaw, 0600);
