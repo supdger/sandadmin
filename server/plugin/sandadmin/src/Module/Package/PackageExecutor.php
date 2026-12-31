@@ -747,6 +747,12 @@ final class PackageExecutor
         $journal = $this->journal();
         try {
             $id = $journal->begin($kind, $app, 'keep', $pluginPath, $snapshot);
+            // 迁移目标与基线在写账本之前就落盘：否则解压失败等早期回滚没有
+            // 目标指纹可核验，重连异库时会误判已还原并删掉 journal，原库
+            // 插件就此卡在 upgrading。清单摘要等暂存后由后面的 markMigrating 补写。
+            if ($state !== null) {
+                $journal->markMigrating($id, '', $state['applied'], $state['target']);
+            }
         } catch (\Throwable $error) {
             return $this->fail($app, $manifest->version, 'journal', ['操作中断：' . $error->getMessage()], $shaOk);
         }

@@ -388,6 +388,7 @@ final class PackageExecutorTest extends TestCase
     public function testTargetChangeBeforeUpgradeBeginBlocksRegistryWrite(): void
     {
         $migrations = $this->installedWithMigrations();
+        $target = $migrations->target;
         $migrations->commits = ['0001', '0002'];
         $inspections = 0;
         $beginCalled = false;
@@ -407,7 +408,16 @@ final class PackageExecutorTest extends TestCase
         self::assertFalse($beginCalled, '目标核验失败时不得写升级开始状态');
         self::assertSame('0.1.0', $this->pluginVersion());
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        // 目标核验不上时 journal 必须保留：早期回滚没有核验凭据就删 journal，
+        // 重连异库会误判已还原，原库插件就此卡在 upgrading
+        self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+
+        $migrations->afterInspect = null;
+        $migrations->target = $target;
+        $recovered = $this->executor(migrationExecutor: $migrations)->recover();
+        self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
         self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
     }
 
     public function testTargetChangeBeforeUpgradeFinishKeepsJournalAndBackup(): void
