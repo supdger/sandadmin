@@ -37,6 +37,11 @@ final class PackageLifecycleLock
         $handles = [];
         try {
             if ($pluginDir !== null) {
+                // 首次安装的多层 plugin-dir 尚不存在：装/升/卸本就负责建它，
+                // 这里先递归补齐，否则锁解析因父目录缺失永远失败
+                if (!is_dir($pluginDir) && !mkdir($pluginDir, 0755, true) && !is_dir($pluginDir)) {
+                    throw new \RuntimeException(PackageText::message('lifecycle_lock_open_failed', ['file' => $pluginDir]));
+                }
                 $handles[] = self::acquireHandle(self::targetLockFile($pluginDir));
             }
             $handles[] = self::acquireHandle(SafeFs::open($workDir)->root() . '/.lifecycle.lock');
