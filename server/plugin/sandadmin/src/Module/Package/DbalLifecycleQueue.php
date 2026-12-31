@@ -123,7 +123,7 @@ final class DbalLifecycleQueue implements LifecycleQueue
                 [$expression, $value] = $entry;
                 $insertColumns[] = $column;
                 $insertValues[] = $expression;
-                if ($value !== null || str_starts_with($expression, ':')) {
+                if (str_starts_with($expression, ':')) {
                     $params[ltrim($expression, ':')] = $value;
                 }
             }
