@@ -136,7 +136,7 @@ final class PackageMigrationSql
      * 校验整份插件迁移 SQL 只触达已登记对象。空 SQL、无法完整解析或越权都抛错。
      *
      * @param list<string> $ownedObjects table:/sequence:/index:schema.name 形式的登记键
-     * @param (\Closure(string): ?string)|null $postgresIndexTableResolver
+     * @param (\Closure(string): ?string)|null $indexTableResolver
      *        PostgreSQL 执行前 catalog 探针：索引名 => 实际所属表名；查无对象必须返回 null
      */
     public static function assertAllowed(
@@ -144,7 +144,7 @@ final class PackageMigrationSql
         string $app,
         string $dialect,
         array $ownedObjects,
-        ?\Closure $postgresIndexTableResolver = null,
+        ?\Closure $indexTableResolver = null,
     ): void {
         $statements = self::split($sql);
         $hasExecutable = false;
@@ -153,7 +153,7 @@ final class PackageMigrationSql
                 continue;
             }
             $hasExecutable = true;
-            self::assertStatementAllowed($statement, $app, $dialect, $ownedObjects, $postgresIndexTableResolver);
+            self::assertStatementAllowed($statement, $app, $dialect, $ownedObjects, $indexTableResolver);
         }
         if (!$hasExecutable) {
             self::reject($app, 'empty migration sql');
@@ -162,14 +162,14 @@ final class PackageMigrationSql
 
     /**
      * @param list<string> $ownedObjects
-     * @param (\Closure(string): ?string)|null $postgresIndexTableResolver
+     * @param (\Closure(string): ?string)|null $indexTableResolver
      */
     private static function assertStatementAllowed(
         string $statement,
         string $app,
         string $dialect,
         array $ownedObjects,
-        ?\Closure $postgresIndexTableResolver = null,
+        ?\Closure $indexTableResolver = null,
     ): void
     {
         if ($ownedObjects === []) {
@@ -204,7 +204,7 @@ final class PackageMigrationSql
                 self::reject($app, 'CREATE TABLE inheritance/copy dependency');
             }
             if ($dialect === 'mysql') {
-                self::assertMysqlMergeOptionsAllowed($afterName, $app, $ownedObjects);
+                self::assertMysqlMergeOptions($afterName, $app, $ownedObjects);
             }
 
             return;
@@ -265,8 +265,8 @@ final class PackageMigrationSql
             }
             foreach (self::parseIdentifierList($rest, $app, 'DROP INDEX') as $index) {
                 self::assertIndexNameAllowed($index, $app, $ownedObjects, 'DROP INDEX');
-                if ($postgresIndexTableResolver !== null) {
-                    $owningTable = $postgresIndexTableResolver(strtolower($index));
+                if ($indexTableResolver !== null) {
+                    $owningTable = $indexTableResolver->__invoke(strtolower($index));
                     if (!is_string($owningTable)
                         || !PluginNamingGuard::allowsTableName($app, strtolower($owningTable))
                         || !PluginNamingGuard::ownsRegisteredObject($app, 'table', strtolower($owningTable), $ownedObjects)) {
@@ -340,7 +340,7 @@ final class PackageMigrationSql
      *
      * @param list<string> $ownedObjects
      */
-    private static function assertMysqlMergeOptionsAllowed(string $afterName, string $app, array $ownedObjects): void
+    private static function assertMysqlMergeOptions(string $afterName, string $app, array $ownedObjects): void
     {
         $options = self::createTableOptions($afterName);
         if ($options === null) {
@@ -556,17 +556,8 @@ final class PackageMigrationSql
         if (preg_match('/^' . $identifier . '(?:\.' . $identifier . ')?$/', trim($text), $parts) !== 1) {
             return null;
         }
-        $readPart = static function (int $quotedIndex, int $bareIndex) use ($parts): ?string {
-            $quoted = $parts[$quotedIndex] ?? '';
-            if ($quoted !== '') {
-                return str_replace('""', '"', $quoted);
-            }
-            $bare = $parts[$bareIndex] ?? null;
-
-            return is_string($bare) && $bare !== '' ? strtolower($bare) : null;
-        };
-        $first = $readPart(1, 2);
-        $second = $readPart(3, 4);
+        $first = self::sequencePart($parts, 1, 2);
+        $second = self::sequencePart($parts, 3, 4);
         if ($first === null) {
             return null;
         }
@@ -575,6 +566,21 @@ final class PackageMigrationSql
         }
 
         return [$first, $second];
+    }
+
+    /**
+     * @param array<array-key, mixed> $parts
+     * @return non-empty-string|null
+     */
+    private static function sequencePart(array $parts, int $quotedIndex, int $bareIndex): ?string
+    {
+        $quoted = $parts[$quotedIndex] ?? '';
+        if (is_string($quoted) && $quoted !== '') {
+            return str_replace('""', '"', $quoted);
+        }
+        $bare = $parts[$bareIndex] ?? null;
+
+        return is_string($bare) && $bare !== '' ? strtolower($bare) : null;
     }
 
     /** @param list<string> $ownedObjects */
