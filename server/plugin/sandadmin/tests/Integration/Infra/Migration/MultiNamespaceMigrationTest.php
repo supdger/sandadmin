@@ -396,12 +396,12 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
         $this->assertMysqlDefaultsDropped();
     }
 
-    /** @return array<string, array{backfill_count: int}> */
+    /** @return array<string, array{backfillCount: int}> */
     public static function adoptionInterruptions(): array
     {
         return [
-            'ALTER 后首次回填前' => ['backfill_count' => 0],
-            'ALTER 后部分回填后' => ['backfill_count' => 7],
+            'ALTER 后首次回填前' => ['backfillCount' => 0],
+            'ALTER 后部分回填后' => ['backfillCount' => 7],
         ];
     }
 
