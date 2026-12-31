@@ -214,6 +214,18 @@ final class PackageRecoveryTest extends TestCase
         self::assertTrue((new DbalPluginRegistry($this->db()))->isExecutable(self::APP));
     }
 
+    public function testChangedAppliedMigrationRollsBackBeforeMigrationWrite(): void
+    {
+        $this->enableInstalled();
+        $result = $this->executor()->upgrade($this->package('0.2.0', 2, changedFirst: true), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('migrate', $result['stage']);
+        $this->assertState('0.1.0', '0.1.0', ['0001'], false);
+        self::assertSame('0.1.0', (new DbalPluginRegistry($this->db()))->enabledVersion(self::APP));
+        self::assertTrue((new DbalPluginRegistry($this->db()))->isExecutable(self::APP));
+    }
+
     public function testRecoveryUsesAuthoritativeLedgerForConnectedDialect(): void
     {
         if (MigrationDialect::fromConnection($this->db()) === MigrationDialect::Mysql) {
@@ -887,7 +899,7 @@ final class PackageRecoveryTest extends TestCase
     }
 
     /** 结构清单取自同一目标库的实测结构，保证与执行器的核验口径一致。 */
-    private function package(string $version, int $count, bool $brokenLast = false): string
+    private function package(string $version, int $count, bool $brokenLast = false, bool $changedFirst = false): string
     {
         $mysql = MigrationDialect::fromConnection($this->db()) === MigrationDialect::Mysql;
         $driver = $mysql ? 'mysql' : 'pgsql';
@@ -906,7 +918,8 @@ final class PackageRecoveryTest extends TestCase
             // 已发布迁移内容不随包版本变化
             $release = $number === '0001' ? '0.1.0' : '0.2.0';
             $header = "-- target_version: {$release}\n-- change_kind: compatible\n-- 迁移版本（release_version）：{$release}\n";
-            $sql["{$number}_{$names[$number]}.sql"] = $header . "CREATE TABLE {$table} (id INT PRIMARY KEY){$suffix};\n";
+            $changed = $changedFirst && $number === '0001' ? "-- 已发布迁移被错误改写\n" : '';
+            $sql["{$number}_{$names[$number]}.sql"] = $header . $changed . "CREATE TABLE {$table} (id INT PRIMARY KEY){$suffix};\n";
             $sql["{$number}_{$names[$number]}.down.sql"] = $header . "DROP TABLE {$table};\n";
             if (!in_array($table, $existing, true)) {
                 $this->db()->executeStatement("CREATE TABLE {$table} (id INT PRIMARY KEY){$suffix}");

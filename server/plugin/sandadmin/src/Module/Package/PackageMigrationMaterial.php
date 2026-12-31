@@ -98,16 +98,26 @@ final class PackageMigrationMaterial
      * 从材料中的正向迁移文件名推导版本集合；材料损坏返回 null，绝不猜。
      *
      * @param array<string, string> $materials
+     * @param ?string $directory 只统计该迁移目录直属 SQL；null 为全部材料
      * @return list<string>|null
      */
-    public static function migrationVersions(array $materials): ?array
+    public static function migrationVersions(array $materials, ?string $directory = null): ?array
     {
         $decoded = self::decode($materials);
         if ($decoded === null) {
             return null;
         }
+        $prefix = $directory === null ? null : $directory . '/';
         $versions = [];
         foreach ($decoded as $path => $_) {
+            if ($prefix !== null) {
+                if (!str_starts_with($path, $prefix)) {
+                    continue;
+                }
+                if (str_contains(substr($path, strlen($prefix)), '/')) {
+                    continue;
+                }
+            }
             $base = basename($path);
             if (preg_match('/^(\d{4})_[a-z0-9_]+\.sql$/', $base, $match) === 1) {
                 $versions[$match[1]] = true;

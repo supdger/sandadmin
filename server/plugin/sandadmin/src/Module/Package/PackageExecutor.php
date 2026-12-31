@@ -424,8 +424,8 @@ final class PackageExecutor
     }
 
     /**
-     * 迁移已开跑的操作按数据库事实定方向：库没动过就回滚，动过只能前滚到新版；
-     * $forward=false（操作进程内失败）时原样留给 recover。
+     * 迁移已开跑的操作按数据库事实定方向：未结案意图一律保留；意图结案且账本
+     * 精确回到基线即承认恢复点已还原并回滚，账本前进只能前滚到新版。
      *
      * @param PendingMigration $migration
      */
@@ -454,12 +454,8 @@ final class PackageExecutor
                 if ($migration['committed']) {
                     $consistency = $this->committedMigrationProblem($migration, $state);
                     $note = $consistency ?? ($journal->rollback($id, $target) ?? PackageText::message('operation_journal_lost', ['id' => $id]));
-                } elseif ($state['applied'] === $baseline && (!$migration['apply_started'] || $migration['apply_untouched'])) {
-                    $note = $journal->rollback($id, $target) ?? PackageText::message('operation_journal_lost', ['id' => $id]);
                 } elseif ($state['applied'] === $baseline) {
-                    // 数据库恢复备份后也会回到基线；只要执行已经开跑且没有“零写入”证明，
-                    // 就不能删除文件、登记或 journal 来假装这次安装从未发生。
-                    $note = PackageText::message('operation_ledger_unconfirmed', ['app' => $app]);
+                    $note = $journal->rollback($id, $target) ?? PackageText::message('operation_journal_lost', ['id' => $id]);
                 } elseif ($forward) {
                     // 前滚交给 upgrade 重新取锁、核对原目标，不能在查账锁内嵌套执行。
                     $note = null;
@@ -507,7 +503,7 @@ final class PackageExecutor
         } catch (\Throwable) {
             $row = null;
         }
-        $versions = PackageMigrationMaterial::migrationVersions($migration['materials']);
+        $versions = $migration['required_versions'] ?? PackageMigrationMaterial::migrationVersions($migration['materials']);
         if ($row === null || $versions === null || !hash_equals($migration['digest'], $row->manifestSha256)) {
             return PackageText::message('operation_committed_inconsistent', ['app' => $app]);
         }
@@ -885,7 +881,13 @@ final class PackageExecutor
                     throw new \RuntimeException(PackageText::message('operation_material_missing', ['app' => $app]));
                 }
                 PackageMigrationMaterial::write($materialRoot, $manifestRaw, $materials);
-                $journal->markMigrating($id, $this->manifestDigest($staged), $state['applied'], $state['target'], $materials);
+                $driver = $this->databaseFacts?->driver;
+                $directory = $driver === null ? null : ($manifest->migrations->directories[$driver] ?? null);
+                $requiredVersions = $directory === null ? null : PackageMigrationMaterial::migrationVersions($materials, $directory);
+                if ($requiredVersions === null) {
+                    throw new \RuntimeException(PackageText::message('operation_material_missing', ['app' => $app]));
+                }
+                $journal->markMigrating($id, $this->manifestDigest($staged), $state['applied'], $state['target'], $materials, $requiredVersions);
             }
             $stage = 'place';
             if ($kind === 'upgrade' && is_dir($pluginPath)) {
@@ -908,7 +910,7 @@ final class PackageExecutor
                 $journal->mark($id, 'migration_invoked');
                 try {
                     $this->migrationExecutor->apply($manifest, $materialRoot, $state['target']);
-                } catch (\Sandadmin\Infra\Migration\Exception\MigrationNotStartedException $error) {
+                } catch (\Sandadmin\Infra\Migration\Exception\MigrationZeroWriteProof $error) {
                     // 执行器能证明连迁移意图都没有写入时，才允许把“库仍在基线”解释为未动过。
                     $journal->mark($id, 'migration_untouched');
                     throw $error;

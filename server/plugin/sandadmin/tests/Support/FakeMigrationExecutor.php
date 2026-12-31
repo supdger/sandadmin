@@ -36,6 +36,9 @@ final class FakeMigrationExecutor implements PluginMigrationExecutor
     /** 迁移提交后、返回前的钩子：模拟账本写坏、并发操作等现场。 */
     public ?\Closure $onApply = null;
 
+    /** 写入前直接抛出的受控异常。 */
+    public ?\Throwable $applyThrowable = null;
+
     /**
      * @param list<string> $preflightProblems
      * @param list<string> $commits 每次 apply 提交的版本（失败时也已提交）
@@ -57,6 +60,9 @@ final class FakeMigrationExecutor implements PluginMigrationExecutor
     {
         if ($expectedTarget !== null && $expectedTarget !== $this->target) {
             throw new MigrationNotStartedException('迁移目标与恢复日志不符');
+        }
+        if ($this->applyThrowable !== null) {
+            throw $this->applyThrowable;
         }
         if ($this->applyFailure === '取锁失败') {
             throw new MigrationNotStartedException($this->applyFailure);

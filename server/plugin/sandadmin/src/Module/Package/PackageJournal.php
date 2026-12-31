@@ -15,8 +15,8 @@ use Sandadmin\Infra\File\SafeFs;
  * committed（契约收集已通过）且没有 rollback 只向前清备份；其余先持久化 rollback 再把目录、
  * 账本、契约恢复到动作前同一代，任一步无法确认就保留 journal。
  *
- * @phpstan-type JournalEntry array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>, target: ?string, migration: bool, materials: array<string, string>}
- * @phpstan-type PendingMigration array{app: string, digest: string, baseline: list<string>, target: ?string, backup: ?string, committed: bool, apply_started: bool, apply_untouched: bool, materials: array<string, string>}
+ * @phpstan-type JournalEntry array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>, target: ?string, migration: bool, materials: array<string, string>, required_versions: ?list<string>}
+ * @phpstan-type PendingMigration array{app: string, digest: string, baseline: list<string>, target: ?string, backup: ?string, committed: bool, apply_started: bool, apply_untouched: bool, materials: array<string, string>, required_versions: ?list<string>}
  */
 final class PackageJournal
 {
@@ -49,6 +49,7 @@ final class PackageJournal
             'target' => null,
             'migration' => false,
             'materials' => [],
+            'required_versions' => null,
         ]);
 
         return $id;
@@ -70,8 +71,9 @@ final class PackageJournal
      *
      * @param list<string> $baseline
      * @param array<string, string> $materials 验包后的迁移文件（相对路径 => base64）
+     * @param ?list<string> $requiredVersions 当前方言结案必须存在的迁移版本
      */
-    public function markMigrating(string $id, string $digest, array $baseline, string $target, array $materials = []): void
+    public function markMigrating(string $id, string $digest, array $baseline, string $target, array $materials = [], ?array $requiredVersions = null): void
     {
         $data = $this->read($id);
         if ($data === null) {
@@ -83,6 +85,9 @@ final class PackageJournal
         $data['migration'] = true;
         if ($materials !== []) {
             $data['materials'] = $materials;
+        }
+        if ($requiredVersions !== null) {
+            $data['required_versions'] = $requiredVersions;
         }
         $this->write($id, $data);
     }
@@ -123,6 +128,7 @@ final class PackageJournal
             'apply_started' => in_array('migration_invoked', $data['steps'], true),
             'apply_untouched' => in_array('migration_untouched', $data['steps'], true),
             'materials' => $data['materials'],
+            'required_versions' => $data['required_versions'],
         ];
     }
 
@@ -945,6 +951,17 @@ final class PackageJournal
             // 不许退回读取可被替换的运行目录 SQL。
             return null;
         }
+        $requiredVersions = $data['required_versions'] ?? null;
+        if ($requiredVersions !== null) {
+            if (!is_array($requiredVersions) || !array_is_list($requiredVersions)) {
+                return null;
+            }
+            foreach ($requiredVersions as $version) {
+                if (!is_string($version) || preg_match('/\A[0-9]{4}\z/', $version) !== 1) {
+                    return null;
+                }
+            }
+        }
 
         return [
             'kind' => $data['kind'],
@@ -962,6 +979,7 @@ final class PackageJournal
             'target' => is_string($data['target'] ?? null) ? $data['target'] : null,
             'migration' => ($data['migration'] ?? false) === true,
             'materials' => $materials,
+            'required_versions' => $requiredVersions,
         ];
     }
 

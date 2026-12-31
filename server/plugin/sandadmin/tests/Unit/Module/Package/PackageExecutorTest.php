@@ -11,6 +11,7 @@ use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractBuild;
+use Sandadmin\Infra\Migration\Exception\MigrationNotStartedConsistencyException;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageArchive;
@@ -569,11 +570,10 @@ final class PackageExecutorTest extends TestCase
         self::assertSame([], $migrations->appliedPayloadRoots);
     }
 
-    /** 迁移开跑后失败且没有零写入证明时，即使账本读回基线也不能排除数据库
-     * 是从备份恢复的：文件、登记与 journal 全部保留，不许假装安装从未发生。 */
-    public function testMigrationFailureWithoutProofKeepsScene(): void
+    /** 迁移已提交后失败时账本越过基线，文件、登记与 journal 全部保留等待前滚。 */
+    public function testMigrationFailureAfterCommitKeepsScene(): void
     {
-        $migrations = new FakeMigrationExecutor(applyFailure: '迁移失败');
+        $migrations = new FakeMigrationExecutor(applyFailure: '迁移失败', commits: ['0001']);
 
         $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('hello-migration-fails'), null, allowUnsigned: true);
 
@@ -601,6 +601,22 @@ final class PackageExecutorTest extends TestCase
         self::assertSame([], glob($this->dir . '/work/*.json') ?: []);
         self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
         self::assertNull($this->registry->installedVersion('sand-hello'));
+    }
+
+    public function testMigrationPrecheckConsistencyRollsBackUpgrade(): void
+    {
+        $migrations = $this->installedWithMigrations();
+        $this->registry->recordEnable('sand-hello');
+        $migrations->applyThrowable = new MigrationNotStartedConsistencyException('迁移未进入写入阶段：已应用迁移文件被修改');
+
+        $result = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('precheck-v2', version: '0.2.0'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('migrate', $result['stage']);
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->enabledVersion('sand-hello'));
+        self::assertTrue($this->registry->isExecutable('sand-hello'));
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
     }
 
     public function testMigrationPreflightFailureKeepsZeroSideEffects(): void
@@ -1936,7 +1952,7 @@ final class PackageExecutorTest extends TestCase
         self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
     }
 
-    public function testOpenMigrationAttemptIsNotRolledBack(): void
+    public function testClosedMigrationAttemptAtBaselineRollsBack(): void
     {
         $migrations = $this->installedWithMigrations();
         $migrations->applyFailure = '执行到一半';
@@ -1948,17 +1964,15 @@ final class PackageExecutorTest extends TestCase
 
         self::assertSame('0.2.0', $this->pluginVersion());
         self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+        self::assertSame('failed', $this->executor(migrationExecutor: $migrations)->recover()['result']);
 
-        // 开放意图人工结案、账本数值回到基线，仍不能证明数据库不是从备份恢复来的；
-        // 没有执行器给出的“零写入”证明时必须保留现场，而不是删除新版文件结案。
         $migrations->open = false;
         $recovered = $this->executor(migrationExecutor: $migrations)->recover();
 
-        self::assertSame('failed', $recovered['result']);
-        self::assertStringContainsString('迁移账本与原记录不符', implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
-        self::assertSame('0.2.0', $this->pluginVersion());
+        self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+        self::assertSame('0.1.0', $this->pluginVersion());
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
-        self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
     }
 
     public function testMigrationFailureThatTouchedNothingRollsBackImmediately(): void
@@ -2138,7 +2152,7 @@ final class PackageExecutorTest extends TestCase
         $this->assertRecoveryMaterialRetained($migrations);
     }
 
-    public function testBaselineLedgerAloneDoesNotRollbackStartedMigration(): void
+    public function testBaselineLedgerAfterStartedMigrationRollsBack(): void
     {
         $migrations = $this->pendingMigrationUpgrade();
         $migrations->applied = ['0001'];
@@ -2150,18 +2164,17 @@ final class PackageExecutorTest extends TestCase
         };
         $migrations->afterInspect = function () use ($migrations): void {
             self::assertTrue($migrations->inspecting);
-            self::assertSame('0.2.0', $this->pluginVersion(), '账本仅回到基线时不得在迁移锁内回退文件');
-            self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
-            self::assertCount(1, glob($this->dir . '/work/backup-*') ?: []);
+            self::assertSame('0.1.0', $this->pluginVersion(), '恢复点回滚必须与原库核验同属一个迁移锁会话');
+            self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
         };
 
         $result = $this->executor(migrationExecutor: $migrations)->recover();
 
-        self::assertSame('failed', $result['result']);
+        self::assertSame('ok', $result['result'], implode("\n", array_merge($result['problems'], $result['notes'])));
         self::assertSame(1, $inspections);
-        self::assertStringContainsString('迁移账本与原记录不符', implode("\n", array_merge($result['problems'], $result['notes'])));
-        self::assertSame('0.2.0', $this->pluginVersion());
-        self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
     }
 
     public function testLifecycleLockIsHeldWhileMigrationRuns(): void

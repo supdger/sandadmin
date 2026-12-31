@@ -13,7 +13,9 @@ use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationDownDeniedException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
+use Sandadmin\Infra\Migration\Exception\MigrationNotStartedConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationNotStartedException;
+use Sandadmin\Infra\Migration\Exception\MigrationZeroWriteProof;
 
 /**
  * 统一迁移执行器：先持久化意图，再执行迁移；主账本更新与意图结案同事务。
@@ -147,14 +149,17 @@ final class MigrationRunner
                 $this->releaseLockAfter($primaryError);
             }
         } catch (\Throwable $error) {
-            // 锁占用/未结案意图等具体类型原样透出：CLI 按类型给退出码，
-            // 迁移子系统测试也以具体类型为契约；泛型错误才包零写证据
+            // 写入前失败必须同时给包层零写证据、给迁移调用方保留原类别。
             $specific = $error instanceof Exception\MigrationBusyException
-                || $error instanceof Exception\MigrationConsistencyException
                 || $error instanceof Exception\MigrationFailedException
                 || $error instanceof Exception\MigrationDownDeniedException;
-            if (!$writePossible && !$error instanceof MigrationNotStartedException && !$specific) {
-                throw new MigrationNotStartedException('迁移未进入写入阶段：' . $error->getMessage(), 0, $error);
+            if (!$writePossible && !$error instanceof MigrationZeroWriteProof) {
+                if ($error instanceof Exception\MigrationConsistencyException) {
+                    throw new MigrationNotStartedConsistencyException('迁移未进入写入阶段：' . $error->getMessage(), 0, $error);
+                }
+                if (!$specific) {
+                    throw new MigrationNotStartedException('迁移未进入写入阶段：' . $error->getMessage(), 0, $error);
+                }
             }
             throw $error;
         }

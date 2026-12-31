@@ -28,6 +28,7 @@ use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
+use Sandadmin\Infra\Migration\Exception\MigrationZeroWriteProof;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationAttempt;
 use Sandadmin\Infra\Migration\MigrationCatalog;
@@ -1581,6 +1582,7 @@ final class MigrationRunnerTest extends TestCase
             $this->runner()->upgrade();
             self::fail('非空旧账本必须阻断普通 upgrade');
         } catch (MigrationConsistencyException $exception) {
+            self::assertInstanceOf(MigrationZeroWriteProof::class, $exception);
             self::assertStringContainsString('旧形账本', $exception->getMessage());
         }
         self::assertFalse($this->tableExists('sand_system_migration_attempt'));
