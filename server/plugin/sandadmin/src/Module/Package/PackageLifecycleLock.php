@@ -39,8 +39,13 @@ final class PackageLifecycleLock
             if ($pluginDir !== null) {
                 // 首次安装的多层 plugin-dir 尚不存在：装/升/卸本就负责建它，
                 // 这里先递归补齐，否则锁解析因父目录缺失永远失败
-                if (!is_dir($pluginDir) && !mkdir($pluginDir, 0755, true) && !is_dir($pluginDir)) {
-                    throw new \RuntimeException(PackageText::message('lifecycle_lock_open_failed', ['file' => $pluginDir]));
+                if (!is_dir($pluginDir)) {
+                    if (!mkdir($pluginDir, 0755, true) && !is_dir($pluginDir)) {
+                        throw new \RuntimeException(PackageText::message('lifecycle_lock_open_failed', ['file' => $pluginDir]));
+                    }
+                    // mkdir 受 umask 收缩（0077 会变 0700），服务账号将读不了插件：
+                    // 与 ensurePluginDir 同口径显式 chmod
+                    chmod($pluginDir, 0755);
                 }
                 $handles[] = self::acquireHandle(self::targetLockFile($pluginDir));
             }
