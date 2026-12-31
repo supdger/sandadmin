@@ -382,17 +382,22 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
         $this->seedLegacyD01Database($catalog);
         $attemptId = $this->seedInterruptedD01Adoption($template);
         // 明确模拟 MySQL 最危险的中断面：账本已升形，但历史行元数据尚未全部回填。
-        $this->convertSeededLegacyLedger($catalog);
+        if ($dialect === MigrationDialect::Mysql) {
+            $this->simulateMysqlInterruption($catalog, 0);
+        } else {
+            $this->convertSeededLegacyLedger($catalog);
+        }
         $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-abort'), 'phpunit');
         $runner->reconcile($attemptId, 'abort', 'd01-interrupted-abort');
         $runner->reconcile($attemptId, 'abort', 'd01-interrupted-abort');
         self::assertSame(0, $this->fetchCount('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
         self::assertSame(40, $this->fetchCount('SELECT COUNT(*) FROM sand_system_schema_migration'));
         self::assertSame(0, $this->fetchCount("SELECT COUNT(*) FROM sand_system_schema_migration WHERE filename = ''"));
+        $this->assertMysqlLegacyDefaultsDropped();
     }
 
     /** @return array<string, array{backfill_count: int}> */
-    public static function mysqlAdoptionInterruptions(): array
+    public static function adoptionInterruptions(): array
     {
         return [
             'ALTER 后首次回填前' => ['backfill_count' => 0],
@@ -400,16 +405,13 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
         ];
     }
 
-    #[\PHPUnit\Framework\Attributes\DataProvider('mysqlAdoptionInterruptions')]
-    public function testD01MysqlInterruptedAdoptionFinalizeRepairsLedger(int $backfillCount): void
+    #[\PHPUnit\Framework\Attributes\DataProvider('adoptionInterruptions')]
+    public function testD01InterruptedAdoptionFinalizeRepairsLedger(int $backfillCount): void
     {
         $conn = $this->conn;
         $dialect = self::$dialect;
         self::assertInstanceOf(Connection::class, $conn);
         self::assertInstanceOf(MigrationDialect::class, $dialect);
-        if ($dialect !== MigrationDialect::Mysql) {
-            self::markTestSkipped('该中断回归只针对 MySQL 单条 ALTER 的隐式提交边界');
-        }
         $targetProbe = MigrationDownPolicy::probeTarget($conn, $dialect);
         $identity = $targetProbe['server_id'] . '/' . $targetProbe['database'];
 
@@ -437,7 +439,9 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
         );
         $originalRows = $this->legacyRowSnapshot();
         $attemptId = $this->seedInterruptedD01Adoption($template);
-        $this->simulateMysqlInterruption($catalog, $backfillCount);
+        if ($dialect === MigrationDialect::Mysql) {
+            $this->simulateMysqlInterruption($catalog, $backfillCount);
+        }
 
         $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-mysql-finalize'), 'phpunit');
         $runner->reconcile($attemptId, 'finalize', 'd01-mysql-interrupted-finalize');
@@ -532,7 +536,7 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
                 || (!is_int($executionMs) && !(is_string($executionMs) && ctype_digit($executionMs)))) {
                 self::fail('旧账本原始审计字段读出非法');
             }
-            $snapshot[$match[1]] = [
+            $snapshot['v' . $match[1]] = [
                 'release_version' => $releaseVersion,
                 'applied_time' => $appliedTime,
                 'execution_ms' => (int) $executionMs,
@@ -626,6 +630,7 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
     {
         $conn = $this->conn;
         self::assertInstanceOf(Connection::class, $conn);
+        $this->assertMysqlLegacyDefaultsDropped();
         self::assertSame(0, $this->fetchCount('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
         self::assertSame(40, $this->fetchCount('SELECT COUNT(*) FROM sand_system_schema_migration'));
         self::assertSame(0, $this->fetchCount("SELECT COUNT(*) FROM sand_system_schema_migration WHERE filename = ''"));
@@ -642,12 +647,13 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
         self::assertCount(40, $rows);
         foreach ($rows as $row) {
             $version = $row['version'] ?? null;
+            $originalKey = is_string($version) ? 'v' . $version : '';
             if (!is_string($version)
-                || !isset($checksums[$version], $filesByVersion[$version], $originalRows[$version])) {
+                || !isset($checksums[$version], $filesByVersion[$version], $originalRows[$originalKey])) {
                 self::fail('接管修复后的账本版本读出非法');
             }
             $file = $filesByVersion[$version];
-            $original = $originalRows[$version];
+            $original = $originalRows[$originalKey];
             $executionMs = $row['execution_ms'] ?? null;
             if (!is_int($executionMs) && !(is_string($executionMs) && ctype_digit($executionMs))) {
                 self::fail('接管修复后的账本执行耗时读出非法');
@@ -662,6 +668,22 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
             self::assertSame($original['applied_time'], $row['applied_time'] ?? null);
             self::assertSame($original['execution_ms'], (int) $executionMs);
         }
+    }
+
+    private function assertMysqlLegacyDefaultsDropped(): void
+    {
+        if (self::$dialect !== MigrationDialect::Mysql) {
+            return;
+        }
+        $conn = $this->conn;
+        self::assertInstanceOf(Connection::class, $conn);
+        $defaultedColumns = $conn->fetchFirstColumn(
+            'SELECT column_name FROM information_schema.columns'
+            . ' WHERE table_schema = DATABASE() AND table_name = \'sand_system_schema_migration\''
+            . " AND column_name IN ('namespace', 'filename', 'direction', 'status', 'applied_by')"
+            . ' AND column_default IS NOT NULL',
+        );
+        self::assertSame([], $defaultedColumns, 'MySQL 接管结案后不得保留临时默认值');
     }
 
     /** 用当前旧账本行重新推导绑定并升形，模拟转换中断后的已升形边界。 */
