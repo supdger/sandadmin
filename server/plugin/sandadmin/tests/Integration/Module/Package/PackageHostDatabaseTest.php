@@ -47,6 +47,9 @@ final class PackageHostDatabaseTest extends TestCase
 
     private MigrationDialect $dialect;
 
+    /** @var list<string> 本用例已成功创建的 scratch 库 */
+    private array $scratchDatabases = [];
+
     protected function setUp(): void
     {
         $url = getenv('SAND_TEST_DB_URL');
@@ -69,8 +72,12 @@ final class PackageHostDatabaseTest extends TestCase
     protected function tearDown(): void
     {
         if (isset($this->conn)) {
-            $this->wipe();
-            $this->conn->close();
+            try {
+                $this->dropScratchDatabases();
+                $this->wipe();
+            } finally {
+                $this->conn->close();
+            }
         }
         if ($this->dir !== '') {
             FileKit::removeTree($this->dir);
@@ -578,8 +585,10 @@ final class PackageHostDatabaseTest extends TestCase
     private function schemaContract(string $namespace, array $files, array $sql): string
     {
         // 探测用同名表：在独立库里做，避免碰到已装插件的真实表
-        $scratch = $this->scratchDatabase();
+        $scratchName = $this->createScratchDatabase();
+        $scratch = null;
         try {
+            $scratch = $this->connect($scratchName);
             $before = MigrationSchema::probeObjects($scratch, $this->dialect);
             $versions = ['0000' => ['complete' => true, 'evidence' => 'phpunit', 'objects' => []]];
             $down = [];
@@ -599,8 +608,10 @@ final class PackageHostDatabaseTest extends TestCase
                 ];
             }
         } finally {
-            $scratch->close();
-            $this->dropScratchDatabase();
+            if ($scratch instanceof Connection) {
+                $scratch->close();
+            }
+            $this->dropScratchDatabase($scratchName);
         }
 
         return MigrationSchema::encodeCanonical([
@@ -732,17 +743,43 @@ final class PackageHostDatabaseTest extends TestCase
     }
 
     /** 对象键带库内 schema 名：PostgreSQL 恒为 public；MySQL 以 DATABASE() 归一，与库名无关。 */
-    private function scratchDatabase(): Connection
+    private function createScratchDatabase(): string
     {
-        $this->dropScratchDatabase();
-        $this->conn->executeStatement('CREATE DATABASE sand_package_scratch');
+        $database = 'sand_package_scratch_' . bin2hex(random_bytes(8));
+        self::assertFalse($this->databaseExists($database), 'scratch 库名冲突：' . $database);
+        $this->conn->executeStatement('CREATE DATABASE ' . $database);
+        $this->scratchDatabases[] = $database;
 
-        return $this->connect('sand_package_scratch');
+        return $database;
     }
 
-    private function dropScratchDatabase(): void
+    private function databaseExists(string $database): bool
     {
-        $this->conn->executeStatement('DROP DATABASE IF EXISTS sand_package_scratch');
+        $rows = $this->conn->fetchOne($this->isMysql()
+            ? 'SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = ?'
+            : 'SELECT COUNT(*) FROM pg_database WHERE datname = ?', [$database]);
+        self::assertTrue(is_int($rows) || (is_string($rows) && ctype_digit($rows)));
+
+        return (int) $rows > 0;
+    }
+
+    private function dropScratchDatabase(string $database): void
+    {
+        if (!in_array($database, $this->scratchDatabases, true)) {
+            throw new \LogicException('只能删除本用例创建的 scratch 库');
+        }
+        $this->conn->executeStatement('DROP DATABASE ' . $database);
+        $this->scratchDatabases = array_values(array_filter(
+            $this->scratchDatabases,
+            static fn (string $scratch): bool => $scratch !== $database,
+        ));
+    }
+
+    private function dropScratchDatabases(): void
+    {
+        foreach ($this->scratchDatabases as $database) {
+            $this->dropScratchDatabase($database);
+        }
     }
 
     private function wipe(): void

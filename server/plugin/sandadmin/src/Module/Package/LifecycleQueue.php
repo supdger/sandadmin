@@ -32,6 +32,7 @@ interface LifecycleQueue
         ?string $fromVersion = null,
         ?string $toVersion = null,
         bool $purgeRequested = false,
+        ?LifecycleRequestBinding $binding = null,
     ): LifecycleTask;
 
     /** 按 public_id 查询申请（纯只读，严禁任何写副作用）。 */

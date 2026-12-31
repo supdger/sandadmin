@@ -35,6 +35,7 @@ final class MemoryLifecycleQueue implements LifecycleQueue
         ?string $fromVersion = null,
         ?string $toVersion = null,
         bool $purgeRequested = false,
+        ?LifecycleRequestBinding $binding = null,
     ): LifecycleTask {
         if (isset($this->byRequestId[$requestId])) {
             $existing = $this->tasks[$this->byRequestId[$requestId]];
@@ -66,6 +67,11 @@ final class MemoryLifecycleQueue implements LifecycleQueue
             toVersion: $toVersion,
             purgeRequested: $purgeRequested,
             payload: $payload,
+            sessionId: $binding?->sessionId,
+            authzVersion: $binding?->authzVersion,
+            approvalId: $binding?->approvalId,
+            expectedStateVersion: $binding?->expectedStateVersion,
+            reason: $binding?->reason,
         );
         $this->tasks[$publicId] = $task;
         $this->byRequestId[$requestId] = $publicId;
@@ -203,6 +209,14 @@ final class MemoryLifecycleQueue implements LifecycleQueue
                 ? (is_string($patch['error_message']) ? $patch['error_message'] : null)
                 : $task->errorMessage,
             payload: $task->payload,
+            packageFileId: $task->packageFileId,
+            packageSha256: $task->packageSha256,
+            signatureKeyId: $task->signatureKeyId,
+            sessionId: $task->sessionId,
+            authzVersion: $task->authzVersion,
+            approvalId: $task->approvalId,
+            expectedStateVersion: $task->expectedStateVersion,
+            reason: $task->reason,
         );
     }
 

@@ -51,6 +51,11 @@ final readonly class LifecycleTask
         public ?int $packageFileId = null,
         public ?string $packageSha256 = null,
         public ?string $signatureKeyId = null,
+        public ?int $sessionId = null,
+        public ?int $authzVersion = null,
+        public ?int $approvalId = null,
+        public ?int $expectedStateVersion = null,
+        public ?string $reason = null,
     ) {
     }
 
@@ -88,6 +93,11 @@ final readonly class LifecycleTask
             'package_file_id' => $this->packageFileId,
             'package_sha256' => $this->packageSha256,
             'signature_key_id' => $this->signatureKeyId,
+            'session_id' => $this->sessionId,
+            'authz_version' => $this->authzVersion,
+            'approval_id' => $this->approvalId,
+            'expected_state_version' => $this->expectedStateVersion,
+            'reason' => $this->reason,
         ];
     }
 }

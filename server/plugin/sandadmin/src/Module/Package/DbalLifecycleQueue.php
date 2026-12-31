@@ -28,6 +28,9 @@ final class DbalLifecycleQueue implements LifecycleQueue
 
     private ?bool $lockTable = null;
 
+    /** @var array<string, true>|null */
+    private ?array $lifecycleColumns = null;
+
     public function __construct(
         private readonly Connection $connection,
         private readonly ?int $defaultActorId = null,
@@ -47,6 +50,7 @@ final class DbalLifecycleQueue implements LifecycleQueue
         ?string $fromVersion = null,
         ?string $toVersion = null,
         bool $purgeRequested = false,
+        ?LifecycleRequestBinding $binding = null,
     ): LifecycleTask {
         $existing = $this->findByRequestId($requestId);
         if ($existing !== null) {
@@ -75,71 +79,63 @@ final class DbalLifecycleQueue implements LifecycleQueue
             $idParams = ['legacy_id' => $idPolicy->nextFor(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, self::class . '::enqueue')];
         }
         try {
-            if ($this->hasExtendedSchema()) {
-                $sql = 'INSERT INTO sand_system_lifecycle_request ('
-                    . $idColumn . 'public_id, kind, target_code, from_version, to_version, source, package_file_id, items, purge_data,'
-                    . ' state, progress, rolled_back, request_id, request_hash, actor_type, actor_ref,'
-                    . ' attempt_no, recovery_required, requested_by'
-                    . ') VALUES ('
-                    . $idValue . ':public_id, :kind, :target_code, :from_version, :to_version, :source, :package_file_id, :items, (:purge_data <> 0),'
-                    . ' \'queued\', 0, FALSE, :request_id, :request_hash, :actor_type, :actor_ref,'
-                    . ' 0, FALSE, :requested_by'
-                    . ')';
-                $params = [
-                    'public_id' => $publicId,
-                    'kind' => $kind,
-                    'target_code' => $targetCode,
-                    'from_version' => $fromVersion,
-                    'to_version' => $toVersion,
-                    'source' => $source,
-                    'package_file_id' => is_numeric($payload['package_file_id'] ?? null) ? (int) $payload['package_file_id'] : null,
-                    'items' => is_string($payload['items'] ?? null) ? $payload['items'] : null,
-                    'purge_data' => $purgeRequested ? 1 : 0,
-                    'request_id' => $requestId,
-                    'request_hash' => $requestHash,
-                    'actor_type' => $actorType,
-                    'actor_ref' => $actorRef,
-                    'requested_by' => $this->defaultActorId,
-                ];
-                if ($this->hasPayloadColumn()) {
-                    $sql = 'INSERT INTO sand_system_lifecycle_request ('
-                        . $idColumn . 'public_id, kind, target_code, from_version, to_version, source, package_file_id, items, purge_data,'
-                        . ' state, progress, rolled_back, request_id, request_hash, actor_type, actor_ref,'
-                        . ' attempt_no, recovery_required, requested_by, payload, package_sha256, signature_key_id'
-                        . ') VALUES ('
-                        . $idValue . ':public_id, :kind, :target_code, :from_version, :to_version, :source, :package_file_id, :items, (:purge_data <> 0),'
-                        . ' \'queued\', 0, FALSE, :request_id, :request_hash, :actor_type, :actor_ref,'
-                        . ' 0, FALSE, :requested_by, :payload, :package_sha256, :signature_key_id'
-                        . ')';
-                    $params['payload'] = $this->encodePayload($payload);
-                    $params['package_sha256'] = is_string($payload['package_sha256'] ?? null) ? $payload['package_sha256'] : null;
-                    $params['signature_key_id'] = is_string($payload['signature_key_id'] ?? null) ? $payload['signature_key_id'] : null;
-                }
-                $this->connection->executeStatement($sql, array_merge($idParams, $params));
-            } else {
-                $this->connection->executeStatement(
-                    'INSERT INTO sand_system_lifecycle_request ('
-                    . $idColumn . 'public_id, kind, target_code, from_version, to_version, source, package_file_id, items, purge_data,'
-                    . ' state, progress, rolled_back, request_id, requested_by'
-                    . ') VALUES ('
-                    . $idValue . ':public_id, :kind, :target_code, :from_version, :to_version, :source, :package_file_id, :items, (:purge_data <> 0),'
-                    . ' \'queued\', 0, FALSE, :request_id, :requested_by'
-                    . ')',
-                    [
-                        'public_id' => $publicId,
-                        'kind' => $kind,
-                        'target_code' => $targetCode,
-                        'from_version' => $fromVersion,
-                        'to_version' => $toVersion,
-                        'source' => $source,
-                        'package_file_id' => is_numeric($payload['package_file_id'] ?? null) ? (int) $payload['package_file_id'] : null,
-                        'items' => is_string($payload['items'] ?? null) ? $payload['items'] : null,
-                        'purge_data' => $purgeRequested ? 1 : 0,
-                            'request_id' => $requestId,
-                        'requested_by' => $this->defaultActorId,
-                    ] + $idParams,
-                );
+            $insertColumns = [];
+            $insertValues = [];
+            if ($idParams !== []) {
+                $insertColumns[] = 'id';
+                $insertValues[] = ':legacy_id';
             }
+            $requestedBy = $this->defaultActorId;
+            $entries = [
+                'public_id' => [':public_id', $publicId],
+                'kind' => [':kind', $kind],
+                'target_code' => [':target_code', $targetCode],
+                'from_version' => [':from_version', $fromVersion],
+                'to_version' => [':to_version', $toVersion],
+                'source' => [':source', $source],
+                'package_file_id' => [':package_file_id', is_numeric($payload['package_file_id'] ?? null) ? (int) $payload['package_file_id'] : null],
+                'items' => [':items', is_string($payload['items'] ?? null) ? $payload['items'] : null],
+                'purge_data' => ['(:purge_data <> 0)', $purgeRequested ? 1 : 0],
+                'state' => ["'queued'", null],
+                'progress' => ['0', null],
+                'rolled_back' => ['FALSE', null],
+                'request_id' => [':request_id', $requestId],
+                'request_hash' => [':request_hash', $requestHash],
+                'actor_type' => [':actor_type', $actorType],
+                'actor_ref' => [':actor_ref', $actorRef],
+                'attempt_no' => ['0', null],
+                'recovery_required' => ['FALSE', null],
+                'requested_by' => [':requested_by', $requestedBy],
+                'payload' => [':payload', $this->encodePayload($payload)],
+                'package_sha256' => [':package_sha256', is_string($payload['package_sha256'] ?? null) ? $payload['package_sha256'] : null],
+                'signature_key_id' => [':signature_key_id', is_string($payload['signature_key_id'] ?? null) ? $payload['signature_key_id'] : null],
+                'approval_id' => [':approval_id', $binding?->approvalId],
+                'session_id' => [':session_id', $binding?->sessionId],
+                'authz_version' => [':authz_version', $binding?->authzVersion],
+                'expected_state_version' => [':expected_state_version', $binding?->expectedStateVersion],
+                'reason' => [':reason', $binding?->reason],
+            ];
+            $params = [];
+            foreach ($entries as $column => $entry) {
+                if (!$this->hasLifecycleColumn($column)) {
+                    continue;
+                }
+                [$expression, $value] = $entry;
+                $insertColumns[] = $column;
+                $insertValues[] = $expression;
+                if ($value !== null || str_starts_with($expression, ':')) {
+                    $params[ltrim($expression, ':')] = $value;
+                }
+            }
+            // purge_data 的表达式是 (:purge_data <> 0)，占位名不能按整段表达式生成。
+            if (isset($entries['purge_data']) && in_array('purge_data', $insertColumns, true)) {
+                $params['purge_data'] = $purgeRequested ? 1 : 0;
+            }
+            $this->connection->executeStatement(
+                'INSERT INTO sand_system_lifecycle_request (' . implode(', ', $insertColumns) . ')'
+                . ' VALUES (' . implode(', ', $insertValues) . ')',
+                array_merge($idParams, $params),
+            );
         } catch (UniqueConstraintViolationException $error) {
             $dup = $this->findByRequestId($requestId);
             if ($dup !== null) {
@@ -380,11 +376,18 @@ final class DbalLifecycleQueue implements LifecycleQueue
     private function selectSql(): string
     {
         if ($this->hasExtendedSchema()) {
-            return 'SELECT id, public_id, kind, target_code, source, from_version, to_version, purge_data,'
+            $sql = 'SELECT id, public_id, kind, target_code, source, from_version, to_version, purge_data,'
                 . ' state, stage, stage_key, progress, rolled_back, error_code, error_message, request_id,'
                 . ' request_hash, actor_type, actor_ref, fence_token, attempt_no, release_id,'
                 . ' previous_release_id, migration_batch_id, recovery_ref, recovery_required, package_file_id'
                 . ($this->hasPayloadColumn() ? ', payload, package_sha256, signature_key_id' : '');
+            foreach (['approval_id', 'session_id', 'authz_version', 'expected_state_version', 'reason'] as $column) {
+                if ($this->hasLifecycleColumn($column)) {
+                    $sql .= ', ' . $column;
+                }
+            }
+
+            return $sql;
         }
 
         return 'SELECT id, public_id, kind, target_code, source, from_version, to_version, purge_data,'
@@ -424,6 +427,11 @@ final class DbalLifecycleQueue implements LifecycleQueue
             payload: $this->decodePayload($row['payload'] ?? null),
             packageSha256: is_string($row['package_sha256'] ?? null) ? $row['package_sha256'] : null,
             signatureKeyId: is_string($row['signature_key_id'] ?? null) ? $row['signature_key_id'] : null,
+            sessionId: is_numeric($row['session_id'] ?? null) ? (int) $row['session_id'] : null,
+            authzVersion: is_numeric($row['authz_version'] ?? null) ? (int) $row['authz_version'] : null,
+            approvalId: is_numeric($row['approval_id'] ?? null) ? (int) $row['approval_id'] : null,
+            expectedStateVersion: is_numeric($row['expected_state_version'] ?? null) ? (int) $row['expected_state_version'] : null,
+            reason: is_string($row['reason'] ?? null) ? $row['reason'] : null,
         );
     }
 
@@ -461,6 +469,25 @@ final class DbalLifecycleQueue implements LifecycleQueue
     private static function truthy(mixed $value): bool
     {
         return $value === true || $value === 1 || $value === '1' || $value === 't' || $value === 'true';
+    }
+
+    private function hasLifecycleColumn(string $column): bool
+    {
+        if ($this->lifecycleColumns === null) {
+            $columns = [];
+            try {
+                foreach ($this->connection->createSchemaManager()->listTableColumns('sand_system_lifecycle_request') as $name => $definition) {
+                    if (is_string($name)) {
+                        $columns[strtolower($name)] = true;
+                    }
+                }
+            } catch (\Throwable) {
+                $columns = [];
+            }
+            $this->lifecycleColumns = $columns;
+        }
+
+        return isset($this->lifecycleColumns[strtolower($column)]);
     }
 
     private function hasPayloadColumn(): bool
