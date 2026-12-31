@@ -365,6 +365,132 @@ final class PackageExecutorTest extends TestCase
         self::assertTrue($insideLock, '账本快照没有在迁移锁会话内读取');
     }
 
+    public function testMigrationUpgradeWritesStayInsideVerifiedSessions(): void
+    {
+        $migrations = $this->installedWithMigrations();
+        $migrations->commits = ['0001', '0002'];
+        $beginInside = null;
+        $finishInside = null;
+        $this->registry->onBeginUpgrade = static function () use ($migrations, &$beginInside): void {
+            $beginInside = $migrations->inspecting;
+        };
+        $this->registry->onFinishUpgrade = static function () use ($migrations, &$finishInside): void {
+            $finishInside = $migrations->inspecting;
+        };
+
+        $result = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('session-v2', version: '0.2.0'), null, allowUnsigned: true);
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        self::assertTrue($beginInside, '升级开始写账本必须在迁移锁 session 内');
+        self::assertTrue($finishInside, '升级结案写账本必须在迁移锁 session 内');
+    }
+
+    public function testTargetChangeBeforeUpgradeBeginBlocksRegistryWrite(): void
+    {
+        $migrations = $this->installedWithMigrations();
+        $migrations->commits = ['0001', '0002'];
+        $inspections = 0;
+        $beginCalled = false;
+        $migrations->afterInspect = static function () use ($migrations, &$inspections): void {
+            ++$inspections;
+            if ($inspections === 1) {
+                $migrations->target = str_repeat('2', 64);
+            }
+        };
+        $this->registry->onBeginUpgrade = static function () use (&$beginCalled): void {
+            $beginCalled = true;
+        };
+
+        $result = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('begin-drift-v2', version: '0.2.0'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertFalse($beginCalled, '目标核验失败时不得写升级开始状态');
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+    }
+
+    public function testTargetChangeBeforeUpgradeFinishKeepsJournalAndBackup(): void
+    {
+        $migrations = $this->installedWithMigrations();
+        $target = $migrations->target;
+        $migrations->commits = ['0001', '0002'];
+        $inspections = 0;
+        $finishCalled = false;
+        $migrations->afterInspect = static function () use ($migrations, &$inspections): void {
+            ++$inspections;
+            if ($inspections === 3) {
+                $migrations->target = str_repeat('2', 64);
+            }
+        };
+        $this->registry->onFinishUpgrade = static function () use (&$finishCalled): void {
+            $finishCalled = true;
+        };
+
+        $result = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('finish-drift-v2', version: '0.2.0'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('finish', $result['stage']);
+        self::assertFalse($finishCalled, '目标核验失败时不得写升级结案状态');
+        self::assertSame('0.2.0', $this->pluginVersion());
+        self::assertSame('0.2.0', $this->registry->installedVersion('sand-hello'));
+        self::assertSame('upgrading', $this->registry->stateOf('sand-hello'));
+        self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+        self::assertCount(1, glob($this->dir . '/work/backup-*') ?: []);
+
+        $migrations->afterInspect = null;
+        $migrations->target = $target;
+        $recovered = $this->executor(migrationExecutor: $migrations)->recover();
+        self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+    }
+
+    public function testRecoveryForwardCloseRunsInsideVerifiedSession(): void
+    {
+        $migrations = $this->pendingMigrationUpgrade();
+        $finishInside = null;
+        $this->registry->onFinishUpgrade = static function () use ($migrations, &$finishInside): void {
+            $finishInside = $migrations->inspecting;
+        };
+
+        $result = $this->executor(migrationExecutor: $migrations)->recover();
+
+        self::assertSame('ok', $result['result'], implode("\n", array_merge($result['problems'], $result['notes'])));
+        self::assertTrue($finishInside, '恢复前滚结案写账本必须在迁移锁 session 内');
+    }
+
+    public function testTargetChangeBeforeRecoveryCloseKeepsJournalAndBackup(): void
+    {
+        $migrations = $this->pendingMigrationUpgrade();
+        $target = $migrations->target;
+        $inspections = 0;
+        $finishCalled = false;
+        $migrations->afterInspect = static function () use ($migrations, &$inspections): void {
+            ++$inspections;
+            if ($inspections === 2) {
+                $migrations->target = str_repeat('2', 64);
+            }
+        };
+        $this->registry->onFinishUpgrade = static function () use (&$finishCalled): void {
+            $finishCalled = true;
+        };
+
+        $result = $this->executor(migrationExecutor: $migrations)->recover();
+
+        self::assertSame('failed', $result['result']);
+        self::assertFalse($finishCalled, '目标核验失败时不得写恢复前滚结案状态');
+        self::assertSame('0.2.0', $this->registry->installedVersion('sand-hello'));
+        self::assertSame('upgrading', $this->registry->stateOf('sand-hello'));
+        self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+        self::assertCount(1, glob($this->dir . '/work/backup-*') ?: []);
+
+        $migrations->afterInspect = null;
+        $migrations->target = $target;
+        $recovered = $this->executor(migrationExecutor: $migrations)->recover();
+        self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+    }
+
     public function testInstallWithDeclaredMigrationsFailsClosedWithoutExecutor(): void
     {
         $result = $this->executor()->install($this->controlledMigrationZip('hello-no-executor'), null, allowUnsigned: true);

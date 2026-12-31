@@ -16,6 +16,7 @@ final class HookedMigrationExecutor implements PluginMigrationExecutor
     public function __construct(
         private readonly PluginMigrationExecutor $inner,
         private readonly \Closure $afterApply,
+        private readonly ?\Closure $afterState = null,
     ) {
     }
 
@@ -34,6 +35,11 @@ final class HookedMigrationExecutor implements PluginMigrationExecutor
     /** @return array{applied: list<string>, open: bool, target: string} */
     public function ledgerState(string $namespace, ?\Closure $inspect = null): array
     {
-        return $this->inner->ledgerState($namespace, $inspect);
+        $state = $this->inner->ledgerState($namespace, $inspect);
+        if ($this->afterState !== null) {
+            ($this->afterState)($state);
+        }
+
+        return $state;
     }
 }

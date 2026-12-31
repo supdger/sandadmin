@@ -28,6 +28,12 @@ final class FakePluginRegistry implements PluginRegistry
     /** 读快照时回调：验证快照是否落在迁移锁会话内。 */
     public ?\Closure $onSnapshot = null;
 
+    /** 升级状态写入前回调：验证写动作是否落在迁移锁会话内。 */
+    public ?\Closure $onBeginUpgrade = null;
+
+    /** 升级结案写入前回调：验证写动作是否落在迁移锁会话内。 */
+    public ?\Closure $onFinishUpgrade = null;
+
     public function installedVersion(string $app): ?string
     {
         $row = $this->rows[$app] ?? null;
@@ -71,6 +77,7 @@ final class FakePluginRegistry implements PluginRegistry
 
     public function beginUpgrade(string $app, PluginSnapshot $snapshot): void
     {
+        $this->onBeginUpgrade?->__invoke();
         if ($this->beginFails) {
             throw new \RuntimeException('注入升级开始故障');
         }
@@ -90,6 +97,7 @@ final class FakePluginRegistry implements PluginRegistry
 
     public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void
     {
+        $this->onFinishUpgrade?->__invoke();
         if ($this->finishFails) {
             throw new \RuntimeException('注入升级结案故障');
         }

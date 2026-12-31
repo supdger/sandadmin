@@ -9,6 +9,7 @@ namespace Sandadmin\Tests\Integration\Module\Package;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
+use Doctrine\DBAL\Schema\Column;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractBuild;
@@ -35,6 +36,7 @@ use Sandadmin\Tests\Support\HookedMigrationExecutor;
 use Sandadmin\Tests\Support\LedgerReadConnection;
 use Sandadmin\Tests\Support\MigrationDatabaseReset;
 use Sandadmin\Tests\Support\PackageKit;
+use Sandadmin\Tests\Support\SwitchingMysqlDriver;
 
 /**
  * 迁移提交后的恢复闭环（真库）：插件目录、插件登记、迁移账本与库结构必须一致。
@@ -65,7 +67,11 @@ final class PackageRecoveryTest extends TestCase
         $this->appEnvBackup = getenv('APP_ENV');
         putenv('APP_ENV=test');
         MigrationDatabaseReset::run($url);
-        $this->conn = DriverManager::getConnection(DatabaseUrlParser::parse($url));
+        $params = DatabaseUrlParser::parse($url);
+        if (($params['driver'] ?? null) === 'pdo_mysql') {
+            $params['driverClass'] = SwitchingMysqlDriver::class;
+        }
+        $this->conn = DriverManager::getConnection($params);
 
         $this->dir = FileKit::scratchRoot();
         $this->repoDir = $this->dir . '/repo';
@@ -214,6 +220,142 @@ final class PackageRecoveryTest extends TestCase
             $this->assertMysqlReconcileBlocked();
         } else {
             $this->assertPostgresShadowIneffective();
+        }
+    }
+
+    public function testUpgradeBeginRechecksReconnectTarget(): void
+    {
+        $this->enableInstalled();
+        $inspections = 0;
+        $shadow = null;
+        $afterState = function () use (&$inspections, &$shadow): void {
+            ++$inspections;
+            if ($inspections !== 1) {
+                return;
+            }
+            $shadow = $this->createShadowLedger();
+            $this->pointReconnectsAtShadow($shadow);
+        };
+
+        try {
+            $result = $this->executor(null, null, $afterState)->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
+
+            self::assertNotNull($shadow, 'inspections=' . $inspections . ' ' . (string) json_encode($result));
+            $shadowRow = $this->pluginRowIn($shadow);
+            self::assertNotSame('upgrading', $shadowRow['state'], '升级开始不得写入影子账本');
+            self::assertNull($shadowRow['resume_state']);
+            $sourceRow = $this->pluginRowIn($this->sourceSchema());
+            if ($this->isPostgres()) {
+                self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+                self::assertSame('installed', $sourceRow['state']);
+                self::assertSame('enabled', $sourceRow['desired_state']);
+                self::assertSame('0.2.0', $sourceRow['version']);
+            } else {
+                self::assertSame('failed', $result['result'], (string) json_encode($result));
+                self::assertNotSame('upgrading', $sourceRow['state']);
+            }
+            self::assertSame([], glob($this->repoDir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+        } finally {
+            if ($shadow !== null) {
+                $this->cleanupShadowLedger($shadow);
+            }
+        }
+    }
+
+    public function testUpgradeFinishRechecksReconnectTarget(): void
+    {
+        $this->enableInstalled();
+        $inspections = 0;
+        $shadow = null;
+        $afterState = function () use (&$inspections, &$shadow): void {
+            ++$inspections;
+            if ($inspections !== 3) {
+                return;
+            }
+            $shadow = $this->createShadowLedger();
+            $this->pointReconnectsAtShadow($shadow);
+        };
+
+        try {
+            $result = $this->executor(null, null, $afterState)->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
+
+            self::assertNotNull($shadow);
+            $shadowRow = $this->pluginRowIn($shadow);
+            self::assertSame('upgrading', $shadowRow['state'], '错误账本不得被升级结案写入');
+            self::assertSame('0.2.0', $shadowRow['version']);
+            self::assertSame('enabled', $shadowRow['resume_state']);
+            if ($this->isPostgres()) {
+                self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+                self::assertSame([], glob($this->repoDir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+                $sourceRow = $this->pluginRowIn($this->sourceSchema());
+                self::assertSame('installed', $sourceRow['state']);
+                self::assertSame('enabled', $sourceRow['desired_state']);
+                self::assertSame('0.2.0', $sourceRow['version']);
+            } else {
+                self::assertSame('failed', $result['result']);
+                self::assertSame('finish', $result['stage']);
+                self::assertCount(1, glob($this->repoDir . '/work/*.json') ?: []);
+                self::assertCount(1, glob($this->repoDir . '/work/backup-*') ?: []);
+
+                $this->cleanupShadowLedger($shadow);
+                $shadow = null;
+                $recovered = $this->executor()->recover();
+                self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+                $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+            }
+        } finally {
+            if ($shadow !== null) {
+                $this->cleanupShadowLedger($shadow);
+            }
+        }
+    }
+
+    public function testRecoveryForwardRechecksReconnectTarget(): void
+    {
+        $this->enableInstalled();
+        $failed = $this->executor($this->failingRegistry())->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
+        self::assertSame('failed', $failed['result']);
+        self::assertSame('register', $failed['stage']);
+        $inspections = 0;
+        $shadow = null;
+        $afterState = function () use (&$inspections, &$shadow): void {
+            ++$inspections;
+            if ($inspections !== 2) {
+                return;
+            }
+            $shadow = $this->createShadowLedger();
+            $this->pointReconnectsAtShadow($shadow);
+        };
+
+        try {
+            $result = $this->executor(null, null, $afterState)->recover();
+
+            self::assertNotNull($shadow);
+            $shadowRow = $this->pluginRowIn($shadow);
+            self::assertSame('upgrading', $shadowRow['state'], '错误账本不得被恢复前滚结案写入');
+            self::assertSame('0.2.0', $shadowRow['version']);
+            self::assertSame('enabled', $shadowRow['resume_state']);
+            if ($this->isPostgres()) {
+                self::assertSame('ok', $result['result'], implode("\n", array_merge($result['problems'], $result['notes'])));
+                self::assertSame([], glob($this->repoDir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+                $this->cleanupShadowLedger($shadow);
+                $shadow = null;
+                $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+            } else {
+                self::assertSame('failed', $result['result']);
+                self::assertCount(1, glob($this->repoDir . '/work/*.json') ?: []);
+                self::assertCount(1, glob($this->repoDir . '/work/backup-*') ?: []);
+
+                $this->cleanupShadowLedger($shadow);
+                $shadow = null;
+                $recovered = $this->executor()->recover();
+                self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+                $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+            }
+        } finally {
+            if ($shadow !== null) {
+                $this->cleanupShadowLedger($shadow);
+            }
         }
     }
 
@@ -526,10 +668,13 @@ final class PackageRecoveryTest extends TestCase
         return new DbalMigrationExecutor($this->db(), 'package-recovery-test', 'phpunit');
     }
 
-    private function executor(?PluginRegistry $registry = null, ?\Closure $afterApply = null): PackageExecutor
+    private function executor(?PluginRegistry $registry = null, ?\Closure $afterApply = null, ?\Closure $afterState = null): PackageExecutor
     {
         $migrator = $this->migrator();
-        $migrations = $afterApply === null ? $migrator : new HookedMigrationExecutor($migrator, $afterApply);
+        $migrations = $afterApply === null && $afterState === null
+            ? $migrator
+            : new HookedMigrationExecutor($migrator, $afterApply ?? static function (): void {
+            }, $afterState);
 
         return new PackageExecutor(
             $registry ?? new DbalPluginRegistry($this->db()),
@@ -627,6 +772,118 @@ final class PackageRecoveryTest extends TestCase
             new ManualRecoveryPoint('package-recovery-test'),
             'phpunit',
         ))->upgrade();
+    }
+
+    private function isPostgres(): bool
+    {
+        return MigrationDialect::fromConnection($this->db()) === MigrationDialect::Postgres;
+    }
+
+    private function createShadowLedger(): string
+    {
+        $shadow = 'sand_shadow_' . bin2hex(random_bytes(4));
+        $source = $this->sourceSchema();
+        $sourceTable = $this->pluginTable($source);
+        $shadowTable = $this->pluginTable($shadow);
+        if ($this->isPostgres()) {
+            $this->db()->executeStatement('CREATE SCHEMA ' . $this->quoteName($shadow));
+            $this->db()->executeStatement('CREATE TABLE ' . $shadowTable . ' (LIKE ' . $sourceTable . ' INCLUDING ALL)');
+        } else {
+            $this->db()->executeStatement('CREATE DATABASE ' . $this->quoteName($shadow));
+            $this->db()->executeStatement('CREATE TABLE ' . $shadowTable . ' LIKE ' . $sourceTable);
+        }
+        $columns = array_map(
+            static fn (Column $column): string => $column->getName(),
+            $this->db()->createSchemaManager()->introspectTable('sand_system_plugin')->getColumns(),
+        );
+        $quotedColumns = implode(', ', array_map(fn (string $column): string => $this->quoteName($column), $columns));
+        $this->db()->executeStatement(
+            'INSERT INTO ' . $shadowTable . ' (' . $quotedColumns . ') SELECT ' . $quotedColumns . ' FROM ' . $sourceTable . ' WHERE code = ?',
+            [self::APP],
+        );
+
+        return $shadow;
+    }
+
+    private function pointReconnectsAtShadow(string $shadow): void
+    {
+        if ($this->isPostgres()) {
+            $database = $this->db()->fetchOne('SELECT current_database()');
+            self::assertIsString($database);
+            $this->db()->executeStatement(
+                'ALTER DATABASE ' . $this->quoteName($database) . ' SET search_path TO ' . $this->quoteName($shadow) . ', public',
+            );
+        } else {
+            $driver = $this->mysqlDriver();
+            $driver->shadowDatabase($shadow);
+            $driver->useShadow(true);
+        }
+        $this->db()->close();
+        if ($this->isPostgres()) {
+            self::assertSame($shadow, $this->db()->fetchOne('SELECT current_schema()'), '影子 schema 必须先出现在新连接默认搜索路径');
+        }
+    }
+
+    private function cleanupShadowLedger(string $shadow): void
+    {
+        if ($this->isPostgres()) {
+            $database = $this->db()->fetchOne('SELECT current_database()');
+            self::assertIsString($database);
+            $this->db()->executeStatement('ALTER DATABASE ' . $this->quoteName($database) . ' RESET search_path');
+            $this->db()->close();
+            $this->db()->executeStatement('DROP SCHEMA ' . $this->quoteName($shadow) . ' CASCADE');
+            $this->db()->close();
+
+            return;
+        }
+
+        $driver = $this->mysqlDriver();
+        $driver->useShadow(false);
+        $this->db()->close();
+        $this->db()->executeStatement('DROP DATABASE ' . $this->quoteName($shadow));
+        $this->db()->close();
+    }
+
+    /** @return array<string, mixed> */
+    private function pluginRowIn(string $schema): array
+    {
+        $row = $this->db()->fetchAssociative(
+            'SELECT state, desired_state, resume_state, version FROM ' . $this->pluginTable($schema) . ' WHERE code = ?',
+            [self::APP],
+        );
+        self::assertIsArray($row);
+
+        return $row;
+    }
+
+    private function sourceSchema(): string
+    {
+        if ($this->isPostgres()) {
+            return 'public';
+        }
+        $params = DatabaseUrlParser::parse($this->url);
+        $database = $params['dbname'] ?? null;
+        self::assertIsString($database);
+
+        return $database;
+    }
+
+    private function pluginTable(string $schema): string
+    {
+        return $this->quoteName($schema) . '.' . $this->quoteName('sand_system_plugin');
+    }
+
+    private function quoteName(string $name): string
+    {
+        return $this->db()->quoteSingleIdentifier($name);
+    }
+
+    private function mysqlDriver(): SwitchingMysqlDriver
+    {
+        $driver = $this->db()->getDriver();
+        self::assertInstanceOf(SwitchingMysqlDriver::class, $driver);
+
+        return $driver;
     }
 
     /** 结构清单取自同一目标库的实测结构，保证与执行器的核验口径一致。 */

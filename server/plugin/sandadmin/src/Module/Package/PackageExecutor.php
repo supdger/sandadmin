@@ -471,18 +471,31 @@ final class PackageExecutor
     }
 
     /**
-     * 迁移释放锁会断开连接。登记也要在核准原库及模式的会话内完成。
+     * 迁移释放锁会断开连接。插件账本写入必须重新核准原库，并在持有迁移锁的同一 session 内执行。
+     *
+     * @param MigrationState $before
+     * @param \Closure(): void $write
+     */
+    private function writeRegistryLocked(PluginMigrationExecutor $executor, string $app, array $before, \Closure $write): void
+    {
+        $executor->ledgerState($app, function (array $state) use ($app, $before, $write): void {
+            $problem = self::migrationProblem($app, $before['target'], $before['applied'], $state);
+            if ($problem !== null) {
+                throw new \RuntimeException($problem);
+            }
+            $write->__invoke();
+        });
+    }
+
+    /**
+     * 登记与迁移账本使用同一受保护 session，避免锁释放后的重连写入异库账本。
      *
      * @param MigrationState $before
      */
     private function registerMigrated(PluginMigrationExecutor $executor, PluginPackageManifest $manifest, string $digest, array $before): void
     {
         $app = $manifest->app;
-        $executor->ledgerState($app, function (array $state) use ($app, $before, $manifest, $digest): void {
-            $problem = self::migrationProblem($app, $before['target'], $before['applied'], $state);
-            if ($problem !== null) {
-                throw new \RuntimeException($problem);
-            }
+        $this->writeRegistryLocked($executor, $app, $before, function () use ($app, $manifest, $digest): void {
             $this->registry->recordInstall($app, $app, $manifest->version, $digest);
         });
     }
@@ -510,7 +523,10 @@ final class PackageExecutor
                 throw new \RuntimeException(implode('；', array_merge($report['problems'], $report['conflicts'])));
             }
             $journal->mark($id, 'committed');
-            $settled = $journal->rollback($id, $before['target']);
+            $settled = null;
+            $this->writeRegistryLocked($executor, $app, $before, function () use ($journal, $id, $before, &$settled): void {
+                $settled = $journal->rollback($id, $before['target']);
+            });
         } catch (\Throwable $error) {
             return PackageText::message('operation_forward_failed', ['app' => $app, 'message' => $error->getMessage()]);
         }
@@ -742,7 +758,13 @@ final class PackageExecutor
         try {
             $this->ensurePluginDir();
             if ($upgradeSnapshot !== null) {
-                $this->registry->beginUpgrade($app, $upgradeSnapshot);
+                if ($state !== null) {
+                    $this->writeRegistryLocked($this->migrationExecutor, $app, $state, function () use ($app, $upgradeSnapshot): void {
+                        $this->registry->beginUpgrade($app, $upgradeSnapshot);
+                    });
+                } else {
+                    $this->registry->beginUpgrade($app, $upgradeSnapshot);
+                }
                 $journal->mark($id, 'upgrading');
             }
             PackageArchive::unpack($zipFile, $seen['payload'], $staged, $manifest, [], $seen['entries']);
@@ -799,7 +821,14 @@ final class PackageExecutor
         }
         if ($upgradeSnapshot !== null) {
             try {
-                $this->registry->finishUpgrade($app, $upgradeSnapshot, $manifest->version, $this->manifestDigest($pluginPath));
+                $closeDigest = $this->manifestDigest($pluginPath);
+                if ($state !== null) {
+                    $this->writeRegistryLocked($this->migrationExecutor, $app, $state, function () use ($app, $upgradeSnapshot, $manifest, $closeDigest): void {
+                        $this->registry->finishUpgrade($app, $upgradeSnapshot, $manifest->version, $closeDigest);
+                    });
+                } else {
+                    $this->registry->finishUpgrade($app, $upgradeSnapshot, $manifest->version, $closeDigest);
+                }
             } catch (\Throwable $error) {
                 return $this->fail($app, $manifest->version, 'finish', [
                     PackageText::message('upgrade_close_failed', ['app' => $app, 'message' => $error->getMessage()]),
