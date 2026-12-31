@@ -272,7 +272,10 @@ final class DbalPluginRegistry implements PluginRegistry
 
     private static function resumeState(string $app, PluginSnapshot $snapshot): string
     {
-        if (in_array($snapshot->state, ['enabled', 'installed'], true) && $snapshot->desiredState === 'enabled') {
+        // Expand 期旧行的 desired_state 只是 0045 加的列默认值，不是停用证据：
+        // 旧两态没有插件级停用动作，权威口径（legacy_plugin_state_to_enabled 回填）
+        // 是旧 installed 一律按 enabled，回填脚本在 Contract 版本才执行，期间升级不能卡死
+        if (in_array($snapshot->state, ['enabled', 'installed'], true)) {
             return 'enabled';
         }
         if ($snapshot->state === 'disabled' && $snapshot->desiredState === 'disabled') {

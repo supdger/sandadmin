@@ -375,6 +375,32 @@ final class DbalPluginRegistryTest extends TestCase
         self::assertSame($before + 3, $this->stateVersion(), '恢复重试必须幂等，不重复推进账本代次');
     }
 
+    /** 回归：Expand 期旧行（0045 加列默认值 desired=disabled）必须能升级。
+     * 旧两态没有插件级停用动作，legacy_plugin_state_to_enabled 回填的权威口径
+     * 是旧 installed 一律按 enabled；回填要等 Contract 版本，期间升级不得卡死。 */
+    public function testLegacyInstalledRowWithDefaultDesiredStateUpgradesAsEnabled(): void
+    {
+        $this->conn->executeStatement(
+            'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
+            . ' VALUES (?, ?, ?, ?, ?, ?)',
+            [self::APP, 'Hello', '0.1.0', '1.0', str_repeat('a', 64), 'installed'],
+        );
+        $snapshot = $this->registry->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        self::assertSame(['installed', 'disabled'], $this->states());
+
+        $this->registry->beginUpgrade(self::APP, $snapshot);
+
+        self::assertSame('upgrading', $this->pluginState());
+        self::assertSame('enabled', $this->conn->fetchOne('SELECT resume_state FROM sand_system_plugin WHERE code = ?', [self::APP]));
+
+        $this->registry->recordInstall(self::APP, 'Hello', '0.2.0', 'y');
+        $this->registry->finishUpgrade(self::APP, $snapshot, '0.2.0', 'y');
+
+        self::assertSame(['installed', 'disabled'], $this->states(), '升级不得改写旧行启停口径，留给回填脚本收口');
+        self::assertTrue($this->registry->isExecutable(self::APP));
+    }
+
     public function testBeginUpgradeRejectsChangedGenerationWithoutTouchingLedger(): void
     {
         $this->installAs('disabled');
