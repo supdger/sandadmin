@@ -64,13 +64,19 @@ final class DbalMigrationExecutor implements PluginMigrationExecutor
         }
         $migrationDir = $payloadRoot . '/' . $directory;
         $dialect = $this->dialect();
-        $catalog = MigrationCatalog::load([$decl->namespace => $migrationDir]);
-        $schema = MigrationSchema::fromFile($migrationDir . '/schema-contract.json', $dialect);
+        try {
+            $catalog = MigrationCatalog::load([$decl->namespace => $migrationDir]);
+            $schema = MigrationSchema::fromFile($migrationDir . '/schema-contract.json', $dialect);
+        } catch (\Throwable $error) {
+            // 装载在迁移意图写入之前失败：库确定没动过，按零写证据上报，
+            // 包层据此回滚文件与账本结案，而不是把现场留成未结案迁移
+            throw new \Sandadmin\Infra\Migration\Exception\MigrationNotStartedException(PackageText::message('migration_not_started', ['message' => $error->getMessage()]), 0, $error);
+        }
         $managedObjects = null;
         $indexTableResolver = $this->postgresIndexTableResolver();
-        $validator = function (string $sql, MigrationFile $file, string $direction) use ($manifest, $schema, &$managedObjects, $indexTableResolver): void {
-            if ($file->namespace !== ($manifest->migrations?->namespace ?? '')) {
-                throw new \RuntimeException('迁移命名空间与插件清单不一致');
+        $validator = function (string $sql, MigrationFile $file, string $direction) use ($manifest, $decl, $schema, &$managedObjects, $indexTableResolver): void {
+            if ($file->namespace !== $decl->namespace) {
+                throw new \RuntimeException(PackageText::message('migration_namespace_mismatch'));
             }
             $managedObjects ??= $schema->managedObjectKeys($file->namespace);
             PackageMigrationSql::assertAllowed(
