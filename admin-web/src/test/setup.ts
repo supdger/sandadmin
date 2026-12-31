@@ -134,6 +134,11 @@ afterEach(async () => {
   if (document.querySelector('.semi-portal-inner') !== null) {
     await new Promise((resolve) => setTimeout(resolve, 120));
   }
+  if (document.querySelector('.semi-toast-wrapper') !== null) {
+    const { Toast } = await import('@douyinfe/semi-ui');
+    Toast.destroyAll();
+    await Promise.resolve();
+  }
   cleanup();
   server.resetHandlers();
 });
