@@ -391,6 +391,65 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
         self::assertSame(0, $this->fetchCount("SELECT COUNT(*) FROM sand_system_schema_migration WHERE filename = ''"));
     }
 
+    /** @return array<string, array{backfill_count: int}> */
+    public static function mysqlAdoptionInterruptions(): array
+    {
+        return [
+            'ALTER 后首次回填前' => ['backfill_count' => 0],
+            'ALTER 后部分回填后' => ['backfill_count' => 7],
+        ];
+    }
+
+    #[\PHPUnit\Framework\Attributes\DataProvider('mysqlAdoptionInterruptions')]
+    public function testD01MysqlInterruptedAdoptionFinalizeRepairsLedger(int $backfillCount): void
+    {
+        $conn = $this->conn;
+        $dialect = self::$dialect;
+        self::assertInstanceOf(Connection::class, $conn);
+        self::assertInstanceOf(MigrationDialect::class, $dialect);
+        if ($dialect !== MigrationDialect::Mysql) {
+            self::markTestSkipped('该中断回归只针对 MySQL 单条 ALTER 的隐式提交边界');
+        }
+        $targetProbe = MigrationDownPolicy::probeTarget($conn, $dialect);
+        $identity = $targetProbe['server_id'] . '/' . $targetProbe['database'];
+
+        $hostDir = $this->buildFixtureDir($conn, $dialect, 'host', $this->d01HostSpecs($dialect));
+        $this->writeFrozenAiManifest($hostDir);
+        $catalog = MigrationCatalog::load(
+            ['host' => $hostDir],
+            ['host' => RetiredMigrationManifest::loadForDirectory($hostDir, $dialect)->ranges()],
+        );
+        $target = MigrationTarget::forHost('default', $dialect, $identity, $hostDir, $targetProbe['schema']);
+
+        $this->seedLegacyD01Database($catalog);
+        $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-mysql-template'), 'phpunit');
+        $runner->adoptLegacyBaseline('d01-mysql-template-recovery', 'd01-mysql-template-evidence');
+        $template = $conn->fetchAssociative(
+            "SELECT * FROM sand_system_migration_attempt WHERE operation = 'adopt_baseline'"
+        );
+        self::assertIsArray($template);
+        self::assertSame('0040', $template['version'] ?? null);
+
+        $this->resetTestObjects();
+        $checksums = $this->seedLegacyD01Database($catalog);
+        $conn->executeStatement(
+            "UPDATE sand_system_schema_migration SET release_version = '0.9.0', execution_ms = 17"
+        );
+        $originalRows = $this->legacyRowSnapshot();
+        $attemptId = $this->seedInterruptedD01Adoption($template);
+        $this->simulateMysqlInterruption($catalog, $backfillCount);
+
+        $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-mysql-finalize'), 'phpunit');
+        $runner->reconcile($attemptId, 'finalize', 'd01-mysql-interrupted-finalize');
+        $this->assertRepairedAdoptionRows($catalog, $checksums, $originalRows);
+
+        $continued = $runner->upgrade();
+        self::assertSame(['0041'], array_column($continued['executed'], 'version'));
+        self::assertTrue($this->tableExists('sand_legacy_d01'));
+        self::assertTrue($this->tableExists('sand_legacy_d01_40'));
+        self::assertTrue($this->tableExists('sand_system_plugin_object'));
+    }
+
     /** @param array<string, mixed> $template */
     private function seedInterruptedD01Adoption(array $template): string
     {
@@ -446,6 +505,163 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
         }
 
         return $value;
+    }
+
+    /**
+     * 旧账本原始 version 可能存完整文件名；快照键统一成四位版本，供升形后逐行对照。
+     *
+     * @return array<string, array{release_version: string, applied_time: string, execution_ms: int}>
+     */
+    private function legacyRowSnapshot(): array
+    {
+        $conn = $this->conn;
+        self::assertInstanceOf(Connection::class, $conn);
+        $rows = $conn->fetchAllAssociative(
+            'SELECT version, release_version, applied_time, execution_ms FROM sand_system_schema_migration'
+        );
+        $snapshot = [];
+        foreach ($rows as $row) {
+            $rawVersion = $row['version'] ?? null;
+            if (!is_string($rawVersion) || preg_match('/^(\d{4})/', $rawVersion, $match) !== 1) {
+                self::fail('旧账本版本读出非法');
+            }
+            $releaseVersion = $row['release_version'] ?? null;
+            $appliedTime = $row['applied_time'] ?? null;
+            $executionMs = $row['execution_ms'] ?? null;
+            if (!is_string($releaseVersion) || !is_string($appliedTime)
+                || (!is_int($executionMs) && !(is_string($executionMs) && ctype_digit($executionMs)))) {
+                self::fail('旧账本原始审计字段读出非法');
+            }
+            $snapshot[$match[1]] = [
+                'release_version' => $releaseVersion,
+                'applied_time' => $appliedTime,
+                'execution_ms' => (int) $executionMs,
+            ];
+        }
+
+        return $snapshot;
+    }
+
+    /** @return list<array{stored_version: string, version: string, filename: string}> */
+    private function adoptionRowBindings(MigrationCatalog $catalog): array
+    {
+        $conn = $this->conn;
+        self::assertInstanceOf(Connection::class, $conn);
+        $filesByVersion = [];
+        foreach ($catalog->historicalFilesForNamespace('host') as $file) {
+            if ((int) $file->version <= 40) {
+                $filesByVersion[$file->version] = $file;
+            }
+        }
+        $bindings = [];
+        foreach ((new MigrationLedger($conn))->legacyRows() as $row) {
+            $rawVersion = $row['version'];
+            $version = preg_match('/^(\d{4})/', $rawVersion, $match) === 1 ? $match[1] : '';
+            $file = $version !== '' ? ($filesByVersion[$version] ?? null) : null;
+            self::assertNotNull($file);
+            $bindings[] = [
+                'stored_version' => $rawVersion,
+                'version' => $version,
+                'filename' => $file->name,
+            ];
+        }
+
+        return $bindings;
+    }
+
+    /** 直接按生产顺序重放版本归一与单条 ALTER，再停在指定回填进度。 */
+    private function simulateMysqlInterruption(MigrationCatalog $catalog, int $backfillCount): void
+    {
+        $conn = $this->conn;
+        self::assertInstanceOf(Connection::class, $conn);
+        $bindings = $this->adoptionRowBindings($catalog);
+        self::assertCount(40, $bindings);
+        if ($backfillCount < 0 || $backfillCount >= count($bindings)) {
+            self::fail('部分回填测试参数必须小于历史行数');
+        }
+        foreach ($bindings as $binding) {
+            if ($binding['stored_version'] === $binding['version']) {
+                continue;
+            }
+            $conn->executeStatement(
+                'UPDATE sand_system_schema_migration SET version = :normalized_version WHERE version = :stored_version',
+                [
+                    'normalized_version' => $binding['version'],
+                    'stored_version' => $binding['stored_version'],
+                ],
+            );
+        }
+        $statements = MigrationDialect::Mysql->ledgerLegacyUpgradeStatements();
+        if (count($statements) !== 1) {
+            self::fail('MySQL 账本升形 DDL 不再是单条 ALTER，必须重新审定中断模拟顺序');
+        }
+        $conn->executeStatement($statements[0]);
+        foreach (array_slice($bindings, 0, $backfillCount) as $binding) {
+            $conn->executeStatement(
+                'UPDATE sand_system_schema_migration'
+                . ' SET namespace = :namespace, filename = :filename,'
+                . ' direction = :direction, status = :status, applied_by = :applied_by'
+                . ' WHERE version = :version',
+                [
+                    'namespace' => 'host',
+                    'filename' => $binding['filename'],
+                    'direction' => 'up',
+                    'status' => 'applied',
+                    'applied_by' => 'legacy',
+                    'version' => $binding['version'],
+                ],
+            );
+        }
+        self::assertSame(
+            count($bindings) - $backfillCount,
+            $this->fetchCount("SELECT COUNT(*) FROM sand_system_schema_migration WHERE filename = ''"),
+        );
+    }
+
+    /**
+     * @param array<string, string> $checksums
+     * @param array<string, array{release_version: string, applied_time: string, execution_ms: int}> $originalRows
+     */
+    private function assertRepairedAdoptionRows(MigrationCatalog $catalog, array $checksums, array $originalRows): void
+    {
+        $conn = $this->conn;
+        self::assertInstanceOf(Connection::class, $conn);
+        self::assertSame(0, $this->fetchCount('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
+        self::assertSame(40, $this->fetchCount('SELECT COUNT(*) FROM sand_system_schema_migration'));
+        self::assertSame(0, $this->fetchCount("SELECT COUNT(*) FROM sand_system_schema_migration WHERE filename = ''"));
+        $filesByVersion = [];
+        foreach ($catalog->historicalFilesForNamespace('host') as $file) {
+            if ((int) $file->version <= 40) {
+                $filesByVersion[$file->version] = $file;
+            }
+        }
+        $rows = $conn->fetchAllAssociative(
+            'SELECT namespace, version, filename, checksum, direction, status, release_version,'
+            . ' applied_by, applied_time, execution_ms FROM sand_system_schema_migration ORDER BY version ASC'
+        );
+        self::assertCount(40, $rows);
+        foreach ($rows as $row) {
+            $version = $row['version'] ?? null;
+            if (!is_string($version)
+                || !isset($checksums[$version], $filesByVersion[$version], $originalRows[$version])) {
+                self::fail('接管修复后的账本版本读出非法');
+            }
+            $file = $filesByVersion[$version];
+            $original = $originalRows[$version];
+            $executionMs = $row['execution_ms'] ?? null;
+            if (!is_int($executionMs) && !(is_string($executionMs) && ctype_digit($executionMs))) {
+                self::fail('接管修复后的账本执行耗时读出非法');
+            }
+            self::assertSame('host', $row['namespace'] ?? null);
+            self::assertSame($file->name, $row['filename'] ?? null);
+            self::assertSame($checksums[$version], $row['checksum'] ?? null);
+            self::assertSame('up', $row['direction'] ?? null);
+            self::assertSame('applied', $row['status'] ?? null);
+            self::assertSame('legacy', $row['applied_by'] ?? null);
+            self::assertSame($original['release_version'], $row['release_version'] ?? null);
+            self::assertSame($original['applied_time'], $row['applied_time'] ?? null);
+            self::assertSame($original['execution_ms'], (int) $executionMs);
+        }
     }
 
     /** 用当前旧账本行重新推导绑定并升形，模拟转换中断后的已升形边界。 */

@@ -515,7 +515,14 @@ final class MigrationRunner
                 $this->downPolicy->assertEnvironment();
                 $this->downPolicy->assertTarget($this->conn, $this->dialect());
             }
-            $this->assertLedgerConsistent($attempt->namespace);
+            // MySQL 接管 ALTER 已隐式提交时，空 filename 行是待修复现场；接管边界校验会
+            // 按计划重新审行身份，不能让通用退役行核验抢先阻断 finalize/abort。
+            $shouldSkipConsistency = $attempt->operation === 'adopt_baseline'
+                && $attempt->isOpen()
+                && $this->dialect() === MigrationDialect::Mysql;
+            if (!$shouldSkipConsistency) {
+                $this->assertLedgerConsistent($attempt->namespace);
+            }
             $this->assertAttemptEvidence($attempt);
             if (!$attempt->isOpen()) {
                 $this->assertTerminalAttemptConsistent($attempt, $resolve);
