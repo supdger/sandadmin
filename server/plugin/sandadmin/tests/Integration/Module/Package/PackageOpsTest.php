@@ -30,6 +30,7 @@ use Psr\Container\ContainerInterface;
 use Webman\Config;
 use Webman\Context;
 use support\Request;
+use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Support\JsonCanonical;
 use Sandadmin\Tests\Support\LifecycleFixture;
@@ -407,6 +408,10 @@ final class PackageOpsTest extends TestCase
 
             $authzVersion = OrgSql::int(self::$conn->fetchOne('SELECT authz_version FROM sand_system_user WHERE id = ?', [$userId]));
             $requestHash = SudoScope::hashPayload([]);
+            // 套件靠前用例挂载的短租约到这里可能已过期（CI 实测）：
+            // 先停发固定复现该状态，再按集成口径重领后发号。
+            SnowflakeRuntime::stop();
+            IntegrationSnowflakeFactory::ensureRuntime();
             $sudoToken = 'sudo_' . bin2hex(random_bytes(32));
             (new DatabaseSudoStore(self::$conn))->saveApproval(hash('sha256', $sudoToken), [
                 'approval_id' => (string) SnowflakeRuntime::next(),
