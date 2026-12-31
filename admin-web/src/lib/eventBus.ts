@@ -20,14 +20,29 @@ export type AppEvents = {
     error: AdminApiError;
     /** 弹窗监听后同步认领；没人认领时原请求立即按原错误失败。 */
     accept: () => void;
-    retry: () => Promise<unknown>;
+    /** 有一次性 token 时携带重试；token 只用于这一次重试，不持久化。 */
+    retry: (sudoToken?: string) => Promise<unknown>;
     cancel: () => void;
+    /**
+     * 操作绑定二次验证的上下文；存在时弹窗必须走 challenge→verify 拿一次性
+     * token 再重试，缺失时走旧的会话级 confirmSudo。
+     */
+    sudo?: {
+      operation: string;
+      plugin_code: string;
+      target_version?: string | null;
+      package_sha256?: string | null;
+      request_hash: string;
+    };
   };
   /** 主题色、明暗、布局模式变化；图表等需要跟随外观的模块订阅。 */
   'appearance:changed': { kind: AppearanceKind };
 };
 
 export const eventBus = mitt<AppEvents>();
+
+/** sudo:required 的事件负载；请求层与全局弹窗共用同一形状。 */
+export type SudoRequiredEvent = AppEvents['sudo:required'];
 
 /** 订阅并返回退订函数，配合 useEffect 清理使用。 */
 export function onAppEvent<K extends keyof AppEvents>(

@@ -3,7 +3,8 @@ import type { ZodType } from 'zod';
 import { env } from '@/config/env';
 import i18n from '@/i18n/i18n';
 import { getToken } from './authToken';
-import { eventBus } from './eventBus';
+import { eventBus, type SudoRequiredEvent } from './eventBus';
+import { hashRequestBody } from './requestHash';
 
 /**
  * 1.x admin 契约（`/api/admin/v1`）客户端。全局联动走 eventBus：
@@ -30,6 +31,18 @@ type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type AdminQueryValue = string | number | boolean | null | undefined;
 export type AdminQuery = Record<string, AdminQueryValue | AdminQueryValue[]>;
 
+/**
+ * 操作绑定二次验证的上下文。带上的写请求被 SUDO_REQUIRED 拦下后，
+ * 全局弹窗走 challenge→verify 换一次性 token 再重试，不再用 10 分钟会话窗口。
+ * 字段名与契约 SudoChallengeRequest 一致。
+ */
+export interface SudoOperationContext {
+  operation: string;
+  plugin_code: string;
+  target_version?: string | null;
+  package_sha256?: string | null;
+}
+
 export interface AdminRequestOptions<T> {
   query?: AdminQuery;
   /** 覆盖写方法自动生成的 Idempotency-Key。 */
@@ -39,6 +52,8 @@ export interface AdminRequestOptions<T> {
   signal?: AbortSignal;
   /** 调用方额外请求头（如 If-Match）；不覆盖客户端安全基线头。 */
   headers?: Record<string, string>;
+  /** 操作绑定二次验证上下文；只有契约要求 X-Sudo-Token 的写操作才传。 */
+  sudo?: SudoOperationContext;
 }
 
 export interface DownloadedFile {
@@ -213,7 +228,11 @@ function dispatchAdminError(error: AdminApiError): void {
  * SUDO_REQUIRED 不是最终失败：全局弹窗认领后等待用户重输密码，
  * 成功就用同一份请求体重试并把结果交还原调用方；取消或没人认领才按原错误失败。
  */
-function waitForSudoRetry<T>(error: AdminApiError, retry: () => Promise<T>): Promise<T> {
+function waitForSudoRetry<T>(
+  error: AdminApiError,
+  retry: (sudoToken?: string) => Promise<T>,
+  sudo?: SudoRequiredEvent['sudo'],
+): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     let accepted = false;
     eventBus.emit('sudo:required', {
@@ -221,9 +240,9 @@ function waitForSudoRetry<T>(error: AdminApiError, retry: () => Promise<T>): Pro
       accept: () => {
         accepted = true;
       },
-      retry: async () => {
+      retry: async (sudoToken) => {
         try {
-          const result = await retry();
+          const result = await retry(sudoToken);
           resolve(result);
           return result;
         } catch (retryError) {
@@ -234,6 +253,7 @@ function waitForSudoRetry<T>(error: AdminApiError, retry: () => Promise<T>): Pro
       cancel: () => {
         reject(error);
       },
+      sudo,
     });
     if (!accepted) {
       reject(error);
@@ -241,12 +261,39 @@ function waitForSudoRetry<T>(error: AdminApiError, retry: () => Promise<T>): Pro
   });
 }
 
-async function retryAfterSudo<T>(error: AdminApiError, retry: () => Promise<T>): Promise<T> {
+async function retryAfterSudo<T>(
+  error: AdminApiError,
+  retry: (sudoToken?: string) => Promise<T>,
+  binding?: { context: SudoOperationContext; body: unknown },
+): Promise<T> {
   if (error.code === 'SUDO_REQUIRED') {
-    return waitForSudoRetry(error, retry);
+    let sudo;
+    if (binding) {
+      sudo = { ...binding.context, request_hash: await hashRequestBody(binding.body) };
+    }
+    return waitForSudoRetry(error, retry, sudo);
   }
   dispatchAdminError(error);
   throw error;
+}
+
+/**
+ * 用同一逻辑请求构造重试：一次性 token 只并入本次重试的请求头，
+ * 之前试过的旧 token 一律剥掉，避免已消费凭据在后续重试里复用。
+ */
+function withSudoToken<T>(
+  options: AdminRequestOptions<T> | undefined,
+  sudoToken?: string,
+): AdminRequestOptions<T> | undefined {
+  if (options === undefined && sudoToken === undefined) {
+    return options;
+  }
+  const headers = { ...(options?.headers ?? {}) };
+  delete headers['X-Sudo-Token'];
+  if (sudoToken !== undefined) {
+    headers['X-Sudo-Token'] = sudoToken;
+  }
+  return { ...options, headers };
 }
 
 interface SuccessEnvelope {
@@ -343,7 +390,11 @@ async function request<T>(
         system: false,
         retryAfterMs,
       });
-      return retryAfterSudo(error, () => request(method, path, body, options));
+      return retryAfterSudo(
+        error,
+        (sudoToken) => request(method, path, body, withSudoToken(options, sudoToken)),
+        options?.sudo ? { context: options.sudo, body } : undefined,
+      );
     }
 
     // 成功信封唯一合法形态：{code:'OK', message, data, request_id}；
@@ -433,7 +484,7 @@ async function requestDownload(
         system: status >= 500,
         retryAfterMs,
       });
-      return retryAfterSudo(error, () => requestDownload(path, options));
+      return retryAfterSudo(error, (sudoToken) => requestDownload(path, withSudoToken(options, sudoToken)));
     }
 
     const disposition = res.headers.get('content-disposition') ?? '';
@@ -549,7 +600,7 @@ export async function adminUpload<T>(
         system: false,
         retryAfterMs,
       });
-      return retryAfterSudo(error, () => adminUpload(path, form, options));
+      return retryAfterSudo(error, (sudoToken) => adminUpload(path, form, withSudoToken(options, sudoToken)));
     }
 
     if (

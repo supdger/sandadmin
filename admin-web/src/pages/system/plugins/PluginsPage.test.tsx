@@ -433,6 +433,142 @@ describe('PluginsPage', () => {
     expect(await screen.findByText(/业务数据已保留/)).toBeInTheDocument();
   });
 
+  it('卸载遇到二次验证时按挑战换一次性 token 重试并携带 X-Sudo-Token', async () => {
+    mockPluginApi([
+      plugin({ code: 'flow', name: '流程审批', state: 'installed', installed: true }),
+    ]);
+    server.use(
+      http.get(`${v1}/plugins/runtime`, () => fail(404, 'NOT_FOUND', '接口不存在')),
+    );
+    const password = crypto.randomUUID();
+    const sequence: string[] = [];
+    let challengeBody: Record<string, unknown> | null = null;
+    let verifyBody: Record<string, unknown> | null = null;
+    const sudoTokens: (string | null)[] = [];
+    server.use(
+      http.post(`${v1}/plugins/flow/uninstall`, ({ request }) => {
+        sudoTokens.push(request.headers.get('x-sudo-token'));
+        sequence.push('uninstall');
+        if (sudoTokens.length === 1) {
+          return fail(403, 'SUDO_REQUIRED', '这项高危操作需要先完成二次验证');
+        }
+        return ok({ request_id: 'req-uninstall-sudo', state: 'queued' });
+      }),
+      http.post(`${v1}/security/sudo/challenges`, async ({ request }) => {
+        sequence.push('challenge');
+        challengeBody = await request.json() as Record<string, unknown>;
+        return ok({
+          challenge_id: 'challenge-1',
+          methods: ['password'],
+          expires_at: '2026-12-21T00:05:00+08:00',
+        });
+      }),
+      http.post(`${v1}/security/sudo/verify`, async ({ request }) => {
+        sequence.push('verify');
+        verifyBody = await request.json() as Record<string, unknown>;
+        return ok({
+          approval_id: 'approval-1',
+          sudo_token: 'one-shot-token-1',
+          expires_at: '2026-12-21T00:05:00+08:00',
+        });
+      }),
+      // 旧窗口接口不应再被卸载流程调用；真被调就暴露为未命中断言。
+      http.post(`${v1}/sudo/confirm`, () => {
+        sequence.push('confirm');
+        return ok({ sudo_until_time: '2026-12-21T00:10:00+08:00', expires_in: 600 });
+      }),
+    );
+    mockLifecycle({ kind: 'plugin_uninstall', target_code: 'flow' });
+    renderPage();
+
+    await userEvent.click(await screen.findByText('流程审批'));
+    await userEvent.click(await screen.findByRole('button', { name: '卸载' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: '卸载「流程审批」？' })).getByLabelText('confirm'));
+
+    const input = await screen.findByPlaceholderText('当前密码');
+    await userEvent.type(input, password);
+    // 卸载确认弹窗关闭动画期间新旧两个 semi-modal 共享 semi-modal-title id，
+    // 对话框 accessible name 会算错；直接按密码输入框所属的 dialog 圈定确认按钮。
+    const sudoDialog = input.closest('[role="dialog"]') as HTMLElement;
+    await userEvent.click(within(sudoDialog).getByLabelText('confirm'));
+
+    await waitFor(() => expect(sequence).toEqual(['uninstall', 'challenge', 'verify', 'uninstall']));
+    expect(challengeBody).toEqual({
+      operation: 'plugin_uninstall',
+      plugin_code: 'flow',
+      target_version: null,
+      package_sha256: null,
+      request_hash: '605168c22a082251adb8b496f5af9b2bfb6916d5ace68f8663be98884978e9f2',
+    });
+    expect(verifyBody).toEqual({ challenge_id: 'challenge-1', method: 'password', credential: password });
+    expect(sudoTokens).toEqual([null, 'one-shot-token-1']);
+    expect(await screen.findByText(/业务数据已保留/)).toBeInTheDocument();
+  });
+
+  it('卸载二次验证密码输错时留在弹窗，改对后换新挑战继续', async () => {
+    mockPluginApi([
+      plugin({ code: 'flow', name: '流程审批', state: 'installed', installed: true }),
+    ]);
+    server.use(
+      http.get(`${v1}/plugins/runtime`, () => fail(404, 'NOT_FOUND', '接口不存在')),
+    );
+    const wrongPassword = crypto.randomUUID();
+    const password = crypto.randomUUID();
+    let uninstallCalls = 0;
+    let verifyCalls = 0;
+    server.use(
+      http.post(`${v1}/plugins/flow/uninstall`, () => {
+        uninstallCalls += 1;
+        if (uninstallCalls === 1) {
+          return fail(403, 'SUDO_REQUIRED', '这项高危操作需要先完成二次验证');
+        }
+        return ok({ request_id: 'req-uninstall-sudo', state: 'queued' });
+      }),
+      http.post(`${v1}/security/sudo/challenges`, () =>
+        ok({
+          challenge_id: `challenge-${crypto.randomUUID()}`,
+          methods: ['password'],
+          expires_at: '2026-12-21T00:05:00+08:00',
+        }),
+      ),
+      http.post(`${v1}/security/sudo/verify`, async ({ request }) => {
+        verifyCalls += 1;
+        const body = await request.json() as { credential?: string };
+        if (body.credential !== password) {
+          return fail(401, 'CREDENTIAL_INVALID', '密码不对，请重新输入');
+        }
+        return ok({
+          approval_id: 'approval-1',
+          sudo_token: 'one-shot-token-2',
+          expires_at: '2026-12-21T00:05:00+08:00',
+        });
+      }),
+    );
+    mockLifecycle({ kind: 'plugin_uninstall', target_code: 'flow' });
+    renderPage();
+
+    await userEvent.click(await screen.findByText('流程审批'));
+    await userEvent.click(await screen.findByRole('button', { name: '卸载' }));
+    await userEvent.click(within(screen.getByRole('dialog', { name: '卸载「流程审批」？' })).getByLabelText('confirm'));
+
+    const passwordInput = await screen.findByPlaceholderText('当前密码');
+    await userEvent.type(passwordInput, wrongPassword);
+    const sudoDialog = passwordInput.closest('[role="dialog"]') as HTMLElement;
+    await userEvent.click(within(sudoDialog).getByLabelText('confirm'));
+
+    expect(await screen.findByText('密码不对，请重新输入')).toBeInTheDocument();
+    expect(screen.getByPlaceholderText('当前密码')).toBeInTheDocument();
+    expect(uninstallCalls).toBe(1);
+
+    await userEvent.clear(passwordInput);
+    await userEvent.type(passwordInput, password);
+    await userEvent.click(within(sudoDialog).getByLabelText('confirm'));
+
+    await waitFor(() => expect(uninstallCalls).toBe(2));
+    expect(verifyCalls).toBe(2);
+    expect(await screen.findByText(/业务数据已保留/)).toBeInTheDocument();
+  });
+
   it('正式部署版本关闭安装升级卸载入口并保留诊断说明', async () => {
     mockPluginApi([
       plugin({ code: 'flow', name: '流程审批', state: 'enabled', installed: true, derived_state: 'assembly_mismatch' }),
