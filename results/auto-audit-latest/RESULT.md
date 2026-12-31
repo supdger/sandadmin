@@ -1,21 +1,22 @@
 # 本机自动巡检审合最新快照
 
-- 更新时间：2026-12-30 21:49:53 EST
+- 更新时间：2026-12-30 23:51:28 EST
 - 本轮合入主干：无
-- 本轮退回/未合：#264(Sol_reject)
+- 本轮退回/未合：#253(Sol_reject)
 
-## Sol 批次 (264)
+## Sol 批次 (253)
 - 审定顺序：MERGE_ORDER: NONE
 
 MERGE_ORDER: NONE
 
-**PR #264 不通过。** 基于 `98a3a07` 的实际 diff 和源码确认两项 P1。该提交包含本地 `origin/main@c5e8199`，合入无 Git 冲突，`git diff --check` 通过。
+**PR #253 不通过，确认 3 项 P1。** 已审查实际 Git 差异及头提交 `5e0ff67d` 的源码。`origin/main` 的 `c5e81994` 是该提交的祖先，当前无合并冲突。GitHub 的 PostgreSQL 15/17、MySQL 8.4 和安全门禁均通过。 [PR #253](https://github.com/supdger/sandadmin/pull/253) · [CI 结果](https://github.com/supdger/sandadmin/actions/runs/52828844485)
 
-1. **P1 网页卸载缺少操作级授权。** 开启网页通道后，只凭超管身份和可复用的 sudo 会话窗口即可提交会实际移除插件目录的申请。入口缺少可信管理网络校验，也未消费与本次操作绑定的单次 `X-Sudo-Token`。最低验收是网外、缺凭据、绑定不符和重放请求均无法入队，合法申请在认领时仍复核撤权状态。 [PackageOps.php:274](https://github.com/supdger/sandadmin/blob/98a3a07c227f6f8e0059ac3191c41c03917f1f61/server/plugin/sandadmin/src/Module/Package/PackageOps.php#L274) · [权限契约:249](https://github.com/supdger/sandadmin/blob/98a3a07c227f6f8e0059ac3191c41c03917f1f61/contract/api-conventions.md#L249)
-2. **P1 升级恢复会把历史迁移误判为本次提交。** 已应用 `0001` 的插件若在执行 `0002` 前或 PostgreSQL 事务中崩溃，即使本次没有提交，恢复仍会因为旧账本有记录而把插件标为 `broken`。最低验收是在迁移锁内持久化本次迁移前的边界，并验证 PostgreSQL 在上述两个中断点均能恢复旧版，同时保留 MySQL 已部分提交或结果不明时的现场。 [PackageExecutor.php:1228](https://github.com/supdger/sandadmin/blob/98a3a07c227f6f8e0059ac3191c41c03917f1f61/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php#L1228) · [RunnerMigrationPort.php:298](https://github.com/supdger/sandadmin/blob/98a3a07c227f6f8e0059ac3191c41c03917f1f61/server/plugin/sandadmin/src/Module/Package/RunnerMigrationPort.php#L298)
+1. **P1｜MySQL 旧账本接管中断后无法结案。** `ALTER TABLE` 提交后，如果进程在退役历史行回填完成前中断，`reconcile` 会先因空 `filename` 拒绝账本，无法进入修复分支。开放意图随即阻止后续迁移。现有测试的辅助函数执行了全部回填。**最低验收**是在 MySQL 8.4 上覆盖首次回填前和部分回填后的中断点，验证 `reconcile` 能依据原计划补齐元数据、保留历史字段、结案并继续升级，无需重放业务 SQL。 [MigrationLedger.php:214](https://github.com/supdger/sandadmin/blob/5e0ff67d/server/plugin/sandadmin/src/Infra/Migration/MigrationLedger.php#L214) · [MigrationRunner.php:518](https://github.com/supdger/sandadmin/blob/5e0ff67d/server/plugin/sandadmin/src/Infra/Migration/MigrationRunner.php#L518) · [现有测试:471](https://github.com/supdger/sandadmin/blob/5e0ff67d/server/plugin/sandadmin/tests/Integration/Infra/Migration/MultiNamespaceMigrationTest.php#L471) · [MySQL 隐式提交规则](https://dev.mysql.com/doc/refman/8.4/en/implicit-commit.html)
+2. **P1｜插件索引的 SQL 权限校验漏掉实际目标表。** `CREATE INDEX` 校验只读取 `ON` 后的首个标识符，丢弃后续限定名。数据库会按完整名称解析目标。如果迁移账号拥有额外权限，语句可改动目标 schema 之外的结构，而当前 schema 的快照无法发现该变化。**最低验收**是在业务 SQL 发出前按两种方言完整解析目标，并拒绝越界或无法完整解析的标识符。双库回归须同时证明合法索引可创建、越界语句在执行前被拒绝。 [PluginMigrationSqlValidator.php:103–117](https://github.com/supdger/sandadmin/blob/5e0ff67d/server/plugin/sandadmin/src/Infra/Migration/PluginMigrationSqlValidator.php#L103-L117) · [MigrationRunner.php:2609](https://github.com/supdger/sandadmin/blob/5e0ff67d/server/plugin/sandadmin/src/Infra/Migration/MigrationRunner.php#L2609) · [PostgreSQL `CREATE INDEX`](https://www.postgresql.org/docs/15/sql-createindex.html)
+3. **P1｜插件独立库的首次迁移无法走通。** 正式 CLI 强制插件使用已登记连接，但它直接加载的发行版配置只登记宿主 `default`。即便补上插件连接，执行器仍要求目标库或 schema 已有宿主对象所有权表，而该表只随宿主迁移创建。现有集成测试复用了带登记表的同库连接。**最低验收**是通过正式 CLI，在 PostgreSQL 和 MySQL 的独立目标上使用受限插件账号完成首次迁移、对象登记和无操作重跑，并验证宿主或其他插件的连接会被拒绝。 [MigrationCommand.php:69–82](https://github.com/supdger/sandadmin/blob/5e0ff67d/server/plugin/sandadmin/src/Infra/Migration/MigrationCommand.php#L69-L82) · [database.php:232–282](https://github.com/supdger/sandadmin/blob/5e0ff67d/server/config/database.php#L232-L282) · [MigrationRunner.php:2341–2360](https://github.com/supdger/sandadmin/blob/5e0ff67d/server/plugin/sandadmin/src/Infra/Migration/MigrationRunner.php#L2341-L2360)
 
-双库 `0103` 的升级与回退脚本已做静态核对。远端 CI 状态和双库实际执行未复验，宿主激活专项独立审查因平台安全审核中止。`./repo` 未修改，未执行合并。
+本轮只读核验。差异检查和 26 个变更 PHP 文件的语法检查通过。仓库无改动，未执行迁移、合并或部署。
 
-主 Agent 为 `gpt-6.2-sol / high / openai`。三个子任务均请求继承主线程配置。`sol__lifecycle_review`、`sol__migration_review` 的实际记录与主线程一致，`sol__host_review` 的实际配置未证实。
+模型实测为 `gpt-6.2-sol / high / openai`。子任务 `migration_ownership_review` 和 `dual_db_consistency_review` 均请求继承父 Agent，实测配置相同。
 
 === RUN COMPLETE ===
