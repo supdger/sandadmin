@@ -435,7 +435,7 @@ final class MigrationRunnerTest extends TestCase
         $native = $this->conn()->getNativeConnection();
         self::assertInstanceOf(\PDO::class, $native);
         $native->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
-        foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+        foreach (SqlStatementSplitter::split($file->sql(), self::dialect()) as $statement) {
             $native->exec($statement);
         }
 
@@ -448,7 +448,7 @@ final class MigrationRunnerTest extends TestCase
         self::assertCount(1, $runner->status()['open_attempts']);
 
         // 人工恢复原态（撤销 0015 历史表）后，abort 方可结案
-        foreach (SqlStatementSplitter::split($file->downSql()) as $statement) {
+        foreach (SqlStatementSplitter::split($file->downSql(), self::dialect()) as $statement) {
             $native->exec($statement);
         }
         $runner->reconcile($attempt->id, 'abort', 'integration-retired-abort-clean');
@@ -459,7 +459,7 @@ final class MigrationRunnerTest extends TestCase
         $second = $newAttempt();
         $journal->insertPrepared($second);
         $journal->markExecuting($second);
-        foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+        foreach (SqlStatementSplitter::split($file->sql(), self::dialect()) as $statement) {
             $native->exec($statement);
         }
         if (self::dialect() === MigrationDialect::Mysql) {
@@ -478,7 +478,7 @@ final class MigrationRunnerTest extends TestCase
                 self::assertStringContainsString('禁止 finalize', $exception->getMessage());
             }
             self::assertCount(1, $runner->status()['open_attempts']);
-            foreach (SqlStatementSplitter::split($file->downSql()) as $statement) {
+            foreach (SqlStatementSplitter::split($file->downSql(), self::dialect()) as $statement) {
                 $native->exec($statement);
             }
             $runner->reconcile($second->id, 'abort', 'integration-retired-abort-pg');
@@ -582,7 +582,7 @@ final class MigrationRunnerTest extends TestCase
             if (!MigrationRetirement::isRetired($file) || $file->version > $through) {
                 continue;
             }
-            foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+            foreach (SqlStatementSplitter::split($file->sql(), self::dialect()) as $statement) {
                 $native->exec($statement);
             }
             $ledger->record($file, 'up', 'applied', $file->name, $file->checksum, 'phpunit', 0);
@@ -1169,7 +1169,8 @@ final class MigrationRunnerTest extends TestCase
 
         // 下一独立发布版本 Contract 前显式执行独立回填脚本：首次回填 6 行，重跑影响 0 行
         $statements = SqlStatementSplitter::split(
-            (string) file_get_contents(self::migrationsDir() . '/backfill/legacy_plugin_state_to_enabled.sql')
+            (string) file_get_contents(self::migrationsDir() . '/backfill/legacy_plugin_state_to_enabled.sql'),
+            self::dialect(),
         );
         self::assertCount(1, $statements);
         self::assertSame(6, (int) $this->conn()->executeStatement($statements[0]));
@@ -2008,7 +2009,7 @@ final class MigrationRunnerTest extends TestCase
 
             return;
         }
-        foreach (SqlStatementSplitter::split($baseline->sql()) as $statement) {
+        foreach (SqlStatementSplitter::split($baseline->sql(), self::dialect()) as $statement) {
             $native->exec($statement);
         }
     }

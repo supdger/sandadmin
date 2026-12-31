@@ -201,6 +201,58 @@ final class PackageHostDatabaseTest extends TestCase
         self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/sand-alpha');
     }
 
+    /** 迁移词法必须跟随目标方言：PostgreSQL 反斜杠不吞边界，MySQL 转义字符串不误切。 */
+    public function testMigrationLexerUsesTargetDialectBeforeAnyWrite(): void
+    {
+        if ($this->isMysql()) {
+            $hostRows = $this->ledgerRows('host');
+            $escaped = "ALTER TABLE sand_alpha_items ADD COLUMN escaped_note varchar(16) DEFAULT 'a"
+                . chr(92) . chr(39) . ";b';\n"
+                . 'ALTER TABLE sand_alpha_items DROP COLUMN escaped_note;';
+
+            $this->ops('install', $this->package('sand-alpha', '1.0.0', 1, null, $escaped));
+
+            self::assertSame(['0001'], $this->ledgerRows('sand-alpha'));
+            self::assertSame(['sand_alpha_items'], $this->existingTables());
+            self::assertFalse($this->tableColumnExists('sand_alpha_items', 'escaped_note'));
+            self::assertSame($hostRows, $this->ledgerRows('host'));
+
+            return;
+        }
+        $this->ops('install', $this->package('sand-beta', '1.0.0', 1));
+        $this->conn->executeStatement('INSERT INTO sand_beta_items (id) VALUES (1)');
+        $betaRows = $this->tableRows('sand_beta_items');
+        $hostRows = $this->ledgerRows('host');
+        $usersBefore = $this->tableRows('sand_system_user');
+        self::assertTrue($this->tableColumnExists('sand_system_user', 'phone'));
+        $hidden = "CREATE TABLE sand_alpha_hidden (\n"
+            . "    id INT NOT NULL PRIMARY KEY,\n"
+            . "    note varchar(8) DEFAULT '" . chr(92) . "'\n"
+            . ");\n"
+            . "ALTER TABLE sand_system_user DROP COLUMN phone;\n"
+            . 'DROP TABLE sand_beta_items;';
+
+        $output = $this->ops(
+            'install',
+            $this->package('sand-alpha', '1.0.0', 1, null, $hidden),
+            1,
+        );
+
+        self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, $output);
+        self::assertStringContainsString('statement 3', $output);
+        self::assertStringContainsString('sand_system_user', $output);
+        self::assertStringContainsString('sand_beta_items', $output);
+        self::assertTrue($this->tableColumnExists('sand_system_user', 'phone'));
+        self::assertSame($usersBefore, $this->tableRows('sand_system_user'));
+        self::assertSame($betaRows, $this->tableRows('sand_beta_items'));
+        self::assertSame(['0001'], $this->ledgerRows('sand-beta'));
+        self::assertSame([], $this->ledgerRows('sand-alpha'));
+        self::assertSame(0, $this->attemptRows('sand-alpha'));
+        self::assertSame($hostRows, $this->ledgerRows('host'));
+        self::assertSame(['sand_beta_items'], $this->existingTables());
+        self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/sand-alpha');
+    }
+
     /** 所有权变更属于禁止操作；即使目标是本插件表，也在执行前拒绝。 */
     public function testMigrationOwnershipOperationIsRejectedBeforeAnySql(): void
     {

@@ -8,7 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Migration;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationSchema;
 
 /**
@@ -102,6 +104,19 @@ final class MigrationSchemaTest extends TestCase
 
         $problems = $schema->catalogProblems($catalog);
         self::assertContains('结构清单 host/0001 的 up 步骤清单不符', $problems);
+    }
+
+    public function testPostgresNestedLeadingCommentCannotDisguiseForbiddenStatement(): void
+    {
+        $this->expectException(MigrationException::class);
+        $this->expectExceptionMessage('禁止的事务');
+
+        MigrationSchema::stepsForSql(
+            '/* outer /* inner */ CREATE TABLE fake */ DO $$BEGIN END$$',
+            '9999',
+            'up',
+            MigrationDialect::Postgres,
+        );
     }
 
     public function testRelevantFilteringKeepsUndeclaredExtraObjectsVisible(): void

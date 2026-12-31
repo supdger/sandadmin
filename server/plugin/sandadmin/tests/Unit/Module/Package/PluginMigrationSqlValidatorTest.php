@@ -145,6 +145,50 @@ final class PluginMigrationSqlValidatorTest extends TestCase
         self::assertStringContainsString('forbidden', implode("\n", $problems));
     }
 
+    public function testPostgresStatementBoundaryUsesPostgresStringRules(): void
+    {
+        $sql = "CREATE TABLE sand_alpha_items (\n"
+            . "    id INT NOT NULL PRIMARY KEY,\n"
+            . "    note varchar(8) DEFAULT '" . chr(92) . "'\n"
+            . ");\n"
+            . 'DROP TABLE sand_system_user;';
+
+        $problems = $this->problems($sql, MigrationDialect::Postgres);
+
+        self::assertNotSame([], $problems);
+        $text = implode("\n", $problems);
+        self::assertStringContainsString('statement 2', $text);
+        self::assertStringContainsString('outside plugin prefix', $text);
+    }
+
+    public function testPostgresDollarAndEscapeStringsDoNotCreateFalseStatements(): void
+    {
+        $escapeLiteral = 'E' . chr(39) . 'a' . chr(92) . chr(39) . ';b' . chr(39);
+        $sql = 'CREATE TABLE sand_alpha_items (id INT NOT NULL PRIMARY KEY, note text DEFAULT $$a;b$$);'
+            . "\n"
+            . 'ALTER TABLE sand_alpha_items ADD COLUMN escaped text DEFAULT ' . $escapeLiteral . ';';
+
+        self::assertSame([], $this->problems($sql, MigrationDialect::Postgres));
+    }
+
+    public function testPostgresQuotedIdentifierAndNestedCommentAreLexed(): void
+    {
+        $sql = "/* outer /* inner;comment */ still;comment */\n"
+            . 'CREATE TABLE "sand_alpha_items" (id INT NOT NULL PRIMARY KEY);';
+
+        self::assertSame([], $this->problems($sql, MigrationDialect::Postgres));
+    }
+
+    public function testUnparsablePostgresSqlIsRejectedBeforeExecution(): void
+    {
+        foreach (["CREATE TABLE sand_alpha_items (note text DEFAULT 'x", 'CREATE TABLE sand_alpha_items (note text DEFAULT $$x'] as $sql) {
+            $problems = $this->problems($sql, MigrationDialect::Postgres);
+
+            self::assertNotSame([], $problems);
+            self::assertStringContainsString('SQL cannot be parsed completely', implode("\n", $problems));
+        }
+    }
+
     public function testDropIndexBoundaryIsDialectAware(): void
     {
         $pg = $this->problems('DROP INDEX ix_sand_system_user_phone;', MigrationDialect::Postgres);

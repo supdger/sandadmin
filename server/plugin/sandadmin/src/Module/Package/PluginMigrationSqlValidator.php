@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package;
 
+use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\SqlStatementSplitter;
@@ -51,8 +52,14 @@ final class PluginMigrationSqlValidator
                     $problems[] = $source . ': MySQL executable comment syntax is forbidden in plugin migrations';
                     continue;
                 }
-                foreach (SqlStatementSplitter::split($sql) as $index => $statement) {
-                    $problem = $this->statementProblem($this->lex($statement));
+                try {
+                    $statements = SqlStatementSplitter::split($sql, $this->dialect);
+                } catch (MigrationException $error) {
+                    $problems[] = $source . ': SQL cannot be parsed completely: ' . $error->getMessage();
+                    continue;
+                }
+                foreach ($statements as $index => $statement) {
+                    $problem = $this->statementProblem($this->validationTokens($statement));
                     if ($problem !== null) {
                         $problems[] = $source . ' statement ' . ($index + 1) . ': ' . $problem;
                     }
@@ -425,121 +432,21 @@ final class PluginMigrationSqlValidator
     }
 
     /**
-     * 词法只保留校验所需结构：字符串正文不参与关键字识别，注释被剔除。
-     * PostgreSQL 的反斜杠不是普通字符串转义符，必须按方言区分，不能把可执行后缀误判进字符串。
+     * 只保留校验所需 token：字符串正文不参与关键字识别，注释与空白被剔除。
      *
      * @return list<SqlToken>
      */
-    private function lex(string $sql): array
+    private function validationTokens(string $sql): array
     {
         $tokens = [];
-        $length = strlen($sql);
-        $offset = 0;
-        while ($offset < $length) {
-            $char = $sql[$offset];
-            $next = $offset + 1 < $length ? $sql[$offset + 1] : '';
-            if (ctype_space($char)) {
-                ++$offset;
+        foreach (SqlStatementSplitter::lex($sql, $this->dialect) as $token) {
+            if ($token['kind'] === 'whitespace' || $token['kind'] === 'comment') {
                 continue;
             }
-            if ($char === '-' && $next === '-') {
-                $offset = $this->lineEnd($sql, $offset + 2);
-                continue;
-            }
-            if ($char === '#') {
-                $offset = $this->lineEnd($sql, $offset + 1);
-                continue;
-            }
-            if ($char === '/' && $next === '*') {
-                $end = strpos($sql, '*/', $offset + 2);
-                $offset = $end === false ? $length : $end + 2;
-                continue;
-            }
-            if ($char === "'") {
-                [$text, $offset, $closed] = $this->quoted($sql, $offset, "'", $this->dialect === MigrationDialect::Mysql);
-                $tokens[] = ['kind' => $closed ? 'string' : 'invalid', 'text' => $text];
-                continue;
-            }
-            if ($char === '"') {
-                [$text, $offset, $closed] = $this->quoted($sql, $offset, '"', false);
-                $kind = $this->dialect === MigrationDialect::Postgres ? 'ident' : 'string';
-                $tokens[] = ['kind' => $closed ? $kind : 'invalid', 'text' => $text];
-                continue;
-            }
-            if ($char === '`') {
-                [$text, $offset, $closed] = $this->quoted($sql, $offset, '`', false);
-                $tokens[] = ['kind' => $closed ? 'ident' : 'invalid', 'text' => $text];
-                continue;
-            }
-            if ($char === '$') {
-                $tokens[] = ['kind' => 'invalid', 'text' => '$'];
-                ++$offset;
-                continue;
-            }
-            if (ctype_alpha($char) || $char === '_') {
-                $end = $offset + 1;
-                while ($end < $length) {
-                    $part = $sql[$end];
-                    if (!ctype_alnum($part) && $part !== '_' && $part !== '$') {
-                        break;
-                    }
-                    ++$end;
-                }
-                $tokens[] = ['kind' => 'word', 'text' => strtoupper(substr($sql, $offset, $end - $offset))];
-                $offset = $end;
-                continue;
-            }
-            if (ctype_digit($char)) {
-                $end = $offset + 1;
-                while ($end < $length && (ctype_digit($sql[$end]) || $sql[$end] === '.')) {
-                    ++$end;
-                }
-                $tokens[] = ['kind' => 'number', 'text' => substr($sql, $offset, $end - $offset)];
-                $offset = $end;
-                continue;
-            }
-            $tokens[] = ['kind' => 'symbol', 'text' => $char];
-            ++$offset;
+            $tokens[] = ['kind' => $token['kind'], 'text' => $token['kind'] === 'word' ? strtoupper($token['text']) : $token['text']];
         }
 
         return $tokens;
-    }
-
-    /** @return array{string, int, bool} 文本、下一偏移、引号是否闭合 */
-    private function quoted(string $sql, int $offset, string $quote, bool $backslashEscapes): array
-    {
-        $length = strlen($sql);
-        $text = '';
-        $position = $offset + 1;
-        while ($position < $length) {
-            $char = $sql[$position];
-            $next = $position + 1 < $length ? $sql[$position + 1] : '';
-            if ($backslashEscapes && $char === '\\' && $next !== '') {
-                $text .= $char . $next;
-                $position += 2;
-                continue;
-            }
-            if ($char === $quote) {
-                if ($next === $quote) {
-                    $text .= $quote;
-                    $position += 2;
-                    continue;
-                }
-
-                return [$text, $position + 1, true];
-            }
-            $text .= $char;
-            ++$position;
-        }
-
-        return [$text, $length, false];
-    }
-
-    private function lineEnd(string $sql, int $offset): int
-    {
-        $end = strpos($sql, "\n", $offset);
-
-        return $end === false ? strlen($sql) : $end + 1;
     }
 
     /**

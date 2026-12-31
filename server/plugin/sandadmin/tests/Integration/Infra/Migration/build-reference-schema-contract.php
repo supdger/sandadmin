@@ -261,7 +261,7 @@ function executeReferenceSql(Doctrine\DBAL\Connection $conn, MigrationDialect $d
         $native->exec($sql);
         return;
     }
-    foreach (SqlStatementSplitter::split($sql) as $statement) {
+    foreach (SqlStatementSplitter::split($sql, $dialect) as $statement) {
         $native->exec($statement);
     }
 }

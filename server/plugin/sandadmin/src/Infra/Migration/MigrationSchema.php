@@ -576,7 +576,7 @@ final class MigrationSchema
     public static function stepsForSql(string $sql, string $version, string $direction, MigrationDialect $dialect, bool $allowPluginBackfill = false): array
     {
         $steps = [];
-        foreach (SqlStatementSplitter::split($sql) as $index => $statement) {
+        foreach (SqlStatementSplitter::split($sql, $dialect) as $index => $statement) {
             $steps[] = [
                 'seq' => $index + 1,
                 'kind' => self::statementKind($statement, $version, $direction, $dialect, $allowPluginBackfill),
@@ -590,7 +590,7 @@ final class MigrationSchema
     /** @param 'up'|'down' $direction */
     private static function statementKind(string $statement, string $version, string $direction, MigrationDialect $dialect, bool $allowPluginBackfill): string
     {
-        $normalized = self::stripLeadingComments($statement);
+        $normalized = self::stripLeadingComments($statement, $dialect);
         $upper = strtoupper(preg_replace('/\s+/', ' ', trim($normalized)) ?? trim($normalized));
         if (preg_match('/^(BEGIN|START\s+TRANSACTION|COMMIT|ROLLBACK|USE\s|SET\s+SESSION|LOAD\s|EXECUTE\s|DO\s|CALL\s)/', $upper) === 1) {
             throw new MigrationException('迁移 SQL 包含禁止的事务、会话切换或动态执行语句');
@@ -628,37 +628,19 @@ final class MigrationSchema
         throw new MigrationException('迁移 SQL 包含未编目或不支持的语句类型：' . substr($upper, 0, 48));
     }
 
-    private static function stripLeadingComments(string $statement): string
+    private static function stripLeadingComments(string $statement, MigrationDialect $dialect): string
     {
-        $remaining = ltrim($statement);
-        while (true) {
-            if (str_starts_with($remaining, '--')) {
-                $newline = strpos($remaining, "\n");
-                if ($newline === false) {
-                    return '';
-                }
-                $remaining = ltrim(substr($remaining, $newline + 1));
+        $remaining = '';
+        $contentStarted = false;
+        foreach (SqlStatementSplitter::lex($statement, $dialect) as $token) {
+            if (!$contentStarted && in_array($token['kind'], ['whitespace', 'comment'], true)) {
                 continue;
             }
-            if (str_starts_with($remaining, '#')) {
-                $newline = strpos($remaining, "\n");
-                if ($newline === false) {
-                    return '';
-                }
-                $remaining = ltrim(substr($remaining, $newline + 1));
-                continue;
-            }
-            if (str_starts_with($remaining, '/*')) {
-                $end = strpos($remaining, '*/');
-                if ($end === false) {
-                    return '';
-                }
-                $remaining = ltrim(substr($remaining, $end + 2));
-                continue;
-            }
-
-            return $remaining;
+            $contentStarted = true;
+            $remaining .= $token['raw'];
         }
+
+        return $remaining;
     }
 
     private static function normalizeStatementBytes(string $statement): string

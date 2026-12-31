@@ -712,9 +712,13 @@ final class MigrationRunner
                 }
             }
             if ($file->backfillDirection === $direction) {
-                $this->execNative($file->backfillSql());
+                foreach (SqlStatementSplitter::split($file->backfillSql(), MigrationDialect::Postgres) as $backfillStatement) {
+                    $this->execNative($backfillStatement);
+                }
             }
-            $this->execNative($sql);
+            foreach (SqlStatementSplitter::split($sql, MigrationDialect::Postgres) as $statement) {
+                $this->execNative($statement);
+            }
             $this->ledger->ensureTable();
             $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->version);
             $this->assertStructureAt($file->namespace, $terminalVersion);
@@ -784,11 +788,11 @@ final class MigrationRunner
                     }
                 }
                 if ($file->backfillDirection === $direction) {
-                    foreach (SqlStatementSplitter::split($file->backfillSql()) as $backfillStatement) {
+                    foreach (SqlStatementSplitter::split($file->backfillSql(), MigrationDialect::Mysql) as $backfillStatement) {
                         $this->executeMysqlBackfillStatement($backfillStatement, $attempt, $completed);
                     }
                 }
-                foreach (SqlStatementSplitter::split($sql) as $statement) {
+                foreach (SqlStatementSplitter::split($sql, MigrationDialect::Mysql) as $statement) {
                     if ($this->isMysqlDataStatement($statement)) {
                         $this->executeMysqlBackfillStatement($statement, $attempt, $completed);
                     } else {
@@ -872,9 +876,9 @@ final class MigrationRunner
             return 1;
         }
         $sql = $direction === 'up' ? $file->sql() : $file->downSql();
-        $count = count(SqlStatementSplitter::split($sql));
+        $count = count(SqlStatementSplitter::split($sql, MigrationDialect::Mysql));
         if ($file->backfillDirection === $direction) {
-            $count += count(SqlStatementSplitter::split($file->backfillSql()));
+            $count += count(SqlStatementSplitter::split($file->backfillSql(), MigrationDialect::Mysql));
         }
         $isBaseline = $file->namespace === 'host' && $file->version === '0001';
         if ($isBaseline || !$this->ledger->exists()) {
@@ -1633,6 +1637,8 @@ final class MigrationRunner
                 throw new MigrationException('迁移执行器要求 PostgreSQL 15+');
             }
             $this->conn->executeStatement('SET search_path TO public');
+            // 迁移词法按标准字符串解析；固定会话设置，避免数据库或角色默认值改变反斜杠语义。
+            $this->conn->executeStatement('SET standard_conforming_strings = on');
             $this->conn->executeStatement("SET lock_timeout = '5s'");
 
             return;
