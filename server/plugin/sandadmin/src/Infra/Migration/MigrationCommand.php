@@ -167,18 +167,6 @@ final class MigrationCommand
             fwrite(STDERR, MigrationDownDeniedException::MESSAGE . "\n");
 
             return 6;
-        } catch (\Sandadmin\Infra\Migration\Exception\MigrationNotStartedException $error) {
-            // 零写包装的原异常在 previous：锁占用/未结案意图仍按原类型给退出码
-            $previous = $error->getPrevious();
-            fwrite(STDERR, self::sanitize($error->getMessage()) . "\n");
-            if ($previous instanceof MigrationBusyException) {
-                return 3;
-            }
-            if ($previous instanceof MigrationConsistencyException) {
-                return 4;
-            }
-
-            return 1;
         } catch (MigrationBusyException $error) {
             fwrite(STDERR, self::sanitize($error->getMessage()) . "\n");
 
