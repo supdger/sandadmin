@@ -569,7 +569,9 @@ final class PackageExecutorTest extends TestCase
         self::assertSame([], $migrations->appliedPayloadRoots);
     }
 
-    public function testMigrationFailureRollsBackFilesAndRegistry(): void
+    /** 迁移开跑后失败且没有零写入证明时，即使账本读回基线也不能排除数据库
+     * 是从备份恢复的：文件、登记与 journal 全部保留，不许假装安装从未发生。 */
+    public function testMigrationFailureWithoutProofKeepsScene(): void
     {
         $migrations = new FakeMigrationExecutor(applyFailure: '迁移失败');
 
@@ -579,6 +581,24 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('migrate', $result['stage']);
         self::assertCount(1, $migrations->appliedPayloadRoots);
         self::assertStringStartsWith($this->dir . '/work/material-', $migrations->appliedPayloadRoots[0]);
+        self::assertDirectoryExists($this->pluginPath('sand-hello'));
+        self::assertNull($this->registry->installedVersion('sand-hello'));
+        self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+
+        $recovered = $this->executor(migrationExecutor: $migrations)->recover();
+        self::assertSame('failed', $recovered['result']);
+        self::assertDirectoryExists($this->pluginPath('sand-hello'));
+    }
+
+    /** 执行器给出零写入证明（连迁移意图都没写入）时，文件与账本立即回滚结案。 */
+    public function testMigrationUntouchedRollsBackInstall(): void
+    {
+        $migrations = new FakeMigrationExecutor(applyFailure: '取锁失败');
+
+        $result = $this->executor(migrationExecutor: $migrations)->install($this->controlledMigrationZip('hello-lock-busy'), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame([], glob($this->dir . '/work/*.json') ?: []);
         self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
         self::assertNull($this->registry->installedVersion('sand-hello'));
     }

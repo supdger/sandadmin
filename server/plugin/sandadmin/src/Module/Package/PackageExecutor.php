@@ -369,9 +369,9 @@ final class PackageExecutor
                 }
                 try {
                     SafeFs::removeTreeGuarded($dir, [$this->workDir]);
-                    $notes[] = '清掉无 journal 的迁移材料目录 ' . $dir;
+                    $notes[] = PackageText::message('material_dir_purged', ['path' => $dir]);
                 } catch (\Throwable $error) {
-                    $notes[] = '迁移材料目录清理失败需人工核查 ' . $dir . '：' . $error->getMessage();
+                    $notes[] = PackageText::message('material_cleanup_failed', ['path' => $dir, 'message' => $error->getMessage()]);
                 }
             }
         }
@@ -937,7 +937,7 @@ final class PackageExecutor
                 try {
                     SafeFs::removeTreeGuarded($materialRoot, [$this->workDir]);
                 } catch (\Throwable $cleanup) {
-                    $problems[] = '迁移材料清理失败需人工核查 ' . $materialRoot . '：' . $cleanup->getMessage();
+                    $problems[] = PackageText::message('material_cleanup_failed', ['path' => $materialRoot, 'message' => $cleanup->getMessage()]);
                 }
             }
             if ($collected) {
