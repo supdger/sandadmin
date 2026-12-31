@@ -2118,6 +2118,16 @@ final class MigrationRunnerTest extends TestCase
                 return $this->installedVersion($app) !== null;
             }
 
+            public function beginUpgrade(string $app, PluginSnapshot $snapshot): void
+            {
+                throw new \RuntimeException('上一版账本不支持升级阻断');
+            }
+
+            public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void
+            {
+                throw new \RuntimeException('上一版账本不支持升级结案');
+            }
+
             public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
             {
                 $this->connection->transactional(static function (Connection $conn) use ($app, $name, $version, $manifestSha256): void {

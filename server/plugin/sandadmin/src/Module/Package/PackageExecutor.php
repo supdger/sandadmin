@@ -510,13 +510,16 @@ final class PackageExecutor
                 throw new \RuntimeException(implode('；', array_merge($report['problems'], $report['conflicts'])));
             }
             $journal->mark($id, 'committed');
-            if ($migration['backup'] !== null && is_dir($migration['backup'])) {
-                SafeFs::removeTreeGuarded($migration['backup'], [$this->workDir]);
-            }
+            $settled = $journal->rollback($id, $before['target']);
         } catch (\Throwable $error) {
             return PackageText::message('operation_forward_failed', ['app' => $app, 'message' => $error->getMessage()]);
         }
-        $journal->finish($id);
+        if ($settled === null) {
+            return PackageText::message('operation_journal_lost', ['id' => $id]);
+        }
+        if ($journal->isPending($id)) {
+            return PackageText::message('operation_forward_failed', ['app' => $app, 'message' => $settled]);
+        }
 
         return PackageText::message('operation_forwarded', ['app' => $app, 'version' => $manifest->version]);
     }
@@ -712,9 +715,22 @@ final class PackageExecutor
             }
         }
 
+        if (!$snapshotted) {
+            $snapshot = $this->registry->snapshot($app);
+        }
+        $upgradeSnapshot = null;
+        if ($kind === 'upgrade') {
+            if (!$snapshot instanceof PluginSnapshot || !in_array($snapshot->state, ['enabled', 'installed', 'disabled'], true)) {
+                return $this->fail($app, $manifest->version, 'gate', [
+                    PackageText::message('registry_restore_conflict', ['app' => $app]),
+                ], $shaOk);
+            }
+            $upgradeSnapshot = $snapshot;
+        }
+
         $journal = $this->journal();
         try {
-            $id = $journal->begin($kind, $app, 'keep', $pluginPath, $snapshotted ? $snapshot : $this->registry->snapshot($app));
+            $id = $journal->begin($kind, $app, 'keep', $pluginPath, $snapshot);
         } catch (\Throwable $error) {
             return $this->fail($app, $manifest->version, 'journal', ['操作中断：' . $error->getMessage()], $shaOk);
         }
@@ -725,6 +741,10 @@ final class PackageExecutor
         $pending = [];
         try {
             $this->ensurePluginDir();
+            if ($upgradeSnapshot !== null) {
+                $this->registry->beginUpgrade($app, $upgradeSnapshot);
+                $journal->mark($id, 'upgrading');
+            }
             PackageArchive::unpack($zipFile, $seen['payload'], $staged, $manifest, [], $seen['entries']);
             $journal->setPaths($id, staged: $staged);
             $journal->mark($id, 'staged');
@@ -747,16 +767,17 @@ final class PackageExecutor
                 throw new \RuntimeException(PackageText::message('contract_collect_failed'));
             }
             $stage = 'migrate';
+            $placedDigest = $this->manifestDigest($pluginPath);
             if ($state !== null) {
                 $this->migrationExecutor->apply($manifest, $pluginPath, $state['target']);
                 $journal->mark($id, 'migrated');
                 $stage = 'register';
-                $this->registerMigrated($this->migrationExecutor, $manifest, $this->manifestDigest($pluginPath), $state);
+                $this->registerMigrated($this->migrationExecutor, $manifest, $placedDigest, $state);
             } else {
                 $stage = 'register';
-                $this->registry->recordInstall($app, $app, $manifest->version, $this->manifestDigest($pluginPath));
+                $this->registry->recordInstall($app, $app, $manifest->version, $placedDigest);
             }
-            $journal->mark($id, 'registered');
+            $journal->markRegistered($id, $placedDigest);
             $stage = 'collect';
             $report = ContractBuild::collectPlugins($this->repoRoot, $this->pluginDir);
             if ($report['result'] !== 'ok') {
@@ -775,6 +796,15 @@ final class PackageExecutor
             }
 
             return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
+        }
+        if ($upgradeSnapshot !== null) {
+            try {
+                $this->registry->finishUpgrade($app, $upgradeSnapshot, $manifest->version, $this->manifestDigest($pluginPath));
+            } catch (\Throwable $error) {
+                return $this->fail($app, $manifest->version, 'finish', [
+                    PackageText::message('upgrade_close_failed', ['app' => $app, 'message' => $error->getMessage()]),
+                ], $shaOk);
+            }
         }
         try {
             if (is_dir($backup)) {

@@ -49,6 +49,16 @@ final class DeferredPluginRegistry implements PluginRegistry
         return $this->hostLedger()->isExecutable($app);
     }
 
+    public function beginUpgrade(string $app, PluginSnapshot $snapshot): void
+    {
+        $this->hostLedger()->beginUpgrade($app, $snapshot);
+    }
+
+    public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void
+    {
+        $this->hostLedger()->finishUpgrade($app, $snapshot, $version, $manifestSha256);
+    }
+
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
         $this->hostLedger()->recordInstall($app, $name, $version, $manifestSha256);

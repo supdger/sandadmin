@@ -565,6 +565,8 @@ final class PackageExecutorTest extends TestCase
         $upgraded = $this->executor()->upgrade($this->zip('hello-2', ['version' => '0.2.0']), null, allowUnsigned: true);
         self::assertSame('ok', $upgraded['result'], implode("\n", $upgraded['problems']));
         self::assertSame($state, $this->registry->stateOf('sand-hello'));
+        self::assertSame($state === 'enabled', $this->registry->isExecutable('sand-hello'));
+        self::assertNull($this->registry->snapshot('sand-hello')?->resumeState);
 
         $file = $this->dir . '/bad-upgrade.zip';
         PackageKit::fixtureZip($file, 'sand-hello', PackageKit::fixtureManifest('sand-hello', ['version' => '0.3.0']), [
@@ -1227,7 +1229,7 @@ final class PackageExecutorTest extends TestCase
             'CREATE TABLE sand_system_plugin ('
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(64) NOT NULL UNIQUE, name VARCHAR(64) NOT NULL,'
             . ' version VARCHAR(32) NOT NULL, host_constraint VARCHAR(32), manifest_sha256 VARCHAR(64),'
-            . ' state VARCHAR(16) NOT NULL, desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\','
+            . ' state VARCHAR(16) NOT NULL, desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\', resume_state VARCHAR(16),'
             . ' state_version INTEGER NOT NULL DEFAULT 1, migration_namespace VARCHAR(64), uninstall_time DATETIME, update_time DATETIME)',
             'CREATE TABLE sand_system_schedule ('
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(128) NOT NULL, plugin_code VARCHAR(64),'
@@ -1975,13 +1977,61 @@ final class PackageExecutorTest extends TestCase
         $this->registry->recordEnable('sand-hello');
         $migrations->commits = ['0001', '0002'];
         $migrations->applyFailure = '迁移提交后失败';
-        $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('v2', version: '0.2.0'), null, allowUnsigned: true);
+        $failed = $this->executor(migrationExecutor: $migrations)->upgrade($this->controlledMigrationZip('v2', version: '0.2.0'), null, allowUnsigned: true);
         $migrations->applyFailure = null;
+
+        self::assertSame('failed', $failed['result']);
+        self::assertSame('0.2.0', $this->pluginVersion(), '迁移失败时新版文件按前向恢复材料保留');
+        self::assertSame('upgrading', $this->registry->stateOf('sand-hello'));
+        self::assertFalse($this->registry->isExecutable('sand-hello'));
+        self::assertNull($this->registry->enabledVersion('sand-hello'));
 
         $recovered = $this->executor(migrationExecutor: $migrations)->recover();
 
         self::assertSame('ok', $recovered['result'], implode("\n", $recovered['notes']));
         self::assertSame('0.2.0', $this->registry->enabledVersion('sand-hello'));
+        self::assertSame('enabled', $this->registry->stateOf('sand-hello'));
+        self::assertTrue($this->registry->isExecutable('sand-hello'));
+        self::assertNull($this->registry->snapshot('sand-hello')?->resumeState);
+    }
+
+    public function testFinishFailureKeepsUpgradeBlockedUntilRecovered(): void
+    {
+        $this->installAs('enabled');
+        $this->registry->failFinish();
+
+        $failed = $this->executor()->upgrade($this->zip('hello-finish-fails', ['version' => '0.2.0']), null, allowUnsigned: true);
+
+        self::assertSame('failed', $failed['result']);
+        self::assertSame('finish', $failed['stage']);
+        self::assertSame('0.2.0', $this->pluginVersion());
+        self::assertSame('upgrading', $this->registry->stateOf('sand-hello'));
+        self::assertFalse($this->registry->isExecutable('sand-hello'));
+        self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+
+        $this->registry->failFinish(false);
+        foreach ([1, 2] as $round) {
+            $recovered = $this->executor()->recover();
+            self::assertSame('ok', $recovered['result'], $round . implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+            self::assertSame('enabled', $this->registry->stateOf('sand-hello'));
+            self::assertTrue($this->registry->isExecutable('sand-hello'));
+            self::assertSame([], glob($this->dir . '/work/*.json') ?: []);
+        }
+    }
+
+    public function testBeginFailureLeavesLiveFilesUntouched(): void
+    {
+        $this->installAs('enabled');
+        $this->registry->failBegin();
+
+        $failed = $this->executor()->upgrade($this->zip('hello-begin-fails', ['version' => '0.2.0']), null, allowUnsigned: true);
+
+        self::assertSame('failed', $failed['result']);
+        self::assertSame('extract', $failed['stage']);
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('enabled', $this->registry->stateOf('sand-hello'));
+        self::assertTrue($this->registry->isExecutable('sand-hello'));
+        self::assertSame([], glob($this->dir . '/work/*.json') ?: []);
     }
 
     public function testUnfinishedMigrationBlocksEnableAndOtherPlugins(): void
@@ -1995,7 +2045,8 @@ final class PackageExecutorTest extends TestCase
         foreach (['sand-hello', 'sand-other'] as $app) {
             $enabled = $this->executor(migrationExecutor: $migrations)->enable($app);
             self::assertSame('recover', $enabled['stage'], $app);
-            self::assertSame('disabled', $this->registry->stateOf($app));
+            self::assertSame($app === 'sand-hello' ? 'upgrading' : 'disabled', $this->registry->stateOf($app));
+            self::assertFalse($this->registry->isExecutable($app));
             self::assertSame('recover', $this->executor(migrationExecutor: $migrations)->uninstall($app)['stage'], $app);
         }
         self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);

@@ -96,12 +96,17 @@ final class PackageRecoveryTest extends TestCase
 
     public function testRegistryFailureAfterCommitIsRolledForwardAndBlocksUntilThen(): void
     {
+        $this->enableInstalled();
         $zip = $this->package('0.2.0', 2);
         $result = $this->executor($this->failingRegistry())->upgrade($zip, null, allowUnsigned: true);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('register', $result['stage']);
         $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
+        $row = $this->db()->fetchAssociative('SELECT state, desired_state, resume_state FROM sand_system_plugin WHERE code = ?', [self::APP]);
+        self::assertIsArray($row);
+        self::assertSame(['upgrading', 'enabled', 'enabled'], [$row['state'], $row['desired_state'], $row['resume_state']]);
+        self::assertFalse((new DbalPluginRegistry($this->db()))->isExecutable(self::APP));
         $blocked = $this->executor()->uninstall(self::APP);
         self::assertSame('recover', $blocked['stage']);
         $blocked = $this->executor()->upgrade($zip, null, allowUnsigned: true);
@@ -119,6 +124,11 @@ final class PackageRecoveryTest extends TestCase
         self::assertFalse($lockFree);
         self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
         $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+        $closed = (new DbalPluginRegistry($this->db()))->snapshot(self::APP);
+        self::assertNotNull($closed);
+        self::assertSame('enabled', $closed->desiredState);
+        self::assertNull($closed->resumeState);
+        self::assertTrue((new DbalPluginRegistry($this->db()))->isExecutable(self::APP));
         self::assertSame('ok', $this->executor()->recover()['result']);
         $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
     }
@@ -165,6 +175,7 @@ final class PackageRecoveryTest extends TestCase
 
     public function testPartialMigrationStaysBlockedUntilDatabaseIsRestored(): void
     {
+        $this->enableInstalled();
         // 0002 提交成功，0003 的结构与清单不符：账本部分前进并留下未结案意图
         $result = $this->executor()->upgrade($this->package('0.2.0', 3, brokenLast: true), null, allowUnsigned: true);
 
@@ -174,6 +185,8 @@ final class PackageRecoveryTest extends TestCase
             $blocked = $this->executor()->recover();
             self::assertSame('failed', $blocked['result']);
             $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
+            self::assertSame('upgrading', (new DbalPluginRegistry($this->db()))->snapshot(self::APP)?->state);
+            self::assertFalse((new DbalPluginRegistry($this->db()))->isExecutable(self::APP));
         }
 
         // 运维把数据库恢复到恢复点后，recover 让文件与登记回到旧版
@@ -191,6 +204,8 @@ final class PackageRecoveryTest extends TestCase
 
         self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
         $this->assertState('0.1.0', '0.1.0', ['0001'], false);
+        self::assertSame('0.1.0', (new DbalPluginRegistry($this->db()))->enabledVersion(self::APP));
+        self::assertTrue((new DbalPluginRegistry($this->db()))->isExecutable(self::APP));
     }
 
     public function testRecoveryUsesAuthoritativeLedgerForConnectedDialect(): void
@@ -492,6 +507,13 @@ final class PackageRecoveryTest extends TestCase
         self::assertCount($pending ? 1 : 0, glob($this->repoDir . '/work/backup-*') ?: []);
     }
 
+    private function enableInstalled(): void
+    {
+        $registry = new DbalPluginRegistry($this->db());
+        $registry->recordEnable(self::APP);
+        self::assertTrue($registry->isExecutable(self::APP));
+    }
+
     private function db(): Connection
     {
         self::assertInstanceOf(Connection::class, $this->conn);
@@ -551,6 +573,16 @@ final class PackageRecoveryTest extends TestCase
             public function isExecutable(string $app): bool
             {
                 return $this->inner->isExecutable($app);
+            }
+
+            public function beginUpgrade(string $app, PluginSnapshot $snapshot): void
+            {
+                $this->inner->beginUpgrade($app, $snapshot);
+            }
+
+            public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void
+            {
+                $this->inner->finishUpgrade($app, $snapshot, $version, $manifestSha256);
             }
 
             public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void

@@ -62,7 +62,7 @@ class PackageRecoveryTest extends TestCase
             'CREATE TABLE sand_system_plugin ('
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(64) NOT NULL UNIQUE, name VARCHAR(64) NOT NULL,'
             . ' version VARCHAR(32) NOT NULL, host_constraint VARCHAR(32), manifest_sha256 VARCHAR(64),'
-            . ' state VARCHAR(16) NOT NULL, desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\','
+            . ' state VARCHAR(16) NOT NULL, desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\', resume_state VARCHAR(16),'
             . ' state_version INTEGER NOT NULL DEFAULT 1, migration_namespace VARCHAR(64), uninstall_time DATETIME, update_time DATETIME)',
         );
         $conn->executeStatement('CREATE TABLE sand_system_schedule (id INTEGER PRIMARY KEY, plugin_code VARCHAR(64), suspend_time DATETIME, update_time DATETIME)');

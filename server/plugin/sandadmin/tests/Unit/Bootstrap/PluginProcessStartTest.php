@@ -128,6 +128,8 @@ namespace Sandadmin\Module\Package {
         public function isExecutable(string $app): bool { return $this->ledger->isExecutable($app); }
         public function installedVersions(): array { return $this->ledger->installedVersions(); }
         public function occupiedApps(): array { return $this->ledger->occupiedApps(); }
+        public function beginUpgrade(string $app, PluginSnapshot $snapshot): void { $this->ledger->beginUpgrade($app, $snapshot); }
+        public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void { $this->ledger->finishUpgrade($app, $snapshot, $version, $manifestSha256); }
         public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void {}
         public function recordEnable(string $app, ?int $expectedStateVersion = null): void {}
         public function recordDisable(string $app): void {}
@@ -174,7 +176,7 @@ PHP);
 
         // 内存账本在写入进程内一直持锁，种子写在别名文件，复制后交给被测进程
         $ledger = new MemoryPluginRegistry($this->host->root . '/seed.state');
-        foreach (['pending', 'stopped', 'active', ...$stopped] as $plugin) {
+        foreach (['pending', 'stopped', 'active', 'upgrading', ...$stopped] as $plugin) {
             $this->host->write("plugin/$plugin/manifest.json", '{}');
             $this->host->write("plugin/$plugin/config/app.php", "<?php\nreturn ['enable' => true];\n");
             $this->host->write("plugin/$plugin/config/process.php", "<?php\nreturn ['tick' => ['handler' => TraceProcess::class, 'constructor' => ['plugin' => '$plugin']]];\n");
@@ -185,6 +187,11 @@ PHP);
             $ledger->recordDisable($plugin);
         }
         $ledger->recordEnable('active');
+        $ledger->recordEnable('upgrading');
+        $snapshot = $ledger->snapshot('upgrading');
+        self::assertNotNull($snapshot);
+        $ledger->beginUpgrade('upgrading', $snapshot);
+        self::assertFalse($ledger->isExecutable('upgrading'));
         self::assertTrue(copy($this->host->root . '/seed.state', $this->host->root . '/ledger.state'));
         $this->host->signAssembly(['plugin/sandadmin/config/route.php']);
     }

@@ -16,7 +16,7 @@ namespace Sandadmin\Module\Package;
  */
 final class MemoryPluginRegistry implements PluginRegistry
 {
-    /** @var array<string, array{name: string, version: string, sha256: string, state: string, state_version: int}> */
+    /** @var array<string, array{name: string, version: string, sha256: string, state: string, desired_state: string, state_version: int, resume_state: ?string}> */
     private array $rows = [];
 
     /** @var array<string, resource> 本进程已握的账本锁：flock 不可重入，同一 stateFile 二次实例化不能再 flock 死等 */
@@ -67,7 +67,11 @@ final class MemoryPluginRegistry implements PluginRegistry
                     'version' => $row['version'],
                     'sha256' => is_string($row['sha256'] ?? null) ? $row['sha256'] : '',
                     'state' => $row['state'],
+                    'desired_state' => is_string($row['desired_state'] ?? null)
+                        ? $row['desired_state']
+                        : (in_array($row['state'], ['enabled', 'installed'], true) ? 'enabled' : 'disabled'),
                     'state_version' => is_int($row['state_version'] ?? null) ? $row['state_version'] : 1,
+                    'resume_state' => is_string($row['resume_state'] ?? null) ? $row['resume_state'] : null,
                 ];
             }
         }
@@ -114,15 +118,68 @@ final class MemoryPluginRegistry implements PluginRegistry
         return $this->enabledVersion($app) !== null;
     }
 
+    public function beginUpgrade(string $app, PluginSnapshot $snapshot): void
+    {
+        $resume = self::stableState($app, $snapshot);
+        $row = $this->rows[$app] ?? null;
+        if ($row === null || $snapshot->stateVersion === null
+            || $row['state'] !== $snapshot->state || $row['desired_state'] !== $snapshot->desiredState
+            || $row['version'] !== $snapshot->version || $row['sha256'] !== $snapshot->manifestSha256
+            || $row['state_version'] !== $snapshot->stateVersion || $row['resume_state'] !== null) {
+            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+        $row['state'] = 'upgrading';
+        $row['resume_state'] = $resume;
+        ++$row['state_version'];
+        $this->rows[$app] = $row;
+        $this->save();
+    }
+
+    public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void
+    {
+        $resume = self::stableState($app, $snapshot);
+        $row = $this->rows[$app] ?? null;
+        if ($row === null) {
+            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+        $targetMatches = $row['version'] === $version && $row['sha256'] === $manifestSha256;
+        if ($row['state'] !== 'upgrading') {
+            if ($targetMatches && $row['resume_state'] === null) {
+                return;
+            }
+            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+        if (!$targetMatches || $row['resume_state'] !== $resume) {
+            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+        $row['state'] = $snapshot->state;
+        $row['desired_state'] = $snapshot->desiredState;
+        $row['resume_state'] = null;
+        ++$row['state_version'];
+        $this->rows[$app] = $row;
+        $this->save();
+    }
+
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
     {
-        $state = $this->rows[$app]['state'] ?? 'uninstalled';
+        $row = $this->rows[$app] ?? null;
+        if ($row === null || $row['state'] === 'uninstalled') {
+            $state = 'disabled';
+            $desiredState = 'disabled';
+            $resumeState = null;
+        } else {
+            $state = $row['state'];
+            $desiredState = $row['desired_state'];
+            $resumeState = $row['resume_state'];
+        }
         $this->rows[$app] = [
             'name' => $name,
             'version' => $version,
             'sha256' => $manifestSha256,
-            'state' => $state === 'uninstalled' ? 'disabled' : $state,
-            'state_version' => ($this->rows[$app]['state_version'] ?? 0) + 1,
+            'state' => $state,
+            'desired_state' => $desiredState,
+            'state_version' => ($row['state_version'] ?? 0) + 1,
+            'resume_state' => $resumeState,
         ];
         $this->save();
     }
@@ -132,6 +189,7 @@ final class MemoryPluginRegistry implements PluginRegistry
         if (($this->rows[$app]['state'] ?? null) === 'disabled'
             && ($expectedStateVersion === null || $this->rows[$app]['state_version'] === $expectedStateVersion)) {
             $this->rows[$app]['state'] = 'enabled';
+            $this->rows[$app]['desired_state'] = 'enabled';
             ++$this->rows[$app]['state_version'];
             $this->save();
         }
@@ -141,6 +199,7 @@ final class MemoryPluginRegistry implements PluginRegistry
     {
         if (in_array($this->rows[$app]['state'] ?? null, ['enabled', 'installed'], true)) {
             $this->rows[$app]['state'] = 'disabled';
+            $this->rows[$app]['desired_state'] = 'disabled';
             ++$this->rows[$app]['state_version'];
             $this->save();
         }
@@ -156,6 +215,7 @@ final class MemoryPluginRegistry implements PluginRegistry
         }
         if (isset($this->rows[$app])) {
             $this->rows[$app]['state'] = 'uninstalled';
+            $this->rows[$app]['desired_state'] = 'disabled';
             ++$this->rows[$app]['state_version'];
             $this->save();
         }
@@ -170,9 +230,10 @@ final class MemoryPluginRegistry implements PluginRegistry
             $row['version'],
             $row['sha256'],
             $row['state'],
-            in_array($row['state'], ['enabled', 'installed'], true) ? 'enabled' : 'disabled',
+            $row['desired_state'],
             null,
             $row['state_version'],
+            $row['resume_state'],
         );
     }
 
@@ -187,10 +248,24 @@ final class MemoryPluginRegistry implements PluginRegistry
                 'version' => $snapshot->version,
                 'sha256' => $snapshot->manifestSha256,
                 'state' => $snapshot->state,
+                'desired_state' => $snapshot->desiredState,
                 'state_version' => $this->rows[$app]['state_version'] + 1,
+                'resume_state' => $snapshot->resumeState,
             ];
             $this->save();
         }
+    }
+
+
+    private static function stableState(string $app, PluginSnapshot $snapshot): string
+    {
+        if (in_array($snapshot->state, ['enabled', 'installed'], true) && $snapshot->desiredState === 'enabled') {
+            return 'enabled';
+        }
+        if ($snapshot->state === 'disabled' && $snapshot->desiredState === 'disabled') {
+            return 'disabled';
+        }
+        throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
     }
 
     /** 是否跨进程落盘；无落盘的进程内账本不能用来判定真实恢复现场。 */

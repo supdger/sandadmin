@@ -34,9 +34,15 @@ interface PluginRegistry
      */
     public function occupiedApps(): array;
 
+    /** 升级动作动文件前把稳定态切到 upgrading；前提不满足或写入失败必须抛出，调用方不得继续动文件。 */
+    public function beginUpgrade(string $app, PluginSnapshot $snapshot): void;
+
+    /** 迁移、登记与契约产物一致后按快照恢复升级前状态；已结案或遗留旧日志可幂等通过。 */
+    public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void;
+
     /**
      * 首装与卸载后重装在受控安装闭环完成后保持 disabled，必须独立启用；
-     * 已装插件升级只换版本与清单摘要，状态、期望状态和执行资格不变。
+     * 已装插件升级只换版本与清单摘要，不在这里恢复 upgrading。
      */
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void;
 
