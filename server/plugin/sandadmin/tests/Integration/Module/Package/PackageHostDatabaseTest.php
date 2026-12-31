@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Package;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
@@ -130,6 +131,44 @@ final class PackageHostDatabaseTest extends TestCase
         $output = $this->ops(
             'install',
             $this->package('sand-alpha', '1.0.0', 1, null, 'ALTER TABLE sand_system_user DROP COLUMN phone;'),
+            1,
+        );
+
+        self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, $output);
+        self::assertStringContainsString('sand_system_user', $output);
+        self::assertSame($usersBefore, $this->tableRows('sand_system_user'));
+        self::assertTrue($this->tableColumnExists('sand_system_user', 'phone'));
+        self::assertSame($hostRows, $this->ledgerRows('host'));
+        self::assertSame([], $this->ledgerRows('sand-alpha'));
+        self::assertSame(0, $this->attemptRows('sand-alpha'));
+        self::assertSame([], $this->existingTables());
+        self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/sand-alpha');
+    }
+
+    /** @return iterable<string, array{string}> */
+    public static function postgresLineEndings(): iterable
+    {
+        yield 'LF' => ["\n"];
+        yield 'CRLF' => ["\r\n"];
+        yield 'CR' => ["\r"];
+    }
+
+    /** PostgreSQL 行注释边界与执行器一致时，藏在注释后的越权 DDL 必须在首条 SQL 前拒绝。 */
+    #[DataProvider('postgresLineEndings')]
+    #[Group('pgsql')]
+    public function testPostgresLineEndingCannotHideHostDdl(string $lineEnding): void
+    {
+        $hostRows = $this->ledgerRows('host');
+        $usersBefore = $this->tableRows('sand_system_user');
+        self::assertTrue($this->tableColumnExists('sand_system_user', 'phone'));
+        $hidden = '-- cover' . $lineEnding
+            . 'ALTER TABLE sand_system_user DROP COLUMN phone;' . $lineEnding
+            . 'ALTER TABLE sand_alpha_items ADD COLUMN note INT;' . $lineEnding
+            . 'ALTER TABLE sand_alpha_items DROP COLUMN note;';
+
+        $output = $this->ops(
+            'install',
+            $this->package('sand-alpha', '1.0.0', 1, null, $hidden),
             1,
         );
 

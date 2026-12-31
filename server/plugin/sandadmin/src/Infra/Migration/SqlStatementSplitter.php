@@ -82,8 +82,7 @@ final class SqlStatementSplitter
             }
             if (($dialect === MigrationDialect::Postgres && $char === '-' && $next === '-')
                 || ($dialect === MigrationDialect::Mysql && ($char === '#' || self::isMysqlDashComment($sql, $offset)))) {
-                $end = strpos($sql, "\n", $offset);
-                $end = $end === false ? $length : $end + 1;
+                $end = self::lineCommentEnd($sql, $offset, $dialect);
                 $tokens[] = self::token('comment', substr($sql, $offset, $end - $offset));
                 $offset = $end;
                 continue;
@@ -161,6 +160,25 @@ final class SqlStatementSplitter
         }
 
         return $tokens;
+    }
+
+    private static function lineCommentEnd(string $sql, int $offset, MigrationDialect $dialect): int
+    {
+        $length = strlen($sql);
+        for ($position = $offset; $position < $length; ++$position) {
+            $char = $sql[$position];
+            if ($char !== "\n" && !($dialect === MigrationDialect::Postgres && $char === "\r")) {
+                continue;
+            }
+            $end = $position + 1;
+            if ($dialect === MigrationDialect::Postgres && $char === "\r" && $end < $length && $sql[$end] === "\n") {
+                ++$end;
+            }
+
+            return $end;
+        }
+
+        return $length;
     }
 
     /** @return SqlToken */

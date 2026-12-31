@@ -158,6 +158,29 @@ final class SqlStatementSplitterTest extends TestCase
         self::assertStringContainsString('CREATE TABLE a', $statements[0]);
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function postgresLineEndings(): iterable
+    {
+        yield 'LF' => ["\n"];
+        yield 'CRLF' => ["\r\n"];
+        yield 'CR' => ["\r"];
+    }
+
+    #[DataProvider('postgresLineEndings')]
+    public function testPostgresLineCommentEndsAtLfCrlfAndCr(string $lineEnding): void
+    {
+        $sql = '-- cover' . $lineEnding . 'SELECT 1;';
+        $tokens = SqlStatementSplitter::lex($sql, MigrationDialect::Postgres);
+
+        self::assertSame('comment', $tokens[0]['kind']);
+        self::assertSame('-- cover' . $lineEnding, $tokens[0]['raw']);
+        $words = array_values(array_map(
+            static fn (array $token): string => strtoupper($token['text']),
+            array_filter($tokens, static fn (array $token): bool => $token['kind'] === 'word'),
+        ));
+        self::assertSame(['SELECT'], $words);
+    }
+
     public function testPostgresNestedBlockCommentKeepsSemicolons(): void
     {
         $sql = "/* outer /* inner;comment */ still;comment */\nCREATE TABLE a (id int);";

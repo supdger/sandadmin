@@ -161,6 +161,28 @@ final class PluginMigrationSqlValidatorTest extends TestCase
         self::assertStringContainsString('outside plugin prefix', $text);
     }
 
+    /** @return iterable<string, array{string}> */
+    public static function postgresLineEndings(): iterable
+    {
+        yield 'LF' => ["\n"];
+        yield 'CRLF' => ["\r\n"];
+        yield 'CR' => ["\r"];
+    }
+
+    #[DataProvider('postgresLineEndings')]
+    public function testPostgresLineEndingCannotHideOutsideDdl(string $lineEnding): void
+    {
+        $sql = '-- cover' . $lineEnding
+            . 'ALTER TABLE sand_system_user DROP COLUMN phone;' . $lineEnding
+            . 'ALTER TABLE sand_alpha_items ADD COLUMN note INT;' . $lineEnding
+            . 'ALTER TABLE sand_alpha_items DROP COLUMN note;';
+
+        $problems = $this->problems($sql, MigrationDialect::Postgres);
+
+        self::assertNotSame([], $problems);
+        self::assertStringContainsString('outside plugin prefix', implode("\n", $problems));
+    }
+
     public function testPostgresDollarAndEscapeStringsDoNotCreateFalseStatements(): void
     {
         $escapeLiteral = 'E' . chr(39) . 'a' . chr(92) . chr(39) . ';b' . chr(39);
