@@ -128,7 +128,7 @@ final class DbalLifecycleQueue implements LifecycleQueue
                 }
             }
             // purge_data 的表达式是 (:purge_data <> 0)，占位名不能按整段表达式生成。
-            if (isset($entries['purge_data']) && in_array('purge_data', $insertColumns, true)) {
+            if (in_array('purge_data', $insertColumns, true)) {
                 $params['purge_data'] = $purgeRequested ? 1 : 0;
             }
             $this->connection->executeStatement(
@@ -477,9 +477,7 @@ final class DbalLifecycleQueue implements LifecycleQueue
             $columns = [];
             try {
                 foreach ($this->connection->createSchemaManager()->listTableColumns('sand_system_lifecycle_request') as $name => $definition) {
-                    if (is_string($name)) {
-                        $columns[strtolower($name)] = true;
-                    }
+                    $columns[strtolower($name)] = true;
                 }
             } catch (\Throwable) {
                 $columns = [];

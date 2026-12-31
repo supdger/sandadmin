@@ -14,11 +14,10 @@ use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Infra\Db\SqlDialect;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
-use Sandadmin\Module\Lifecycle\SudoException;
-use Sandadmin\Module\Lifecycle\SudoOperation;
-use Sandadmin\Module\Lifecycle\SudoScope;
-use Sandadmin\Module\Lifecycle\SudoService as LifecycleSudoService;
+use Sandadmin\Module\Auth\SudoService;
 use Sandadmin\Module\Org\OrgActor;
+use Sandadmin\Module\Org\OrgAudit;
+use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Org\OrgSql;
 use Sandadmin\Module\Org\UserExportFile;
 
@@ -47,16 +46,9 @@ final class PackageOps
 
     private readonly LifecycleAuthorization $authorization;
 
-    private ?SudoScope $pendingSudoScope = null;
-
-    private ?string $pendingSudoToken = null;
-
-    /** @param list<string>|null $trustedCidrs */
     public function __construct(
         private readonly Connection $connection,
         ?LifecycleAuthorization $authorization = null,
-        private readonly ?LifecycleSudoService $sudoService = null,
-        private readonly ?array $trustedCidrs = null,
     ) {
         $this->authorization = $authorization ?? new SessionLifecycleAuthorization($connection);
     }

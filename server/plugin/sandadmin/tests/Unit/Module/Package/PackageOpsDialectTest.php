@@ -102,6 +102,19 @@ final class PackageOpsDialectTest extends TestCase
         self::assertEquals(0, $connection->fetchOne('SELECT COUNT(*) FROM sand_system_lifecycle_request'));
     }
 
+    public function testUninstallWithoutActiveSudoIsRejectedBeforeEnqueue(): void
+    {
+        $connection = $this->sqliteConnection();
+        $connection->insert('sand_system_plugin', ['code' => 'flow', 'name' => '流程审批', 'version' => '1.0.0', 'state' => 'enabled']);
+        $connection->executeStatement('UPDATE sand_system_session SET sudo_until_time = NULL WHERE id = 99');
+
+        $denied = (new PackageOps($connection, $this->standingAuthorization()))->uninstall('flow', false, $this->actor(), 'req-no-sudo');
+
+        self::assertSame(403, $denied['status']);
+        self::assertSame(ErrorCodeRegistry::SUDO_REQUIRED, $denied['body']['code'] ?? null);
+        self::assertEquals(0, $connection->fetchOne('SELECT COUNT(*) FROM sand_system_lifecycle_request'));
+    }
+
     public function testStrandedUnexecutableRequestDoesNotHoldTheQueue(): void
     {
         $connection = $this->sqliteConnection();
@@ -231,6 +244,12 @@ final class PackageOpsDialectTest extends TestCase
             . ' previous_release_id VARCHAR(64), migration_batch_id VARCHAR(64), recovery_ref VARCHAR(255),'
             . ' recovery_required INTEGER NOT NULL DEFAULT 0, requested_by INTEGER,'
             . ' start_time DATETIME, heartbeat_time DATETIME, finish_time DATETIME)');
+
+        $connection->executeStatement('CREATE TABLE sand_system_audit_log ('
+            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, actor_type VARCHAR(16), actor_id INTEGER,'
+            . ' actor_name VARCHAR(20), module VARCHAR(32), action VARCHAR(64), action_text VARCHAR(255),'
+            . ' target_type VARCHAR(32), target_id VARCHAR(64), target_label VARCHAR(128), succeeded INTEGER,'
+            . ' changes TEXT, ip VARCHAR(64), location VARCHAR(128), device_label VARCHAR(64), request_id VARCHAR(64))');
 
         $connection->executeStatement('CREATE TABLE sand_system_session ('
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,'
