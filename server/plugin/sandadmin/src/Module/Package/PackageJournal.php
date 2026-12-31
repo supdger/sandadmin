@@ -296,6 +296,13 @@ final class PackageJournal
             if ($canFinish && self::committedUpgrade($data) && !$this->closeUpgrade($data, $notes)) {
                 $canFinish = false;
             }
+            if ($canFinish && self::committedUpgrade($data)) {
+                $backup = $data['backup'];
+                if (is_string($backup) && is_dir($backup)
+                    && !$this->removeGuarded($backup, [$this->workDir], $notes, PackageText::message('journal_committed_backup_purged', ['path' => $backup]))) {
+                    $canFinish = false;
+                }
+            }
         }
         if ($canFinish) {
             $this->finish($id);
@@ -327,8 +334,9 @@ final class PackageJournal
 
                 return false;
             }
-
-            return !$hasBackup || $this->removeGuarded($backup, [$this->workDir], $notes, PackageText::message('journal_committed_backup_purged', ['path' => $backup]));
+            // 备份留到结案核验（closeUpgrade/账本对齐）通过后再清：
+            // 先删备份再核验，核验失败时旧版唯一副本已经没了
+            return true;
         }
         if (!in_array('rollback', $steps, true)) {
             try {
