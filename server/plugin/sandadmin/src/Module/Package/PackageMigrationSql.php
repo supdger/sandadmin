@@ -406,7 +406,7 @@ final class PackageMigrationSql
                 continue;
             }
             if ($char === "'" || $char === '"' || $char === '`') {
-                $state = $char === "'" ? 'single' : ($state === 'double' ? 'double' : 'backtick');
+                $state = $char === "'" ? 'single' : ($char === '"' ? 'double' : 'backtick');
                 continue;
             }
             if ($char === '(') {
