@@ -507,9 +507,10 @@ final class PackageJournal
             }
             if ($data['kind'] === 'upgrade'
                 && !in_array('upgrading', $data['steps'], true)
-                && $current !== null && $current->state === 'upgrading') {
-                // upgrading 步骤是本次条件写入已成功落盘的唯一本地证据。没有它却看到
-                // upgrading 现态，说明更可能是另一进程占有升级，绝不能用旧快照覆盖。
+                && $current !== null && $current->state === 'upgrading'
+                && !self::ownsPreparedUpgrade($data['steps'], $snapshot, $current)) {
+                // 没有本次写入的证据却看到 upgrading，说明更可能是另一进程占有升级，
+                // 绝不能用旧快照覆盖。
                 $notes[] = PackageText::message('journal_registry_generation_mismatch');
 
                 return false;
@@ -538,6 +539,24 @@ final class PackageJournal
         }
 
         return false;
+    }
+
+    /**
+     * 写账本与记 upgrading 步骤之间中断：准备步骤已落盘，
+     * 且现态恰好是动作前快照只做过一次「开始升级」的结果，才算本次写入。
+     *
+     * @param list<string> $steps
+     */
+    private static function ownsPreparedUpgrade(array $steps, PluginSnapshot $snapshot, PluginSnapshot $current): bool
+    {
+        return in_array('upgrade_prepared', $steps, true)
+            && !in_array('upgrade_unclaimed', $steps, true)
+            && $snapshot->stateVersion !== null
+            && $current->stateVersion === $snapshot->stateVersion + 1
+            && $current->version === $snapshot->version
+            && $current->manifestSha256 === $snapshot->manifestSha256
+            && $current->desiredState === $snapshot->desiredState
+            && $current->resumeState === ($snapshot->state === 'disabled' ? 'disabled' : 'enabled');
     }
 
     /**

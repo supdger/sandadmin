@@ -1,0 +1,162 @@
+<?php
+
+declare(strict_types=1);
+
+// Copyright (c) 2026 青岛沙盒创意网络科技有限公司
+// SPDX-License-Identifier: MIT
+
+namespace Sandadmin\Tests\Unit\Module\Package;
+
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+use Sandadmin\Module\Package\PackageMigrationSql;
+
+/** 插件迁移 SQL 准入：绕过写法必须拒绝，常规建表改表必须放行。 */
+final class PackageMigrationSqlTest extends TestCase
+{
+    private const APP = 'sand-hello';
+
+    private const OWNED = [
+        'table:public.sand_hello_item',
+        'sequence:public.sand_hello_item_id_seq',
+        'index:public.ix_sand_hello_item_name',
+    ];
+
+    /** @return array<string, array{string, string, string}> 语句、数据库、期望拒因片段 */
+    public static function rejectedStatements(): array
+    {
+        $add = 'ALTER TABLE sand_hello_item ADD COLUMN c text DEFAULT ';
+        $create = 'CREATE TABLE sand_hello_item (id INT) ';
+        $hostDrop = 'DROP TABLE sand_system_user';
+
+        return [
+            'E 前缀藏 setval' => [$add . "E'\\'' || setval('host_seq', 1)::text", 'pgsql', 'prefixed string literal'],
+            '小写 e 前缀' => [$add . "e'x'", 'pgsql', 'prefixed string literal'],
+            'U& 前缀' => [$add . "U&'\\0027'", 'pgsql', 'prefixed string literal'],
+            'U& 标识符' => ['ALTER TABLE sand_hello_item ADD COLUMN c text DEFAULT U&"setv\\0061l"(\'host_seq\', 1)', 'pgsql', 'prefixed string literal'],
+            '反斜杠挨着引号' => [$add . "'\\' || setval('host_seq', 1)::text || ''", 'pgsql', 'ambiguous or unterminated'],
+            '美元引号' => [$add . '$a$\'$a$ || setval(\'host_seq\', 1)::text', 'pgsql', 'dollar quoted'],
+            '直接调用 setval' => [$add . "setval('host_seq', 1)::text", 'pgsql', 'setval sequence side effect'],
+            '加引号的 setval' => [$add . "\"setval\"('host_seq', 1)::text", 'pgsql', 'setval sequence side effect'],
+            '标识符里的单引号不能遮住调用' => ["CREATE TABLE sand_hello_item (\"a'\" bigint DEFAULT setval('host_seq', 1), \"b'\" int)", 'pgsql', 'setval sequence side effect'],
+            '宿主序列 nextval' => [$add . "nextval('host_seq')::text", 'pgsql', 'sequence reference is not registered'],
+            '字面量里的 SQL' => [$add . "query_to_xml('select setval(''host_seq'', 1)', true, true, '')::text", 'pgsql', 'allowlist: query_to_xml'],
+            '限定名函数' => [$add . "pg_catalog.query_to_xml('select 1', true, true, '')::text", 'pgsql', 'allowlist: query_to_xml'],
+            '其他 schema 的同名函数' => [$add . "host.lower('x')", 'pgsql', 'allowlist: lower'],
+            '加引号的未知函数' => [$add . "\"evil\"('x')", 'pgsql', 'allowlist: "evil"'],
+            'CHECK 里的未知函数' => ['ALTER TABLE sand_hello_item ADD CONSTRAINT ck_sand_hello_item_c CHECK (evil(c))', 'pgsql', 'allowlist: evil'],
+            '改类型 USING 里的未知函数' => ['ALTER TABLE sand_hello_item ALTER COLUMN c TYPE int USING evil(c)', 'pgsql', 'allowlist: evil'],
+            '索引表达式里的未知函数' => ['CREATE INDEX ix_sand_hello_item_name ON sand_hello_item (evil(name))', 'pgsql', 'allowlist: evil'],
+            'MySQL 未知函数' => ['ALTER TABLE sand_hello_item ADD COLUMN c INT DEFAULT (sleep(5))', 'mysql', 'allowlist: sleep'],
+            '无空格行注释' => ["CREATE TABLE sand_hello_item (id int) --'\n; {$hostDrop}; --'", 'pgsql', 'dash comment'],
+            '回车结束行注释' => ["-- x\r{$hostDrop};\nCREATE TABLE sand_hello_item (id int)", 'pgsql', 'carriage return'],
+            '嵌套块注释' => ["/* /* */ CREATE TABLE sand_hello_item (c text DEFAULT ' */ {$hostDrop}; /* ') */", 'pgsql', 'nested block comment'],
+            'MySQL 可执行注释' => [$create . '/*!50000 ENGINE=MERGE */', 'mysql', 'executable mysql comment'],
+            'MERGE 带等号' => [$create . 'ENGINE=MERGE UNION=(otherdb.t1)', 'mysql', 'UNION'],
+            'MERGE 省略等号' => [$create . 'ENGINE MERGE UNION (otherdb.t1)', 'mysql', 'UNION'],
+            'MRG_MYISAM 同义名' => [$create . 'ENGINE=MRG_MYISAM UNION (otherdb.t1)', 'mysql', 'UNION'],
+            'MERGE 挂自己的表' => [$create . 'ENGINE=MERGE UNION=(sand_hello_item)', 'mysql', 'UNION'],
+            '没有 ENGINE 的 UNION' => [$create . 'UNION (sand_hello_item)', 'mysql', 'UNION'],
+            'MERGE 没有 UNION' => [$create . 'ENGINE=MERGE', 'mysql', 'engine is not InnoDB'],
+            '省略等号的 MRG_MYISAM' => [$create . 'ENGINE MRG_MYISAM', 'mysql', 'engine is not InnoDB'],
+            '单引号引擎名' => [$create . "ENGINE='MERGE'", 'mysql', 'engine is not InnoDB'],
+            '双引号引擎名' => [$create . 'ENGINE "MRG_MYISAM"', 'mysql', 'engine is not InnoDB'],
+            '反引号引擎名' => [$create . 'ENGINE=`MERGE`', 'mysql', 'engine is not InnoDB'],
+            '重复 ENGINE 后者生效' => [$create . 'ENGINE=InnoDB ENGINE=FEDERATED', 'mysql', 'engine is not InnoDB'],
+            '注释字符串不能遮住 UNION' => [$create . "COMMENT \"'\" ENGINE=MERGE UNION=(otherdb.t1) COMMENT \"'\"", 'mysql', 'UNION'],
+            'ALTER 改引擎' => ['ALTER TABLE sand_hello_item ENGINE=MERGE', 'mysql', 'forbidden action'],
+            'ALTER 改 UNION' => ['ALTER TABLE sand_hello_item UNION=(otherdb.t1)', 'mysql', 'forbidden action'],
+            'MySQL 从宿主表删索引' => ['DROP INDEX ix_sand_hello_item_name ON sand_system_user', 'mysql', 'outside plugin prefix'],
+        ];
+    }
+
+    #[DataProvider('rejectedStatements')]
+    public function testUnsafeStatementIsRejected(string $sql, string $dialect, string $detail): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage($detail);
+
+        PackageMigrationSql::assertAllowed($sql, self::APP, $dialect, self::OWNED);
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function acceptedStatements(): array
+    {
+        return [
+            '常规 PostgreSQL 建表' => [<<<'SQL'
+                -- don't 里的撇号属于注释
+                CREATE TABLE sand_hello_item (
+                    id bigint NOT NULL DEFAULT nextval('sand_hello_item_id_seq'::regclass),
+                    name varchar(128) NOT NULL DEFAULT 'it''s (ok)',
+                    slug text CHECK (slug ~ '^\d+$' AND char_length(slug) IN (1, 2)),
+                    price numeric(10, 2) NOT NULL DEFAULT 0,
+                    embedding vector(3),
+                    body jsonb NOT NULL DEFAULT '{"a": "setval(1)"}'::jsonb,
+                    create_time timestamp(0) with time zone NOT NULL DEFAULT pg_catalog.now(),
+                    CONSTRAINT pk_sand_hello_item PRIMARY KEY (id)
+                );
+                CREATE INDEX ix_sand_hello_item_name ON sand_hello_item USING btree (lower(name)) WHERE (name IS NOT NULL);
+                COMMENT ON TABLE sand_hello_item IS '路径 C:\\ 与 setval(1)';
+                SQL, 'pgsql'],
+            '外键引用插件表' => ['ALTER TABLE sand_hello_item ADD CONSTRAINT fk_sand_hello_item_up FOREIGN KEY (up_id) REFERENCES "sand_hello_item" (id)', 'pgsql'],
+            '常规 MySQL 建表' => [<<<'SQL'
+                CREATE TABLE `sand_hello_item` (
+                    id bigint NOT NULL,
+                    name varchar(128) NOT NULL DEFAULT '' COMMENT "ENGINE=MERGE UNION (x)",
+                    kind enum('a', 'b') NOT NULL,
+                    create_time datetime(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+                    PRIMARY KEY (id),
+                    KEY ix_sand_hello_item_name (name)
+                ) ENGINE InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='UNION (x)';
+                SQL, 'mysql'],
+            '引号包裹的 InnoDB' => ["CREATE TABLE sand_hello_item (id INT) ENGINE = 'innodb'", 'mysql'],
+        ];
+    }
+
+    #[DataProvider('acceptedStatements')]
+    public function testOrdinaryStatementIsAccepted(string $sql, string $dialect): void
+    {
+        $this->expectNotToPerformAssertions();
+
+        PackageMigrationSql::assertAllowed($sql, self::APP, $dialect, self::OWNED);
+    }
+
+    /** @return array<string, array{?string}> */
+    public static function foreignIndexOwners(): array
+    {
+        return ['宿主表' => ['sand_system_user'], '同前缀但未登记' => ['sand_hello_other'], '查不到索引' => [null]];
+    }
+
+    #[DataProvider('foreignIndexOwners')]
+    public function testDropIndexRejectsForeignCatalogOwner(?string $owner): void
+    {
+        $this->expectException(\RuntimeException::class);
+        $this->expectExceptionMessage('DROP INDEX catalog owner');
+
+        PackageMigrationSql::assertAllowed(
+            'DROP INDEX ix_sand_hello_item_name',
+            self::APP,
+            'pgsql',
+            self::OWNED,
+            static fn (string $index): ?string => $owner,
+        );
+    }
+
+    public function testDropIndexAcceptsOwnCatalogOwner(): void
+    {
+        $asked = [];
+        PackageMigrationSql::assertAllowed(
+            'DROP INDEX ix_sand_hello_item_name',
+            self::APP,
+            'pgsql',
+            self::OWNED,
+            static function (string $index) use (&$asked): string {
+                $asked[] = $index;
+
+                return 'sand_hello_item';
+            },
+        );
+
+        self::assertSame(['ix_sand_hello_item_name'], $asked);
+    }
+}

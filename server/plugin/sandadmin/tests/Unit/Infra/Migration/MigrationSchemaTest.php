@@ -9,6 +9,7 @@ namespace Sandadmin\Tests\Unit\Infra\Migration;
 
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationSchema;
 
 /**
@@ -283,6 +284,42 @@ final class MigrationSchemaTest extends TestCase
         $keys = $schema->managedObjectKeys('sand-hello');
         self::assertContains('table:public.sand_hello_item', $keys);
         self::assertContains('index:public.ix_sand_hello_item_name', $keys);
+    }
+
+    /** 清单只登记表是插件包的常态，执行前核验的归属集合仍须含表内索引。 */
+    public function testOwnedObjectKeysAddIndexesBesideManagedTables(): void
+    {
+        $document = [
+            'format_version' => 1,
+            'dialect' => 'postgres',
+            'namespaces' => [
+                'sand-hello' => [
+                    'managed_objects' => ['table:public.sand_hello_item'],
+                    'down_terminal' => [],
+                    'files' => [],
+                    'versions' => [
+                        '0000' => ['complete' => true, 'objects' => []],
+                        '0001' => ['complete' => true, 'objects' => [
+                            'table:public.sand_hello_item' => [
+                                'type' => 'table',
+                                'indexes' => ['ix_sand_hello_item_name' => ['unique' => false]],
+                            ],
+                        ]],
+                    ],
+                ],
+            ],
+        ];
+        $expected = ['table:public.sand_hello_item', 'index:public.ix_sand_hello_item_name'];
+        self::assertSame($expected, MigrationSchema::fromDocument($document)->ownedObjectKeys('sand-hello'));
+
+        // 执行器走流式装载，与整份文档装载必须给出同一结果
+        $path = (string) tempnam(sys_get_temp_dir(), 'sand_schema_owned_');
+        try {
+            file_put_contents($path, (string) json_encode($document));
+            self::assertSame($expected, MigrationSchema::fromFile($path, MigrationDialect::Postgres)->ownedObjectKeys('sand-hello'));
+        } finally {
+            unlink($path);
+        }
     }
 
     public function testStreamParserKeepsStringsThatCrossReadChunkBoundaries(): void

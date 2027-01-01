@@ -72,18 +72,18 @@ final class DbalMigrationExecutor implements PluginMigrationExecutor
             // 包层据此回滚文件与账本结案，而不是把现场留成未结案迁移
             throw new \Sandadmin\Infra\Migration\Exception\MigrationNotStartedException(PackageText::message('migration_not_started', ['message' => $error->getMessage()]), 0, $error);
         }
-        $managedObjects = null;
+        $ownedObjects = null;
         $indexTableResolver = $this->postgresIndexTableResolver();
-        $validator = function (string $sql, MigrationFile $file, string $direction) use ($manifest, $decl, $schema, &$managedObjects, $indexTableResolver): void {
+        $validator = function (string $sql, MigrationFile $file, string $direction) use ($manifest, $decl, $schema, &$ownedObjects, $indexTableResolver): void {
             if ($file->namespace !== $decl->namespace) {
                 throw new \RuntimeException(PackageText::message('migration_namespace_mismatch'));
             }
-            $managedObjects ??= $schema->managedObjectKeys($file->namespace);
+            $ownedObjects ??= $schema->ownedObjectKeys($file->namespace);
             PackageMigrationSql::assertAllowed(
                 $sql,
                 $manifest->app,
                 $this->driverKey(),
-                $managedObjects,
+                $ownedObjects,
                 $indexTableResolver,
             );
         };

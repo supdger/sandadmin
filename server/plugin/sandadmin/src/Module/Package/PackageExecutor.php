@@ -834,6 +834,8 @@ final class PackageExecutor
         try {
             $this->ensurePluginDir();
             if ($upgradeSnapshot !== null) {
+                // 先落盘再写账本：两步之间中断时，恢复凭它认出 upgrading 是本次写入的
+                $journal->mark($id, 'upgrade_prepared');
                 if ($state !== null) {
                     $writeStarted = false;
                     try {
@@ -847,25 +849,13 @@ final class PackageExecutor
                         }
                         // 条件更新未命中或写入闭包尚未调用时，本操作只有 journal 这一处副作用；
                         // 绝不能走普通 rollback 把另一进程已占有的 upgrading 状态写回旧快照。
-                        $journal->finish($id);
-                        $problems = [$error->getMessage()];
-                        if ($journal->isPending($id)) {
-                            $problems[] = PackageText::message('journal_retained', ['id' => $id]);
-                        }
-
-                        return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
+                        return $this->fail($app, $manifest->version, $stage, $this->abandonUpgrade($journal, $id, $error), $shaOk);
                     }
                 } else {
                     try {
                         $this->registry->beginUpgrade($app, $upgradeSnapshot);
                     } catch (PluginRegistryConflictException $error) {
-                        $journal->finish($id);
-                        $problems = [$error->getMessage()];
-                        if ($journal->isPending($id)) {
-                            $problems[] = PackageText::message('journal_retained', ['id' => $id]);
-                        }
-
-                        return $this->fail($app, $manifest->version, $stage, $problems, $shaOk);
+                        return $this->fail($app, $manifest->version, $stage, $this->abandonUpgrade($journal, $id, $error), $shaOk);
                     }
                 }
                 $journal->mark($id, 'upgrading');
@@ -981,6 +971,28 @@ final class PackageExecutor
         }
 
         return $this->report('ok', $app, $manifest->version, 'done', [], $shaOk, $signature['verified'], false);
+    }
+
+    /**
+     * 确认本次没有写入账本时清掉日志。先记下「未占有」，
+     * 日志万一删不掉，后续恢复也不会拿旧快照覆盖别人的 upgrading。
+     *
+     * @return list<string>
+     */
+    private function abandonUpgrade(PackageJournal $journal, string $id, \Throwable $error): array
+    {
+        $problems = [$error->getMessage()];
+        try {
+            $journal->mark($id, 'upgrade_unclaimed');
+        } catch (\Throwable $markError) {
+            $problems[] = PackageText::message('cli_operation_interrupted', ['message' => $markError->getMessage()]);
+        }
+        $journal->finish($id);
+        if ($journal->isPending($id)) {
+            $problems[] = PackageText::message('journal_retained', ['id' => $id]);
+        }
+
+        return $problems;
     }
 
     private function ensurePluginDir(): void

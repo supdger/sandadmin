@@ -146,6 +146,11 @@ final class PackageMigrationSql
         array $ownedObjects,
         ?\Closure $indexTableResolver = null,
     ): void {
+        // 拆句之前先核对整份 SQL：边界有歧义时，拆出来的语句本身就不可信
+        $problem = PackageSqlText::boundaryProblem($sql, $dialect);
+        if ($problem !== null) {
+            self::reject($app, $problem);
+        }
         $statements = self::split($sql);
         $hasExecutable = false;
         foreach ($statements as $statement) {
@@ -175,22 +180,23 @@ final class PackageMigrationSql
         if ($ownedObjects === []) {
             self::reject($app, 'missing ownership registry');
         }
-        if (preg_match('/\/\*(?:!|M!)/i', $statement) === 1) {
-            self::reject($app, 'executable mysql comment');
-        }
         $cleaned = self::stripLeadingComments($statement);
         if (self::hasEmbeddedComment($cleaned)) {
             self::reject($app, 'embedded comment');
         }
-        $cleaned = self::stripOneTrailingSemicolon($cleaned, $app);
+        $cleaned = self::stripOneTrailingSemicolon($cleaned, $app, $dialect);
         $singleLine = preg_replace('/\s+/', ' ', trim($cleaned)) ?? trim($cleaned);
         if ($singleLine === '') {
             self::reject($app, 'empty statement');
         }
-        $scanLine = self::maskStringLiterals($singleLine);
+        $scanLine = PackageSqlText::maskStrings($singleLine, $dialect);
         $upper = strtoupper($scanLine);
         self::assertNoForbiddenConstructs($upper, $app);
         self::assertSequenceFunctionsAllowed($singleLine, $scanLine, $app, $dialect, $ownedObjects);
+        $callProblem = PackageSqlCalls::problem($scanLine, $dialect);
+        if ($callProblem !== null) {
+            self::reject($app, $callProblem);
+        }
 
         if (preg_match('/^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+/i', $singleLine) === 1) {
             $rest = preg_replace('/^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+/i', '', $singleLine) ?? '';
@@ -204,7 +210,7 @@ final class PackageMigrationSql
                 self::reject($app, 'CREATE TABLE inheritance/copy dependency');
             }
             if ($dialect === 'mysql') {
-                self::assertMysqlMergeOptions($afterName, $app, $ownedObjects);
+                self::assertMysqlTableOptions($afterName, $app);
             }
 
             return;
@@ -334,43 +340,25 @@ final class PackageMigrationSql
     }
 
     /**
-     * MySQL MERGE 表不是普通前缀能约束的对象：UNION 逐项必须是未跨库限定的、
-     * 已登记为本插件所有的底层表。没有完整 UNION 清单、跨库引用或名单外的表一律拒绝；
-     * 非 MERGE 表中出现 UNION 表选项也按不可解析的越权形状拒绝。
-     *
-     * @param list<string> $ownedObjects
+     * 引擎只认 InnoDB，并拒绝任何 UNION 表选项：MERGE 与其同义名可以挂接
+     * 别的库或别的插件的表。等号可省、引擎名可加引号，逐处核对每个 ENGINE。
      */
-    private static function assertMysqlMergeOptions(string $afterName, string $app, array $ownedObjects): void
+    private static function assertMysqlTableOptions(string $afterName, string $app): void
     {
         $options = self::createTableOptions($afterName);
         if ($options === null) {
             self::reject($app, 'mysql CREATE TABLE options are not fully parseable');
         }
-        $scanOptions = self::maskStringLiterals($options);
-        $hasMerge = preg_match('/\bENGINE\s*=\s*MERGE\b/i', $scanOptions) === 1;
-        $unionMatch = [];
-        $hasUnion = preg_match('/\bUNION\s*=\s*\(/i', $scanOptions, $unionMatch, PREG_OFFSET_CAPTURE) === 1;
-        if (!$hasMerge) {
-            if ($hasUnion) {
-                self::reject($app, 'mysql UNION table option outside MERGE table');
+        $scanOptions = PackageSqlText::maskStrings($options, 'mysql');
+        if (preg_match('/\bUNION\b/i', $scanOptions) === 1) {
+            self::reject($app, 'mysql UNION table option');
+        }
+        preg_match_all('/\bENGINE\b/i', $scanOptions, $matches, PREG_OFFSET_CAPTURE);
+        foreach ($matches[0] as $match) {
+            $valueOffset = (int) $match[1] + strlen((string) $match[0]);
+            if (preg_match('/\G\s*(?:=\s*)?(?:([\'"`])innodb\1|innodb\b)/i', $options, $engine, 0, $valueOffset) !== 1) {
+                self::reject($app, 'mysql table engine is not InnoDB');
             }
-
-            return;
-        }
-        if (!$hasUnion) {
-            self::reject($app, 'mysql MERGE table misses parseable UNION table list');
-        }
-        $openOffset = (int) $unionMatch[0][1] + strlen((string) $unionMatch[0][0]) - 1;
-        $tables = self::callArguments($options, $openOffset);
-        if ($tables === null || $tables === []) {
-            self::reject($app, 'mysql MERGE UNION table list is not fully parseable');
-        }
-        foreach ($tables as $tableReference) {
-            $table = self::parseMysqlUnderlyingTable(trim($tableReference));
-            if ($table === null) {
-                self::reject($app, 'mysql MERGE UNION table reference is cross-database or unparseable');
-            }
-            self::assertOwnedTable($table, $app, $ownedObjects, 'mysql MERGE UNION');
         }
     }
 
@@ -423,20 +411,6 @@ final class PackageMigrationSql
         }
 
         return null;
-    }
-
-    /** 只允许当前库内裸表名；任何 db.table 形式都按跨库引用拒绝。 */
-    private static function parseMysqlUnderlyingTable(string $reference): ?string
-    {
-        $identifier = '(?:`(?:[^`]|``)+`|[A-Za-z_][A-Za-z0-9_$]*)';
-        if (preg_match('/^' . $identifier . '$/', $reference, $match) !== 1) {
-            return null;
-        }
-        if (str_contains($reference, '.')) {
-            return null;
-        }
-
-        return self::unquoteIdentifier($reference);
     }
 
     /**
@@ -595,7 +569,7 @@ final class PackageMigrationSql
             if ($action === '') {
                 self::reject($app, 'ALTER TABLE empty action');
             }
-            $upper = strtoupper(self::maskStringLiterals($action));
+            $upper = strtoupper(PackageSqlText::maskStrings($action, $dialect));
             $allowed = preg_match('/^(ADD|DROP|ALTER|MODIFY|CHANGE)\s+COLUMN\b/', $upper) === 1
                 || preg_match('/^ADD\s+(?:CONSTRAINT\s+\S+\s+)?(?:PRIMARY\s+KEY|UNIQUE|FOREIGN\s+KEY|CHECK)\b/', $upper) === 1
                 || preg_match('/^DROP\s+(?:CONSTRAINT\s+\S+|PRIMARY\s+KEY)\b/', $upper) === 1;
@@ -806,37 +780,6 @@ final class PackageMigrationSql
         return $trimmed;
     }
 
-    private static function maskStringLiterals(string $sql): string
-    {
-        $result = '';
-        $quoted = false;
-        $length = strlen($sql);
-        for ($i = 0; $i < $length; ++$i) {
-            $char = $sql[$i];
-            $next = $i + 1 < $length ? $sql[$i + 1] : '';
-            if (!$quoted) {
-                $result .= $char;
-                if ($char === "'") {
-                    $quoted = true;
-                }
-                continue;
-            }
-            if ($char === "'" && $next === "'") {
-                $result .= '  ';
-                ++$i;
-                continue;
-            }
-            if ($char === "'") {
-                $result .= "'";
-                $quoted = false;
-                continue;
-            }
-            $result .= ctype_space($char) ? $char : ' ';
-        }
-
-        return $result;
-    }
-
     private static function hasEmbeddedComment(string $sql): bool
     {
         $state = 'normal';
@@ -877,10 +820,10 @@ final class PackageMigrationSql
         return false;
     }
 
-    private static function stripOneTrailingSemicolon(string $statement, string $app): string
+    private static function stripOneTrailingSemicolon(string $statement, string $app, string $dialect): string
     {
         $trimmed = trim($statement);
-        $masked = self::maskStringLiterals($trimmed);
+        $masked = PackageSqlText::maskStrings($trimmed, $dialect);
         if (!str_ends_with($trimmed, ';')) {
             if (str_contains($masked, ';')) {
                 self::reject($app, 'multiple statements inside one statement');

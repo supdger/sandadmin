@@ -32,6 +32,9 @@ final class FakePluginRegistry implements PluginRegistry
     /** 升级状态写入前回调：验证写动作是否落在迁移锁会话内。 */
     public ?\Closure $onBeginUpgrade = null;
 
+    /** 升级状态写入后回调：制造已写账本、未记步骤的中断现场。 */
+    public ?\Closure $afterBeginUpgrade = null;
+
     /** 升级结案写入前回调：验证写动作是否落在迁移锁会话内。 */
     public ?\Closure $onFinishUpgrade = null;
 
@@ -94,6 +97,7 @@ final class FakePluginRegistry implements PluginRegistry
         $row['resume_state'] = $resume;
         ++$row['state_version'];
         $this->rows[$app] = $row;
+        $this->afterBeginUpgrade?->__invoke();
     }
 
     public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void

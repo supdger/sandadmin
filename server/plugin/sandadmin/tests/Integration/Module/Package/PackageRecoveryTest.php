@@ -29,6 +29,7 @@ use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Module\Package\PluginDatabaseFacts;
 use Sandadmin\Module\Package\PluginMigrationExecutor;
+use Sandadmin\Module\Package\PluginPackageManifest;
 use Sandadmin\Module\Package\PluginRegistry;
 use Sandadmin\Module\Package\PluginSnapshot;
 use Sandadmin\Tests\Support\FileKit;
@@ -98,6 +99,134 @@ final class PackageRecoveryTest extends TestCase
         if ($this->dir !== '') {
             FileKit::removeTree($this->dir);
         }
+    }
+
+    /** 清单只登记表、SQL 含独立 CREATE INDEX 是合格包：必须装得上且不留未结案意图。 */
+    public function testStandaloneIndexUpgradeLeavesNoOpenIntent(): void
+    {
+        $result = $this->executor()->upgrade($this->package('0.2.0', 2, indexed: true), null, allowUnsigned: true);
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+        self::assertFalse($this->migrator()->ledgerState(self::APP)['open']);
+        self::assertArrayHasKey(
+            'ix_sand_hello_note_id',
+            $this->db()->createSchemaManager()->listTableIndexes(self::TABLES['0002']),
+        );
+    }
+
+    /** 绕开验包直接执行：执行前核验自己也要拦住，且不留下任何副作用。 */
+    public function testRejectedMigrationLeavesForeignObjectsUntouched(): void
+    {
+        if (!$this->isPostgres()) {
+            $this->assertMigrationRejected(
+                'CREATE TABLE sand_hello_note (id INT) ENGINE=MRG_MYISAM UNION (sand_system_plugin)',
+                'UNION',
+            );
+            self::assertFalse($this->db()->createSchemaManager()->tablesExist([self::TABLES['0002']]));
+
+            return;
+        }
+        $this->db()->executeStatement('CREATE SEQUENCE host_probe_seq');
+        $this->db()->executeStatement('INSERT INTO ' . self::TABLES['0001'] . ' (id) VALUES (1)');
+        $sequence = 'SELECT last_value, is_called FROM host_probe_seq';
+        $before = $this->db()->fetchAssociative($sequence);
+        $sql = "ALTER TABLE sand_hello_item ADD COLUMN c text DEFAULT E'\\'' || setval('host_probe_seq', 99)::text";
+        // 对照：不拦的话，事务回滚也恢复不了序列
+        $this->db()->beginTransaction();
+        $this->db()->executeStatement($sql);
+        $this->db()->rollBack();
+        self::assertNotEquals($before, $this->db()->fetchAssociative($sequence));
+        $this->db()->executeStatement("SELECT setval('host_probe_seq', 1, false)");
+        self::assertEquals($before, $this->db()->fetchAssociative($sequence));
+
+        $this->assertMigrationRejected($sql, 'prefixed string literal');
+
+        self::assertEquals($before, $this->db()->fetchAssociative($sequence));
+    }
+
+    public function testSqlHiddenInsideLiteralLeavesHostSequenceUntouched(): void
+    {
+        if (!$this->isPostgres()) {
+            $this->assertMigrationRejected('ALTER TABLE sand_hello_item ADD COLUMN c INT DEFAULT (sleep(1))', 'allowlist: sleep');
+
+            return;
+        }
+        $this->db()->executeStatement('CREATE SEQUENCE host_probe_seq');
+        $this->db()->executeStatement('INSERT INTO ' . self::TABLES['0001'] . ' (id) VALUES (1)');
+        $sequence = 'SELECT last_value, is_called FROM host_probe_seq';
+        $before = $this->db()->fetchAssociative($sequence);
+
+        $this->assertMigrationRejected(
+            "ALTER TABLE sand_hello_item ADD COLUMN c text DEFAULT query_to_xml('select setval(''host_probe_seq'', 99)', true, true, '')::text",
+            'allowlist: query_to_xml',
+        );
+
+        self::assertEquals($before, $this->db()->fetchAssociative($sequence));
+    }
+
+    /** 索引名像插件自己的，实际建在别人的表上：PostgreSQL 要按系统目录拒绝。 */
+    public function testDropIndexChecksActualOwningTable(): void
+    {
+        $this->db()->executeStatement('CREATE TABLE host_probe (id INT)');
+        $this->db()->executeStatement('CREATE INDEX ix_sand_hello_item_id ON host_probe (id)');
+
+        $this->isPostgres()
+            ? $this->assertMigrationRejected('DROP INDEX ix_sand_hello_item_id', 'DROP INDEX catalog owner', 'ix_sand_hello_item_id')
+            : $this->assertMigrationRejected('DROP INDEX ix_sand_hello_item_id ON host_probe', 'outside plugin prefix', 'ix_sand_hello_item_id');
+
+        self::assertArrayHasKey('ix_sand_hello_item_id', $this->db()->createSchemaManager()->listTableIndexes('host_probe'));
+    }
+
+    /** 在已装的 0001 之后追加一份未经验包的 0002，断言被执行前核验以指定理由拒绝。 */
+    private function assertMigrationRejected(string $statement, string $detail, ?string $declaredIndex = null): void
+    {
+        $pluginPath = $this->repoDir . '/server/plugin/' . self::APP;
+        $driver = $this->isPostgres() ? 'pgsql' : 'mysql';
+        $sql = [];
+        foreach (['0001_create_item.sql', '0001_create_item.down.sql'] as $name) {
+            $sql[$name] = (string) file_get_contents($pluginPath . '/database/migrations/' . $name);
+        }
+        $sql['0002_change_item.sql'] = "-- target_version: 0.2.0\n-- change_kind: compatible\n-- 迁移版本（release_version）：0.2.0\n" . $statement . ";\n";
+        $installed = MigrationSchema::fromFile(
+            $pluginPath . '/database/migrations/schema-contract.json',
+            MigrationDialect::fromConnection($this->db()),
+        )->expectedObjects(self::APP, '0001');
+        $objects = [];
+        foreach ($installed as $key => $object) {
+            self::assertIsArray($object);
+            $objects[$key] = $object;
+        }
+        $changed = $objects;
+        $tableKey = (string) array_key_first($objects);
+        if ($declaredIndex !== null) {
+            $indexes = $changed[$tableKey]['indexes'] ?? null;
+            self::assertIsArray($indexes);
+            $indexes[$declaredIndex] = [];
+            $changed[$tableKey]['indexes'] = $indexes;
+        }
+        $payload = $this->dir . '/unchecked';
+        self::assertTrue(mkdir($payload . '/database/migrations', 0755, true));
+        foreach ($sql as $name => $content) {
+            file_put_contents($payload . '/database/migrations/' . $name, $content);
+        }
+        file_put_contents(
+            $payload . '/database/migrations/schema-contract.json',
+            PackageKit::migrationSchemaContract(self::APP, $driver, $sql, [$tableKey], ['0001' => $objects, '0002' => $changed]),
+        );
+        $manifest = PluginPackageManifest::parse((string) file_get_contents($pluginPath . '/manifest.json'))['manifest'] ?? null;
+        self::assertInstanceOf(PluginPackageManifest::class, $manifest);
+
+        $reasons = [];
+        try {
+            $this->migrator()->apply($manifest, $payload);
+        } catch (\Throwable $error) {
+            for ($cause = $error; $cause !== null; $cause = $cause->getPrevious()) {
+                $reasons[] = $cause->getMessage();
+            }
+        }
+        self::assertStringContainsString($detail, implode("\n", $reasons));
+        self::assertSame(['0001'], $this->migrator()->ledgerState(self::APP)['applied']);
     }
 
     public function testRegistryFailureAfterCommitIsRolledForwardAndBlocksUntilThen(): void
@@ -899,7 +1028,7 @@ final class PackageRecoveryTest extends TestCase
     }
 
     /** 结构清单取自同一目标库的实测结构，保证与执行器的核验口径一致。 */
-    private function package(string $version, int $count, bool $brokenLast = false, bool $changedFirst = false): string
+    private function package(string $version, int $count, bool $brokenLast = false, bool $changedFirst = false, bool $indexed = false): string
     {
         $mysql = MigrationDialect::fromConnection($this->db()) === MigrationDialect::Mysql;
         $driver = $mysql ? 'mysql' : 'pgsql';
@@ -918,11 +1047,16 @@ final class PackageRecoveryTest extends TestCase
             // 已发布迁移内容不随包版本变化
             $release = $number === '0001' ? '0.1.0' : '0.2.0';
             $header = "-- target_version: {$release}\n-- change_kind: compatible\n-- 迁移版本（release_version）：{$release}\n";
+            $index = $indexed && $number === '0002' ? "CREATE INDEX ix_{$table}_id ON {$table} (id)" : '';
             $changed = $changedFirst && $number === '0001' ? "-- 已发布迁移被错误改写\n" : '';
-            $sql["{$number}_{$names[$number]}.sql"] = $header . $changed . "CREATE TABLE {$table} (id INT PRIMARY KEY){$suffix};\n";
+            $sql["{$number}_{$names[$number]}.sql"] = $header . $changed . "CREATE TABLE {$table} (id INT PRIMARY KEY){$suffix};\n"
+                . ($index === '' ? '' : $index . ";\n");
             $sql["{$number}_{$names[$number]}.down.sql"] = $header . "DROP TABLE {$table};\n";
             if (!in_array($table, $existing, true)) {
                 $this->db()->executeStatement("CREATE TABLE {$table} (id INT PRIMARY KEY){$suffix}");
+                if ($index !== '') {
+                    $this->db()->executeStatement($index);
+                }
             }
             $live = MigrationSchema::probeObjects($this->db(), MigrationDialect::fromConnection($this->db()));
             foreach (array_keys($live) as $key) {

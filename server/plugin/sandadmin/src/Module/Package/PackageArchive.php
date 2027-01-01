@@ -10,6 +10,7 @@ namespace Sandadmin\Module\Package;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Infra\File\SafeFsException;
+use Sandadmin\Infra\Migration\MigrationSchema;
 use Symfony\Component\Yaml\Yaml;
 
 /**
@@ -1152,22 +1153,8 @@ final class PackageArchive
             if (!is_array($versionEntry) || !is_array($versionEntry['objects'] ?? null)) {
                 continue;
             }
-            foreach ($versionEntry['objects'] as $objectKey => $object) {
-                if (!is_string($objectKey) || !str_starts_with($objectKey, 'table:') || !is_array($object)) {
-                    continue;
-                }
-                $schemaPart = substr($objectKey, strlen('table:'));
-                $schemaDot = strrpos($schemaPart, '.');
-                $objectSchema = $schemaDot === false ? $schemaPart : substr($schemaPart, 0, $schemaDot);
-                $indexes = $object['indexes'] ?? null;
-                if (!is_array($indexes)) {
-                    continue;
-                }
-                foreach (array_keys($indexes) as $indexName) {
-                    if (is_string($indexName) && preg_match('/^[a-z_][a-z0-9_]*$/', strtolower($indexName)) === 1) {
-                        $ownership[] = 'index:' . strtolower($objectSchema) . '.' . strtolower($indexName);
-                    }
-                }
+            foreach (MigrationSchema::indexKeysOf($versionEntry['objects']) as $indexKey) {
+                $ownership[] = $indexKey;
             }
         }
 
