@@ -352,8 +352,8 @@ final class PackageMigrationSql
         }
         // 引号包裹的是标识符，不能当关键字
         $quoted = '/"(?:[^"]|"")*"|`(?:[^`]|``)*`/';
-        $body = preg_replace($quoted, 'x', PackageSqlText::maskStrings($afterName, $dialect));
-        $tail = preg_replace($quoted, 'x', PackageSqlText::maskStrings($tail, $dialect));
+        $body = preg_replace($quoted, ' x ', PackageSqlText::maskStrings($afterName, $dialect));
+        $tail = preg_replace($quoted, ' x ', PackageSqlText::maskStrings($tail, $dialect));
         $topLevel = preg_replace('/\((?:[^()]++|(?R))*+\)/', ' ', (string) $tail);
         if ($body === null || $tail === null || $topLevel === null) {
             self::reject($app, 'CREATE TABLE shape is not fully parseable');
