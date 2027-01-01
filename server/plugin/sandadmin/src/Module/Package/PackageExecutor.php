@@ -15,7 +15,6 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\BuildKind;
 use Sandadmin\Infra\File\SafeFs;
-use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 
 /**
  * 插件生命周期唯一执行器与恢复系统（N07 核心）：
@@ -30,6 +29,7 @@ use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 final class PackageExecutor
 {
     private const DATA_POLICIES = ['keep', 'export-delete', 'delete'];
+    private const STAGE_COMMITTED = 'committed';
 
     private readonly PackageTrustStore $trustStore;
 
@@ -256,176 +256,20 @@ final class PackageExecutor
     }
 
     /**
-     * 离线受控清理编排（P0-08 全部 10 条硬条件）：
-     * 仅限离线维护通道；先逐对象物理删除并核验，全部确认后再归档清理登记，绝不先删账本。
+     * 离线清理尚未开放：没有装配任何入口，也没有可核实的恢复流程，任何调用都在动数据前拒绝。
      *
      * @return array{result: string, app: string, version: ?string, stage: string, problems: list<string>, purged_objects: list<string>, error_code: ?string, recovery_required: bool}
      */
-    public function purgeOffline(string $app, PurgeApproval $approval): array
+    public function purgeOffline(string $app): array
     {
-        if ($this->isLocked()) {
-            return $this->purgeFail($app, null, 'gate', ['compiled or production hosts must not enable table purge entry'], ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN);
-        }
-        $migrationPort = $this->migrationPort;
-        if (!$this->registry instanceof LifecycleRegistry || $migrationPort === null) {
-            return $this->purgeFail($app, null, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN)], ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN);
-        }
-
-        return $this->guarded(
-            fn (LifecycleLockGuard $guard, LifecycleLease $lease): array => $this->purgeWithinLease($this->registry, $migrationPort, $app, $approval, $guard, $lease),
-            fn (string $stage, array $problems, string $code): array => $this->purgeFail($app, null, $stage, $problems, $code),
-        );
-    }
-
-    /** @return array{result: string, app: string, version: ?string, stage: string, problems: list<string>, purged_objects: list<string>, error_code: ?string, recovery_required: bool} */
-    private function purgeWithinLease(LifecycleRegistry $registry, MigrationPort $migrationPort, string $app, PurgeApproval $approval, LifecycleLockGuard $guard, LifecycleLease $lease): array
-    {
-        $record = $registry->pluginRecord($app);
-        // 1. 状态必须为 uninstalled
-        if ($record === null || $record->state !== PluginState::Uninstalled) {
-            return $this->purgeFail($app, $record?->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_STATE_INVALID)], ErrorCodeRegistry::PLUGIN_STATE_INVALID);
-        }
-        // 2/5/8/9/10. 审批要素核验
-        $configuredRecoveryRef = null;
-        if ($migrationPort instanceof RunnerMigrationPort) {
-            try {
-                $configuredRecoveryRef = $migrationPort->recoveryPointReference();
-            } catch (\Throwable) {
-                $configuredRecoveryRef = null;
-            }
-        }
-        $activeRequests = $this->queue !== null ? $this->queue->listActive() : [];
-        // 权威核验：队列账本必须已经排空；恢复点必须格式合法且与迁移执行器实际装配一致；
-        // 审批必须显式绑定登记账本里的 manifest 摘要。调用方自报的布尔证明不再作为依据。
-        if (
-            $activeRequests !== []
-            || !ManualRecoveryPoint::validReference(trim($approval->recoveryPointRef))
-            || ($configuredRecoveryRef !== null && !hash_equals($configuredRecoveryRef, trim($approval->recoveryPointRef)))
-            || !ManualRecoveryPoint::validReference(trim($approval->approvalRef))
-            || trim($approval->actorRef) === ''
-            || $approval->confirmApp !== $app
-            || preg_match('/^[a-f0-9]{64}$/', $record->manifestSha256) !== 1
-            || !is_string($approval->manifestSha256)
-            || !hash_equals($record->manifestSha256, strtolower(trim($approval->manifestSha256)))
-        ) {
-            return $this->purgeFail($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_PURGE_FORBIDDEN)], ErrorCodeRegistry::PLUGIN_PURGE_FORBIDDEN);
-        }
-        // 3. 无任何已安装形态（含停用）插件依赖本插件；不能只查 enabled
-        $dependents = $this->dependentsOf($app, false);
-        if ($dependents !== []) {
-            return $this->purgeFail($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED)], ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED);
-        }
-        // 4. 所有权登记完整且全部归属本插件（严禁按前缀推导删表）
-        $owned = $registry->ownedObjects($app);
-        if ($owned === []) {
-            return $this->purgeFail($app, $record->version, 'ownership', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION)], ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION);
-        }
-        $expectedNames = [];
-        foreach ($owned as $entry) {
-            if ($entry->pluginCode !== $app
-                || $entry->databaseIdentity !== $approval->databaseIdentity
-                || !$this->ownershipEntryShapeValid($entry)) {
-                return $this->purgeFail($app, $record->version, 'ownership', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION)], ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION);
-            }
-            if ($entry->ownershipState !== OwnershipRecord::STATE_PURGED) {
-                $expectedNames[] = $entry->objectName;
-            }
-        }
-        $sortedExpected = $expectedNames;
-        $sortedConfirmed = $approval->confirmedObjects;
-        sort($sortedExpected);
-        sort($sortedConfirmed);
-        if ($sortedExpected === [] || $sortedExpected !== $sortedConfirmed) {
-            return $this->purgeFail($app, $record->version, 'ownership', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION)], ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION);
-        }
-
-        // 7. 在 L3 迁移锁内现场复核并逐对象物理删除
-        $purged = [];
-        $journal = $this->journal();
-        $journalId = $journal->begin('purge_offline', $app, 'purge', $this->pluginDir . '/' . $app);
-        $journal->bindRequest($journalId, null, $lease->fenceToken);
-        $connectionName = $owned[0]->connectionName;
-        try {
-            $guard->enterMigration($migrationPort, $connectionName);
-            $verify = $migrationPort->verifyOwnership($app, $approval->databaseIdentity, $owned);
-            if (!$verify['verified'] || $verify['unconfirmed']) {
-                $journal->markUnconfirmed($journalId, 'purge-verify-failed:' . $app);
-                $registry->transitionState($app, PluginState::Broken, [
-                    'last_error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
-                ], $guard->currentLease());
-
-                return $this->purgeFail($app, $record->version, 'verify', $verify['problems'] !== [] ? $verify['problems'] : [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED)], ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, true);
-            }
-            foreach ($owned as $entry) {
-                if ($entry->ownershipState === OwnershipRecord::STATE_PURGED) {
-                    continue;
-                }
-                $guard->assertLeaseValid();
-                $dropped = $migrationPort->dropOwnedObject($entry);
-                if (!$dropped) {
-                    $journal->markUnconfirmed($journalId, 'drop-failed:' . $entry->objectName);
-                    $registry->transitionState($app, PluginState::Broken, [
-                        'last_error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
-                    ], $guard->currentLease());
-
-                    return [
-                        'result' => 'failed',
-                        'app' => $app,
-                        'version' => $record->version,
-                        'stage' => 'purge',
-                        'problems' => [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED) . ': ' . $entry->objectName],
-                        'purged_objects' => $purged,
-                        'error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
-                        'recovery_required' => true,
-                    ];
-                }
-                // 删除进度逐对象立即持久化；中途失败时后续恢复能精确知道哪些对象已确认删除。
-                $registry->recordOwnership($app, [$entry->withState(OwnershipRecord::STATE_PURGED)], $guard->currentLease());
-                $purged[] = $entry->objectName;
-                $journal->mark($journalId, 'dropped:' . $entry->objectName);
-            }
-        } catch (\Throwable $error) {
-            $journal->markUnconfirmed($journalId, 'purge-error:' . $error->getMessage());
-            $leaseLost = $error instanceof LifecycleException && $error->errorCode === ErrorCodeRegistry::LIFECYCLE_LEASE_LOST;
-            if (!$leaseLost) {
-                $registry->transitionState($app, PluginState::Broken, [
-                    'last_error_code' => ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
-                ], $guard->currentLease());
-            }
-            $code = $leaseLost ? ErrorCodeRegistry::LIFECYCLE_LEASE_LOST : ($error instanceof LifecycleException ? $error->errorCode : ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED);
-
-            return [
-                'result' => 'failed',
-                'app' => $app,
-                'version' => $record->version,
-                'stage' => 'purge',
-                'problems' => [$error->getMessage()],
-                'purged_objects' => $purged,
-                'error_code' => $code,
-                'recovery_required' => true,
-            ];
-        } finally {
-            $guard->leaveMigration($migrationPort, $connectionName);
-        }
-
-        $guard->assertLeaseValid();
-        $registry->purgePlugin($app, $guard->currentLease());
-        // 对象已全部确认删除，此前中断的清理记录一并结案
-        foreach ($journal->pendingIds() as $id) {
-            $entry = $journal->readEntry($id);
-            if ($entry !== null && $entry['kind'] === 'purge_offline' && $entry['app'] === $app) {
-                $journal->finish($id);
-            }
-        }
-
         return [
-            'result' => 'ok',
+            'result' => 'failed',
             'app' => $app,
-            'version' => $record->version,
-            'stage' => 'done',
-            'problems' => [],
-            'purged_objects' => $purged,
-            'error_code' => null,
+            'version' => $this->registry->installedVersion($app),
+            'stage' => 'gate',
+            'problems' => [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN)],
+            'purged_objects' => [],
+            'error_code' => ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN,
             'recovery_required' => false,
         ];
     }
@@ -464,6 +308,8 @@ final class PackageExecutor
             $queue->updateProgress($task->publicId, $lease->fenceToken, [
                 'stage' => 'running',
                 'progress' => 15,
+                // 日志只在这个工作目录里，恢复时据此确认「没有日志」等于没有遗留
+                'recovery_ref' => $this->workReference(),
             ]);
             $result = $this->dispatchTask($task, $guard, $lease);
             $guard->assertLeaseValid();
@@ -496,7 +342,8 @@ final class PackageExecutor
                     // 失租时只留「待恢复」，不写失败终态；已被接管的旧执行器会被队列拒绝
                     $leaseLost = $error->errorCode === ErrorCodeRegistry::LIFECYCLE_LEASE_LOST;
                     $task = $queue->finish($task->publicId, $lease->fenceToken, $leaseLost ? LifecycleTask::STATE_RECOVERING : LifecycleTask::STATE_FAILED, [
-                        'stage' => $error->stage,
+                        // 提交后才失租的申请靠 committed 阶段判定结局，不能被覆盖
+                        'stage' => $leaseLost ? $queue->find($task->publicId)?->stage : $error->stage,
                         'recovery_required' => $leaseLost || $error->recoveryRequired,
                         'error_code' => $error->errorCode,
                         'error_message' => $error->getMessage(),
@@ -736,7 +583,7 @@ final class PackageExecutor
     /** @return array{result: string, app: string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, state: ?string} */
     private function enableWithinLease(string $app, LifecycleLockGuard $guard): array
     {
-        if ($this->journal($guard->currentLease())->settleApp($app) !== []) {
+        if ($this->unsettled($guard, $app) !== []) {
             return $this->failState($app, null, 'journal', [PackageText::message('executor_enable_pending_journal')], ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED);
         }
         $snapshot = $this->registry->snapshot($app);
@@ -808,7 +655,7 @@ final class PackageExecutor
         if ($record->state !== PluginState::Enabled) {
             return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_STATE_INVALID)], ErrorCodeRegistry::PLUGIN_STATE_INVALID);
         }
-        $blocked = $this->dependentsOf($app, true);
+        $blocked = $this->dependentsOf($app);
         if ($blocked !== []) {
             return $this->failState($app, $record->version, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED) . ': ' . implode(',', $blocked)], ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED);
         }
@@ -830,7 +677,7 @@ final class PackageExecutor
             return $this->fail($app, null, 'gate', ['compiled or production host refuses plugin uninstall'], false, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN);
         }
         $journal = $this->journal($lease);
-        $unsettled = $this->unsettled($journal, $app);
+        $unsettled = $this->unsettled($guard, $app);
         if ($unsettled !== []) {
             return $this->fail($app, null, 'journal', $unsettled, false, ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED);
         }
@@ -853,7 +700,7 @@ final class PackageExecutor
         if (!is_dir($pluginPath)) {
             return $this->fail($app, $current, 'gate', ['插件有安装记录但运行目录缺失：' . $pluginPath], false, ErrorCodeRegistry::PLUGIN_FILES_MISSING);
         }
-        $blocked = $this->dependentsOf($app, true);
+        $blocked = $this->dependentsOf($app);
         if ($blocked !== []) {
             return $this->fail($app, $current, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED) . ': ' . implode(',', $blocked)], false, ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED);
         }
@@ -905,6 +752,7 @@ final class PackageExecutor
             $stage = 'commit';
             $journal->mark($id, 'committed');
             $committed = true;
+            $this->markCommitted($task, $lease);
             SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             $journal->mark($id, 'purged');
             if (!$journal->finish($id)) {
@@ -1012,12 +860,73 @@ final class PackageExecutor
     }
 
     /** @return list<string> 同一插件此前未结案的操作 */
-    private function unsettled(PackageJournal $journal, string $app): array
+    private function unsettled(LifecycleLockGuard $guard, string $app): array
     {
+        $journal = $this->recoveryJournal($guard);
+
         return array_map(
             static fn (string $id): string => PackageText::message('journal_retained', ['id' => $id]),
             $journal->settleApp($app),
         );
+    }
+
+    /** 收口用的日志：有宿主契约时装配也回到同一代、原申请写完终态，才删日志。 */
+    private function recoveryJournal(LifecycleLockGuard $guard): PackageJournal
+    {
+        $lease = $guard->currentLease()
+            ?? throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, 'lease', ['L2_LOST']);
+
+        return new PackageJournal(
+            $this->workDir,
+            $this->pluginDir,
+            $this->registry,
+            $this->hasHostContract() ? fn (): bool => $this->republish($guard) === [] : null,
+            $lease,
+            function (string $publicId, bool $committed) use ($lease): void {
+                $this->queue?->closeRecovered($publicId, $lease->fenceToken, $committed);
+            },
+        );
+    }
+
+    private function hasHostContract(): bool
+    {
+        return is_file($this->repoRoot . '/contract/openapi.yaml');
+    }
+
+    private function workReference(): string
+    {
+        return 'work:' . hash('sha256', realpath($this->workDir) ?: $this->workDir);
+    }
+
+    /**
+     * 成功的操作先记 committed 阶段再删日志，所以本工作目录里找不到日志时，
+     * 没有该阶段的申请一定没留下改动；其余情形判断不了，保持待恢复。
+     */
+    private function closeWithoutJournal(PackageJournal $journal, LifecycleLease $lease): void
+    {
+        $held = [];
+        foreach ($journal->pendingIds() as $id) {
+            $entry = $journal->readEntry($id);
+            if ($entry === null) {
+                return;
+            }
+            $held[] = $entry['request_public_id'];
+        }
+        foreach ($this->queue?->listActive() ?? [] as $task) {
+            if ($task->state === LifecycleTask::STATE_RECOVERING
+                && in_array($task->kind, ['plugin_install', 'plugin_upgrade', 'plugin_uninstall'], true)
+                && ($task->recoveryRef === $this->workReference() || ($task->recoveryRef === null && $task->stage === null))
+                && !in_array($task->publicId, $held, true)) {
+                $this->queue?->closeRecovered($task->publicId, $lease->fenceToken, $task->stage === self::STAGE_COMMITTED);
+            }
+        }
+    }
+
+    private function markCommitted(?LifecycleTask $task, LifecycleLease $lease): void
+    {
+        if ($task !== null) {
+            $this->queue?->updateProgress($task->publicId, $lease->fenceToken, ['stage' => self::STAGE_COMMITTED, 'progress' => 90]);
+        }
     }
 
     /**
@@ -1025,11 +934,7 @@ final class PackageExecutor
      */
     private function runRecover(LifecycleLockGuard $guard, LifecycleLease $lease): array
     {
-        // 有宿主契约时，每份日志要等契约也回到同一代才结案
-        $collect = is_file($this->repoRoot . '/contract/openapi.yaml')
-            ? fn (): bool => $this->republish($guard) === []
-            : null;
-        $journal = $this->journal($lease, $collect);
+        $journal = $this->recoveryJournal($guard);
         $notes = [];
         $problems = [];
         $unsettled = [];
@@ -1062,6 +967,7 @@ final class PackageExecutor
             }
         }
         $recoveryRequired = $unsettled !== [];
+        $this->closeWithoutJournal($journal, $lease);
 
         // 清掉无 journal 的暂存残留
         $leftovers = glob($this->workDir . '/staged-*');
@@ -1126,7 +1032,7 @@ final class PackageExecutor
             }
         }
 
-        if (!$recoveryRequired && $collect !== null) {
+        if (!$recoveryRequired && $this->hasHostContract()) {
             $problems = array_merge($problems, $this->republish($guard));
         }
 
@@ -1446,7 +1352,7 @@ final class PackageExecutor
         $app = $manifest->app;
         $pluginPath = $this->pluginDir . '/' . $app;
         $journal = $this->journal($lease);
-        $unsettled = $this->unsettled($journal, $app);
+        $unsettled = $this->unsettled($guard, $app);
         if ($unsettled !== []) {
             return $this->fail($app, $manifest->version, 'journal', $unsettled, $shaOk, ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED);
         }
@@ -1637,6 +1543,7 @@ final class PackageExecutor
             $journal->mark($id, 'committed');
             $committed = true;
             $stage = 'cleanup';
+            $this->markCommitted($task, $lease);
             if (is_dir($backup)) {
                 SafeFs::removeTreeGuarded($backup, [$this->workDir]);
             }
@@ -1767,18 +1674,8 @@ final class PackageExecutor
         return ['problems' => $problems, 'error_code' => $errorCode];
     }
 
-    private function ownershipEntryShapeValid(OwnershipRecord $entry): bool
-    {
-        return trim($entry->databaseIdentity) !== ''
-            && trim($entry->schemaName) !== ''
-            && preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,62}$/', $entry->schemaName) === 1
-            && in_array($entry->objectType, ['table', 'view', 'sequence', 'index'], true)
-            && preg_match('/^[A-Za-z_][A-Za-z0-9_]{0,62}$/', $entry->objectName) === 1
-            && preg_match('/^[a-f0-9]{64}$/', $entry->definitionHash) === 1;
-    }
-
-    /** @return list<string> 清单声明依赖 $app 的其他插件；$executableOnly 时只看已启用的 */
-    private function dependentsOf(string $app, bool $executableOnly): array
+    /** @return list<string> 清单声明依赖 $app 且已启用的其他插件 */
+    private function dependentsOf(string $app): array
     {
         if (!$this->registry instanceof LifecycleRegistry) {
             return [];
@@ -1788,7 +1685,7 @@ final class PackageExecutor
             if ($record->code === $app) {
                 continue;
             }
-            if ($executableOnly ? !$record->isExecutable() : !$record->state->isInstalled()) {
+            if (!$record->isExecutable()) {
                 continue;
             }
             $manifestFile = $this->pluginDir . '/' . $record->code . '/manifest.json';
@@ -1923,24 +1820,6 @@ final class PackageExecutor
             'data_removed' => false,
             'error_code' => $errorCode,
             'state' => null,
-        ];
-    }
-
-    /**
-     * @param list<string> $problems
-     * @return array{result: string, app: string, version: ?string, stage: string, problems: list<string>, purged_objects: list<string>, error_code: ?string, recovery_required: bool}
-     */
-    private function purgeFail(string $app, ?string $version, string $stage, array $problems, string $errorCode, bool $recoveryRequired = false): array
-    {
-        return [
-            'result' => 'failed',
-            'app' => $app,
-            'version' => $version,
-            'stage' => $stage,
-            'problems' => $problems,
-            'purged_objects' => [],
-            'error_code' => $errorCode,
-            'recovery_required' => $recoveryRequired,
         ];
     }
 }

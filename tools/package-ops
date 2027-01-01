@@ -39,6 +39,7 @@ use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Lock\DatabaseLeaseLock;
+use Sandadmin\Infra\Lock\LockDialect;
 use Sandadmin\Infra\Lock\LockRegistry;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Module\Package\DbalLeasePort;
@@ -496,7 +497,14 @@ if ($options['registry'] === 'memory') {
         new DatabaseLeaseLock($dbConn, $lockRegistry, $ownerId),
         $lockRegistry->resource(LifecycleLease::RESOURCE_KEY),
         // 续租走独立连接：长迁移阻塞主连接期间租约仍持续有效
-        static fn (): DatabaseLeaseLock => new DatabaseLeaseLock(DriverManager::getConnection($dbParams), $lockRegistry, $ownerId),
+        static function () use ($dbParams, $lockRegistry, $ownerId): DatabaseLeaseLock {
+            $renewConn = DriverManager::getConnection($dbParams);
+            foreach (LockDialect::fromConnection($renewConn)->waitLimitSql() as $sql) {
+                $renewConn->executeStatement($sql);
+            }
+
+            return new DatabaseLeaseLock($renewConn, $lockRegistry, $ownerId);
+        },
     );
     $registry = new DbalPluginRegistry($dbConn, $leasePort);
     $queue = new DbalLifecycleQueue($dbConn);

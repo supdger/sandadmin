@@ -153,10 +153,49 @@ class PackageRecoveryTest extends TestCase
         self::assertFileExists($this->dir . '/work/' . $id . '.json');
     }
 
-    private function installEnabled(): void
+    public function testEnableAfterInterruptedUninstallRestoresAssemblyToo(): void
     {
-        $this->writePlugin('0.1.0');
-        $this->register('0.1.0');
+        $this->installEnabled('0.2.0');
+        $journal = new PackageJournal($this->dir . '/work', $this->pluginRoot(), $this->registry);
+        $id = $journal->begin('uninstall', self::APP, 'keep', $this->pluginPath(), $this->registry->snapshot(self::APP));
+        $backup = $this->dir . '/work/backup-' . self::APP . '-' . $id;
+        $journal->setPaths($id, backup: $backup);
+        self::assertTrue(rename($this->pluginPath(), $backup));
+        $this->registry->recordUninstall(self::APP, false);
+        // 卸载后的装配已发布，提交标记还没落盘进程就中断
+        self::assertSame('ok', ContractBuild::collectPlugins($this->dir, $this->pluginRoot())['result']);
+
+        $result = $this->executor()->enable(self::APP);
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        $this->assertGeneration('0.2.0');
+        self::assertFileDoesNotExist($this->dir . '/work/' . $id . '.json');
+    }
+
+    public function testStaleUpgradeJournalLeavesNewerGenerationAlone(): void
+    {
+        $this->installEnabled();
+        $id = $this->interruptUpgrade('registered');
+        // 中断之后账本又被后续操作推进，旧日志不再拥有这个目录
+        $this->registry->recordDisable(self::APP);
+        $this->registry->recordEnable(self::APP);
+        $this->registry->recordDisable(self::APP);
+
+        $result = $this->executor()->recover();
+
+        self::assertSame('failed', $result['result']);
+        self::assertFileExists($this->dir . '/work/' . $id . '.json');
+        self::assertDirectoryExists($this->dir . '/work/backup-' . self::APP . '-' . $id);
+        self::assertSame(
+            PackageKit::fixtureManifest(self::APP, ['version' => '0.2.0']),
+            (string) file_get_contents($this->pluginPath() . '/manifest.json'),
+        );
+    }
+
+    private function installEnabled(string $version = '0.1.0'): void
+    {
+        $this->writePlugin($version);
+        $this->register($version);
         $this->registry->recordEnable(self::APP);
         self::assertSame('ok', ContractBuild::collectPlugins($this->dir, $this->pluginRoot())['result']);
     }

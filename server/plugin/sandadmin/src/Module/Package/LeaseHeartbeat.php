@@ -16,11 +16,19 @@ use Sandadmin\Contract\Generated\ErrorCodeRegistry;
  */
 final class LeaseHeartbeat
 {
+    private const STALL_SECONDS = 10;
+
     private ?int $childPid = null;
+
+    /** @param int<1, max> $stallSeconds 单次续租最多卡多久，超过即由系统信号终止子进程 */
+    public function __construct(private readonly int $stallSeconds = self::STALL_SECONDS)
+    {
+    }
 
     public static function supported(): bool
     {
         return function_exists('pcntl_fork') && function_exists('pcntl_waitpid')
+            && function_exists('pcntl_alarm') && function_exists('pcntl_signal')
             && function_exists('posix_kill') && function_exists('posix_getppid');
     }
 
@@ -62,13 +70,20 @@ final class LeaseHeartbeat
         try {
             // 子进程里回收垃圾会析构继承来的连接对象
             gc_disable();
+            // 父进程的处理函数会被继承，必须换回默认动作才能在阻塞调用里直接终止
+            pcntl_signal(SIGALRM, SIG_DFL);
             $next = hrtime(true) + $intervalMs * 1_000_000;
             while (posix_getppid() === $parentPid) {
                 usleep(100_000);
                 if (hrtime(true) < $next) {
                     continue;
                 }
-                if (!$renew->__invoke()) {
+                // 子进程继承了父进程的连接与文件锁。父进程死在持锁途中时，续租会等那把锁，
+                // 而锁要等子进程退出才释放；限时退出后后继才能接管。
+                pcntl_alarm($this->stallSeconds);
+                $alive = $renew->__invoke();
+                pcntl_alarm(0);
+                if (!$alive) {
                     break;
                 }
                 $next = hrtime(true) + $intervalMs * 1_000_000;

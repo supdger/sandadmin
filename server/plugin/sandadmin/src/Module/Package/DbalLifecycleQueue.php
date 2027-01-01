@@ -203,6 +203,29 @@ final class DbalLifecycleQueue implements LifecycleQueue
         );
     }
 
+    public function closeRecovered(string $publicId, int $fenceToken, bool $committed): void
+    {
+        if (!$this->hasExtendedSchema()) {
+            return;
+        }
+        $hasLockTable = $this->hasLockTable();
+        $outcome = $committed
+            ? 'state = \'succeeded\', progress = 100, rolled_back = FALSE, error_code = NULL, error_message = NULL'
+            : 'state = \'failed\', progress = 0, rolled_back = TRUE';
+        $this->connection->transactional(function (Connection $connection) use ($publicId, $fenceToken, $outcome, $hasLockTable): void {
+            if ($hasLockTable) {
+                $this->assertFenceCurrent($connection, $publicId, $fenceToken);
+            }
+            $connection->executeStatement(
+                'UPDATE sand_system_lifecycle_request SET ' . $outcome . ', recovery_required = FALSE,'
+                . ' fence_token = :fence, finish_time = CURRENT_TIMESTAMP'
+                . ' WHERE public_id = :pid AND (state = \'recovering\' OR (state = \'failed\' AND recovery_required = TRUE))'
+                . ' AND (fence_token IS NULL OR fence_token <= :fence)',
+                ['fence' => $fenceToken, 'pid' => $publicId],
+            );
+        });
+    }
+
     public function claim(string $executorId, int $fenceToken, ?string $publicId = null): ?LifecycleTask
     {
         return $this->connection->transactional(function (Connection $connection) use ($executorId, $fenceToken, $publicId): ?LifecycleTask {

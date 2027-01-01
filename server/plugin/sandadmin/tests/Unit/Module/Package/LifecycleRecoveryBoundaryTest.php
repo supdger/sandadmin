@@ -87,6 +87,59 @@ final class LifecycleRecoveryBoundaryTest extends TestCase
         }
     }
 
+    public function testStalledHeartbeatReleasesInheritedLock(): void
+    {
+        $dir = FileKit::scratchRoot();
+        self::assertTrue(is_dir($dir) || mkdir($dir, 0700, true));
+        $held = fopen($dir . '/publish.lock', 'c');
+        self::assertIsResource($held);
+        self::assertTrue(flock($held, LOCK_EX));
+        $heartbeat = new LeaseHeartbeat(1);
+        try {
+            $heartbeat->start(static fn (): bool => sleep(30) === 0, 100);
+            // 父进程关闭句柄等同崩溃，此后只有子进程还占着这把锁
+            fclose($held);
+            $next = fopen($dir . '/publish.lock', 'c');
+            self::assertIsResource($next);
+            self::assertFalse(flock($next, LOCK_EX | LOCK_NB));
+            $deadline = microtime(true) + 5;
+            do {
+                usleep(50_000);
+                $taken = flock($next, LOCK_EX | LOCK_NB);
+            } while (!$taken && microtime(true) < $deadline);
+            self::assertTrue($taken, '续租卡住的子进程必须限时退出');
+            fclose($next);
+        } finally {
+            $heartbeat->stop();
+            FileKit::removeTree($dir);
+        }
+    }
+
+    public function testRecoveredRequestIsClosedOnlyByTheCurrentFence(): void
+    {
+        $connection = $this->queueDb(7);
+        $queue = new DbalLifecycleQueue($connection);
+        $queue->finish(self::PUBLIC_ID, 7, LifecycleTask::STATE_RECOVERING, ['recovery_required' => true, 'error_code' => 'X']);
+        $connection->update('sand_system_lock', ['fence_token' => 9], ['lock_key' => 'host.plugin.lifecycle']);
+
+        try {
+            $queue->closeRecovered(self::PUBLIC_ID, 8, true);
+            self::fail('已失租的恢复者不得结案');
+        } catch (LifecycleException $error) {
+            self::assertSame(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, $error->errorCode);
+        }
+        self::assertSame(LifecycleTask::STATE_RECOVERING, $queue->find(self::PUBLIC_ID)?->state);
+
+        $queue->closeRecovered(self::PUBLIC_ID, 9, true);
+        // 已结案的申请不再改写
+        $queue->closeRecovered(self::PUBLIC_ID, 9, false);
+
+        $task = $queue->find(self::PUBLIC_ID);
+        self::assertSame(LifecycleTask::STATE_SUCCEEDED, $task?->state);
+        self::assertFalse($task->recoveryRequired);
+        self::assertNull($task->errorCode);
+    }
+
     public function testOvertakenExecutorCannotWriteProgressOrTerminalState(): void
     {
         $connection = $this->queueDb(7);

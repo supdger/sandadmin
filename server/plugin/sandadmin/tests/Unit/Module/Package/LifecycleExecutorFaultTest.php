@@ -32,7 +32,6 @@ use Sandadmin\Module\Package\PackageCompatGate;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Module\Package\PluginState;
-use Sandadmin\Module\Package\PurgeApproval;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\NoopMigrationPort;
 use Sandadmin\Tests\Support\PackageKit;
@@ -676,6 +675,7 @@ final class LifecycleExecutorFaultTest extends TestCase
         self::assertSame(PluginState::Broken, $registry->pluginRecord('sand-pubfail')?->state);
         self::assertNotEmpty((new PackageJournal($this->dir . '/work'))->pendingIds(), '迁移后发布失败必须保留 journal 证据');
     }
+
     public function testLateUninstallDoesNotTouchReinstalledGeneration(): void
     {
         $registry = new MemoryPluginRegistry();
@@ -696,7 +696,6 @@ final class LifecycleExecutorFaultTest extends TestCase
         self::assertTrue($registry->isExecutable('sand-hello'));
         self::assertDirectoryExists($this->repoDir . '/server/plugin/sand-hello');
     }
-
 
     public function testClaimSettlesStaleRunningBeforeTakingNextQueued(): void
     {
@@ -737,83 +736,91 @@ final class LifecycleExecutorFaultTest extends TestCase
         }
     }
 
-    public function testPurgeOfflineEnforcesOwnershipAndHandlesMidwayFailure(): void
+    public function testPurgeOfflineIsRefusedBeforeTouchingData(): void
     {
-        $conn = $this->openExtendedSqliteDb();
-        try {
-            $dbLease = new MemoryLeasePort();
-            $registry = new DbalPluginRegistry($conn, $dbLease);
-            $migration = $this->makeFakeMigration('pgsql', 'db:pg-main');
-            $executor = $this->makeExecutor($registry, migrationPort: $migration, leasePort: $dbLease);
+        $registry = new MemoryPluginRegistry();
+        $executor = $this->makeExecutor($registry, migrationPort: $this->makeFakeMigration('pgsql', 'db:pg-main'));
+        self::assertSame('ok', $executor->install($this->zip('purge', 'sand-purge'), null, allowUnsigned: true)['result']);
+        self::assertSame('ok', $executor->uninstall('sand-purge', 'keep')['result']);
+        $owned = $registry->ownedObjects('sand-purge');
+        self::assertCount(1, $owned);
 
-            self::assertSame('ok', $executor->install($this->zip('purge', 'sand-purge'), null, allowUnsigned: true)['result']);
-            // 未卸载时禁止 purgeOffline
-            $badState = $executor->purgeOffline('sand-purge', new PurgeApproval(
-                confirmApp: 'sand-purge',
-                databaseIdentity: 'db:pg-main',
-                recoveryPointRef: 'rp-2026-12-21',
-                approvalRef: 'appr-001',
-                actorRef: 'dba@host',
-                confirmedObjects: ['sand_purge_items'],
-                manifestSha256: $registry->pluginRecord('sand-purge')?->manifestSha256,
-            ));
-            self::assertSame('failed', $badState['result']);
-            self::assertSame(ErrorCodeRegistry::PLUGIN_STATE_INVALID, $badState['error_code']);
+        $refused = $executor->purgeOffline('sand-purge');
 
-            // 正常卸载后，审批未绑定登记账本 manifest 摘要时拒绝，任何布尔自报都不作为依据
-            self::assertSame('ok', $executor->uninstall('sand-purge', 'keep')['result']);
-            $mismatchedApproval = $executor->purgeOffline('sand-purge', new PurgeApproval(
-                confirmApp: 'sand-purge',
-                databaseIdentity: 'db:pg-main',
-                recoveryPointRef: 'rp-2026-12-21',
-                approvalRef: 'appr-mismatch',
-                actorRef: 'dba@host',
-                confirmedObjects: ['sand_purge_items'],
-                manifestSha256: str_repeat('0', 64),
-            ));
-            self::assertSame('failed', $mismatchedApproval['result']);
-            self::assertSame(ErrorCodeRegistry::PLUGIN_PURGE_FORBIDDEN, $mismatchedApproval['error_code']);
-            self::assertSame(PluginState::Uninstalled, $registry->pluginRecord('sand-purge')?->state);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, $refused['error_code']);
+        self::assertSame([], $refused['purged_objects']);
+        self::assertEquals($owned, $registry->ownedObjects('sand-purge'));
+        self::assertSame(PluginState::Uninstalled, $registry->pluginRecord('sand-purge')?->state);
+        self::assertSame([], (new PackageJournal($this->dir . '/work'))->pendingIds());
+    }
 
-            // 模拟物理删表失败 -> 不得删账本，必须置 broken + recovery_required
-            $failDropMigration = $this->makeFakeMigration('pgsql', 'db:pg-main', dropSucceeds: false);
-            $executorFailDrop = $this->makeExecutor($registry, migrationPort: $failDropMigration, leasePort: $dbLease);
-            $purgeRecord = $registry->pluginRecord('sand-purge');
-            $failedPurge = $executorFailDrop->purgeOffline('sand-purge', new PurgeApproval(
-                confirmApp: 'sand-purge',
-                databaseIdentity: 'db:pg-main',
-                recoveryPointRef: 'rp-2026-12-21',
-                approvalRef: 'appr-001',
-                actorRef: 'dba@host',
-                confirmedObjects: ['sand_purge_items'],
-                manifestSha256: $purgeRecord->manifestSha256,
-            ));
-            self::assertSame('failed', $failedPurge['result']);
-            self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $failedPurge['error_code']);
-            self::assertTrue($failedPurge['recovery_required']);
-            $brokenRecord = $registry->pluginRecord('sand-purge');
-            self::assertSame(PluginState::Broken, $brokenRecord->state);
-            self::assertCount(1, $registry->ownedObjects('sand-purge'), '删表失败绝不得先删所有权账本');
+    public function testRecoverKeepsInterruptedPurgeEvidence(): void
+    {
+        $journal = new PackageJournal($this->dir . '/work');
+        $id = $journal->begin('purge_offline', 'sand-purge', 'purge', $this->repoDir . '/server/plugin/sand-purge');
+        $journal->mark($id, 'dropped:sand_purge_items');
 
-            // 恢复为 uninstalled 后执行正常离线清理 -> 全部成功
-            $registry->transitionState('sand-purge', PluginState::Uninstalled);
-            $purgeRecord = $registry->pluginRecord('sand-purge');
-            $okPurge = $executor->purgeOffline('sand-purge', new PurgeApproval(
-                confirmApp: 'sand-purge',
-                databaseIdentity: 'db:pg-main',
-                recoveryPointRef: 'rp-2026-12-21',
-                approvalRef: 'appr-002',
-                actorRef: 'dba@host',
-                confirmedObjects: ['sand_purge_items'],
-                manifestSha256: $purgeRecord->manifestSha256,
-            ));
-            self::assertSame('ok', $okPurge['result']);
-            self::assertSame(['sand_purge_items'], $okPurge['purged_objects']);
-            self::assertNull($registry->pluginRecord('sand-purge'));
-            self::assertSame(OwnershipRecord::STATE_PURGED, $registry->ownedObjects('sand-purge')[0]->ownershipState);
-        } finally {
-            $conn->close();
+        $result = $this->makeExecutor(new MemoryPluginRegistry())->recover();
+
+        self::assertSame('failed', $result['result']);
+        self::assertTrue($journal->isPending($id));
+    }
+
+    /** @return iterable<string, array{?string, string, string}> 日志状态、中断时的阶段、应得终态 */
+    public static function interruptedRequests(): iterable
+    {
+        yield '日志未提交则回滚' => ['rollback', 'running', LifecycleTask::STATE_FAILED];
+        yield '日志已提交则成功' => ['committed', 'running', LifecycleTask::STATE_SUCCEEDED];
+        yield '提交后日志已删' => [null, 'committed', LifecycleTask::STATE_SUCCEEDED];
+        yield '尚未留下日志' => [null, 'running', LifecycleTask::STATE_FAILED];
+    }
+
+    #[DataProvider('interruptedRequests')]
+    public function testRecoverClosesTheInterruptedRequest(?string $journaled, string $stage, string $state): void
+    {
+        $queue = new MemoryLifecycleQueue();
+        $executor = $this->makeExecutor(new MemoryPluginRegistry(), queue: $queue);
+        $work = $this->dir . '/work';
+        self::assertTrue(is_dir($work) || mkdir($work, 0755, true));
+        $queue->enqueue('plugin_install', 'sand-lost', 'official', 'lost', hash('sha256', 'lost'), 'cli', 'cli:test');
+        $task = $queue->claim('executor-dead', 0);
+        self::assertNotNull($task);
+        $queue->updateProgress($task->publicId, 0, [
+            'stage' => $stage,
+            'recovery_ref' => 'work:' . hash('sha256', (string) realpath($work)),
+        ]);
+        if ($journaled !== null) {
+            $plugin = $this->repoDir . '/server/plugin/sand-lost';
+            $journal = new PackageJournal($work);
+            $id = $journal->begin('install', 'sand-lost', 'keep', $plugin);
+            $journal->bindRequest($id, $task->publicId, 0);
+            if ($journaled === 'committed') {
+                mkdir($plugin, 0755, true);
+                $journal->mark($id, 'committed');
+            }
         }
+
+        self::assertSame('ok', $executor->recover()['result']);
+
+        $closed = $queue->find($task->publicId);
+        self::assertSame($state, $closed?->state);
+        self::assertFalse($closed->recoveryRequired);
+        self::assertSame($state === LifecycleTask::STATE_FAILED, $closed->rolledBack);
+        self::assertSame([], $queue->listActive());
+    }
+
+    public function testRecoverLeavesRequestFromOtherWorkDirectoryUnresolved(): void
+    {
+        $queue = new MemoryLifecycleQueue();
+        $executor = $this->makeExecutor(new MemoryPluginRegistry(), queue: $queue);
+        $queue->enqueue('plugin_install', 'sand-lost', 'official', 'lost', hash('sha256', 'lost'), 'cli', 'cli:test');
+        $task = $queue->claim('executor-dead', 0);
+        self::assertNotNull($task);
+        $queue->updateProgress($task->publicId, 0, ['stage' => 'running', 'recovery_ref' => 'work:elsewhere']);
+
+        $executor->recover();
+
+        self::assertSame(LifecycleTask::STATE_RECOVERING, $queue->find($task->publicId)?->state);
     }
 
     public function testCliStatusMatchesRegistryAcrossLifecycle(): void
@@ -960,15 +967,13 @@ final class LifecycleExecutorFaultTest extends TestCase
         string $dbIdentity,
         bool $shouldFail = false,
         bool $failUnconfirmed = false,
-        bool $dropSucceeds = true,
     ): MigrationPort {
-        return new class ($driver, $dbIdentity, $shouldFail, $failUnconfirmed, $dropSucceeds) implements MigrationPort {
+        return new class ($driver, $dbIdentity, $shouldFail, $failUnconfirmed) implements MigrationPort {
             public function __construct(
                 private readonly string $driver,
                 private readonly string $dbIdentity,
                 private readonly bool $shouldFail,
                 private readonly bool $failUnconfirmed,
-                private readonly bool $dropSucceeds,
             ) {
             }
 
@@ -1024,7 +1029,7 @@ final class LifecycleExecutorFaultTest extends TestCase
 
             public function dropOwnedObject(OwnershipRecord $entry): bool
             {
-                return $this->dropSucceeds;
+                return true;
             }
         };
     }

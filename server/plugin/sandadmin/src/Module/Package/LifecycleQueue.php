@@ -45,6 +45,9 @@ interface LifecycleQueue
     /** 持新租约时把旧执行器遗留的 running 申请转为待恢复；不结算会一直占住全局单飞。 */
     public function settleInterrupted(int $fenceToken): void;
 
+    /** 恢复确认原申请的结局后补写终态；只处理待恢复的申请，已由更新的 fence 接管时抛失租。 */
+    public function closeRecovered(string $publicId, int $fenceToken, bool $committed): void;
+
     /** 串行认领一条待执行申请（可选指定 publicId），写入 executor_id、fence_token 与递增 attempt_no。 */
     public function claim(string $executorId, int $fenceToken, ?string $publicId = null): ?LifecycleTask;
 

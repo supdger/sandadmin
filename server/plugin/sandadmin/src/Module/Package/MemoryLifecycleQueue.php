@@ -111,6 +111,26 @@ final class MemoryLifecycleQueue implements LifecycleQueue
         }
     }
 
+    public function closeRecovered(string $publicId, int $fenceToken, bool $committed): void
+    {
+        $task = $this->tasks[$publicId] ?? null;
+        if ($task === null || ($task->state !== LifecycleTask::STATE_RECOVERING && !($task->state === LifecycleTask::STATE_FAILED && $task->recoveryRequired))) {
+            return;
+        }
+        if (($task->fenceToken ?? 0) > $fenceToken) {
+            throw new LifecycleException(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, 'recover', [$publicId]);
+        }
+        $this->tasks[$publicId] = $this->withPatch($task, [
+            'state' => $committed ? LifecycleTask::STATE_SUCCEEDED : LifecycleTask::STATE_FAILED,
+            'fence_token' => $fenceToken,
+            'progress' => $committed ? 100 : 0,
+            'rolled_back' => !$committed,
+            'recovery_required' => false,
+            'error_code' => $committed ? null : $task->errorCode,
+            'error_message' => $committed ? null : $task->errorMessage,
+        ]);
+    }
+
     public function claim(string $executorId, int $fenceToken, ?string $publicId = null): ?LifecycleTask
     {
         foreach ($this->tasks as $key => $task) {

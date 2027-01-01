@@ -30,9 +30,13 @@ final class LeaseRenewal
             $this->lock ??= ($this->lockFactory)();
             $this->lease = $this->lock->renew($this->lease);
         } catch (LockUnavailable $error) {
-            // 会话或提交结果类错误下一拍重试
+            // 会话或提交结果类错误下一拍换新连接重试，旧会话的等待上限可能已丢失
+            $this->lock = null;
+
             return !in_array($error->reason(), ['expired', 'fence_mismatch'], true);
         } catch (\Throwable) {
+            $this->lock = null;
+
             return true;
         }
 

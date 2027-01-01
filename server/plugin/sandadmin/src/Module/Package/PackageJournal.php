@@ -26,6 +26,7 @@ final class PackageJournal
         private readonly ?PluginRegistry $registry = null,
         private readonly ?\Closure $collectContracts = null,
         private readonly ?LifecycleLease $lease = null,
+        private readonly ?\Closure $closeRequest = null,
     ) {
     }
 
@@ -271,9 +272,9 @@ final class PackageJournal
      */
     private function settle(string $id, array $data, array &$notes): bool
     {
-        // 逐对象删除进度已记在所有权账本里，这里没有要回滚的文件
+        // 离线清理没有开放恢复流程，日志是删表进度的唯一线索，只能留给人工
         if ($data['kind'] === 'purge_offline') {
-            return true;
+            return false;
         }
         $staged = $data['staged'];
         $backup = $data['backup'];
@@ -367,7 +368,32 @@ final class PackageJournal
             $canFinish = false;
         }
 
-        return $canFinish;
+        return $canFinish && $this->closeRequestOf($data, $notes);
+    }
+
+    /**
+     * 原申请先于日志结案：两步之间中断时日志还在，下次恢复会再来一遍。
+     *
+     * @param JournalEntry $data
+     * @param list<string> $notes
+     */
+    private function closeRequestOf(array $data, array &$notes): bool
+    {
+        if ($this->closeRequest === null || $data['request_public_id'] === null) {
+            return true;
+        }
+        $committed = $data['kind'] === 'uninstall'
+            ? $this->authoritativeUninstalled($data['app'])
+            : in_array('committed', $data['steps'], true) && !in_array('rollback', $data['steps'], true);
+        try {
+            $this->closeRequest->__invoke($data['request_public_id'], $committed);
+
+            return true;
+        } catch (\Throwable $error) {
+            $notes[] = PackageText::message('journal_not_closed') . ' ' . $error->getMessage();
+
+            return false;
+        }
     }
 
     /**
@@ -394,6 +420,13 @@ final class PackageJournal
 
             return !$hasBackup || $this->removeGuarded($backup, [$this->workDir], $notes, PackageText::message('journal_committed_backup_purged', ['path' => $backup]));
         }
+        $snapshot = self::decodeSnapshot($data['registry_snapshot']);
+        // 账本已属于别的操作时目录也属于它，先确认归属再动文件
+        if (!$this->packageLedgerOwned($data, $snapshot)) {
+            $notes[] = PackageText::message('journal_registry_generation_mismatch');
+
+            return false;
+        }
         if (!in_array('rollback', $steps, true)) {
             try {
                 $this->mark($id, 'rollback');
@@ -403,7 +436,6 @@ final class PackageJournal
                 return false;
             }
         }
-        $snapshot = self::decodeSnapshot($data['registry_snapshot']);
         if ($data['kind'] === 'install') {
             // 落位改名与步骤落盘之间中断：暂存已消失即目录是本次放入的
             $staged = $data['staged'];
@@ -436,6 +468,29 @@ final class PackageJournal
         }
 
         return $this->revertPackageLedger($data, $snapshot, $notes);
+    }
+
+    /** @param JournalEntry $data */
+    private function packageLedgerOwned(array $data, ?PluginSnapshot $snapshot): bool
+    {
+        if ($this->registry === null) {
+            return true;
+        }
+        $read = $this->readRegistrySnapshot($data['app']);
+        $current = $read['snapshot'];
+        if (!$read['known']) {
+            return false;
+        }
+        if ($snapshot !== null) {
+            return $current !== null
+                && (self::sameSnapshot($current, $snapshot) || self::ownsLedger($data, $snapshot, $current));
+        }
+        // 没有动作前快照时只有登记过写后代次的日志才能核对，旧日志沿用原有判断
+        if ($current === null || $current->state === 'uninstalled' || $data['ledger_version'] === null || $current->stateVersion === null) {
+            return true;
+        }
+
+        return in_array($current->stateVersion - $data['ledger_version'], [0, 1], true);
     }
 
     /**
