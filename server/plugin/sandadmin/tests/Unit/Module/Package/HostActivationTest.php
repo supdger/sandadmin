@@ -182,6 +182,125 @@ final class HostActivationTest extends TestCase
         self::assertSame([], glob($this->dir . '/work/upgrade-*.json'));
     }
 
+    /** 准入允许不带 sand- 前缀的插件；它升级并收紧权限后，没重启的 Worker 不得继续按旧权限放行。 */
+    public function testOldWorkerRefusesUnprefixedPluginAfterUpgrade(): void
+    {
+        $port = FileAssemblyPort::forWorkDir($this->dir . '/work', $this->repo);
+        $executor = $this->executor($port);
+        foreach (['flow', 'inventory'] as $app) {
+            $installed = $executor->install($this->pingZip($app, '1.0.0', 'authenticated'), null, allowUnsigned: true);
+            self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        }
+        $serving = ['contract' => 200, 'default' => 200];
+        $worker = $this->startWorker('', $pipes);
+        try {
+            self::assertSame(['flow' => $serving, 'inventory' => $serving], $this->askWorker($pipes));
+
+            $upgraded = $executor->upgrade($this->pingZip('flow', '1.1.0', 'sand_flow:ping:read'), null, allowUnsigned: true);
+            self::assertSame('ok', $upgraded['result'], implode("\n", $upgraded['problems']));
+
+            self::assertSame(
+                ['flow' => ['contract' => 409, 'default' => 403], 'inventory' => $serving],
+                $this->askWorker($pipes),
+            );
+        } finally {
+            $this->stopWorker($worker, $pipes);
+        }
+
+        // 重启后按新权限判定：没有权限码的人被拒，有权限码的人正常访问
+        foreach (['' => 403, 'sand_flow:ping:read' => 200] as $permission => $status) {
+            $worker = $this->startWorker($permission, $pipes);
+            try {
+                self::assertSame(
+                    ['flow' => ['contract' => $status, 'default' => 200], 'inventory' => $serving],
+                    $this->askWorker($pipes),
+                );
+            } finally {
+                $this->stopWorker($worker, $pipes);
+            }
+        }
+        $release = (string) $port->currentReleaseId();
+        foreach (['flow', 'inventory'] as $app) {
+            self::assertNotNull($port->releasePluginState($release, $app));
+        }
+    }
+
+    /** 只有一条契约路由的插件包，路由权限由参数指定。 */
+    private function pingZip(string $app, string $version, string $permission): string
+    {
+        $zip = $this->dir . '/' . $app . '-' . $version . '.zip';
+        PackageKit::releaseZip($zip, $app, ['version' => $version], [
+            'plugin/' . $app . '/src/Ping.php' => "<?php\n\ndeclare(strict_types=1);\n\nnamespace plugin\\{$app}\\src;\n\nuse Webman\\Http\\Response;\n\n"
+                . "final class Ping\n{\n    public function show(): Response\n    {\n        return new Response(200);\n    }\n}\n",
+            'plugin/' . $app . '/contract/openapi.yaml' => <<<YAML
+                openapi: 3.1.0
+                info: {title: {$app}, version: "0.1"}
+                x-permission-tree:
+                  - group_key: plugin
+                    group_title: 插件能力
+                    menu_key: sand_{$app}:ping
+                    title: 连通检查
+                    actions:
+                      - {action: read, label: 查看}
+                paths:
+                  /api/admin/v1/plugin/{$app}/ping:
+                    get:
+                      operationId: {$app}PingShow
+                      summary: 连通检查
+                      tags: [{$app}]
+                      x-handler: 'plugin\\{$app}\\src\\Ping::show'
+                      x-permission: {$permission}
+                      responses: {'200': {description: 契约信封}}
+
+                YAML,
+        ]);
+
+        return $zip;
+    }
+
+    /**
+     * @param array<int, resource>|null $pipes
+     * @param-out array<int, resource> $pipes
+     * @return resource
+     */
+    private function startWorker(string $permission, ?array &$pipes)
+    {
+        $serverRoot = PackageKit::repoRoot() . '/server';
+        $process = proc_open(
+            [PHP_BINARY, $serverRoot . '/plugin/sandadmin/tests/Support/package-worker-child.php', $this->repo . '/server', $serverRoot, 'flow,inventory', $permission],
+            [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['file', $this->dir . '/worker.log', 'a']],
+            $pipes,
+        );
+        self::assertIsResource($process);
+
+        return $process;
+    }
+
+    /**
+     * @param array<int, resource> $pipes
+     * @return array<array-key, mixed>
+     */
+    private function askWorker(array $pipes): array
+    {
+        fwrite($pipes[0], "\n");
+        $line = fgets($pipes[1]);
+        $seen = is_string($line) ? json_decode($line, true) : null;
+        self::assertIsArray($seen, $line . file_get_contents($this->dir . '/worker.log'));
+
+        return $seen;
+    }
+
+    /**
+     * @param resource $worker
+     * @param array<int, resource> $pipes
+     */
+    private function stopWorker($worker, array $pipes): void
+    {
+        fclose($pipes[0]);
+        fclose($pipes[1]);
+        proc_close($worker);
+    }
+
     /** 本测试进程没有固定代次，等同首次发布前就已启动的旧 Worker。 */
     public function testOldWorkerStopsServingOnlyTheReplacedPlugin(): void
     {
@@ -194,7 +313,7 @@ final class HostActivationTest extends TestCase
         self::assertSame('ok', $this->executor($port)->install($zip, null, allowUnsigned: true)['result']);
 
         self::assertFalse(HostGeneration::isPluginCurrent($server, $server . '/plugin', 'sand-hello'));
-        self::assertTrue(HostGeneration::isPluginCurrent($server, $server . '/plugin', 'sand-other'));
+        self::assertFalse(HostGeneration::isPluginCurrent($server, $server . '/plugin', 'sand-other'), '两代清单都查不到的插件证明不了没变');
         // 以新代次启动的进程照常受理
         file_put_contents(HostGeneration::directory($server) . '/' . HostGeneration::BASELINE_POINTER, (string) $port->currentReleaseId());
         self::assertTrue(HostGeneration::isPluginCurrent($server, $server . '/plugin', 'sand-hello'));

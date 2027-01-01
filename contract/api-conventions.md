@@ -260,6 +260,9 @@ x-connections:
 - 包里带数据库迁移（清单声明了非空 `migrations`，或任何位置有 `migrations` 目录）：检查、安装、
   升级和认领排队申请都返回 `PLUGIN_MIGRATIONS_FORBIDDEN`。1.0 没有给插件登记受限的独立数据库账号，
   不会用宿主账号执行插件 SQL。
+- 宿主已把存量编号切换到 `leased`：安装、升级、启用、停用和卸载都返回 `PLUGIN_OPERATION_FORBIDDEN`，
+  因为命令行没有发号许可，写不了申请单。处理办法见
+  `server/plugin/sandadmin/docs/legacy-id-cutover.md`。
 
 已经装过的带迁移插件可以停用和卸载，卸载只移走插件文件，业务表、数据、迁移账本与对象登记都保留；
 但不能再用带迁移的包升级或重装。恢复命令只读迁移账本，不执行也不补记任何迁移：账本里有未结案的

@@ -73,6 +73,14 @@ GRANT SELECT, INSERT ON sand_system_setting TO <运行角色>;
 
 纯运维 CLI 不占发号节点，禁止通过会话锁绕过租约与见证挂载独立发号器；需要显式发号的 writer 必须通过统一的 `LeasedSnowflake` 租约许可交接启用。未挂载合法租约的命令调用发号直接拒绝。
 
+### leased 宿主不能变更插件
+
+插件变更要先写一条 `sand_system_lifecycle_request` 申请单，`leased` 下该表必须用许可发号，而运维 CLI 没有许可。因此 1.0 在 `leased` 宿主上执行 `tools/package-ops` 的 `install`、`install-enable`、`upgrade`、`enable`、`disable`、`uninstall`，会在连接数据库和暂存安装包之前退出，退出码 1，错误码 `PLUGIN_OPERATION_FORBIDDEN`，插件文件、插件登记和申请单都不变。网页写通道同样关闭，所以这类宿主目前没有插件变更入口。
+
+- 切换到 `leased` 之前，先把需要的插件装好并调到目标启停状态。
+- `check`、`status`、`recover`、`claim` 不新建申请单，不受这条限制；`trust-add` 要写审计行，仍会因没有许可而失败。
+- 已切换的宿主不要为了变更插件临时改回 `compat`：受控表一旦在此期间写入，原签核证据即失效，必须按下文“运维步骤边界”第 5、6 步重新签核。
+
 ## 受控范围
 
 本期 `leased` 只覆盖：

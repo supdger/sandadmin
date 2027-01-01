@@ -585,6 +585,16 @@ if ($command === 'check') {
     exit(0);
 }
 
+// 申请单在 leased 模式必须用许可发号器取号，而运维命令不占发号节点：开库和暂存安装包之前就拒绝
+if ($options['registry'] !== 'memory'
+    && in_array($command, ['install', 'install-enable', 'upgrade', 'enable', 'disable', 'uninstall'], true)
+    && !LegacyIdPolicy::isReady()) {
+    fwrite(STDERR, '  ' . PackageText::message('cli_leased_unsupported') . "\n");
+    fwrite(STDERR, PackageText::message('cli_stage_failed', ['command' => $command, 'stage' => 'gate']) . "\n");
+    fwrite(STDERR, '  error_code: ' . ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN . "\n");
+    exit(1);
+}
+
 // 全部生命周期命令默认连接真实数据库账本，仅在显式 --registry memory 时使用演练态状态文件。
 $queue = null;
 $dbConn = null;

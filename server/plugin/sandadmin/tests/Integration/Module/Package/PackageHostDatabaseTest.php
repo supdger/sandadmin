@@ -304,6 +304,46 @@ final class PackageHostDatabaseTest extends TestCase
         self::assertSame(PluginState::Uninstalled, $this->registry()->pluginRecord('flow')?->state);
     }
 
+    /** leased 宿主的命令行没有发号许可：全部插件变更在写库和暂存安装包之前拒绝，切回 compat 后照常可用。 */
+    public function testLeasedHostRefusesEveryPluginChange(): void
+    {
+        $this->ops('install', $this->plainPackage('flow', '1.0.0'));
+        $this->ops('enable', 'flow');
+        $plugins = $this->repo . '/server/plugin';
+        $work = $this->repo . '/server/runtime/package-ops';
+        $files = [$this->treeHash($plugins), $this->treeHash($work)];
+        $record = $this->registry()->pluginRecord('flow');
+        $requests = $this->tableRows('sand_system_lifecycle_request');
+        $settings = $this->tableRows('sand_system_setting');
+        $commands = [
+            'install' => $this->plainPackage('sand-beta', '1.0.0'),
+            'install-enable' => $this->plainPackage('sand-beta', '1.0.0'),
+            'upgrade' => $this->plainPackage('flow', '1.1.0'),
+            'enable' => 'flow',
+            'disable' => 'flow',
+            'uninstall' => 'flow',
+        ];
+        $mode = getenv('DB_LEGACY_SNOWFLAKE_MODE');
+        putenv('DB_LEGACY_SNOWFLAKE_MODE=leased');
+        try {
+            foreach ($commands as $command => $operand) {
+                $output = $this->ops($command, $operand, 1);
+
+                self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, $output);
+                self::assertStringContainsString('legacy-id-cutover.md', $output);
+                self::assertSame($files, [$this->treeHash($plugins), $this->treeHash($work)], $command);
+                self::assertEquals($record, $this->registry()->pluginRecord('flow'), $command);
+                self::assertNull($this->registry()->pluginRecord('sand-beta'), $command);
+                self::assertSame($requests, $this->tableRows('sand_system_lifecycle_request'), $command);
+                self::assertSame($settings, $this->tableRows('sand_system_setting'), $command);
+            }
+        } finally {
+            putenv($mode === false ? 'DB_LEGACY_SNOWFLAKE_MODE' : 'DB_LEGACY_SNOWFLAKE_MODE=' . $mode);
+        }
+        $this->ops('disable', 'flow');
+        self::assertFalse($this->registry()->isExecutable('flow'));
+    }
+
     /** @return array{int, string} 申请人与申请号 */
     private function queueWebUninstall(): array
     {

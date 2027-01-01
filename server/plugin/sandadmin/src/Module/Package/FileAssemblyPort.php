@@ -372,7 +372,8 @@ final class FileAssemblyPort implements AssemblyPort
         $members = [];
         foreach (glob($pluginRoot . '/*', GLOB_ONLYDIR) ?: [] as $dir) {
             $app = basename($dir);
-            if ($app === 'sandadmin' || preg_match('/^sand-[a-z0-9-]+$/', $app) !== 1) {
+            // 与安装准入同一口径：能装上的插件都要进清单，否则换代后旧 Worker 认不出它变了
+            if (!PluginNamingGuard::validateApp($app)['ok']) {
                 continue;
             }
             $manifestFile = $dir . '/manifest.json';

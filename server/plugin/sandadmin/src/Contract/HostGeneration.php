@@ -95,7 +95,7 @@ final class HostGeneration
 
     /**
      * 本进程载入的某插件内容是否仍是已激活的那一代；读不出任何一侧时按不一致处理。
-     * 其他插件发布也会换代次号，只比较该插件自己的成员摘要。
+     * 其他插件发布也会换代次号，只比较该插件自己的成员摘要；任一代次查不到它都证明不了没变。
      */
     public static function isPluginCurrent(string $serverRoot, string $pluginRoot, string $app): bool
     {
@@ -112,7 +112,7 @@ final class HostGeneration
         $loaded = self::membersOf($serverRoot, $pinned ?? $baseline);
         $current = self::membersOf($serverRoot, $active);
 
-        return $loaded !== null && $current !== null && ($loaded[$app] ?? null) === ($current[$app] ?? null);
+        return isset($loaded[$app], $current[$app]) && $loaded[$app] === $current[$app];
     }
 
     private static function pointer(string $serverRoot, string $pointer): ?string

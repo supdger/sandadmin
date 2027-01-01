@@ -24,6 +24,7 @@ return [
     'cli_enable_reload' => '重载服务后插件启动项生效：php start.php reload（插件自带常驻进程需 restart）',
     'cli_db_mismatch' => '--db 指定的是 {{requested}}，实际连接的是 {{actual}}；去掉 --db 或改成实际类型后重试',
     'cli_db_platform_unsupported' => '当前连接的数据库类型不受支持，只支持 PostgreSQL 和 MySQL',
+    'cli_leased_unsupported' => '本宿主已切换到统一发号（DB_LEGACY_SNOWFLAKE_MODE=leased），命令行没有发号许可，1.0 不能在此安装、升级、启停或卸载插件；未做任何改动，处理办法见 server/plugin/sandadmin/docs/legacy-id-cutover.md',
     'cli_signature_note_verified' => '（签名已验）',
     'cli_signature_note_unverified' => '（未验签）',
     'cli_stage_failed' => 'FAIL {{command}} 在 {{stage}} 阶段失败',
