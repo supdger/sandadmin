@@ -10,10 +10,13 @@ namespace Sandadmin\Module\Package;
 use Sandadmin\Infra\File\SafeFs;
 
 /**
- * 插件操作的失败恢复 journal：工作目录下一操作一 JSON，记 kind、app、步骤、路径与动作前账本快照。
+ * 插件操作的失败恢复 journal：工作目录下一操作一 JSON，记 kind、app、步骤、路径与动作前账本快照；
+ * 带迁移的安装/升级另记新清单摘要、物理目标摘要与迁移前账本版本，供执行器按数据库事实决定回滚还是前滚。
  * committed（契约收集已通过）且没有 rollback 只向前清备份；其余先持久化 rollback 再把目录、
  * 账本、契约恢复到动作前同一代，任一步无法确认就保留 journal。
- * 不留「已装但文件没了」或「文件恢复但账本仍卸载」的中间态。
+ *
+ * @phpstan-type JournalEntry array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed, digest: ?string, baseline: ?list<string>, target: ?string, migration: bool, materials: array<string, string>, required_versions: ?list<string>}
+ * @phpstan-type PendingMigration array{app: string, digest: string, baseline: list<string>, target: ?string, backup: ?string, committed: bool, apply_started: bool, apply_untouched: bool, materials: array<string, string>, required_versions: ?list<string>}
  */
 final class PackageJournal
 {
@@ -41,6 +44,12 @@ final class PackageJournal
             'registry_snapshot' => self::encodeSnapshot($registrySnapshot),
             'operation_id' => $id,
             'directory_fingerprint' => self::directoryFingerprint($plugin),
+            'digest' => null,
+            'baseline' => null,
+            'target' => null,
+            'migration' => false,
+            'materials' => [],
+            'required_versions' => null,
         ]);
 
         return $id;
@@ -55,6 +64,72 @@ final class PackageJournal
         }
         $data['steps'][] = $step;
         $this->write($id, $data);
+    }
+
+    /**
+     * 迁移开跑前落盘：有 baseline 即代表库可能已被本次操作改动。
+     *
+     * @param list<string> $baseline
+     * @param array<string, string> $materials 验包后的迁移文件（相对路径 => base64）
+     * @param ?list<string> $requiredVersions 当前方言结案必须存在的迁移版本
+     */
+    public function markMigrating(string $id, string $digest, array $baseline, string $target, array $materials = [], ?array $requiredVersions = null): void
+    {
+        $data = $this->read($id);
+        if ($data === null) {
+            throw new \RuntimeException(PackageText::message('journal_unreadable', ['file' => $this->fileOf($id)]));
+        }
+        $data['digest'] = $digest;
+        $data['baseline'] = $baseline;
+        $data['target'] = $target;
+        $data['migration'] = true;
+        if ($materials !== []) {
+            $data['materials'] = $materials;
+        }
+        if ($requiredVersions !== null) {
+            $data['required_versions'] = $requiredVersions;
+        }
+        $this->write($id, $data);
+    }
+
+    /** 登记步骤与新清单摘要一次落盘；committed 后恢复启停要按这份摘要核对新版文件。 */
+    public function markRegistered(string $id, string $digest): void
+    {
+        $data = $this->read($id);
+        if ($data === null) {
+            throw new \RuntimeException(PackageText::message('journal_unreadable', ['file' => $this->fileOf($id)]));
+        }
+        $data['digest'] = $digest;
+        if (!in_array('registered', $data['steps'], true)) {
+            $data['steps'][] = 'registered';
+        }
+        $this->write($id, $data);
+    }
+
+    /**
+     * 迁移开跑后，即使已经写入 rollback 或 committed，重试时仍要确认原库再动文件。
+     *
+     * @return ?PendingMigration
+     */
+    public function pendingMigration(string $id): ?array
+    {
+        $data = $this->read($id);
+        if ($data === null || $data['baseline'] === null) {
+            return null;
+        }
+
+        return [
+            'app' => $data['app'],
+            'digest' => $data['digest'] ?? '',
+            'baseline' => $data['baseline'],
+            'target' => $data['target'],
+            'backup' => $data['backup'],
+            'committed' => in_array('committed', $data['steps'], true),
+            'apply_started' => in_array('migration_invoked', $data['steps'], true),
+            'apply_untouched' => in_array('migration_untouched', $data['steps'], true),
+            'materials' => $data['materials'],
+            'required_versions' => $data['required_versions'],
+        ];
     }
 
     /** journal 文件还在即操作未结案。 */
@@ -130,11 +205,14 @@ final class PackageJournal
      * 按 journal 记的已完成步骤回滚文件系统，返回恢复记录；
      * journal 不存在或解析不了返回 null。
      */
-    public function rollback(string $id): ?string
+    public function rollback(string $id, ?string $verifiedTarget = null): ?string
     {
         $data = $this->read($id);
         if ($data === null) {
             return null;
+        }
+        if ($data['baseline'] !== null && ($verifiedTarget === null || $verifiedTarget !== $data['target'])) {
+            return PackageText::message('operation_target_unverified', ['app' => $data['app']]);
         }
         $notes = [];
         $staged = $data['staged'];
@@ -229,6 +307,16 @@ final class PackageJournal
                 $notes[] = PackageText::message('journal_contract_collect_failed', ['app' => $data['app']]);
                 $canFinish = false;
             }
+            if ($canFinish && self::committedUpgrade($data) && !$this->closeUpgrade($data, $notes)) {
+                $canFinish = false;
+            }
+            if ($canFinish && self::committedUpgrade($data)) {
+                $backup = $data['backup'];
+                if (is_string($backup) && is_dir($backup)
+                    && !$this->removeGuarded($backup, [$this->workDir], $notes, PackageText::message('journal_committed_backup_purged', ['path' => $backup]))) {
+                    $canFinish = false;
+                }
+            }
         }
         if ($canFinish) {
             $this->finish($id);
@@ -242,7 +330,7 @@ final class PackageJournal
     /**
      * 安装/升级恢复。staged 已清；返回 false 表示现场无法确认，journal 保留。
      *
-     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} $data
+     * @param JournalEntry $data
      * @param list<string> $notes
      */
     private function settlePackage(string $id, array $data, array &$notes): bool
@@ -260,8 +348,9 @@ final class PackageJournal
 
                 return false;
             }
-
-            return !$hasBackup || $this->removeGuarded($backup, [$this->workDir], $notes, PackageText::message('journal_committed_backup_purged', ['path' => $backup]));
+            // 备份留到结案核验（closeUpgrade/账本对齐）通过后再清：
+            // 先删备份再核验，核验失败时旧版唯一副本已经没了
+            return true;
         }
         if (!in_array('rollback', $steps, true)) {
             try {
@@ -307,10 +396,82 @@ final class PackageJournal
         return $this->revertPackageLedger($data, $snapshot, $notes);
     }
 
+    /** @param JournalEntry $data */
+    private static function committedUpgrade(array $data): bool
+    {
+        return $data['kind'] === 'upgrade'
+            && in_array('committed', $data['steps'], true)
+            && !in_array('rollback', $data['steps'], true);
+    }
+
+    /**
+     * committed 升级只允许向前结案：新版文件、登记版本与清单摘要先对齐，
+     * 再把 upgrading 按动作前快照恢复；对不上的现场保持阻断。
+     *
+     * @param JournalEntry $data
+     * @param list<string> $notes
+     */
+    private function closeUpgrade(array $data, array &$notes): bool
+    {
+        if ($this->registry === null) {
+            $notes[] = PackageText::message('journal_registry_restore_missing', ['app' => $data['app']]);
+
+            return false;
+        }
+        $app = $data['app'];
+        try {
+            $current = $this->registry->snapshot($app);
+        } catch (\Throwable $error) {
+            $notes[] = PackageText::message('journal_registry_restore_failed', ['app' => $app, 'message' => $error->getMessage()]);
+
+            return false;
+        }
+        if ($current === null) {
+            $notes[] = PackageText::message('journal_registry_row_missing', ['app' => $app]);
+
+            return false;
+        }
+        $usesUpgradeGate = in_array('upgrading', $data['steps'], true);
+        if (!$usesUpgradeGate && $current->state !== 'upgrading') {
+            return true;
+        }
+        $snapshot = self::decodeSnapshot($data['registry_snapshot'] ?? null);
+        if ($snapshot === null) {
+            $notes[] = PackageText::message('journal_registry_snapshot_missing');
+
+            return false;
+        }
+        $digest = $data['digest'];
+        $plugin = $data['plugin'];
+        $raw = is_string($plugin) && is_file($plugin . '/manifest.json') ? file_get_contents($plugin . '/manifest.json') : false;
+        if (!is_string($digest) || $digest === '' || !is_string($raw) || hash('sha256', $raw) !== $digest) {
+            $notes[] = PackageText::message('journal_upgrade_close_unverified', ['app' => $app]);
+
+            return false;
+        }
+        $parsed = PluginPackageManifest::parse($raw);
+        $manifest = $parsed['manifest'] ?? null;
+        if (!$manifest instanceof PluginPackageManifest || $manifest->app !== $app) {
+            $notes[] = PackageText::message('journal_upgrade_close_unverified', ['app' => $app]);
+
+            return false;
+        }
+        try {
+            $this->registry->finishUpgrade($app, $snapshot, $manifest->version, $digest);
+            $notes[] = PackageText::message('journal_registry_restored', ['app' => $app]);
+        } catch (\Throwable $error) {
+            $notes[] = PackageText::message('journal_registry_restore_failed', ['app' => $app, 'message' => $error->getMessage()]);
+
+            return false;
+        }
+
+        return true;
+    }
+
     /**
      * 账本可能已写而步骤尚未落盘，一律以账本现态对照动作前快照。
      *
-     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} $data
+     * @param JournalEntry $data
      * @param list<string> $notes
      */
     private function revertPackageLedger(array $data, ?PluginSnapshot $snapshot, array &$notes): bool
@@ -344,8 +505,20 @@ final class PackageJournal
             if ($current !== null && self::sameSnapshot($current, $snapshot)) {
                 return true;
             }
-            if ($current === null || $snapshot->stateVersion === null
-                || $current->stateVersion !== $snapshot->stateVersion + 1) {
+            if ($data['kind'] === 'upgrade'
+                && !in_array('upgrading', $data['steps'], true)
+                && $current !== null && $current->state === 'upgrading'
+                && !self::ownsPreparedUpgrade($data['steps'], $snapshot, $current)) {
+                // 没有本次写入的证据却看到 upgrading，说明更可能是另一进程占有升级，
+                // 绝不能用旧快照覆盖。
+                $notes[] = PackageText::message('journal_registry_generation_mismatch');
+
+                return false;
+            }
+            $maxAdvance = $data['kind'] === 'upgrade' && in_array('upgrading', $data['steps'], true) ? 2 : 1;
+            if ($current === null || $snapshot->stateVersion === null || $current->stateVersion === null
+                || $current->stateVersion <= $snapshot->stateVersion
+                || $current->stateVersion > $snapshot->stateVersion + $maxAdvance) {
                 $notes[] = PackageText::message('journal_registry_generation_mismatch');
 
                 return false;
@@ -369,32 +542,49 @@ final class PackageJournal
     }
 
     /**
+     * 写账本与记 upgrading 步骤之间中断：准备步骤已落盘，
+     * 且现态恰好是动作前快照只做过一次「开始升级」的结果，才算本次写入。
+     *
+     * @param list<string> $steps
+     */
+    private static function ownsPreparedUpgrade(array $steps, PluginSnapshot $snapshot, PluginSnapshot $current): bool
+    {
+        return in_array('upgrade_prepared', $steps, true)
+            && !in_array('upgrade_unclaimed', $steps, true)
+            && $snapshot->stateVersion !== null
+            && $current->stateVersion === $snapshot->stateVersion + 1
+            && $current->version === $snapshot->version
+            && $current->manifestSha256 === $snapshot->manifestSha256
+            && $current->desiredState === $snapshot->desiredState
+            && $current->resumeState === ($snapshot->state === 'disabled' ? 'disabled' : 'enabled');
+    }
+
+    /**
      * 扫工作目录里未完结的 journal 逐个回滚，返回每条的恢复记录。
-     * 解析不了的 journal 不删，留人工核查。
+     * 迁移已开跑、方向未定的要查数据库才能处理，这里原样保留。
      *
      * @return list<string>
      */
     public function recoverPending(): array
     {
-        $files = glob($this->workDir . '/*.json');
-        if ($files === false) {
-            return [];
-        }
         $notes = [];
-        foreach ($files as $file) {
-            $id = basename($file, '.json');
-            $note = $this->rollback($id);
-            if ($note === null) {
-                $notes[] = 'journal 无法解析，留待人工核查：' . $file;
-                continue;
-            }
-            $notes[] = $note;
+        foreach ($this->pendingIds() as $id) {
+            $migration = $this->pendingMigration($id);
+            $notes[] = $migration === null
+                ? $this->recoverEntry($id)
+                : PackageText::message('operation_retained', ['app' => $migration['app']]);
         }
 
         return $notes;
     }
 
-    /** @return array{name: string, version: string, manifest_sha256: string, state: string, desired_state: string, uninstall_time: string|null, state_version: ?int}|null */
+    /** 回滚一条 journal 并返回恢复记录；解析不了的不删，留人工核查。 */
+    public function recoverEntry(string $id): string
+    {
+        return $this->rollback($id) ?? 'journal 无法解析，留待人工核查：' . $this->fileOf($id);
+    }
+
+    /** @return array{name: string, version: string, manifest_sha256: string, state: string, desired_state: string, uninstall_time: string|null, state_version: ?int, resume_state: ?string}|null */
     private static function encodeSnapshot(?PluginSnapshot $snapshot): ?array
     {
         if ($snapshot === null) {
@@ -409,6 +599,7 @@ final class PackageJournal
             'desired_state' => $snapshot->desiredState,
             'uninstall_time' => $snapshot->uninstallTime,
             'state_version' => $snapshot->stateVersion,
+            'resume_state' => $snapshot->resumeState,
         ];
     }
 
@@ -426,6 +617,10 @@ final class PackageJournal
         if ($uninstallTime !== null && !is_string($uninstallTime)) {
             return null;
         }
+        $resumeState = $data['resume_state'] ?? null;
+        if ($resumeState !== null && !is_string($resumeState)) {
+            return null;
+        }
 
         return new PluginSnapshot(
             $data['name'],
@@ -435,6 +630,7 @@ final class PackageJournal
             $data['desired_state'],
             $uninstallTime,
             is_int($data['state_version'] ?? null) ? $data['state_version'] : null,
+            $resumeState,
         );
     }
 
@@ -458,7 +654,7 @@ final class PackageJournal
     /**
      * 路径与包版本都不是安装代次：同一个包可以重新安装到同一路径。
      * 账本代次与原目录身份必须同时匹配，才允许旧操作碰运行目录或账本。
-     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} $data
+     * @param JournalEntry $data
      * @param list<string> $notes
      */
     private function uninstallIdentityMatches(string $id, array $data, array &$notes): bool
@@ -536,7 +732,7 @@ final class PackageJournal
      * 账本仍停在稳定已装态，且日志尚未走到 unregistered/committed/rollback。$requireMovedBackup
      * 恢复前核对现场；恢复过程中 backup 已被挪走，不能再按目录现状重算。
      *
-     * @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} $data
+     * @param JournalEntry $data
      */
     private function legacyLedgerMatches(array $data, bool $requireMovedBackup): bool
     {
@@ -648,7 +844,8 @@ final class PackageJournal
             && $left->manifestSha256 === $right->manifestSha256
             && $left->state === $right->state
             && $left->desiredState === $right->desiredState
-            && $left->uninstallTime === $right->uninstallTime;
+            && $left->uninstallTime === $right->uninstallTime
+            && $left->resumeState === $right->resumeState;
     }
 
     /**
@@ -721,7 +918,7 @@ final class PackageJournal
         return $this->workDir . '/' . $id . '.json';
     }
 
-    /** @return ?array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} */
+    /** @return ?JournalEntry */
     private function read(string $id): ?array
     {
         $file = $this->fileOf($id);
@@ -739,6 +936,51 @@ final class PackageJournal
                 $steps[] = $step;
             }
         }
+        $baseline = $data['baseline'] ?? null;
+        if ($baseline !== null) {
+            if (!is_array($baseline) || !array_is_list($baseline)
+                || !in_array($data['kind'], ['install', 'upgrade'], true)
+                || !is_string($data['app'] ?? null) || $data['app'] === ''
+                || !is_string($data['digest'] ?? null)
+                || (in_array('committed', $steps, true) && in_array('rollback', $steps, true))) {
+                return null;
+            }
+            foreach ($baseline as $version) {
+                if (!is_string($version) || preg_match('/\A[0-9]{4}\z/', $version) !== 1) {
+                    return null;
+                }
+            }
+        } elseif (($data['migration'] ?? false) === true || isset($data['target']) || in_array('migrated', $steps, true)) {
+            // 损坏的迁移基线不能降级成普通文件回滚；非迁移升级也会登记 digest，不能据此误判。
+            return null;
+        }
+        $materials = [];
+        $rawMaterials = $data['materials'] ?? [];
+        if (!is_array($rawMaterials) || ($rawMaterials !== [] && array_is_list($rawMaterials))) {
+            return null;
+        }
+        foreach ($rawMaterials as $path => $encoded) {
+            if (!is_string($path) || !is_string($encoded)) {
+                return null;
+            }
+            $materials[$path] = $encoded;
+        }
+        if ($baseline !== null && ($data['migration'] ?? false) === true && $materials === [] && in_array('migrated', $steps, true)) {
+            // 新版 journal 一旦进入迁移执行就必须带验包材料；缺失时保留人工核查，
+            // 不许退回读取可被替换的运行目录 SQL。
+            return null;
+        }
+        $requiredVersions = $data['required_versions'] ?? null;
+        if ($requiredVersions !== null) {
+            if (!is_array($requiredVersions) || !array_is_list($requiredVersions)) {
+                return null;
+            }
+            foreach ($requiredVersions as $version) {
+                if (!is_string($version) || preg_match('/\A[0-9]{4}\z/', $version) !== 1) {
+                    return null;
+                }
+            }
+        }
 
         return [
             'kind' => $data['kind'],
@@ -751,10 +993,16 @@ final class PackageJournal
             'registry_snapshot' => $data['registry_snapshot'] ?? null,
             'operation_id' => $data['operation_id'] ?? null,
             'directory_fingerprint' => $data['directory_fingerprint'] ?? null,
+            'digest' => is_string($data['digest'] ?? null) ? $data['digest'] : null,
+            'baseline' => $baseline,
+            'target' => is_string($data['target'] ?? null) ? $data['target'] : null,
+            'migration' => ($data['migration'] ?? false) === true,
+            'materials' => $materials,
+            'required_versions' => $requiredVersions,
         ];
     }
 
-    /** @param array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, operation_id: mixed, directory_fingerprint: mixed} $data */
+    /** @param JournalEntry $data */
     private function write(string $id, array $data): void
     {
         $json = json_encode($data, JSON_UNESCAPED_SLASHES);

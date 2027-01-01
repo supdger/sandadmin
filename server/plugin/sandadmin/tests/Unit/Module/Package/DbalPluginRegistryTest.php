@@ -41,6 +41,7 @@ final class DbalPluginRegistryTest extends TestCase
             . ' manifest_sha256 VARCHAR(64),'
             . ' state VARCHAR(16) NOT NULL,'
             . ' desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\','
+            . ' resume_state VARCHAR(16),'
             . ' state_version INTEGER NOT NULL DEFAULT 1,'
             . ' migration_namespace VARCHAR(64),'
             . ' uninstall_time DATETIME,'
@@ -340,6 +341,101 @@ final class DbalPluginRegistryTest extends TestCase
         self::assertTrue($this->registry->isExecutable('flow'));
         $this->registry->recordDisable('flow');
         self::assertFalse($this->registry->isExecutable('flow'));
+    }
+
+    #[DataProvider('stableStates')]
+    public function testUpgradeWindowBlocksExecutionAndFinishRestoresExactState(string $state): void
+    {
+        $this->installAs($state);
+        $snapshot = $this->registry->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        self::assertNotNull($snapshot->stateVersion);
+        $before = $snapshot->stateVersion;
+
+        $this->registry->beginUpgrade(self::APP, $snapshot);
+
+        self::assertSame('upgrading', $this->pluginState());
+        self::assertSame($state, $this->conn->fetchOne('SELECT resume_state FROM sand_system_plugin WHERE code = ?', [self::APP]));
+        self::assertFalse($this->registry->isExecutable(self::APP));
+        self::assertNull($this->registry->enabledVersion(self::APP));
+        $this->registry->recordEnable(self::APP);
+        $this->registry->recordDisable(self::APP);
+        self::assertSame('upgrading', $this->pluginState(), '启停写不得穿过 upgrading 阻断态');
+
+        $this->registry->recordInstall(self::APP, 'Hello', '0.2.0', 'y');
+        self::assertFalse($this->registry->isExecutable(self::APP));
+        $this->registry->finishUpgrade(self::APP, $snapshot, '0.2.0', 'y');
+
+        self::assertSame([$state === 'enabled' ? 'installed' : 'disabled', $state], $this->states());
+        self::assertSame($state === 'enabled', $this->registry->isExecutable(self::APP));
+        self::assertNull($this->conn->fetchOne('SELECT resume_state FROM sand_system_plugin WHERE code = ?', [self::APP]));
+        self::assertSame($before + 3, $this->stateVersion());
+
+        $this->registry->finishUpgrade(self::APP, $snapshot, '0.2.0', 'y');
+        self::assertSame($before + 3, $this->stateVersion(), '恢复重试必须幂等，不重复推进账本代次');
+    }
+
+    /** 回归：Expand 期旧行（0045 加列默认值 desired=disabled）必须能升级。
+     * 旧两态没有插件级停用动作，legacy_plugin_state_to_enabled 回填的权威口径
+     * 是旧 installed 一律按 enabled；回填要等 Contract 版本，期间升级不得卡死。 */
+    public function testLegacyInstalledRowWithDefaultDesiredStateUpgradesAsEnabled(): void
+    {
+        $this->conn->executeStatement(
+            'INSERT INTO sand_system_plugin (code, name, version, host_constraint, manifest_sha256, state)'
+            . ' VALUES (?, ?, ?, ?, ?, ?)',
+            [self::APP, 'Hello', '0.1.0', '1.0', str_repeat('a', 64), 'installed'],
+        );
+        $snapshot = $this->registry->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        self::assertSame(['installed', 'disabled'], $this->states());
+
+        $this->registry->beginUpgrade(self::APP, $snapshot);
+
+        self::assertSame('upgrading', $this->pluginState());
+        self::assertSame('enabled', $this->conn->fetchOne('SELECT resume_state FROM sand_system_plugin WHERE code = ?', [self::APP]));
+
+        $this->registry->recordInstall(self::APP, 'Hello', '0.2.0', 'y');
+        $this->registry->finishUpgrade(self::APP, $snapshot, '0.2.0', 'y');
+
+        self::assertSame(['installed', 'disabled'], $this->states(), '升级不得改写旧行启停口径，留给回填脚本收口');
+        self::assertTrue($this->registry->isExecutable(self::APP));
+    }
+
+    public function testBeginUpgradeRejectsChangedGenerationWithoutTouchingLedger(): void
+    {
+        $this->installAs('disabled');
+        $snapshot = $this->registry->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        $this->registry->recordEnable(self::APP);
+
+        try {
+            $this->registry->beginUpgrade(self::APP, $snapshot);
+            self::fail('旧快照不得把更新后的账本切进 upgrading');
+        } catch (\RuntimeException) {
+            self::assertSame(['installed', 'enabled'], $this->states());
+            self::assertTrue($this->registry->isExecutable(self::APP));
+        }
+    }
+
+    public function testFinishUpgradeRejectsWrongTargetAndCanBeRetried(): void
+    {
+        $this->installAs('enabled');
+        $snapshot = $this->registry->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        $this->registry->beginUpgrade(self::APP, $snapshot);
+        $this->registry->recordInstall(self::APP, 'Hello', '0.2.0', 'y');
+
+        try {
+            $this->registry->finishUpgrade(self::APP, $snapshot, '0.2.0', 'z');
+            self::fail('目标摘要不一致不得恢复启用态');
+        } catch (\RuntimeException) {
+            self::assertSame('upgrading', $this->pluginState());
+            self::assertFalse($this->registry->isExecutable(self::APP));
+        }
+
+        $this->registry->finishUpgrade(self::APP, $snapshot, '0.2.0', 'y');
+        self::assertSame(['installed', 'enabled'], $this->states());
+        self::assertTrue($this->registry->isExecutable(self::APP));
     }
 
     #[DataProvider('stableStates')]

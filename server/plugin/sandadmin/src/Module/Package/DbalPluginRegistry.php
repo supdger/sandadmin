@@ -49,6 +49,20 @@ final class DbalPluginRegistry implements PluginRegistry
         return $versions;
     }
 
+    /** @return list<string> */
+    public function occupiedApps(): array
+    {
+        $rows = $this->connection->fetchFirstColumn('SELECT code FROM sand_system_plugin ORDER BY code');
+        $apps = [];
+        foreach ($rows as $app) {
+            if (is_string($app) && $app !== '') {
+                $apps[] = $app;
+            }
+        }
+
+        return $apps;
+    }
+
     public function enabledVersion(string $app): ?string
     {
         $version = $this->connection->fetchOne(
@@ -62,6 +76,73 @@ final class DbalPluginRegistry implements PluginRegistry
     public function isExecutable(string $app): bool
     {
         return $this->enabledVersion($app) !== null;
+    }
+
+    public function beginUpgrade(string $app, PluginSnapshot $snapshot): void
+    {
+        $resume = self::resumeState($app, $snapshot);
+        if ($snapshot->stateVersion === null) {
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+        $changed = $this->connection->executeStatement(
+            'UPDATE sand_system_plugin SET state = \'upgrading\', resume_state = :resume,'
+            . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = :code'
+            . ' AND state = :state AND desired_state = :desired_state AND version = :version'
+            . ' AND manifest_sha256 = :sha AND state_version = :state_version AND resume_state IS NULL',
+            [
+                'code' => $app,
+                'resume' => $resume,
+                'state' => $snapshot->state,
+                'desired_state' => $snapshot->desiredState,
+                'version' => $snapshot->version,
+                'sha' => $snapshot->manifestSha256,
+                'state_version' => $snapshot->stateVersion,
+            ],
+        );
+        if ((int) $changed !== 1) {
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+    }
+
+    public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void
+    {
+        $resume = self::resumeState($app, $snapshot);
+        $row = $this->connection->fetchAssociative(
+            'SELECT version, manifest_sha256, state, resume_state, state_version FROM sand_system_plugin WHERE code = ?',
+            [$app],
+        );
+        if (!is_array($row)) {
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+        $targetMatches = $row['version'] === $version && $row['manifest_sha256'] === $manifestSha256;
+        if ($row['state'] !== 'upgrading') {
+            // committed 已落盘后，账本稳定在新版即视为结案；之后的人工启停不再回写。
+            if ($targetMatches && $row['resume_state'] === null) {
+                return;
+            }
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+        if (!$targetMatches || $row['resume_state'] !== $resume || !is_numeric($row['state_version'])) {
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+        $changed = $this->connection->executeStatement(
+            'UPDATE sand_system_plugin SET state = :state, desired_state = :desired_state, resume_state = NULL,'
+            . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = :code'
+            . ' AND state = \'upgrading\' AND resume_state = :resume AND version = :version'
+            . ' AND manifest_sha256 = :sha AND state_version = :state_version',
+            [
+                'state' => $snapshot->state,
+                'desired_state' => $snapshot->desiredState,
+                'code' => $app,
+                'resume' => $resume,
+                'version' => $version,
+                'sha' => $manifestSha256,
+                'state_version' => (int) $row['state_version'],
+            ],
+        );
+        if ((int) $changed !== 1) {
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
     }
 
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
@@ -79,7 +160,7 @@ final class DbalPluginRegistry implements PluginRegistry
                 // 不删数据的卸载留 uninstalled 行，再装只更新，不插新行；升级不碰启停字段
                 $connection->executeStatement(
                     'UPDATE sand_system_plugin SET name = :name, version = :version, manifest_sha256 = :sha,'
-                    . ($state === 'uninstalled' ? ' state = \'disabled\', desired_state = \'disabled\', uninstall_time = NULL,' : '')
+                    . ($state === 'uninstalled' ? ' state = \'disabled\', desired_state = \'disabled\', uninstall_time = NULL, resume_state = NULL,' : '')
                     . ' state_version = state_version + 1, migration_namespace = COALESCE(migration_namespace, code),'
                     . ' update_time = CURRENT_TIMESTAMP WHERE code = :code',
                     $values,
@@ -134,7 +215,7 @@ final class DbalPluginRegistry implements PluginRegistry
     public function snapshot(string $app): ?PluginSnapshot
     {
         $row = $this->connection->fetchAssociative(
-            'SELECT name, version, manifest_sha256, state, desired_state, uninstall_time, state_version FROM sand_system_plugin WHERE code = ?',
+            'SELECT name, version, manifest_sha256, state, desired_state, uninstall_time, state_version, resume_state FROM sand_system_plugin WHERE code = ?',
             [$app],
         );
         if ($row === false) {
@@ -149,6 +230,7 @@ final class DbalPluginRegistry implements PluginRegistry
             self::text($row, 'desired_state'),
             is_string($row['uninstall_time']) ? $row['uninstall_time'] : null,
             is_numeric($row['state_version']) ? (int) $row['state_version'] : null,
+            is_string($row['resume_state']) ? $row['resume_state'] : null,
         );
     }
 
@@ -161,7 +243,7 @@ final class DbalPluginRegistry implements PluginRegistry
             }
             $changed = $connection->executeStatement(
                 'UPDATE sand_system_plugin SET name = :name, version = :version, manifest_sha256 = :sha,'
-                . ' state = :state, desired_state = :desired_state, uninstall_time = :uninstall_time,'
+                . ' state = :state, desired_state = :desired_state, uninstall_time = :uninstall_time, resume_state = :resume_state,'
                 . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = :code'
                 . ($expectedStateVersion !== null ? ' AND state_version = :expected_state_version' : ''),
                 [
@@ -171,11 +253,12 @@ final class DbalPluginRegistry implements PluginRegistry
                     'state' => $snapshot->state,
                     'desired_state' => $snapshot->desiredState,
                     'uninstall_time' => $snapshot->uninstallTime,
+                    'resume_state' => $snapshot->resumeState,
                     'code' => $app,
                 ] + ($expectedStateVersion !== null ? ['expected_state_version' => $expectedStateVersion] : []),
             );
             if ($expectedStateVersion !== null && $changed !== 1) {
-                throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+                throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
             }
             $residue = new PluginResidue($connection);
             if ($snapshot->state === 'uninstalled') {
@@ -184,6 +267,21 @@ final class DbalPluginRegistry implements PluginRegistry
                 $residue->resume($app, new \DateTimeImmutable());
             }
         });
+    }
+
+
+    private static function resumeState(string $app, PluginSnapshot $snapshot): string
+    {
+        // Expand 期旧行的 desired_state 只是 0045 加的列默认值，不是停用证据：
+        // 旧两态没有插件级停用动作，权威口径（legacy_plugin_state_to_enabled 回填）
+        // 是旧 installed 一律按 enabled，回填脚本在 Contract 版本才执行，期间升级不能卡死
+        if (in_array($snapshot->state, ['enabled', 'installed'], true)) {
+            return 'enabled';
+        }
+        if ($snapshot->state === 'disabled' && $snapshot->desiredState === 'disabled') {
+            return 'disabled';
+        }
+        throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
     }
 
     /** @param array<string, mixed> $row */

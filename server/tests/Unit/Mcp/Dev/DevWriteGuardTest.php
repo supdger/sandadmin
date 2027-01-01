@@ -282,6 +282,46 @@ final class DevWriteGuardTest extends TestCase
         self::assertSame("CREATE TABLE example (id int);\n", file_get_contents($root . '/' . $up));
     }
 
+    public function testHostRetiredMigrationNumberCannotBeWrittenThroughPgsqlDirectory(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        foreach ([
+            'server/plugin/sandadmin/database/migrations/pgsql/0015_create_ai_usage.sql',
+            'server/plugin/sandadmin/database/migrations/pgsql/0015_create_ai_usage.down.sql',
+        ] as $index => $path) {
+            try {
+                $guard->registerExecution('bp-host-retired-nested-' . $index, [$path], 'tester');
+                self::fail('宿主冻结迁移号段不能借 pgsql 子目录复用：' . $path);
+            } catch (WriteGuardException $error) {
+                self::assertSame('WRITE_OUTSIDE_GENERATED_ZONE', $error->errorCode);
+                self::assertSame($path, $error->details['path'] ?? null);
+            }
+            self::assertFileDoesNotExist($root . '/' . $path);
+        }
+    }
+
+    public function testDeeplyNestedMigrationDirectoriesAreRejected(): void
+    {
+        [$root, $state] = $this->fixture();
+        $guard = new DevWriteGuard($root, $state);
+        foreach ([
+            'server/plugin/sandadmin/database/migrations/mysql/pgsql/0041_create_example.sql',
+            'server/plugin/sandadmin/database/migrations/pgsql/extra/0041_create_example.down.sql',
+            'server/plugin/sand-probe/database/migrations/mysql/pgsql/0001_create_record.sql',
+            'server/plugin/sand-probe/database/migrations/pgsql/extra/0001_create_record.down.sql',
+        ] as $index => $path) {
+            try {
+                $guard->registerExecution('bp-deep-nested-migration-' . $index, [$path], 'tester');
+                self::fail('深层嵌套迁移目录应被拒绝：' . $path);
+            } catch (WriteGuardException $error) {
+                self::assertSame('WRITE_OUTSIDE_GENERATED_ZONE', $error->errorCode);
+                self::assertSame($path, $error->details['path'] ?? null);
+            }
+            self::assertFileDoesNotExist($root . '/' . $path);
+        }
+    }
+
     public function testRollbackMigrationWithoutMatchingUpgradeIsRejected(): void
     {
         [$root, $state] = $this->fixture();

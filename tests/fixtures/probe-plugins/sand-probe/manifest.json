@@ -4,7 +4,6 @@
   "version": "0.1.0",
   "license": "MIT",
   "kernel_api_min": "1.0.0",
-  "kernel_api_max": "1.9.9",
   "databases": [
     "pgsql",
     "mysql"
@@ -49,14 +48,16 @@
       "sort": 100
     }
   ],
-  "x_n00_migration_fixture": {
-    "transitional": true,
-    "entry": "tests/fixtures/probe-plugins",
-    "release_payload": false
-  },
   "table_prefix": "sand_probe_",
   "namespace": "plugin\\sandprobe\\src",
   "source_dir": "src",
+  "migrations": {
+    "namespace": "sand-probe",
+    "directories": {
+      "pgsql": "database/migrations/pgsql",
+      "mysql": "database/migrations/mysql"
+    }
+  },
   "uninstall": {
     "data_policy": "retain",
     "purge_data_default": false

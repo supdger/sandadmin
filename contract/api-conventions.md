@@ -284,6 +284,9 @@ x-connections:
 - **数据库与迁移声明**：沿用非空 `databases`（`pgsql`/`mysql` 子集），新增结构化
   `database_requirements`（声明每驱动 `min_version` 及 `extensions.required`/`optional`），
   以及 `migrations`（`namespace` + 按方言声明 `directories`，每目录必带 `schema-contract.json`）。
+- **迁移目标连接**：当前只支持未声明 `x-connections` 的插件携带 `migrations`（落宿主连接）；
+  一旦片段声明独立命名连接且清单携带迁移，安装/升级必须拒绝。连接映射契约补齐前，严禁把
+  SQL 猜落到宿主库。
 - **兼容版本**：声明有依据的 `kernel_api_min`（同主版本向上兼容）；`kernel_api_max` 仅
   在出现真实不兼容边界时划定，禁止凭空填写 `1.9.9`；无依赖时省略 `requires` 字段。
 - **对象所有权红线**：宿主在 `sand_system_plugin_object`（唯一键：`database_identity` +

@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Package;
 
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+
 /**
  * 离线包 Ed25519 分离签名验证。签名侧车必须是带 kid 的 JSON 信封，
  * 验签按 kid 从信任根与部署方白名单选钥；吊销、未知 kid、坏信封都拒绝。
@@ -18,7 +20,7 @@ final class PackageSignature
      * 装/检包共用的验签步。verified 只在真实验签通过时为 true；
      * allowUnsigned 只豁免「完全未提供签名文件」，任何坏签名都不能被它放行。
      *
-     * @return array{verified: bool, problems: list<string>}
+     * @return array{verified: bool, kid: ?string, source: ?string, problems: list<string>, error_code: ?string}
      */
     public static function checkPackage(
         string $zipFile,
@@ -28,45 +30,94 @@ final class PackageSignature
     ): array {
         if ($signatureFile === null) {
             if ($allowUnsigned) {
-                return ['verified' => false, 'problems' => []];
+                return ['verified' => false, 'kid' => null, 'source' => null, 'problems' => [], 'error_code' => null];
             }
 
-            return ['verified' => false, 'problems' => [PackageText::message('signature_missing')]];
+            return self::reject(PackageText::message('signature_missing'));
         }
         $content = self::readFile($signatureFile);
         if ($content === null) {
-            return ['verified' => false, 'problems' => [PackageText::message('signature_unreadable')]];
+            return self::reject(PackageText::message('signature_unreadable'));
         }
         $envelope = self::decodeEnvelope($content);
         if ($envelope === null) {
-            return ['verified' => false, 'problems' => [PackageText::message('signature_malformed')]];
+            return self::reject(PackageText::message('signature_malformed'));
         }
         $kid = $envelope['kid'];
         if (!is_string($kid) || !PackageTrustKey::validKid($kid)) {
-            return ['verified' => false, 'problems' => [PackageText::message('signature_kid_invalid')]];
+            return self::reject(PackageText::message('signature_kid_invalid'));
         }
         if ($envelope['alg'] !== 'Ed25519') {
-            return ['verified' => false, 'problems' => [PackageText::message('signature_alg_invalid')]];
+            return self::reject(PackageText::message('signature_alg_invalid'));
         }
         $signature = is_string($envelope['sig']) ? self::decodeSignature($envelope['sig']) : null;
         if ($signature === null) {
-            return ['verified' => false, 'problems' => [PackageText::message('signature_value_invalid')]];
+            return self::reject(PackageText::message('signature_value_invalid'));
         }
         if ($trustedKeys->problems() !== []) {
-            return ['verified' => false, 'problems' => [PackageText::message('trust_unavailable')]];
+            return self::reject(PackageText::message('trust_unavailable'));
         }
         if ($trustedKeys->isRevoked($kid)) {
-            return ['verified' => false, 'problems' => [PackageText::message('signature_revoked_kid')]];
+            return self::reject(PackageText::message('signature_revoked_kid'));
         }
         $key = $trustedKeys->key($kid);
         if ($key === null) {
-            return ['verified' => false, 'problems' => [PackageText::message('signature_unknown_kid')]];
+            return self::reject(PackageText::message('signature_unknown_kid'));
         }
         if (!self::verifyFile($zipFile, $signature, $key->publicKey)) {
-            return ['verified' => false, 'problems' => [PackageText::message('signature_invalid')]];
+            return self::reject(PackageText::message('signature_invalid'));
         }
 
-        return ['verified' => true, 'problems' => []];
+        return [
+            'verified' => true,
+            'kid' => $key->kid,
+            'source' => $key->source,
+            'problems' => [],
+            'error_code' => null,
+        ];
+    }
+
+    /**
+     * 先校验安装包 SHA-256 摘要，再执行 Ed25519 分离验签；任一失败均零副作用拒绝。
+     *
+     * @return array{verified: bool, sha256: ?string, kid: ?string, source: ?string, problems: list<string>, error_code: ?string}
+     */
+    public static function checkPackageWithDigest(
+        string $zipFile,
+        ?string $expectedSha256,
+        ?string $signatureFile,
+        PackageTrustSet $trustedKeys,
+        bool $allowUnsigned,
+    ): array {
+        $computedSha = null;
+        if ($expectedSha256 !== null) {
+            $digest = PackageSupplyChain::verifyDigest($zipFile, $expectedSha256);
+            if (!$digest['ok']) {
+                return [
+                    'verified' => false,
+                    'sha256' => $digest['actual'],
+                    'kid' => null,
+                    'source' => null,
+                    'problems' => $digest['problems'],
+                    'error_code' => ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID,
+                ];
+            }
+            $computedSha = $digest['actual'];
+        } elseif (is_file($zipFile)) {
+            $computed = hash_file('sha256', $zipFile);
+            $computedSha = is_string($computed) ? $computed : null;
+        }
+
+        $sig = self::checkPackage($zipFile, $signatureFile, $trustedKeys, $allowUnsigned);
+
+        return [
+            'verified' => $sig['verified'],
+            'sha256' => $computedSha,
+            'kid' => $sig['kid'],
+            'source' => $sig['source'],
+            'problems' => $sig['problems'],
+            'error_code' => $sig['error_code'],
+        ];
     }
 
     /**
@@ -89,6 +140,18 @@ final class PackageSignature
         } catch (\SodiumException) {
             return false;
         }
+    }
+
+    /** @return array{verified: false, kid: null, source: null, problems: list<string>, error_code: string} */
+    private static function reject(string $problem): array
+    {
+        return [
+            'verified' => false,
+            'kid' => null,
+            'source' => null,
+            'problems' => [$problem],
+            'error_code' => ErrorCodeRegistry::PLUGIN_SIGNATURE_INVALID,
+        ];
     }
 
     /** @return array<string, mixed>|null */

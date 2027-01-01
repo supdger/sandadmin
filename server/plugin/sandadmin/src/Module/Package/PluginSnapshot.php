@@ -18,6 +18,7 @@ final readonly class PluginSnapshot
         public string $desiredState,
         public ?string $uninstallTime = null,
         public ?int $stateVersion = null,
+        public ?string $resumeState = null,
     ) {
     }
 }

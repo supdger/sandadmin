@@ -16,6 +16,7 @@ use Sandadmin\Contract\GeneratedIntegrity;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PackageJournal;
+use Sandadmin\Module\Package\PluginDatabaseFacts;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
 
@@ -61,7 +62,7 @@ class PackageRecoveryTest extends TestCase
             'CREATE TABLE sand_system_plugin ('
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(64) NOT NULL UNIQUE, name VARCHAR(64) NOT NULL,'
             . ' version VARCHAR(32) NOT NULL, host_constraint VARCHAR(32), manifest_sha256 VARCHAR(64),'
-            . ' state VARCHAR(16) NOT NULL, desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\','
+            . ' state VARCHAR(16) NOT NULL, desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\', resume_state VARCHAR(16),'
             . ' state_version INTEGER NOT NULL DEFAULT 1, migration_namespace VARCHAR(64), uninstall_time DATETIME, update_time DATETIME)',
         );
         $conn->executeStatement('CREATE TABLE sand_system_schedule (id INTEGER PRIMARY KEY, plugin_code VARCHAR(64), suspend_time DATETIME, update_time DATETIME)');
@@ -97,6 +98,54 @@ class PackageRecoveryTest extends TestCase
 
         self::assertSame('ok', $this->executor()->recover()['result']);
         $this->assertGeneration($version);
+    }
+
+    /** 回归：committed 升级的备份必须留到结案核验通过之后才清。
+     * 核验失败时旧版备份是唯一副本，先删再核会让插件永远卡在阻断态。 */
+    public function testCommittedUpgradeKeepsBackupUntilCloseVerificationPasses(): void
+    {
+        $this->installEnabled();
+        $snapshot = $this->registry->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        $this->registry->beginUpgrade(self::APP, $snapshot);
+        $journal = new PackageJournal($this->dir . '/work', $this->pluginRoot(), $this->registry);
+        $id = $journal->begin('upgrade', self::APP, 'keep', $this->pluginPath(), $snapshot);
+        $backup = $this->dir . '/work/backup-' . self::APP . '-' . $id;
+        $journal->mark($id, 'upgrading');
+        $journal->mark($id, 'staged');
+        $journal->setPaths($id, backup: $backup);
+        self::assertTrue(rename($this->pluginPath(), $backup));
+        $journal->mark($id, 'backup');
+        $this->writePlugin('0.2.0');
+        $journal->mark($id, 'placed');
+        $this->register('0.2.0');
+        $journal->mark($id, 'registered');
+        $correct = hash('sha256', (string) file_get_contents($this->pluginPath() . '/manifest.json'));
+        // 核验线索错误（譬如中断前落盘的摘要与现场不符）：结案必须失败
+        $journal->markRegistered($id, str_repeat('0', 64));
+        $journal->mark($id, 'committed');
+
+        $result = $this->executor()->recover();
+
+        self::assertSame('failed', $result['result']);
+        self::assertFileExists($this->dir . '/work/' . $id . '.json');
+        self::assertFileExists($backup . '/manifest.json', '结案核验没过之前备份必须保留');
+        self::assertFalse($this->registry->isExecutable(self::APP));
+
+        // 摘要对上之后重跑恢复：结案通过才清备份，启停按动作前快照恢复
+        $file = $this->dir . '/work/' . $id . '.json';
+        $data = json_decode((string) file_get_contents($file), true);
+        self::assertIsArray($data);
+        $data['digest'] = $correct;
+        file_put_contents($file, json_encode($data));
+
+        $result = $this->executor()->recover();
+
+        self::assertSame('ok', $result['result'], implode("\n", array_merge($result['problems'], $result['notes'])));
+        self::assertFileDoesNotExist($file);
+        self::assertDirectoryDoesNotExist($backup);
+        self::assertTrue($this->registry->isExecutable(self::APP));
+        $this->assertGeneration('0.2.0');
     }
 
     public function testInterruptedFirstInstallIsRemovedFromDirectoryAndLedger(): void
@@ -232,7 +281,7 @@ class PackageRecoveryTest extends TestCase
             $this->dir,
             $this->pluginRoot(),
             $this->dir . '/work',
-            'pgsql',
+            PluginDatabaseFacts::of('pgsql', '15.8'),
             $this->dir . '/build-manifest.json',
         );
     }

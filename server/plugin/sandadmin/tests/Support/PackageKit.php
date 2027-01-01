@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Support;
 
+use Sandadmin\Module\Package\PackageMigrationSql;
+
 /** 测试用打包助手：在临时目录现场打插件 zip，不依赖构建链。 */
 final class PackageKit
 {
@@ -25,10 +27,11 @@ final class PackageKit
             }
             $manifest = $raw;
         }
+        $entries = array_merge(self::releaseSupplyEntries($app), $entries);
         $entries['manifest.json'] = $manifest;
 
         $zip = self::openZip($file);
-        self::addTree($zip, self::fixtureDir($app), 'plugin/' . $app);
+        self::addReleaseTree($zip, self::fixtureDir($app), 'plugin/' . $app);
         foreach ($entries as $name => $content) {
             $zip->addFromString($name, $content);
         }
@@ -169,6 +172,313 @@ final class PackageKit
         return $encoded;
     }
 
+    /**
+     * 生成符合 N02 结构契约的迁移 schema-contract.json 测试样本：
+     * 文件名、sha256 与 steps 全部由真实 SQL 计算，不写假的占位结构。
+     *
+     * @param array<string, string> $sqlFiles 文件名 => SQL 内容
+     * @param list<string> $managedObjects
+     * @param array<string, array<string, mixed>> $objectsByVersion 版本 => objects 快照
+     */
+    public static function migrationSchemaContract(
+        string $app,
+        string $driver,
+        array $sqlFiles,
+        array $managedObjects,
+        array $objectsByVersion = [],
+    ): string {
+        $files = [];
+        $versions = [
+            '0000' => [
+                'complete' => true,
+                'evidence' => 'phpunit-empty-boundary',
+                'objects' => new \stdClass(),
+            ],
+        ];
+        $downTerminal = [];
+        foreach ($sqlFiles as $name => $sql) {
+            if (preg_match('/^(\d{4})_[a-z0-9_]+(\.down)?\.sql$/', $name, $match) !== 1) {
+                throw new \RuntimeException('测试迁移文件名不规范：' . $name);
+            }
+            $version = $match[1];
+            $direction = str_ends_with($name, '.down.sql') ? 'down' : 'up';
+            $files[$version] ??= ['up' => null, 'down' => null];
+            $files[$version][$direction] = [
+                'name' => $name,
+                'sha256' => hash('sha256', $sql),
+                'steps' => PackageMigrationSql::steps($sql),
+            ];
+            if ($direction === 'down') {
+                $downTerminal[$version] = str_pad((string) ((int) $version - 1), 4, '0', STR_PAD_LEFT);
+            }
+            $versions[$version] ??= [
+                'complete' => true,
+                'objects' => $objectsByVersion[$version] ?? self::defaultMigrationObjects($driver, $managedObjects, $sqlFiles),
+            ];
+        }
+
+        return json_encode([
+            'format_version' => 1,
+            'dialect' => $driver === 'mysql' ? 'mysql' : 'postgres',
+            'namespaces' => [
+                $app => [
+                    'managed_objects' => $managedObjects,
+                    'down_terminal' => $downTerminal === [] ? new \stdClass() : $downTerminal,
+                    'files' => $files,
+                    'versions' => $versions,
+                ],
+            ],
+        ], JSON_THROW_ON_ERROR | JSON_PRETTY_PRINT);
+    }
+
+    /**
+     * 生成形状贴近 N02 参考库导出的版本快照。这里不是执行结构 diff，
+     * 只让通过样本具备真实清单的列、约束、索引、触发器与序列字段。
+     *
+     * @param list<string> $managedObjects
+     * @param array<string, string> $sqlFiles
+     * @return array<string, mixed>
+     */
+    private static function defaultMigrationObjects(string $driver, array $managedObjects, array $sqlFiles): array
+    {
+        $objects = [];
+        foreach ($managedObjects as $key) {
+            if (str_starts_with($key, 'sequence:')) {
+                $objects[$key] = [
+                    'type' => 'sequence',
+                    'increment' => '1',
+                    'min' => '1',
+                    'max' => '9223372036854775807',
+                    'start' => '1',
+                    'cache' => '1',
+                    'cycle' => false,
+                    'owned_by_table' => null,
+                    'owned_by_column' => null,
+                ];
+                continue;
+            }
+            if (!str_starts_with($key, 'table:')) {
+                continue;
+            }
+            $table = substr($key, (int) strrpos($key, '.') + 1);
+            $createSql = self::findCreateTableSql($sqlFiles, $table);
+            $columns = $createSql === null ? [] : self::columnsFromCreateSql($createSql, $driver);
+            $primaryColumns = [];
+            foreach ($columns as $name => $column) {
+                if (($column['primary'] ?? false) === true) {
+                    $primaryColumns[] = $name;
+                }
+                unset($column['primary']);
+                $columns[$name] = $column;
+            }
+            $constraints = new \stdClass();
+            $indexes = new \stdClass();
+            if ($primaryColumns !== []) {
+                [$constraints, $indexes] = self::primaryKeyObjects($driver, $table, $primaryColumns);
+            }
+            if ($driver === 'mysql') {
+                $objects[$key] = [
+                    'type' => 'table',
+                    'engine' => 'InnoDB',
+                    'collation' => 'utf8mb4_bin',
+                    'comment' => null,
+                    'columns' => $columns,
+                    'constraints' => $constraints,
+                    'indexes' => $indexes,
+                    'triggers' => [],
+                ];
+            } else {
+                $objects[$key] = [
+                    'type' => 'table',
+                    'relation_kind' => 'r',
+                    'persistence' => 'p',
+                    'comment' => null,
+                    'columns' => $columns,
+                    'constraints' => $constraints,
+                    'indexes' => $indexes,
+                    'triggers' => [],
+                ];
+            }
+        }
+
+        return $objects;
+    }
+
+    /** @param array<string, string> $sqlFiles */
+    private static function findCreateTableSql(array $sqlFiles, string $table): ?string
+    {
+        foreach ($sqlFiles as $sql) {
+            if (preg_match('/^CREATE\s+(?:UNLOGGED\s+)?TABLE\s+`?' . preg_quote($table, '/') . '`?\s*\(/im', $sql) === 1) {
+                return $sql;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * 解析测试样本里的简单 CREATE TABLE 列清单；遇复杂定义只取能可靠识别的列。
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    private static function columnsFromCreateSql(string $sql, string $driver): array
+    {
+        if (preg_match('/\((.*)\)/s', $sql, $match) !== 1) {
+            return [];
+        }
+        $columns = [];
+        foreach (explode(',', $match[1]) as $part) {
+            $part = trim($part);
+            if ($part === '' || preg_match('/^(PRIMARY|UNIQUE|FOREIGN|CHECK|CONSTRAINT)\b/i', $part) === 1) {
+                continue;
+            }
+            if (preg_match('/^[`" ]*([a-z_][a-z0-9_]*)[`" ]+\s*([a-zA-Z]+(?:\s*\([^)]*\))?)/', $part, $columnMatch) !== 1) {
+                continue;
+            }
+            $name = strtolower($columnMatch[1]);
+            $type = strtolower(preg_replace('/\s+/', '', $columnMatch[2]) ?? $columnMatch[2]);
+            if ($driver !== 'mysql' && $type === 'int') {
+                $type = 'integer';
+            }
+            $primary = preg_match('/\bPRIMARY\s+KEY\b/i', $part) === 1;
+            $column = [
+                'type' => $type,
+                'nullable' => !$primary && preg_match('/\bNOT\s+NULL\b/i', $part) !== 1,
+                'default' => null,
+                'collation' => null,
+                'comment' => null,
+                'primary' => $primary,
+            ];
+            if ($driver === 'mysql') {
+                $column['extra'] = '';
+                $column['generation'] = null;
+            } else {
+                $column['identity'] = '';
+                $column['generated'] = '';
+            }
+            $columns[$name] = $column;
+        }
+
+        return $columns;
+    }
+
+    /**
+     * @param list<string> $columns
+     * @return array{0: array<string, mixed>, 1: array<string, mixed>}
+     */
+    private static function primaryKeyObjects(string $driver, string $table, array $columns): array
+    {
+        $columnNames = implode(', ', $columns);
+        if ($driver === 'mysql') {
+            $keys = [];
+            foreach ($columns as $column) {
+                $keys[] = ['column' => $column, 'direction' => 'A', 'expression' => null, 'prefix_length' => null];
+            }
+
+            return [
+                [
+                    'PRIMARY' => [
+                        'type' => 'primary_key',
+                        'columns' => $columns,
+                        'referenced_table' => null,
+                        'referenced_columns' => [],
+                        'update_rule' => null,
+                        'delete_rule' => null,
+                        'check_clause' => null,
+                        'enforced' => true,
+                    ],
+                ],
+                [
+                    'PRIMARY' => [
+                        'type' => 'btree',
+                        'unique' => true,
+                        'visible' => true,
+                        'keys' => $keys,
+                    ],
+                ],
+            ];
+        }
+
+        $name = $table . '_pkey';
+
+        return [
+            [
+                $name => [
+                    'type' => 'primary_key',
+                    'definition' => 'PRIMARY KEY (' . $columnNames . ')',
+                    'referenced_table' => null,
+                    'deferrable' => false,
+                    'initially_deferred' => false,
+                    'validated' => true,
+                ],
+            ],
+            [
+                $name => [
+                    'definition' => 'CREATE UNIQUE INDEX ' . $name . ' ON public.' . $table . ' USING btree (' . $columnNames . ')',
+                    'method' => 'btree',
+                    'predicate' => null,
+                    'primary' => true,
+                    'unique' => true,
+                    'valid' => true,
+                    'ready' => true,
+                ],
+            ],
+        ];
+    }
+
+    /** @return array<string, string> */
+    private static function releaseSupplyEntries(string $app): array
+    {
+        return [
+            'composer.lock' => json_encode([
+                'content-hash' => str_repeat('a', 32),
+                'packages' => [],
+                'packages-dev' => [],
+            ], JSON_THROW_ON_ERROR),
+            'sbom.cdx.json' => json_encode([
+                'bomFormat' => 'CycloneDX',
+                'specVersion' => '1.5',
+                'version' => 1,
+                'metadata' => ['component' => ['name' => $app]],
+                'components' => [],
+            ], JSON_THROW_ON_ERROR),
+            'LICENSE' => "MIT License\n\nTest fixture license text.\n",
+        ];
+    }
+
+    /**
+     * 夹具目录在磁盘上保留 kernel_api 旧布局，打进发行 zip 时按 D02 转成 src/：
+     * 这样契约构建测试继续覆盖旧夹具，包准入测试拿到的却是真实标准发行布局。
+     */
+    private static function addReleaseTree(\ZipArchive $zip, string $dir, string $prefix): void
+    {
+        $items = scandir($dir);
+        if ($items === false) {
+            throw new \RuntimeException('无法读取目录 ' . $dir);
+        }
+        foreach ($items as $item) {
+            if ($item === '.' || $item === '..' || $item === 'manifest.json' || $item === 'manifest-bad.json') {
+                continue;
+            }
+            $path = $dir . '/' . $item;
+            $releaseItem = $item === 'app' ? 'src' : $item;
+            if (is_dir($path)) {
+                self::addReleaseTree($zip, $path, $prefix . '/' . $releaseItem);
+                continue;
+            }
+            $content = file_get_contents($path);
+            if (!is_string($content)) {
+                throw new \RuntimeException('无法读取夹具文件 ' . $path);
+            }
+            if (str_ends_with($item, '.php')) {
+                $content = str_replace('plugin\\sandhello\\app', 'plugin\\sandhello\\src', $content);
+            }
+            if (!$zip->addFromString($prefix . '/' . $releaseItem, $content)) {
+                throw new \RuntimeException('无法加入 zip 条目 ' . $item);
+            }
+        }
+    }
+
     private static function openZip(string $file): \ZipArchive
     {
         $zip = new \ZipArchive();
@@ -179,22 +489,4 @@ final class PackageKit
         return $zip;
     }
 
-    private static function addTree(\ZipArchive $zip, string $dir, string $prefix): void
-    {
-        $items = scandir($dir);
-        if ($items === false) {
-            throw new \RuntimeException('无法读取目录 ' . $dir);
-        }
-        foreach ($items as $item) {
-            if ($item === '.' || $item === '..') {
-                continue;
-            }
-            $path = $dir . '/' . $item;
-            if (is_dir($path)) {
-                self::addTree($zip, $path, $prefix . '/' . $item);
-            } elseif (!$zip->addFile($path, $prefix . '/' . $item)) {
-                throw new \RuntimeException('无法加入 zip 条目 ' . $item);
-            }
-        }
-    }
 }

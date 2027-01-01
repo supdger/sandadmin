@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace plugin\sandprobe\src\Service;
+namespace plugin\sandprobeconflict\src\Service;
 
 final class ExampleService
 {
