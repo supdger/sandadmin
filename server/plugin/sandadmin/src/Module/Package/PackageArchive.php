@@ -35,9 +35,9 @@ final class PackageArchive
     private const MANIFEST_MAX_BYTES = 1048576;
 
     /**
-     * migrations 判定口径：manifest.json 必须先显式声明 migrations，
-     * 迁移文件只能放在插件 database/migrations/ 契约目录内，且仅允许
-     * 声明式 SQL 与 schema-contract.json；未声明却携带迁移文件同样拒绝。
+     * migrations 判定口径（1.0 不支持带数据库迁移的插件包）：zip 任一条目路径含
+     * migrations 目录段即拒（不限 payload 子树，口径零歧义），manifest.json
+     * 显式声明非空 migrations 字段同样拒（空数组视为未声明）。都在内存目录项
      * 扫描阶段命中，早于 extract 零副作用；命中时 error_code 固定为
      * PLUGIN_MIGRATIONS_FORBIDDEN，其余问题为 null。
      *
@@ -121,7 +121,12 @@ final class PackageArchive
         }
         $manifest = $parsed['manifest'];
 
+        // manifest 显式声明 migrations 也是迁移内容：parse 不消费未知字段，这里单独看一眼
         $decodedManifest = json_decode($rawManifest, true);
+        if (is_array($decodedManifest) && !empty($decodedManifest['migrations'])) {
+            $problems[] = PackageText::message('archive_migrations_unsupported', ['subject' => 'manifest.json migrations']);
+            $errorCode = ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN;
+        }
 
         $hasPluginTree = false;
         $hasServerTree = false;
@@ -142,56 +147,6 @@ final class PackageArchive
             $payload = 'server/';
         } else {
             $problems[] = '安装包缺少插件载荷：既无 plugin/' . $manifest->app . '/ 也无 server/ 子树';
-        }
-        $migrationSpec = is_array($decodedManifest) ? $decodedManifest['migrations'] ?? null : null;
-        $migrationDeclared = $migrationSpec !== null && $migrationSpec !== [];
-        $migrationRoots = [];
-        if ($payload === 'plugin/' . $manifest->app . '/') {
-            $migrationRoots[] = 'plugin/' . $manifest->app . '/database/migrations/';
-        }
-        if ($payload === 'server/') {
-            $migrationRoots[] = 'server/plugin/' . $manifest->app . '/database/migrations/';
-        }
-        $hasMigrationEntries = false;
-        foreach ($names as $name) {
-            if (!self::isMigrationsEntry($name)) {
-                continue;
-            }
-            if (!$migrationDeclared) {
-                $problems[] = 'migration file requires manifest migrations declaration: ' . $name;
-                $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
-                continue;
-            }
-            $inside = false;
-            foreach ($migrationRoots as $root) {
-                if (str_starts_with($name, $root)) {
-                    $inside = true;
-                    break;
-                }
-            }
-            if (!$inside) {
-                $problems[] = 'migration file must stay inside declared database/migrations directory: ' . $name;
-                $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
-                continue;
-            }
-            if (!str_ends_with($name, '/')) {
-                $hasMigrationEntries = true;
-                $lower = strtolower($name);
-                if (!str_ends_with($lower, '.sql') && !str_ends_with($lower, 'schema-contract.json')) {
-                    $problems[] = 'migration directory allows only declarative SQL and schema-contract.json: ' . $name;
-                    $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
-                }
-            }
-        }
-        if ($migrationDeclared && !$hasMigrationEntries) {
-            $problems[] = 'manifest declares migrations but package has no migration file or schema-contract.json';
-            $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
-        }
-        if ($migrationDeclared && $payload !== null) {
-            foreach (self::migrationProblems($migrationSpec, $manifest, $names, $payload, $migrationRoots) as $issue) {
-                $problems[] = $issue;
-                $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
-            }
         }
         $zip->close();
 
@@ -349,6 +304,11 @@ final class PackageArchive
             if (in_array(strtolower($segment), self::BANNED_SEGMENTS, true)) {
                 return 'zip 条目含禁带目录 ' . $segment . '/：' . $name;
             }
+            // migrations 段单独成条：拒因不是「禁带文件」而是「1.0 不支持」，
+            // inspect 据此回填 error_code，文案要让安装方看懂；名单比较大小写归一
+            if (strtolower($segment) === 'migrations') {
+                return PackageText::message('archive_migrations_unsupported', ['subject' => $name]);
+            }
         }
         if (in_array($baseLower, self::BANNED_FILES, true)) {
             return 'zip 条目含禁带迁移脚本：' . $name;
@@ -364,49 +324,6 @@ final class PackageArchive
     }
 
     /** 条目路径是否含 migrations 目录段（目录项自身也算；大小写归一）。 */
-    /**
-     * 声明写错时执行器会找不到目录；必须在安装前拒绝，不能当作没有迁移继续发布。
-     *
-     * @param list<string> $names
-     * @param list<string> $roots
-     * @return list<string>
-     */
-    private static function migrationProblems(mixed $spec, PluginPackageManifest $manifest, array $names, string $payload, array $roots): array
-    {
-        $directories = is_array($spec) ? $spec['directories'] ?? null : null;
-        if (!is_array($directories) || array_is_list($directories)) {
-            return ['manifest migrations must declare directories keyed by database'];
-        }
-        if (array_key_exists('namespace', $spec) && !is_string($spec['namespace'])) {
-            return ['manifest migrations.namespace must be a string'];
-        }
-        $problems = [];
-        $covered = [];
-        foreach ($directories as $database => $directory) {
-            $path = is_string($directory) ? $payload . $directory . '/' : '';
-            $inside = array_filter($roots, static fn (string $root): bool => str_starts_with($path, $root)) !== [];
-            if (!in_array($database, ['pgsql', 'mysql'], true) || !$inside || self::entryProblem($path . 'schema-contract.json') !== null) {
-                $problems[] = 'manifest migrations.directories entry is invalid: ' . $database;
-                continue;
-            }
-            $covered[$database] = $path;
-        }
-        foreach ($manifest->databases as $database) {
-            $path = $covered[$database] ?? null;
-            if ($path === null || !in_array($path . 'schema-contract.json', $names, true)) {
-                $problems[] = 'manifest migrations directory or schema-contract.json is missing for ' . $database;
-            }
-        }
-        foreach ($names as $name) {
-            if (self::isMigrationsEntry($name) && !str_ends_with($name, '/')
-                && !in_array(dirname($name) . '/', $covered, true)) {
-                $problems[] = 'migration file is outside the declared directories: ' . $name;
-            }
-        }
-
-        return $problems;
-    }
-
     private static function isMigrationsEntry(string $name): bool
     {
         try {

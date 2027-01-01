@@ -18,6 +18,8 @@ final class MigrationJournal
 {
     public const TABLE = 'sand_system_migration_attempt';
 
+    private const OPERATION_CHECK = 'ck_sand_system_migration_attempt_operation';
+
     private ?MigrationDialect $dialect = null;
 
     public function __construct(private readonly Connection $conn)
@@ -74,6 +76,33 @@ final class MigrationJournal
             }
         }
         $this->assertReadableShape();
+    }
+
+    /**
+     * 早期版本建的意图表用约束把基线接管限定在 0001。
+     * 表不存在时随后会按当前定义新建，视为可登记。
+     */
+    public function acceptsPrefixAdoption(): bool
+    {
+        if (!$this->exists()) {
+            return true;
+        }
+        $definition = $this->dialect() === MigrationDialect::Postgres
+            ? $this->conn->fetchOne(
+                'SELECT pg_get_constraintdef(con.oid) FROM pg_constraint con'
+                . ' JOIN pg_class c ON c.oid = con.conrelid'
+                . ' JOIN pg_namespace n ON n.oid = c.relnamespace'
+                . ' WHERE n.nspname = current_schema() AND c.relname = :table AND con.conname = :name',
+                ['table' => self::TABLE, 'name' => self::OPERATION_CHECK],
+            )
+            : $this->conn->fetchOne(
+                'SELECT check_clause FROM information_schema.check_constraints'
+                . ' WHERE constraint_schema = DATABASE() AND constraint_name = :name',
+                ['name' => self::OPERATION_CHECK],
+            );
+
+        return is_string($definition) && str_contains($definition, 'adopt_baseline')
+            && !str_contains($definition, '0001');
     }
 
     public function insertPrepared(MigrationAttempt $attempt): void

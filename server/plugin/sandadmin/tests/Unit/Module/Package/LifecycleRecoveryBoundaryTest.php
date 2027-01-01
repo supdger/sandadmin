@@ -9,10 +9,8 @@ namespace Sandadmin\Tests\Unit\Module\Package;
 
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
-use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
-use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\LeaseHeartbeat;
 use Sandadmin\Module\Package\LifecycleException;
@@ -20,47 +18,10 @@ use Sandadmin\Module\Package\LifecycleTask;
 use Sandadmin\Module\Package\RunnerMigrationPort;
 use Sandadmin\Tests\Support\FileKit;
 
-/** 迁移失败结算、租约心跳与接管后旧执行器写入拒绝。 */
+/** 迁移边界判断、租约心跳与接管后旧执行器写入拒绝。 */
 final class LifecycleRecoveryBoundaryTest extends TestCase
 {
     private const PUBLIC_ID = '11111111-1111-4111-8111-111111111111';
-
-    /** @return iterable<string, array{bool, bool, list<string>|null, list<string>|null, list<string>, bool}> */
-    public static function failureCases(): iterable
-    {
-        yield 'pg first migration fails' => [true, false, [], [], [], false];
-        yield 'pg first committed, second fails' => [true, false, [], ['0001'], ['0001'], true];
-        yield 'pg upgrade keeps older rows out' => [true, false, ['0001'], ['0001'], [], false];
-        yield 'pg commit result unknown' => [true, true, [], [], [], true];
-        yield 'pg ledger unreadable' => [true, false, [], null, [], true];
-        yield 'mysql implicit commit' => [false, false, [], [], [], true];
-    }
-
-    /**
-     * @param list<string>|null $before
-     * @param list<string>|null $after null 表示账本不可读
-     * @param list<string> $applied
-     */
-    #[DataProvider('failureCases')]
-    public function testMigrationFailureIsSettledByTheActualLedger(
-        bool $transactionalDdl,
-        bool $commitUnknown,
-        ?array $before,
-        ?array $after,
-        array $applied,
-        bool $unconfirmed,
-    ): void {
-        $error = new \RuntimeException('wrapped', 0, new MigrationFailedException('failed', 0, null, $commitUnknown));
-
-        $settled = RunnerMigrationPort::settleFailure($transactionalDdl, $error, $before, [
-            'committed' => $after === null ? null : $after !== [],
-            'versions' => $after ?? [],
-            'problems' => [],
-        ]);
-
-        self::assertSame($applied, $settled['applied']);
-        self::assertSame($unconfirmed, $settled['unconfirmed']);
-    }
 
     public function testOnlyVersionsAddedSinceTheBoundaryCountAsCommitted(): void
     {

@@ -10,22 +10,15 @@ namespace Sandadmin\Module\Package;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
-use Sandadmin\Infra\Migration\Exception\MigrationException;
-use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
-use Sandadmin\Infra\Migration\ManualRecoveryPoint;
-use Sandadmin\Infra\Migration\MigrationCatalog;
-use Sandadmin\Infra\Migration\MigrationJournal;
-use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
+use Sandadmin\Infra\Migration\MigrationJournal;
+use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationLock;
-use Sandadmin\Infra\Migration\MigrationRunner;
-use Sandadmin\Infra\Migration\MigrationSchema;
-use Sandadmin\Infra\Migration\RecoveryPointProvider;
 
 /**
- * 正式迁移端口：把插件声明式迁移交给宿主 MigrationRunner 在固定物理会话执行。
- * L3 锁由本端口先取得并传给 Runner；Runner 不提前释放，releaseLock 统一结案并弃用会话。
+ * 正式迁移端口。1.0 没有给插件登记受限的独立账号，用宿主账号执行插件 SQL 等于交出整个宿主库，
+ * 因此这里不执行任何插件迁移：带迁移的插件一律拒绝，恢复时只读迁移账本核对现场。
  */
 final class RunnerMigrationPort implements MigrationPort
 {
@@ -35,22 +28,8 @@ final class RunnerMigrationPort implements MigrationPort
     /** @var array<string, string> */
     private array $databaseIdentities = [];
 
-    public function __construct(
-        private readonly MigrationConnectionFactory $connectionFactory,
-        private readonly RecoveryPointProvider $recoveryPoint,
-        private readonly string $actor,
-    ) {
-    }
-
-    public static function manualRecoveryPoint(string $reference): RecoveryPointProvider
+    public function __construct(private readonly MigrationConnectionFactory $connectionFactory)
     {
-        return new ManualRecoveryPoint($reference);
-    }
-
-    /** 当前执行器权威装配的恢复点引用；非法引用会由 Provider 抛错，绝不宽容。 */
-    public function recoveryPointReference(): string
-    {
-        return $this->recoveryPoint->describe();
     }
 
     public function acquireLock(string $connectionName): void
@@ -93,7 +72,11 @@ final class RunnerMigrationPort implements MigrationPort
         }
     }
 
-    /** @param array<string, mixed> $context */
+    /**
+     * 安装包在检查阶段就会因为带迁移被拒；这里是最后一道闸，清单读不出时同样不放行。
+     *
+     * @param array<string, mixed> $context
+     */
     public function migrate(
         string $app,
         string $namespace,
@@ -101,131 +84,21 @@ final class RunnerMigrationPort implements MigrationPort
         string $driver,
         array $context = [],
     ): MigrationReceipt {
-        $connectionName = is_string($context['connection'] ?? null) ? $context['connection'] : 'default';
-        try {
-            $this->acquireLock($connectionName);
-        } catch (LifecycleException $error) {
-            return new MigrationReceipt($namespace, '', $driver, false, [], [], false, false, $error->errorCode, $error->getMessage());
-        }
-        $held = $this->locks[$connectionName];
-        $conn = $held['conn'];
-        $versionsBefore = null;
-        $runner = null;
-        try {
-            $dialect = MigrationDialect::fromConnection($conn);
-            $migrationDir = $this->resolveMigrationDirectory($pluginPath, $driver, $namespace);
-            if ($migrationDir === null) {
-                return new MigrationReceipt($namespace, '', $driver, true);
-            }
-            $catalog = MigrationCatalog::load([$namespace => $migrationDir]);
-            $schema = MigrationSchema::fromFile($migrationDir . '/schema-contract.json', $dialect);
-            $files = $catalog->forNamespace($namespace);
-            if ($files === []) {
-                throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['migration directory contains no migration files']);
-            }
-            $sqlProblems = PluginMigrationSqlValidator::forPlugin($app, $dialect)->catalogProblems($catalog);
-            if ($sqlProblems !== []) {
-                throw new LifecycleException(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, 'migrate', $sqlProblems);
-            }
-            $before = $this->appliedBoundary($schema, $namespace, $conn, $dialect);
-            $ledger = new MigrationLedger($conn);
-            $versionsBefore = $ledger->exists() ? $this->appliedUpVersions($ledger, $namespace) : [];
-            $runner = $this->runner($held, $catalog, $schema);
-            $result = $runner->upgrade();
-            $afterVersion = $this->highestExecutedVersion($result['executed'], $before);
-            $owned = [];
-            if ($afterVersion !== null) {
-                $owned = $this->ownershipFromSchema(
-                    $schema,
-                    $namespace,
-                    $before,
-                    $afterVersion,
-                    $app,
-                    $connectionName,
-                    $this->databaseIdentity($conn, $dialect),
-                    is_int($context['request_id'] ?? null) ? (int) $context['request_id'] : null,
-                );
-            }
-
-            return new MigrationReceipt(
-                namespace: $namespace,
-                batchId: $result['batch_id'] ?? '',
-                driver: $driver,
-                succeeded: true,
-                appliedVersions: array_map(
-                    static fn(array $row): string => $row['version'],
-                    $result['executed'],
-                ),
-                ownedObjects: $owned,
-                rolledBack: false,
-                unconfirmedResidue: false,
-            );
-        } catch (\Throwable $error) {
-            try {
-                $transactionalDdl = MigrationDialect::fromConnection($conn) === MigrationDialect::Postgres;
-            } catch (\Throwable) {
-                $transactionalDdl = false;
-            }
-            if ($transactionalDdl && $runner !== null && !self::commitUnknown($error)) {
-                try {
-                    $this->abortOpenAttempts($runner, $conn, $namespace);
-                } catch (\Throwable) {
-                    // 意图仍开放，下面的账本读数会据此判为结果不明
-                }
-            }
-            $after = $versionsBefore === null ? null : $this->inspectAppliedMigrations($namespace, $connectionName);
-            // 意图先于任何迁移 SQL 落库：账本可读、没有本插件的开放意图且版本未变，说明一条语句都没执行
-            $nothingStarted = $after === null || ($after['committed'] !== null && $after['versions'] === $versionsBefore);
-            $settled = self::settleFailure($transactionalDdl || $nothingStarted, $error, $versionsBefore, $after);
-            $unconfirmed = $settled['unconfirmed'];
-
-            return new MigrationReceipt(
-                namespace: $namespace,
-                batchId: '',
-                driver: $driver,
-                succeeded: false,
-                appliedVersions: $settled['applied'],
-                rolledBack: !$unconfirmed,
-                unconfirmedResidue: $unconfirmed,
-                errorCode: $unconfirmed
-                    ? ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED
-                    : ($error instanceof LifecycleException ? $error->errorCode : ErrorCodeRegistry::INTERNAL_ERROR),
-                detail: $error->getMessage(),
-            );
-        }
-    }
-
-    /**
-     * 迁移失败后的结算：逐份迁移独立提交，事务性 DDL 只回滚失败的那一份。
-     * 只有账本可读、本次没有新增已提交版本且提交结果确定时，才允许声称已回滚。
-     *
-     * @param bool $transactionalDdl 失败的语句已随事务回滚，或可确认从未执行
-     * @param list<string>|null $versionsBefore 执行前账本已应用版本；null 表示尚未开始执行任何迁移
-     * @param array{committed: ?bool, versions: list<string>, problems: list<string>}|null $after 失败后经独立连接读到的账本
-     * @return array{applied: list<string>, unconfirmed: bool}
-     */
-    public static function settleFailure(bool $transactionalDdl, \Throwable $error, ?array $versionsBefore, ?array $after): array
-    {
-        $readable = $after === null || $after['committed'] !== null;
-        $applied = $versionsBefore === null || $after === null
-            ? []
-            : array_values(array_diff($after['versions'], $versionsBefore));
-
-        return [
-            'applied' => $applied,
-            'unconfirmed' => !$transactionalDdl || self::commitUnknown($error) || !$readable || $applied !== [],
-        ];
-    }
-
-    private static function commitUnknown(\Throwable $error): bool
-    {
-        for ($cause = $error; $cause !== null; $cause = $cause->getPrevious()) {
-            if ($cause instanceof MigrationFailedException && $cause->commitUnknown) {
-                return true;
-            }
+        $raw = is_file($pluginPath . '/manifest.json') ? file_get_contents($pluginPath . '/manifest.json') : false;
+        $manifest = is_string($raw) ? json_decode($raw, true) : null;
+        if (is_array($manifest) && empty($manifest['migrations']) && !file_exists($pluginPath . '/database/migrations')) {
+            return new MigrationReceipt($namespace, '', $driver, true);
         }
 
-        return false;
+        return new MigrationReceipt(
+            namespace: $namespace,
+            batchId: '',
+            driver: $driver,
+            succeeded: false,
+            rolledBack: true,
+            errorCode: ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN,
+            detail: PackageText::message('archive_migrations_unsupported', ['subject' => $app]),
+        );
     }
 
     /**
@@ -271,61 +144,6 @@ final class RunnerMigrationPort implements MigrationPort
         if ($dialect === MigrationDialect::Postgres) {
             $conn->executeStatement('SET search_path TO public');
         }
-    }
-
-    /**
-     * 恢复时为中断留下的开放意图结案；须先持有该连接的迁移锁。
-     * 结构与账本都停在原边界的才撤销；MySQL 的 DDL 先于账本提交，结构已到终态的补记账。
-     * 两者都证明不了时抛错，意图保持开放。
-     */
-    public function settleAttempts(string $namespace, string $pluginPath, string $connectionName): void
-    {
-        $this->acquireLock($connectionName);
-        $held = $this->locks[$connectionName];
-        $dialect = MigrationDialect::fromConnection($held['conn']);
-        $migrationDir = $this->resolveMigrationDirectory($pluginPath, $dialect === MigrationDialect::Postgres ? 'pgsql' : 'mysql', $namespace);
-        if ($migrationDir === null) {
-            return;
-        }
-        $runner = $this->runner($held, MigrationCatalog::load([$namespace => $migrationDir]), MigrationSchema::fromFile($migrationDir . '/schema-contract.json', $dialect));
-        try {
-            $this->abortOpenAttempts($runner, $held['conn'], $namespace);
-        } catch (MigrationException $error) {
-            if ($dialect !== MigrationDialect::Mysql) {
-                throw $error;
-            }
-            foreach ((new MigrationJournal($held['conn']))->openAttempts() as $attempt) {
-                if ($attempt->namespace === $namespace) {
-                    $runner->reconcile($attempt->id, 'finalize', 'package-ops-terminal-' . $attempt->id);
-                }
-            }
-        }
-    }
-
-    /** 结案前由 Runner 核对账本与实际结构都停在原边界，对不上即抛错并保留意图。 */
-    private function abortOpenAttempts(MigrationRunner $runner, Connection $conn, string $namespace): void
-    {
-        foreach ((new MigrationJournal($conn))->openAttempts() as $attempt) {
-            if ($attempt->namespace === $namespace) {
-                $runner->reconcile($attempt->id, 'abort', 'package-ops-rolled-back-' . $attempt->id);
-            }
-        }
-    }
-
-    /** @param array{conn: Connection, lock: MigrationLock} $held */
-    private function runner(array $held, MigrationCatalog $catalog, MigrationSchema $schema): MigrationRunner
-    {
-        return new MigrationRunner(
-            $held['conn'],
-            $catalog,
-            $this->recoveryPoint,
-            $this->actor,
-            $schema,
-            MigrationDownPolicy::production(),
-            null,
-            $held['lock'],
-            false,
-        );
     }
 
     /** @return list<string> */
@@ -428,165 +246,6 @@ final class RunnerMigrationPort implements MigrationPort
         } catch (\Throwable) {
             return false;
         }
-    }
-
-    /** @return array<string, mixed> */
-    private function pluginManifest(string $pluginPath): array
-    {
-        $raw = is_file($pluginPath . '/manifest.json') ? file_get_contents($pluginPath . '/manifest.json') : false;
-        $decoded = is_string($raw) ? json_decode($raw, true) : null;
-
-        if (!is_array($decoded) || array_is_list($decoded)) {
-            throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['plugin manifest is missing or unreadable']);
-        }
-        $manifest = [];
-        foreach ($decoded as $key => $value) {
-            if (is_string($key)) {
-                $manifest[$key] = $value;
-            }
-        }
-
-        return $manifest;
-    }
-
-    private function resolveMigrationDirectory(string $pluginPath, string $driver, string $namespace): ?string
-    {
-        $manifest = $this->pluginManifest($pluginPath);
-        $migrations = $manifest['migrations'] ?? null;
-        if (($migrations === null || $migrations === []) && !is_dir($pluginPath . '/database/migrations')) {
-            return null;
-        }
-        // 写错的声明或没声明的迁移文件都不能当作「没有迁移」跳过
-        if (!is_array($migrations) || $migrations === []) {
-            throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['migration declaration is invalid or missing while migration files exist']);
-        }
-        if (is_string($migrations['namespace'] ?? null) && $migrations['namespace'] !== $namespace) {
-            throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['migration namespace does not match manifest declaration']);
-        }
-        $directories = is_array($migrations['directories'] ?? null) ? $migrations['directories'] : [];
-        $dialectKey = $driver === 'pgsql' ? 'pgsql' : 'mysql';
-        $candidates = [];
-        foreach ([$dialectKey, $driver === 'pgsql' ? 'postgres' : 'mysql', 'default'] as $key) {
-            $item = $directories[$key] ?? null;
-            if (is_string($item)) {
-                $candidates[] = $item;
-            } elseif (is_array($item)) {
-                foreach ($item as $one) {
-                    if (is_string($one)) {
-                        $candidates[] = $one;
-                    }
-                }
-            }
-        }
-        foreach ($candidates as $relative) {
-            $dir = $pluginPath . '/' . trim(str_replace('\\', '/', $relative), '/');
-            if (!is_dir($dir) || !is_file($dir . '/schema-contract.json')) {
-                continue;
-            }
-            // 软链接或 .. 会把执行的 SQL 指到签名载荷之外
-            $root = realpath($pluginPath);
-            if ($root === false || realpath($dir) !== $root . '/' . trim(str_replace('\\', '/', $relative), '/')) {
-                throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['migration directory must be a real path inside the plugin']);
-            }
-
-            return $dir;
-        }
-
-        throw new LifecycleException(
-            ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID,
-            'migrate',
-            ['manifest declares migrations but dialect directory or schema-contract.json is missing'],
-        );
-    }
-
-    private function appliedBoundary(MigrationSchema $schema, string $namespace, Connection $conn, MigrationDialect $dialect): string
-    {
-        // 结构清单要求 0000 空边界；正式账本由 Runner 自己核验。所有权差异只需上一已执行版本，
-        // 这里复用账本读取器，读不到时按 0000，让 Runner 的一致性检查继续兜底。
-        try {
-            $highest = '0000';
-            foreach ((new MigrationLedger($conn))->rows() as $row) {
-                if ($row->namespace === $namespace && $row->status === 'applied' && strcmp($row->version, $highest) > 0) {
-                    $highest = $row->version;
-                }
-            }
-
-            return $highest;
-        } catch (\Throwable) {
-            // 账本尚未创建时首批迁移从 0000 开始
-        }
-
-        return '0000';
-    }
-
-    /** @param list<array{namespace: string, version: string, execution_ms: int}> $executed */
-    private function highestExecutedVersion(array $executed, string $before): ?string
-    {
-        $highest = $before;
-        foreach ($executed as $row) {
-            if (strcmp($row['version'], $highest) > 0) {
-                $highest = $row['version'];
-            }
-        }
-
-        return $highest !== $before ? $highest : null;
-    }
-
-    /**
-     * @return list<OwnershipRecord>
-     */
-    private function ownershipFromSchema(
-        MigrationSchema $schema,
-        string $namespace,
-        string $before,
-        string $after,
-        string $app,
-        string $connectionName,
-        string $databaseIdentity,
-        ?int $requestId,
-    ): array {
-        $beforeObjects = $schema->expectedObjects($namespace, $before);
-        $afterObjects = $schema->expectedObjects($namespace, $after);
-        $created = [];
-        foreach ($afterObjects as $key => $definition) {
-            if (!array_key_exists($key, $beforeObjects)) {
-                $created[$key] = $definition;
-            }
-        }
-        $records = [];
-        foreach ($created as $key => $definition) {
-            $parsed = $this->parseObjectKey($key);
-            if ($parsed === null) {
-                continue;
-            }
-            [$type, $schemaName, $objectName] = $parsed;
-            $encoded = json_encode($definition, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-            $records[] = new OwnershipRecord(
-                pluginCode: $app,
-                connectionName: $connectionName,
-                databaseIdentity: $databaseIdentity,
-                schemaName: $schemaName,
-                objectType: $type,
-                objectName: $objectName,
-                migrationNamespace: $namespace,
-                migrationVersion: $after,
-                definitionHash: hash('sha256', is_string($encoded) ? $encoded : ''),
-                createdRequestId: $requestId,
-                ownershipState: OwnershipRecord::STATE_ACTIVE,
-            );
-        }
-
-        return $records;
-    }
-
-    /** @return array{string, string, string}|null */
-    private function parseObjectKey(string $key): ?array
-    {
-        if (preg_match('/^(table|view|sequence|index):([^.]+)\.(.+)$/', $key, $match) !== 1) {
-            return null;
-        }
-
-        return [$match[1], $match[2], $match[3]];
     }
 
     private function databaseIdentity(Connection $conn, MigrationDialect $dialect): string

@@ -202,7 +202,7 @@ try {
             'backfill' => $file->hasBackfill() ? [
                 'name' => $file->backfillName,
                 'sha256' => $file->backfillChecksum(),
-                'steps' => MigrationSchema::stepsForSql($file->backfillSql(), $file->version, $file->backfillDirection ?? 'up', $dialect, true),
+                'steps' => MigrationSchema::stepsForSql($file->backfillSql(), $file->version, $file->backfillDirection ?? 'up', $dialect, 'host', true),
             ] : null,
         ];
     }
@@ -257,10 +257,6 @@ function executeReferenceSql(Doctrine\DBAL\Connection $conn, MigrationDialect $d
         throw new RuntimeException('参考目标必须使用 PDO 连接');
     }
     $native->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    if ($dialect === MigrationDialect::Postgres) {
-        $native->exec($sql);
-        return;
-    }
     foreach (SqlStatementSplitter::split($sql, $dialect) as $statement) {
         $native->exec($statement);
     }

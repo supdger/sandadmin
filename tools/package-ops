@@ -25,7 +25,6 @@ declare(strict_types=1);
 //       编译版闸在前，此口子进不了生产）。
 // 可选项：--db pgsql|mysql（真实账本以实际连接为准，指定不一致即拒绝；仅内存账本按本项取值，缺省 pgsql）
 //         --repo-root/--plugin-dir/--work-dir/--trust-dir 覆盖默认路径
-//         --recovery-point 迁移前已核对的恢复点引用（或环境变量 SAND_PACKAGE_RECOVERY_POINT）
 // 账本：生命周期命令默认要连库，从 SAND_DB_URL 建 DBAL 连接；
 //       未配置如实报错退出，不假造内存账本——除非显式 --registry memory
 //       （仅供本地无库演练，账本落 work-dir 下 registry.state）。trust-add 必须写审计，
@@ -41,7 +40,6 @@ use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Lock\DatabaseLeaseLock;
 use Sandadmin\Infra\Lock\LockDialect;
 use Sandadmin\Infra\Lock\LockRegistry;
-use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Module\Package\DbalLeasePort;
 use Sandadmin\Module\Package\LifecycleException;
 use Sandadmin\Module\Package\LifecycleLease;
@@ -299,7 +297,6 @@ $options = [
     'trust-dir' => null,
     'registry' => null,
     'request' => null,
-    'recovery-point' => null,
 ];
 // 无值旗标：出现即置 true，不吃下一个参数
 $flags = ['allow-unsigned', 'json'];
@@ -525,14 +522,7 @@ if ($options['registry'] === 'memory') {
             return DriverManager::getConnection($this->dbParams);
         }
     };
-    $recoveryRef = is_string($options['recovery-point']) && trim($options['recovery-point']) !== ''
-        ? trim($options['recovery-point'])
-        : (is_string(getenv('SAND_PACKAGE_RECOVERY_POINT')) ? trim((string) getenv('SAND_PACKAGE_RECOVERY_POINT')) : '');
-    $migrationPort = new RunnerMigrationPort(
-        $migrationConnectionFactory,
-        new ManualRecoveryPoint($recoveryRef),
-        PackageTrustAudit::resolveCliActor(),
-    );
+    $migrationPort = new RunnerMigrationPort($migrationConnectionFactory);
     $assemblyPort = FileAssemblyPort::forWorkDir($workDir, $repoRoot, pluginRoot: $pluginDir);
     $compatGate = new PackageCompatGate($dbDriver, $capabilities['version'], $capabilities['extensions']);
 }

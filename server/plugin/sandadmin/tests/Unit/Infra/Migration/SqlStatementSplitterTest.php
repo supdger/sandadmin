@@ -14,15 +14,15 @@ use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\SqlStatementSplitter;
 
 /**
- * 迁移文件语句拆分：分号只在目标数据库词法的语句顶层生效，
- * 引号、标识符、行注释、块注释、dollar quote 与转义序列里的分号不切开语句。
+ * MySQL 迁移文件语句拆分：分号只在语句顶层生效，
+ * 引号、反引号、行注释、块注释与转义序列里的分号不切开语句。
  */
 final class SqlStatementSplitterTest extends TestCase
 {
     public function testSplitsPlainStatements(): void
     {
         $sql = "CREATE TABLE a (id int);\nCREATE TABLE b (id int);\n";
-        $statements = self::mysqlStatements($sql);
+        $statements = SqlStatementSplitter::split($sql, MigrationDialect::Mysql);
         self::assertCount(2, $statements);
         self::assertSame('CREATE TABLE a (id int)', $statements[0]);
         self::assertSame('CREATE TABLE b (id int)', $statements[1]);
@@ -30,35 +30,35 @@ final class SqlStatementSplitterTest extends TestCase
 
     public function testSemicolonInsideSingleQuotesStays(): void
     {
-        $statements = self::mysqlStatements("INSERT INTO t VALUES ('a;b');\nSELECT 1;");
+        $statements = SqlStatementSplitter::split("INSERT INTO t VALUES ('a;b');\nSELECT 1;", MigrationDialect::Mysql);
         self::assertCount(2, $statements);
         self::assertStringContainsString("'a;b'", $statements[0]);
     }
 
     public function testSemicolonInsideDoubleQuotesStays(): void
     {
-        $statements = self::mysqlStatements('INSERT INTO t VALUES ("x;y");');
+        $statements = SqlStatementSplitter::split('INSERT INTO t VALUES ("x;y");', MigrationDialect::Mysql);
         self::assertCount(1, $statements);
         self::assertStringContainsString('"x;y"', $statements[0]);
     }
 
     public function testSemicolonInsideBackticksStays(): void
     {
-        $statements = self::mysqlStatements('CREATE TABLE `weird;name` (id int);');
+        $statements = SqlStatementSplitter::split('CREATE TABLE `weird;name` (id int);', MigrationDialect::Mysql);
         self::assertCount(1, $statements);
         self::assertStringContainsString('`weird;name`', $statements[0]);
     }
 
     public function testEscapedQuoteDoesNotEndString(): void
     {
-        $statements = self::mysqlStatements("INSERT INTO t VALUES ('it\\'s;ok');\nSELECT 2;");
+        $statements = SqlStatementSplitter::split("INSERT INTO t VALUES ('it\\'s;ok');\nSELECT 2;", MigrationDialect::Mysql);
         self::assertCount(2, $statements);
         self::assertStringContainsString("it\\'s;ok", $statements[0]);
     }
 
     public function testDoubledQuoteDoesNotEndString(): void
     {
-        $statements = self::mysqlStatements("INSERT INTO t VALUES ('it''s;ok');\nSELECT 3;");
+        $statements = SqlStatementSplitter::split("INSERT INTO t VALUES ('it''s;ok');\nSELECT 3;", MigrationDialect::Mysql);
         self::assertCount(2, $statements);
         self::assertStringContainsString("it''s;ok", $statements[0]);
     }
@@ -66,7 +66,7 @@ final class SqlStatementSplitterTest extends TestCase
     public function testLineCommentSemicolonIgnored(): void
     {
         $sql = "-- 注释里有分号;不切\nCREATE TABLE a (id int); -- 尾部注释;也不切\nSELECT 1;";
-        $statements = self::mysqlStatements($sql);
+        $statements = SqlStatementSplitter::split($sql, MigrationDialect::Mysql);
         self::assertCount(2, $statements);
         self::assertStringContainsString('CREATE TABLE a (id int)', $statements[0]);
     }
@@ -74,14 +74,14 @@ final class SqlStatementSplitterTest extends TestCase
     public function testHashCommentSemicolonIgnored(): void
     {
         $sql = "# 注释;\nCREATE TABLE a (id int);";
-        $statements = self::mysqlStatements($sql);
+        $statements = SqlStatementSplitter::split($sql, MigrationDialect::Mysql);
         self::assertCount(1, $statements);
     }
 
     public function testBlockCommentSemicolonIgnored(): void
     {
         $sql = "/* 块注释;分号 */\nCREATE TABLE a (id int);";
-        $statements = self::mysqlStatements($sql);
+        $statements = SqlStatementSplitter::split($sql, MigrationDialect::Mysql);
         self::assertCount(1, $statements);
         self::assertStringContainsString('CREATE TABLE a (id int)', $statements[0]);
     }
@@ -89,19 +89,19 @@ final class SqlStatementSplitterTest extends TestCase
     public function testCommentOnlySegmentsDropped(): void
     {
         $sql = "-- 纯注释文件头;\n-- 第二行;\n";
-        self::assertSame([], self::mysqlStatements($sql));
+        self::assertSame([], SqlStatementSplitter::split($sql, MigrationDialect::Mysql));
     }
 
     public function testEmptyStatementsSkipped(): void
     {
         $sql = "SELECT 1;;;\n;SELECT 2;";
-        $statements = self::mysqlStatements($sql);
+        $statements = SqlStatementSplitter::split($sql, MigrationDialect::Mysql);
         self::assertCount(2, $statements);
     }
 
     public function testTrailingStatementWithoutSemicolonKept(): void
     {
-        $statements = self::mysqlStatements("SELECT 1;\nSELECT 2");
+        $statements = SqlStatementSplitter::split("SELECT 1;\nSELECT 2", MigrationDialect::Mysql);
         self::assertCount(2, $statements);
         self::assertSame('SELECT 2', $statements[1]);
     }
@@ -109,7 +109,7 @@ final class SqlStatementSplitterTest extends TestCase
     public function testDashWithoutSpaceIsNotComment(): void
     {
         // MySQL 要求 -- 后跟空白才是注释；1--2 是算术
-        $statements = self::mysqlStatements('SELECT 1--2;' . "\n" . 'SELECT 3;');
+        $statements = SqlStatementSplitter::split('SELECT 1--2;' . "\n" . 'SELECT 3;', MigrationDialect::Mysql);
         self::assertCount(2, $statements);
         self::assertStringContainsString('1--2', $statements[0]);
     }
@@ -117,138 +117,9 @@ final class SqlStatementSplitterTest extends TestCase
     public function testDoubleHyphenCommentInsideStatement(): void
     {
         $sql = "CREATE TABLE a (\n  id int, -- 主键;注释\n  name varchar(8)\n);\nSELECT 1;";
-        $statements = self::mysqlStatements($sql);
+        $statements = SqlStatementSplitter::split($sql, MigrationDialect::Mysql);
         self::assertCount(2, $statements);
         self::assertStringContainsString('name varchar(8)', $statements[0]);
-    }
-
-    public function testPostgresBackslashDoesNotEscapeOrdinaryString(): void
-    {
-        $sql = "CREATE TABLE a (note varchar(8) DEFAULT '" . chr(92) . "');\nDROP TABLE b;";
-        $statements = self::postgresStatements($sql);
-
-        self::assertCount(2, $statements);
-        self::assertStringStartsWith('CREATE TABLE a', $statements[0]);
-        self::assertSame('DROP TABLE b', $statements[1]);
-    }
-
-    public function testPostgresEscapeStringHonorsBackslash(): void
-    {
-        $sql = 'SELECT E' . chr(39) . 'a' . chr(92) . chr(39) . ';b' . chr(39) . ";\nSELECT 2;";
-        $statements = self::postgresStatements($sql);
-
-        self::assertCount(2, $statements);
-        self::assertStringContainsString(';b', $statements[0]);
-        self::assertSame('SELECT 2', $statements[1]);
-    }
-
-    public function testPostgresDoubleQuotedIdentifierKeepsSemicolon(): void
-    {
-        $statements = self::postgresStatements('CREATE TABLE "weird;name" (id int);' . "\n" . 'SELECT 1;');
-
-        self::assertCount(2, $statements);
-        self::assertStringContainsString('"weird;name"', $statements[0]);
-    }
-
-    public function testPostgresDashCommentDoesNotNeedWhitespace(): void
-    {
-        $statements = self::postgresStatements("--comment;still comment\nCREATE TABLE a (id int);");
-
-        self::assertCount(1, $statements);
-        self::assertStringContainsString('CREATE TABLE a', $statements[0]);
-    }
-
-    /** @return iterable<string, array{string}> */
-    public static function postgresLineEndings(): iterable
-    {
-        yield 'LF' => ["\n"];
-        yield 'CRLF' => ["\r\n"];
-        yield 'CR' => ["\r"];
-    }
-
-    #[DataProvider('postgresLineEndings')]
-    public function testPostgresLineCommentEndsAtLfCrlfAndCr(string $lineEnding): void
-    {
-        $sql = '-- cover' . $lineEnding . 'SELECT 1;';
-        $tokens = SqlStatementSplitter::lex($sql, MigrationDialect::Postgres);
-
-        self::assertSame('comment', $tokens[0]['kind']);
-        self::assertSame('-- cover' . $lineEnding, $tokens[0]['raw']);
-        $words = array_values(array_map(
-            static fn (array $token): string => strtoupper($token['text']),
-            array_filter($tokens, static fn (array $token): bool => $token['kind'] === 'word'),
-        ));
-        self::assertSame(['SELECT'], $words);
-    }
-
-    public function testPostgresNestedBlockCommentKeepsSemicolons(): void
-    {
-        $sql = "/* outer /* inner;comment */ still;comment */\nCREATE TABLE a (id int);";
-        $statements = self::postgresStatements($sql);
-
-        self::assertCount(1, $statements);
-        self::assertStringContainsString('CREATE TABLE a', $statements[0]);
-    }
-
-    public function testPostgresDollarQuotedStringKeepsSemicolons(): void
-    {
-        $sql = "CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS \$\$ BEGIN RAISE NOTICE 'x;y'; END \$\$;\nSELECT 2;";
-        $statements = self::postgresStatements($sql);
-
-        self::assertCount(2, $statements);
-        self::assertStringContainsString("'x;y'", $statements[0]);
-        self::assertSame('SELECT 2', $statements[1]);
-    }
-
-    public function testPostgresTaggedDollarQuotedStringKeepsSemicolons(): void
-    {
-        $sql = "SELECT \$body\$first;second\$body\$;\nSELECT 3;";
-        $statements = self::postgresStatements($sql);
-
-        self::assertCount(2, $statements);
-        self::assertStringContainsString('first;second', $statements[0]);
-        self::assertSame('SELECT 3', $statements[1]);
-    }
-
-    /** @return iterable<string, array{string}> */
-    public static function unparsablePostgresSql(): iterable
-    {
-        yield 'unterminated string' => ["SELECT 'x"];
-        yield 'unterminated quoted identifier' => ['SELECT "x'];
-        yield 'unterminated block comment' => ['/* outer /* inner */ SELECT 1;'];
-        yield 'unterminated dollar quote' => ['SELECT $$x;'];
-        yield 'unsupported dollar token' => ['SELECT $1;'];
-    }
-
-    #[DataProvider('unparsablePostgresSql')]
-    public function testUnparsablePostgresSqlFailsClosed(string $sql): void
-    {
-        $this->expectException(MigrationException::class);
-        self::postgresStatements($sql);
-    }
-
-    public function testExecutableCommentSyntaxIsDetected(): void
-    {
-        $cases = [
-            'unversioned' => "CREATE TABLE a (id int);\n/*! ALTER TABLE a DROP COLUMN id */;",
-            'versioned' => "CREATE TABLE a (id int);\n/*!80400 ALTER TABLE a DROP COLUMN id */;",
-            'inside string is fail-closed' => "CREATE TABLE a (note varchar(32) DEFAULT '/*! not executable text */');",
-        ];
-        foreach ($cases as $label => $sql) {
-            self::assertTrue(SqlStatementSplitter::hasExecutableCommentSyntax($sql), $label);
-        }
-    }
-
-    public function testOrdinaryCommentsDoNotUseExecutableSyntax(): void
-    {
-        $cases = [
-            "-- 普通行注释\nCREATE TABLE a (id int);",
-            "/* 普通块注释 */\nCREATE TABLE a (id int);",
-            "/*+ ordinary optimizer hint */\nCREATE TABLE a (id int);",
-        ];
-        foreach ($cases as $sql) {
-            self::assertFalse(SqlStatementSplitter::hasExecutableCommentSyntax($sql));
-        }
     }
 
     public function testMysqlBaselineSplitsIntoManyStatements(): void
@@ -257,7 +128,7 @@ final class SqlStatementSplitterTest extends TestCase
         if (!is_file($path)) {
             self::markTestSkipped('mysql 基线文件尚不存在');
         }
-        $statements = self::mysqlStatements((string) file_get_contents($path));
+        $statements = SqlStatementSplitter::split((string) file_get_contents($path), MigrationDialect::Mysql);
         // 基线含数十张表与索引，拆分结果必须是多语句且无空语句
         self::assertGreaterThan(50, count($statements));
         foreach ($statements as $statement) {
@@ -270,15 +141,50 @@ final class SqlStatementSplitterTest extends TestCase
         self::assertNotEmpty($creates);
     }
 
-    /** @return list<string> */
-    private static function mysqlStatements(string $sql): array
+    /** @param list<string> $expected */
+    #[DataProvider('dialectBoundaries')]
+    public function testBoundariesFollowServerLexer(MigrationDialect $dialect, string $sql, array $expected): void
     {
-        return SqlStatementSplitter::split($sql, MigrationDialect::Mysql);
+        self::assertSame($expected, SqlStatementSplitter::split($sql, $dialect));
     }
 
-    /** @return list<string> */
-    private static function postgresStatements(string $sql): array
+    /** @return iterable<string, array{MigrationDialect, string, list<string>}> */
+    public static function dialectBoundaries(): iterable
     {
-        return SqlStatementSplitter::split($sql, MigrationDialect::Postgres);
+        $postgres = MigrationDialect::Postgres;
+        $mysql = MigrationDialect::Mysql;
+        yield 'PG 行注释到 LF 为止' => [$postgres, "-- a\nDROP TABLE x;", ["-- a\nDROP TABLE x"]];
+        yield 'PG 行注释到 CR 为止' => [$postgres, "-- a\rDROP TABLE x;", ["-- a\rDROP TABLE x"]];
+        yield 'PG 行注释到 CRLF 为止' => [$postgres, "-- a\r\nDROP TABLE x;", ["-- a\r\nDROP TABLE x"]];
+        yield 'MySQL 行注释不认 CR' => [$mysql, "-- a\rDROP TABLE x;", []];
+        yield 'MySQL 行注释认 CRLF' => [$mysql, "-- a\r\nDROP TABLE x;", ["-- a\r\nDROP TABLE x"]];
+        yield 'PG 双横线无需空白' => [$postgres, "--a;b\nSELECT 1;", ["--a;b\nSELECT 1"]];
+        yield 'PG 井号不是注释' => [$postgres, "SELECT 1 # 2;\nSELECT 3;", ['SELECT 1 # 2', 'SELECT 3']];
+        yield 'PG 反引号不是引号' => [$postgres, 'SELECT `;SELECT 2', ['SELECT `', 'SELECT 2']];
+        yield 'PG 块注释可嵌套' => [$postgres, '/* a /* b */ ; */ SELECT 1;', ['/* a /* b */ ; */ SELECT 1']];
+        yield 'MySQL 块注释不嵌套' => [$mysql, '/* a /* b */ SELECT 1; SELECT 2;', ['/* a /* b */ SELECT 1', 'SELECT 2']];
+        yield 'PG 普通字符串反斜杠不转义' => [$postgres, "SELECT 'a\\'; SELECT 2;", ["SELECT 'a\\'", 'SELECT 2']];
+        yield 'PG E 字符串反斜杠转义' => [$postgres, "SELECT E'a\\';b'; SELECT 2;", ["SELECT E'a\\';b'", 'SELECT 2']];
+        yield 'PG 双引号内反斜杠不转义' => [$postgres, 'SELECT "a\\"; SELECT 2;', ['SELECT "a\\"', 'SELECT 2']];
+        yield 'PG 美元引用' => [$postgres, 'SELECT $x$ ; $$ ; $x$; SELECT 2;', ['SELECT $x$ ; $$ ; $x$', 'SELECT 2']];
+        yield 'PG 标识符内美元号' => [$postgres, 'SELECT a$b; SELECT c$b;', ['SELECT a$b', 'SELECT c$b']];
+        yield 'MySQL 可执行注释算语句' => [$mysql, '/*!40101 DROP TABLE x */;', ['/*!40101 DROP TABLE x */']];
+    }
+
+    #[DataProvider('ambiguousBytes')]
+    public function testAmbiguousBytesAreRejected(MigrationDialect $dialect, string $sql): void
+    {
+        $this->expectException(MigrationException::class);
+        SqlStatementSplitter::split($sql, $dialect);
+    }
+
+    /** @return iterable<string, array{MigrationDialect, string}> */
+    public static function ambiguousBytes(): iterable
+    {
+        yield 'NUL 截断' => [MigrationDialect::Postgres, "SELECT 1;\0DROP TABLE x;"];
+        yield '未闭合单引号' => [MigrationDialect::Mysql, "SELECT 'a\\';"];
+        yield '未闭合嵌套注释' => [MigrationDialect::Postgres, '/* a /* b */ SELECT 1;'];
+        yield '未闭合美元引用' => [MigrationDialect::Postgres, 'SELECT $a$ x $b$;'];
+        yield 'E 字符串跨行续接' => [MigrationDialect::Postgres, "SELECT E'a'\n'b\\';c';"];
     }
 }

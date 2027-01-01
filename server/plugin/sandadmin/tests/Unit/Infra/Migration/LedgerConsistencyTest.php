@@ -7,11 +7,14 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Infra\Migration;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Migration\LedgerConsistency;
 use Sandadmin\Infra\Migration\LedgerRow;
 use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationFile;
+use Sandadmin\Infra\Migration\RetiredMigrationManifest;
 
 /**
  * 半成品库检测：failed 记录、checksum 不符、账本/文件断档、非法 status
@@ -139,6 +142,66 @@ final class LedgerConsistencyTest extends TestCase
         }
         $tampered = [...$this->appliedRows($versions(1, 14), $checksums), $this->row('0015', 'applied', 'deadbeef')];
         self::assertStringContainsString('被改动', implode("\n", LedgerConsistency::problems($files, $tampered)));
+    }
+
+    /** @param list<array{string, string, string}> $entries 版本、文件版本、状态 */
+    #[DataProvider('retiredHistories')]
+    public function testRetiredHistoryMustMatchTrustedManifest(array $entries, ?string $expected): void
+    {
+        $baseDir = dirname(__DIR__, 4) . '/database/migrations';
+        foreach ([[MigrationDialect::Postgres, $baseDir], [MigrationDialect::Mysql, $baseDir . '/mysql']] as [$dialect, $dir]) {
+            $ranges = RetiredMigrationManifest::loadForDirectory($dir, $dialect)->ranges();
+            $files = MigrationCatalog::load(['host' => $dir], ['host' => $ranges])->forNamespace('host');
+            $hashes = $ranges[0]->frozenFileHashes;
+            foreach ($files as $file) {
+                $hashes[$file->name] = $file->checksum;
+                if ($file->hasDown()) {
+                    $hashes[(string) $file->downName] = $file->downChecksum();
+                }
+            }
+            $rows = [];
+            foreach ($entries as [$version, $fileVersion, $status]) {
+                $isDown = $status === 'rolled_back';
+                foreach ($hashes as $name => $hash) {
+                    if (str_starts_with($name, $fileVersion . '_') && str_ends_with($name, '.down.sql') === $isDown) {
+                        $rows[] = new LedgerRow('host', $version, $name, $hash, $isDown ? 'down' : 'up', $status, '1.0.0', 'tester', '2026-11-19 00:00:00+00', 1);
+                    }
+                }
+            }
+            self::assertCount(count($entries), $rows);
+            $problems = LedgerConsistency::problemsForNamespace('host', $files, $rows, $ranges);
+            if ($expected === null) {
+                self::assertSame([], $problems);
+            } else {
+                self::assertStringContainsString($expected, implode("\n", $problems));
+            }
+        }
+    }
+
+    /** @return iterable<string, array{list<array{string, string, string}>, ?string}> */
+    public static function retiredHistories(): iterable
+    {
+        $span = static function (int $from, int $to, string $status = 'applied'): array {
+            $entries = [];
+            foreach (range($from, $to) as $number) {
+                $version = sprintf('%04d', $number);
+                $entries[] = [$version, $version, $status];
+            }
+
+            return $entries;
+        };
+        yield '空账本' => [[], null];
+        yield '纯净核心新装' => [[...$span(1, 14), ...$span(41, 49)], null];
+        yield '退役前缀中止' => [$span(1, 27), null];
+        yield '部分退役后续编' => [[...$span(1, 27), ...$span(41, 42)], null];
+        yield '完整历史' => [$span(1, 49), null];
+        yield '退役尾部回退' => [[...$span(1, 20), ...$span(21, 23, 'rolled_back')], null];
+        yield '退役区间缺行' => [[...$span(1, 20), ...$span(22, 41)], '缺少前置版本 0021'];
+        yield '退役区间缺首行' => [[...$span(1, 14), ...$span(16, 16)], '缺少前置版本 0015'];
+        yield '退役历史缺前置活动行' => [[...$span(1, 13), ...$span(15, 15)], '缺少前置版本 0014'];
+        yield '版本错配文件' => [[...$span(1, 14), ['0015', '0016', 'applied'], ['0016', '0015', 'applied']], '未通过可信退役清单核验'];
+        yield '回退后仍有应用' => [[...$span(1, 20), ...$span(21, 21, 'rolled_back'), ...$span(22, 22)], '顺序错乱'];
+        yield '同版本两条' => [[...$span(1, 14), ...$span(41, 42), ...$span(42, 42, 'rolled_back')], '存在多条同版本记录'];
     }
 
     /**

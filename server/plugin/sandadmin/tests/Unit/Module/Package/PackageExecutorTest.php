@@ -7,18 +7,28 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Module\Package;
 
+use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractBuild;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
+use Sandadmin\Infra\Migration\Exception\MigrationException;
+use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Infra\Migration\MigrationOwnershipScope;
+use Sandadmin\Infra\Migration\PluginMigrationSqlValidator;
 use Sandadmin\Module\Package\ContractAssemblyPort;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryLeasePort;
+use Sandadmin\Module\Package\MigrationConnectionFactory;
+use Sandadmin\Module\Package\MigrationPort;
+use Sandadmin\Module\Package\OwnershipRecord;
 use Sandadmin\Module\Package\PackageArchive;
 use Sandadmin\Module\Package\PackageCompatGate;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Module\Package\PluginPackageManifest;
+use Sandadmin\Module\Package\RunnerMigrationPort;
 use Sandadmin\Tests\Support\FakePluginRegistry;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\NoopMigrationPort;
@@ -259,15 +269,14 @@ final class PackageExecutorTest extends TestCase
 
     public function testInstallRejectsPackageWithMigrations(): void
     {
-        // 未在 manifest 声明 migrations 却携带迁移目录属于布局伪造：
-        // install 在 inspect 阶段拒收，零副作用且 error_code 可机读
+        // 没声明却夹带迁移目录同样拒收：零副作用且 error_code 可机读
         $zip = $this->zip('migrations', null, ['plugin/sand-hello/migrations/0001_init.sql' => 'create table t(id int)']);
 
         $result = $this->executor()->install($zip, null, allowUnsigned: true);
 
         self::assertSame('failed', $result['result']);
         self::assertSame('inspect', $result['stage']);
-        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $result['error_code']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
         self::assertStringContainsString('migrations', implode("\n", $result['problems']));
         $this->assertNoSideEffects('sand-hello');
     }
@@ -286,11 +295,138 @@ final class PackageExecutorTest extends TestCase
 
         self::assertSame('failed', $result['result']);
         self::assertSame('inspect', $result['stage']);
-        self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $result['error_code']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
         $manifest = file_get_contents($this->pluginPath('sand-hello') . '/manifest.json');
         self::assertIsString($manifest);
         self::assertStringContainsString('0.1.0', $manifest);
+    }
+
+    /** @return iterable<string, array{MigrationDialect, string}> */
+    public static function tableQueries(): iterable
+    {
+        $create = 'CREATE TABLE sand_hello_x ';
+        foreach (MigrationDialect::cases() as $dialect) {
+            yield $dialect->value . ' 直接跟 TABLE' => [$dialect, $create . 'TABLE sand_system_user'];
+            yield $dialect->value . ' AS TABLE' => [$dialect, $create . 'AS TABLE sand_system_user'];
+            yield $dialect->value . ' AS 括号 TABLE' => [$dialect, $create . 'AS (TABLE sand_system_user)'];
+            yield $dialect->value . ' REPLACE TABLE' => [$dialect, $create . 'REPLACE TABLE sand_system_user'];
+            yield $dialect->value . ' CHECK IN TABLE' => [$dialect, $create . '(a int, CHECK (a IN (TABLE sand_system_user)))'];
+        }
+    }
+
+    /** 能把宿主数据拷走的 TABLE 查询：带它的包装不上，宿主迁移层的校验器也不放行。 */
+    #[DataProvider('tableQueries')]
+    public function testTableQueryNeverReachesDatabase(MigrationDialect $dialect, string $sql): void
+    {
+        $zip = $this->zip('table-query', self::migrationSpec(), [
+            'plugin/sand-hello/database/migrations/0001_init.sql' => $sql . ';',
+            'plugin/sand-hello/database/migrations/schema-contract.json' => '{}',
+        ]);
+
+        $result = $this->executor()->install($zip, null, allowUnsigned: true);
+
+        self::assertSame('inspect', $result['stage']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
+        $this->assertNoSideEffects('sand-hello');
+
+        $this->expectException(MigrationException::class);
+        PluginMigrationSqlValidator::assertAllowed(
+            $sql . ';',
+            MigrationOwnershipScope::forPlugin('sand-hello', null, ['table:public.sand_hello_x']),
+            $dialect,
+        );
+    }
+
+    /** 绕过安装包检查直接落到迁移端口时，同样在连接数据库之前拒绝。 */
+    public function testMigrationPortRefusesWithoutConnecting(): void
+    {
+        $port = new RunnerMigrationPort(new class () implements MigrationConnectionFactory {
+            public function connect(string $connectionName): Connection
+            {
+                throw new \LogicException('拒绝迁移时不得连接数据库');
+            }
+        });
+        $plugin = $this->pluginPath('sand-hello');
+        self::assertTrue(mkdir($plugin, 0755, true));
+        $unreadable = $port->migrate('sand-hello', 'sand-hello', $plugin, 'pgsql');
+        file_put_contents($plugin . '/manifest.json', PackageKit::fixtureManifest('sand-hello', self::migrationSpec()));
+        $declared = $port->migrate('sand-hello', 'sand-hello', $plugin, 'pgsql');
+        file_put_contents($plugin . '/manifest.json', PackageKit::fixtureManifest('sand-hello'));
+        self::assertTrue($port->migrate('sand-hello', 'sand-hello', $plugin, 'pgsql')->succeeded);
+        self::assertTrue(mkdir($plugin . '/database/migrations', 0755, true));
+        $undeclared = $port->migrate('sand-hello', 'sand-hello', $plugin, 'pgsql');
+
+        foreach ([$unreadable, $declared, $undeclared] as $receipt) {
+            self::assertFalse($receipt->succeeded);
+            self::assertSame(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $receipt->errorCode);
+            self::assertTrue($receipt->rolledBack);
+            self::assertSame([], $receipt->appliedVersions);
+        }
+    }
+
+    /** 早先装过、已经建了表的插件：卸载后表里的数据与对象登记都要留下。 */
+    public function testUninstallKeepsPluginTables(): void
+    {
+        $this->installAs('enabled');
+        $conn = PluginLedgerSchema::open();
+        $this->lease = new MemoryLeasePort();
+        $registry = new DbalPluginRegistry($conn, $this->lease);
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $registry->recordEnable('sand-hello');
+        $registry->recordOwnership('sand-hello', [new OwnershipRecord(
+            pluginCode: 'sand-hello',
+            connectionName: 'default',
+            databaseIdentity: 'phpunit',
+            schemaName: 'public',
+            objectType: 'table',
+            objectName: 'sand_hello_items',
+            migrationNamespace: 'sand-hello',
+            migrationVersion: '0001',
+            definitionHash: hash('sha256', 'phpunit'),
+        )]);
+        $conn->executeStatement('CREATE TABLE sand_hello_items (id INTEGER PRIMARY KEY)');
+        $conn->insert('sand_hello_items', ['id' => 7]);
+
+        $result = $this->ledgerExecutor($registry)->uninstall('sand-hello', 'keep');
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+        self::assertSame([7], $conn->fetchFirstColumn('SELECT id FROM sand_hello_items'));
+        self::assertSame([OwnershipRecord::STATE_RETAINED], array_column($registry->ownedObjects('sand-hello'), 'ownershipState'));
+    }
+
+    /** 迁移中途断掉又读不出迁移账本：恢复不得删文件或宣布成功，现场留给人工核查。 */
+    public function testRecoverKeepsInterruptedMigration(): void
+    {
+        $plugin = $this->pluginPath('sand-hello');
+        self::assertTrue(mkdir($plugin, 0755, true));
+        file_put_contents($plugin . '/manifest.json', PackageKit::fixtureManifest('sand-hello', self::migrationSpec()));
+        $journal = new PackageJournal($this->dir . '/work');
+        $id = $journal->begin('install', 'sand-hello', 'keep', $plugin);
+        $journal->mark($id, 'placed');
+        $journal->mark($id, 'migrating');
+        $port = new RunnerMigrationPort(new class () implements MigrationConnectionFactory {
+            public function connect(string $connectionName): Connection
+            {
+                throw new \RuntimeException('数据库不可用');
+            }
+        });
+
+        $result = $this->ledgerExecutor(new DbalPluginRegistry(PluginLedgerSchema::open(), $this->lease = new MemoryLeasePort()), $port)->recover();
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $result['error_code']);
+        self::assertSame([$id], $journal->pendingIds());
+        self::assertFileExists($plugin . '/manifest.json');
+    }
+
+    /** @return array<string, mixed> */
+    private static function migrationSpec(): array
+    {
+        $directory = 'database/migrations';
+
+        return ['migrations' => ['namespace' => 'sand-hello', 'directories' => ['pgsql' => $directory, 'mysql' => $directory]]];
     }
 
     public function testInstallTwiceRejected(): void
@@ -720,7 +856,7 @@ final class PackageExecutorTest extends TestCase
 
             self::assertSame('failed', $result['result']);
             self::assertSame('gate', $result['stage']);
-            self::assertSame(\Sandadmin\Contract\Generated\ErrorCodeRegistry::PLUGIN_PURGE_FORBIDDEN, $result['error_code']);
+            self::assertSame(ErrorCodeRegistry::PLUGIN_PURGE_FORBIDDEN, $result['error_code']);
             self::assertFalse($result['data_removed']);
         }
         // D03 红线：拒绝后插件目录与登记均不受影响
@@ -1465,7 +1601,7 @@ final class PackageExecutorTest extends TestCase
     }
 
     /** 真库账本必须显式装配租约、迁移与装配端口。 */
-    private function ledgerExecutor(DbalPluginRegistry $registry): PackageExecutor
+    private function ledgerExecutor(DbalPluginRegistry $registry, ?MigrationPort $port = null): PackageExecutor
     {
         return new PackageExecutor(
             $registry,
@@ -1475,7 +1611,7 @@ final class PackageExecutorTest extends TestCase
             'pgsql',
             $this->manifestPath(),
             leasePort: $this->lease,
-            migrationPort: new NoopMigrationPort(),
+            migrationPort: $port ?? new NoopMigrationPort(),
             assemblyPort: new ContractAssemblyPort(),
         );
     }

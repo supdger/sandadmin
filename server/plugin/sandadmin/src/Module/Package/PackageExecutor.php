@@ -1142,7 +1142,7 @@ final class PackageExecutor
         if ($this->migrationPort instanceof RunnerMigrationPort) {
             [$namespace, $connectionName] = $this->journalMigrationContext($entry, $receiptNamespace);
             if ($namespace !== null) {
-                $current = $this->settleMigration($this->migrationPort, $guard, $entry, $namespace, $connectionName);
+                $current = $this->readMigrationBoundary($this->migrationPort, $guard, $namespace, $connectionName);
                 $inspection = $this->migrationPort->inspectAppliedMigrations($namespace, $connectionName);
                 if ($unconfirmed || $inspection['committed'] === null) {
                     return true;
@@ -1156,22 +1156,14 @@ final class PackageExecutor
     }
 
     /**
-     * 中断留下的未结案意图会挡住此后所有迁移；在迁移锁内核实后结案，并读出此刻的已应用版本。
-     * 核实不了就保持原样，由调用方按结果不明处理。
+     * 在迁移锁内读出此刻的已应用版本；恢复只读不写，未结案的意图留给人工处理。
      *
-     * @param JournalEntry $entry
      * @return ?array{database: string, versions: list<string>}
      */
-    private function settleMigration(RunnerMigrationPort $port, LifecycleLockGuard $guard, array $entry, string $namespace, string $connectionName): ?array
+    private function readMigrationBoundary(RunnerMigrationPort $port, LifecycleLockGuard $guard, string $namespace, string $connectionName): ?array
     {
-        $pluginPath = $entry['plugin'] ?? '';
         try {
             $guard->enterMigration($port, $connectionName);
-            try {
-                $port->settleAttempts($namespace, $pluginPath, $connectionName);
-            } catch (\Throwable $error) {
-                error_log('migration attempt left open: ' . $namespace . ' ' . $error->getMessage());
-            }
 
             return $port->migrationBoundary($namespace, $connectionName);
         } catch (\Throwable $error) {
@@ -1429,12 +1421,6 @@ final class PackageExecutor
                 throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'gate', ['cannot calculate real manifest_sha256']);
             }
             $existingRecords = $lifecycleRegistry !== null ? $lifecycleRegistry->allRecords() : [];
-            $migrationSpec = $rawManifest['migrations'] ?? null;
-            if (is_array($migrationSpec) && $migrationSpec !== [] && $this->migrationPort === null) {
-                $pending = ['plugin declares database migrations but executor has no real migration port'];
-                $stage = 'gate';
-                throw new LifecycleException(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, 'gate', $pending);
-            }
             $compat = $this->compatGate->check($manifest, $rawManifest, $existingRecords, $this->registry);
             if (!$compat['ok']) {
                 $pending = $compat['problems'];

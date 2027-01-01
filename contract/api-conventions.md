@@ -257,10 +257,13 @@ x-connections:
 
 - 宿主启用了签名装配，或已装插件仍用旧式 `config/route.php` 且没有 `contract/openapi.yaml`
   时要求升级：返回 `ASSEMBLY_MISMATCH`。后者请保留数据卸载后再安装新版本。
-- 包内 `migrations` 声明写错、缺少所支持数据库的目录，或有迁移文件没被声明：返回
-  `PLUGIN_PACKAGE_INVALID`。
-- 迁移表达式只能使用固定的内置函数，不能写子查询、`DROP … CASCADE`、外部存储目录或
-  InnoDB 之外的引擎；MySQL 会话不能启用 `ANSI_QUOTES`、`NO_BACKSLASH_ESCAPES`。
+- 包里带数据库迁移（清单声明了非空 `migrations`，或任何位置有 `migrations` 目录）：检查、安装、
+  升级和认领排队申请都返回 `PLUGIN_MIGRATIONS_FORBIDDEN`。1.0 没有给插件登记受限的独立数据库账号，
+  不会用宿主账号执行插件 SQL。
+
+已经装过的带迁移插件可以停用和卸载，卸载只移走插件文件，业务表、数据、迁移账本与对象登记都保留；
+但不能再用带迁移的包升级或重装。恢复命令只读迁移账本，不执行也不补记任何迁移：账本里有未结案的
+迁移或结果不明时保留现场并返回 `PLUGIN_RECOVERY_REQUIRED`，由人工核查。
 
 插件安装、升级或卸载换代后，尚未重启的宿主进程不再受理该插件的请求，默认路由返回
 `403 PLUGIN_DISABLED`，契约路由返回 `409 ASSEMBLY_MISMATCH`；其他插件不受影响，重启宿主后恢复。
@@ -298,6 +301,7 @@ x-connections:
 - **数据库与迁移声明**：沿用非空 `databases`（`pgsql`/`mysql` 子集），新增结构化
   `database_requirements`（声明每驱动 `min_version` 及 `extensions.required`/`optional`），
   以及 `migrations`（`namespace` + 按方言声明 `directories`，每目录必带 `schema-contract.json`）。
+  `migrations` 是预留格式，1.0 拒绝带它的发行包，见 11.1。
 - **兼容版本**：声明有依据的 `kernel_api_min`（同主版本向上兼容）；`kernel_api_max` 仅
   在出现真实不兼容边界时划定，禁止凭空填写 `1.9.9`；无依赖时省略 `requires` 字段。
 - **对象所有权红线**：宿主在 `sand_system_plugin_object`（唯一键：`database_identity` +

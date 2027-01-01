@@ -2,7 +2,7 @@
 -- change_kind: compatible
 -- 迁移版本（release_version）：0.1.0
 -- PostgreSQL 15+；主键由应用层雪花发号。
-CREATE TABLE IF NOT EXISTS {{TABLE_NAME}} (
+CREATE TABLE {{TABLE_NAME}} (
     id          bigint         NOT NULL,
     title       varchar(128)   NOT NULL,
     content     text           NOT NULL,

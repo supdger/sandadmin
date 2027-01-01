@@ -13,12 +13,4 @@ namespace Sandadmin\Infra\Migration\Exception;
  */
 final class MigrationFailedException extends MigrationException
 {
-    public function __construct(
-        string $message = '',
-        int $code = 0,
-        ?\Throwable $previous = null,
-        public readonly bool $commitUnknown = false,
-    ) {
-        parent::__construct($message, $code, $previous);
-    }
 }

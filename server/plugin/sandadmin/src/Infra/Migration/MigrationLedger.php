@@ -25,7 +25,7 @@ final class MigrationLedger
      */
     public const HOST_EXPAND_NAMESPACE = 'host:expand';
 
-    private const HOST_EXPAND_FROM = '0042';
+    public const HOST_EXPAND_FROM = '0042';
 
     public const SHAPE_MISSING = 'missing';
     public const SHAPE_LEGACY = 'legacy';
@@ -163,6 +163,106 @@ final class MigrationLedger
         return $result;
     }
 
+    /**
+     * 读取旧形账本原始行。只在 shape() === legacy 且完成目标核验后调用；
+     * 返回值保留原 checksum、release_version、applied_time 与 execution_ms。
+     *
+     * @return list<array{version: string, checksum: string, release_version: string|null, applied_time: string, execution_ms: int}>
+     */
+    public function legacyRows(): array
+    {
+        if ($this->shape() !== self::SHAPE_LEGACY) {
+            throw new MigrationException('只有旧形账本允许读取原始历史行');
+        }
+        $rows = $this->conn->fetchAllAssociative(
+            'SELECT version, checksum, release_version, applied_time, execution_ms'
+            . ' FROM ' . self::TABLE . ' ORDER BY version ASC'
+        );
+        $result = [];
+        foreach ($rows as $row) {
+            $result[] = [
+                'version' => self::str($row['version'] ?? null),
+                'checksum' => self::str($row['checksum'] ?? null),
+                'release_version' => is_string($row['release_version'] ?? null) ? $row['release_version'] : null,
+                'applied_time' => self::str($row['applied_time'] ?? null),
+                'execution_ms' => self::toInt($row['execution_ms'] ?? 0),
+            ];
+        }
+
+        return $result;
+    }
+
+    /**
+     * 旧账本升形并逐行回填新协议列，原 checksum、release_version、applied_time、execution_ms 不动。
+     *
+     * @param array<string, array{version: string, filename: string}> $rowBinding 旧账本原始 version 值 => 规范化版本与文件名
+     */
+    public function upgradeLegacyShapeRows(array $rowBinding): void
+    {
+        $statements = $this->dialect()->ledgerLegacyUpgradeStatements();
+        if ($statements === []) {
+            throw new MigrationException('旧账本升形 SQL 缺失');
+        }
+        foreach ($rowBinding as $storedVersion => $binding) {
+            if ($storedVersion !== $binding['version']) {
+                $this->conn->executeStatement(
+                    'UPDATE ' . self::TABLE . ' SET version = :normalized_version WHERE version = :stored_version',
+                    ['normalized_version' => $binding['version'], 'stored_version' => $storedVersion],
+                );
+            }
+        }
+        $this->conn->executeStatement($statements[0]);
+        foreach ($rowBinding as $binding) {
+            $this->conn->executeStatement(
+                'UPDATE ' . self::TABLE
+                . ' SET namespace = :namespace, filename = :filename,'
+                . ' direction = :direction, status = :status, applied_by = :applied_by'
+                . ' WHERE version = :stored_version',
+                [
+                    'namespace' => 'host',
+                    'filename' => $binding['filename'],
+                    'direction' => 'up',
+                    'status' => 'applied',
+                    'applied_by' => 'legacy',
+                    'stored_version' => $binding['version'],
+                ],
+            );
+        }
+        for ($index = 1; $index < count($statements); ++$index) {
+            $this->conn->executeStatement($statements[$index]);
+        }
+        $this->dropMysqlLegacyDefaults();
+    }
+
+    public function dropMysqlLegacyDefaults(): void
+    {
+        if ($this->dialect() !== MigrationDialect::Mysql) {
+            return;
+        }
+        $defaultedColumns = [];
+        foreach ($this->conn->fetchFirstColumn(
+            'SELECT column_name FROM information_schema.columns'
+            . ' WHERE table_schema = DATABASE() AND table_name = :table'
+            . " AND column_name IN ('namespace', 'filename', 'direction', 'status', 'applied_by')"
+            . ' AND column_default IS NOT NULL',
+            ['table' => self::TABLE],
+        ) as $columnName) {
+            if (is_string($columnName)) {
+                $defaultedColumns[$columnName] = true;
+            }
+        }
+        $clauses = [];
+        foreach (['namespace', 'filename', 'direction', 'status', 'applied_by'] as $column) {
+            if (isset($defaultedColumns[$column])) {
+                $clauses[] = 'ALTER COLUMN ' . $column . ' DROP DEFAULT';
+            }
+        }
+        if ($clauses === []) {
+            return;
+        }
+        $this->conn->executeStatement('ALTER TABLE ' . self::TABLE . ' ' . implode(',', $clauses));
+    }
+
     public function rowCount(): int
     {
         if (!$this->exists()) {
@@ -234,6 +334,7 @@ final class MigrationLedger
         foreach ($this->dialect()->ledgerLegacyUpgradeStatements() as $statement) {
             $this->conn->executeStatement($statement);
         }
+        $this->dropMysqlLegacyDefaults();
     }
 
     /** @return array<string, array{nullable: string, type: string}> */
