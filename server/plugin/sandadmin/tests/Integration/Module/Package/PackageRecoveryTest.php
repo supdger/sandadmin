@@ -124,6 +124,7 @@ final class PackageRecoveryTest extends TestCase
             $this->assertMigrationRejected(
                 'CREATE TABLE sand_hello_note (id INT) ENGINE=MRG_MYISAM UNION (sand_system_plugin)',
                 'MRG_MYISAM',
+                declaredTable: self::TABLES['0002'],
             );
             self::assertFalse($this->db()->createSchemaManager()->tablesExist([self::TABLES['0002']]));
 
@@ -188,7 +189,7 @@ final class PackageRecoveryTest extends TestCase
     }
 
     /** 在已装的 0001 之后追加一份未经验包的 0002，断言被执行前核验以指定理由拒绝。 */
-    private function assertMigrationRejected(string $statement, string $detail, ?string $declaredIndex = null): void
+    private function assertMigrationRejected(string $statement, string $detail, ?string $declaredIndex = null, ?string $declaredTable = null): void
     {
         $pluginPath = $this->repoDir . '/server/plugin/' . self::APP;
         $driver = $this->isPostgres() ? 'pgsql' : 'mysql';
@@ -196,7 +197,10 @@ final class PackageRecoveryTest extends TestCase
         foreach (['0001_create_item.sql', '0001_create_item.down.sql'] as $name) {
             $sql[$name] = (string) file_get_contents($pluginPath . '/database/migrations/' . $name);
         }
-        $sql['0002_change_item.sql'] = "-- target_version: 0.2.0\n-- change_kind: compatible\n-- 迁移版本（release_version）：0.2.0\n" . $statement . ";\n";
+        $header = "-- target_version: 0.2.0\n-- change_kind: compatible\n-- 迁移版本（release_version）：0.2.0\n";
+        $sql['0002_change_item.sql'] = $header . $statement . ";\n";
+        // 缺回退文件会在装载时就被拒，走不到 SQL 核验；升级必被拒绝，这份回退不会执行
+        $sql['0002_change_item.down.sql'] = $header . "ALTER TABLE sand_hello_item DROP COLUMN c;\n";
         $installed = MigrationSchema::fromFile(
             $pluginPath . '/database/migrations/schema-contract.json',
             MigrationDialect::fromConnection($this->db()),
@@ -214,6 +218,10 @@ final class PackageRecoveryTest extends TestCase
             $indexes[$declaredIndex] = [];
             $changed[$tableKey]['indexes'] = $indexes;
         }
+        if ($declaredTable !== null) {
+            // 新表要先在清单里登记归属，否则先因归属被拒，验不到建表选项
+            $changed[str_replace(self::TABLES['0001'], $declaredTable, $tableKey)] = $objects[$tableKey];
+        }
         $payload = $this->dir . '/unchecked';
         self::assertTrue(mkdir($payload . '/database/migrations', 0755, true));
         foreach ($sql as $name => $content) {
@@ -221,7 +229,7 @@ final class PackageRecoveryTest extends TestCase
         }
         file_put_contents(
             $payload . '/database/migrations/schema-contract.json',
-            PackageKit::migrationSchemaContract(self::APP, $driver, $sql, [$tableKey], ['0001' => $objects, '0002' => $changed]),
+            PackageKit::migrationSchemaContract(self::APP, $driver, $sql, array_keys($changed), ['0001' => $objects, '0002' => $changed]),
         );
         $manifest = PluginPackageManifest::parse((string) file_get_contents($pluginPath . '/manifest.json'))['manifest'] ?? null;
         self::assertInstanceOf(PluginPackageManifest::class, $manifest);
