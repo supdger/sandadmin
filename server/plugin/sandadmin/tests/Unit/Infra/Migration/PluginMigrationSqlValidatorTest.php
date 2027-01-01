@@ -107,6 +107,7 @@ final class PluginMigrationSqlValidatorTest extends TestCase
             '外部数据目录' => "CREATE TABLE sand_demo_x (id int) ENGINE=InnoDB DATA DIRECTORY='/tmp'",
             '读文件' => "CREATE TABLE sand_demo_x (a text DEFAULT (load_file('/etc/passwd')))",
             '读系统变量' => 'CREATE TABLE sand_demo_x (a text DEFAULT (@@datadir))',
+            'PG 转换语法' => "CREATE TABLE sand_demo_x (a text DEFAULT ('x'::text))",
             '借改列重命名' => 'ALTER TABLE sand_demo_x CHANGE COLUMN a b int',
             '大写表名是另一张表' => 'DROP TABLE SAND_DEMO_X',
             '换表' => 'ALTER TABLE sand_demo_x RENAME sand_system_user',

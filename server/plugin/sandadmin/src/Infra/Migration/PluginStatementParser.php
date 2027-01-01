@@ -767,6 +767,9 @@ final class PluginStatementParser
     private function parseOperator(SqlToken $token): void
     {
         if ($token->text === ':') {
+            if (!$this->isPostgres()) {
+                throw $this->unexpected();
+            }
             $this->parseCasts();
 
             return;
