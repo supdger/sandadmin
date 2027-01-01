@@ -839,6 +839,10 @@ final class PackageExecutor
         if ($snapshot === null || $current === null) {
             return $this->fail($app, null, 'gate', ['插件未安装：' . $app], false, ErrorCodeRegistry::PLUGIN_NOT_INSTALLED);
         }
+        // 申请排队期间插件可能已被重装或升级，迟到的申请不得卸载新的一代
+        if ($task?->expectedStateVersion !== null && $snapshot->stateVersion !== $task->expectedStateVersion) {
+            return $this->fail($app, $current, 'gate', [PackageText::message('executor_enable_state_changed', ['app' => $app])], false, ErrorCodeRegistry::STALE_VERSION);
+        }
         $state = PluginState::tryFromStorage($snapshot->state);
         if ($state !== PluginState::Enabled && $state !== PluginState::Disabled) {
             $code = $state === PluginState::Broken ? ErrorCodeRegistry::PLUGIN_BROKEN : ErrorCodeRegistry::PLUGIN_STATE_INVALID;

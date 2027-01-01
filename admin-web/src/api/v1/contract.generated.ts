@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:1adbacf3b217bbc5bac1a3913f378a37455d81d2780cd1c53abf4a66268f8508
+// 源哈希: sha256:fc780d8f1595f56ad2a841eb9a46cae66f5c17b8305e36b2a6c3a908d4912864
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -531,6 +531,24 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: [],
     errorCodes: ['CREDENTIAL_INVALID'],
     tags: ['auth'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/security/sudo/challenges',
+    operationId: 'securitySudoChallengeCreate',
+    permissionKind: 'super',
+    permissionCodes: [],
+    errorCodes: ['PLUGIN_OPERATION_FORBIDDEN', 'WEB_CHANNEL_DISABLED', 'NETWORK_BOUNDARY_REJECTED', 'VALIDATION_FAILED'],
+    tags: ['security'],
+  },
+  {
+    method: 'POST',
+    path: '/api/admin/v1/security/sudo/verify',
+    operationId: 'securitySudoChallengeVerify',
+    permissionKind: 'super',
+    permissionCodes: [],
+    errorCodes: ['CREDENTIAL_INVALID', 'SUDO_CHALLENGE_INVALID', 'SUDO_CHALLENGE_CONSUMED', 'PLUGIN_OPERATION_FORBIDDEN', 'NETWORK_BOUNDARY_REJECTED', 'VALIDATION_FAILED'],
+    tags: ['security'],
   },
   {
     method: 'GET',
@@ -1213,7 +1231,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUninstall',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
+    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED', 'SUDO_CHALLENGE_INVALID', 'SUDO_CHALLENGE_CONSUMED', 'NETWORK_BOUNDARY_REJECTED', 'IDEMPOTENCY_KEY_REUSED', 'STALE_VERSION'],
     tags: ['plugins'],
   },
   {

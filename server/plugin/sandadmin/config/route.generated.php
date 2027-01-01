@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:1adbacf3b217bbc5bac1a3913f378a37455d81d2780cd1c53abf4a66268f8508
+// 源哈希: sha256:fc780d8f1595f56ad2a841eb9a46cae66f5c17b8305e36b2a6c3a908d4912864
 // 生成器: contract-build v1
 
 use Sandadmin\Http\AnnouncementController;
@@ -24,6 +24,7 @@ use Sandadmin\Http\NotificationController;
 use Sandadmin\Http\OrgController;
 use Sandadmin\Http\PackageController;
 use Sandadmin\Http\SetupController;
+use Sandadmin\Http\SudoController;
 use Sandadmin\Http\TaskController;
 use Sandadmin\Http\UpdateProbeController;
 use Webman\Route;
@@ -73,6 +74,8 @@ Route::post('/api/admin/v1/auth/captcha/verify', [AuthController::class, 'verify
 Route::post('/api/admin/v1/auth/login', [AuthController::class, 'login']);
 Route::post('/api/admin/v1/auth/logout', [AuthController::class, 'logout']);
 Route::post('/api/admin/v1/sudo/confirm', [AuthController::class, 'sudoConfirm']);
+Route::post('/api/admin/v1/security/sudo/challenges', [SudoController::class, 'createChallenge']);
+Route::post('/api/admin/v1/security/sudo/verify', [SudoController::class, 'verify']);
 Route::get('/api/admin/v1/auth/me', [AuthController::class, 'me']);
 Route::get('/api/admin/v1/auth/password-policy', [MeController::class, 'passwordPolicy']);
 Route::post('/api/admin/v1/auth/password/change', [MeController::class, 'changePassword']);

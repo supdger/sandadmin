@@ -21,6 +21,7 @@ use Sandadmin\Module\Package\LifecycleTask;
 use Sandadmin\Module\Package\LifecycleLockGuard;
 use Sandadmin\Module\Package\LifecycleQueue;
 use Sandadmin\Module\Package\LifecycleRegistry;
+use Sandadmin\Module\Package\LifecycleRequestBinding;
 use Sandadmin\Module\Package\MemoryLeasePort;
 use Sandadmin\Module\Package\MemoryLifecycleQueue;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
@@ -675,6 +676,27 @@ final class LifecycleExecutorFaultTest extends TestCase
         self::assertSame(PluginState::Broken, $registry->pluginRecord('sand-pubfail')?->state);
         self::assertNotEmpty((new PackageJournal($this->dir . '/work'))->pendingIds(), '迁移后发布失败必须保留 journal 证据');
     }
+    public function testLateUninstallDoesNotTouchReinstalledGeneration(): void
+    {
+        $registry = new MemoryPluginRegistry();
+        $queue = new MemoryLifecycleQueue();
+        $executor = $this->makeExecutor($registry, queue: $queue);
+        self::assertSame('ok', $executor->install($this->zip('hello', 'sand-hello'), null, allowUnsigned: true)['result']);
+        $version = $registry->pluginRecord('sand-hello')?->stateVersion;
+        self::assertIsInt($version);
+        $queue->enqueue(
+            'plugin_uninstall', 'sand-hello', 'official', 'late', hash('sha256', 'late'), 'cli', 'cli:test',
+            binding: new LifecycleRequestBinding(expectedStateVersion: $version),
+        );
+        self::assertSame('ok', $executor->enable('sand-hello')['result']);
+
+        $claimed = $executor->claimAndExecute();
+
+        self::assertSame(ErrorCodeRegistry::STALE_VERSION, $claimed['task']?->errorCode);
+        self::assertTrue($registry->isExecutable('sand-hello'));
+        self::assertDirectoryExists($this->repoDir . '/server/plugin/sand-hello');
+    }
+
 
     public function testClaimSettlesStaleRunningBeforeTakingNextQueued(): void
     {

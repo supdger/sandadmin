@@ -27,6 +27,7 @@ use Sandadmin\Module\Lifecycle\MemorySudoStore;
 use Sandadmin\Module\Lifecycle\SudoOperation;
 use Sandadmin\Module\Lifecycle\SudoScope;
 use Sandadmin\Module\Lifecycle\SudoService as LifecycleSudoService;
+use Sandadmin\Module\Lifecycle\SudoStore;
 use Sandadmin\Module\Lifecycle\SudoVerifier;
 use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\LifecycleAuthorization;
@@ -162,37 +163,11 @@ final class PackageOpsDialectTest extends TestCase
     public function testUninstallWithSudoProofBindsApprovalToLifecycleRequest(): void
     {
         $connection = $this->sqliteConnection();
-        $connection->insert('sand_system_plugin', ['code' => 'flow', 'name' => '流程审批', 'version' => '1.0.0', 'state' => 'enabled']);
+        $connection->insert('sand_system_plugin', ['code' => 'flow', 'name' => '流程审批', 'version' => '1.0.0', 'state' => 'enabled', 'state_version' => 4]);
         $store = new MemorySudoStore();
-        $sudoToken = 'sudo_' . bin2hex(random_bytes(32));
-        $requestHash = SudoScope::hashPayload([]);
-        $store->saveApproval(hash('sha256', $sudoToken), [
-            'approval_id' => '123456789',
-            'user_id' => 7,
-            'session_id' => '99',
-            'authz_version' => 1,
-            'operation' => SudoOperation::PluginUninstall->value,
-            'plugin_code' => 'flow',
-            'target_version' => null,
-            'package_sha256' => null,
-            'request_hash' => $requestHash,
-            'consumed_at' => null,
-        ], new \DateTimeImmutable('+300 seconds', new \DateTimeZone('UTC')));
-        $sudo = new LifecycleSudoService($store, new class implements SudoVerifier {
-            public function verify(int $userId, int $authzVersion, string $method, string $credential, \DateTimeImmutable $now): bool
-            {
-                return false;
-            }
 
-            public function availableMethods(int $userId): array
-            {
-                return ['password'];
-            }
-        });
-        $proof = new PackageWriteProof('uninstall-flow-1', '127.0.0.1', $requestHash, $sudoToken);
-
-        $accepted = (new PackageOps($connection, $this->standingAuthorization(), $sudo, ['127.0.0.1/32']))
-            ->uninstall('flow', false, $this->actor(), 'req-proof', $proof);
+        $accepted = $this->sudoOps($connection, $store)
+            ->uninstall('flow', false, $this->actor(), 'req-proof', $this->approvedProof($store));
 
         self::assertSame(200, $accepted['status']);
         $data = $accepted['body']['data'] ?? null;
@@ -204,8 +179,61 @@ final class PackageOpsDialectTest extends TestCase
         self::assertEquals(123456789, $row['approval_id']);
         self::assertEquals(99, $row['session_id']);
         self::assertEquals(1, $row['authz_version']);
-        self::assertNull($row['expected_state_version']);
+        self::assertEquals(4, $row['expected_state_version']);
         self::assertNull($row['reason']);
+    }
+
+    public function testUninstallRetryReturnsOriginalRequestAfterItFinished(): void
+    {
+        $connection = $this->sqliteConnection();
+        $connection->insert('sand_system_plugin', ['code' => 'flow', 'name' => '流程审批', 'version' => '1.0.0', 'state' => 'enabled']);
+        $store = new MemorySudoStore();
+        $ops = $this->sudoOps($connection, $store);
+        $proof = $this->approvedProof($store);
+        $first = $ops->uninstall('flow', false, $this->actor(), 'req-1', $proof);
+        self::assertSame(200, $first['status']);
+
+        $queued = $ops->uninstall('flow', false, $this->actor(), 'req-2', $proof);
+        $connection->update('sand_system_lifecycle_request', ['state' => 'succeeded'], ['request_id' => $proof->clientKey]);
+        $connection->update('sand_system_plugin', ['state' => 'uninstalled'], ['code' => 'flow']);
+        $finished = $ops->uninstall('flow', false, $this->actor(), 'req-3', $proof);
+        $different = $ops->uninstall('flow', true, $this->actor(), 'req-4', $proof);
+
+        self::assertSame($first['body']['data'] ?? null, $queued['body']['data'] ?? null);
+        self::assertSame(200, $finished['status']);
+        $data = $finished['body']['data'] ?? null;
+        self::assertIsArray($data);
+        self::assertSame('succeeded', $data['state'] ?? null);
+        self::assertSame(409, $different['status']);
+        self::assertSame(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, $different['body']['code'] ?? null);
+        self::assertEquals(1, $connection->fetchOne('SELECT COUNT(*) FROM sand_system_lifecycle_request'));
+    }
+
+    public function testSudoApprovalIsReturnedWhenEnqueueIsRejected(): void
+    {
+        $connection = $this->sqliteConnection();
+        $connection->insert('sand_system_plugin', ['code' => 'flow', 'name' => '流程审批', 'version' => '1.0.0', 'state' => 'enabled']);
+        $connection->executeStatement('CREATE TABLE approval_use (token_hash VARCHAR(64))');
+        $store = $this->createMock(SudoStore::class);
+        $record = ['approval_id' => '5', 'expires_at' => gmdate(DATE_ATOM, time() + 300), 'consumed_at' => null] + $this->approvalScope();
+        $store->method('findApproval')->willReturn($record);
+        // 消费凭据的同时另一条申请抢先入队，模拟占用检查之后的竞态
+        $store->method('consumeApproval')->willReturnCallback(static function (string $tokenHash) use ($connection): bool {
+            $connection->insert('approval_use', ['token_hash' => $tokenHash]);
+            $connection->insert('sand_system_lifecycle_request', [
+                'public_id' => '44444444-4444-4444-8444-444444444444', 'kind' => 'plugin_install', 'target_code' => 'other',
+                'source' => 'cli', 'state' => 'queued', 'request_id' => 'rival', 'request_hash' => hash('sha256', 'rival'),
+            ]);
+
+            return true;
+        });
+
+        $denied = $this->sudoOps($connection, $store)
+            ->uninstall('flow', false, $this->actor(), 'req', new PackageWriteProof('uninstall-flow-1', '127.0.0.1', SudoScope::hashPayload([]), 'sudo_race'));
+
+        self::assertSame(409, $denied['status']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_BUSY, $denied['body']['code'] ?? null);
+        self::assertEquals(0, $connection->fetchOne('SELECT COUNT(*) FROM approval_use'));
     }
 
     #[DataProvider('publicIdTextCases')]
@@ -285,7 +313,7 @@ final class PackageOpsDialectTest extends TestCase
         $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
         $connection->executeStatement('CREATE TABLE sand_system_plugin ('
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(64) NOT NULL, name VARCHAR(128),'
-            . ' version VARCHAR(32), state VARCHAR(24) NOT NULL, manifest_sha256 VARCHAR(64),'
+            . ' version VARCHAR(32), state VARCHAR(24) NOT NULL, state_version INTEGER NOT NULL DEFAULT 1, manifest_sha256 VARCHAR(64),'
             . ' update_time DATETIME, uninstall_time DATETIME)');
         $connection->executeStatement('CREATE TABLE sand_system_lifecycle_request ('
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT, public_id VARCHAR(36) NOT NULL UNIQUE,'
@@ -347,6 +375,40 @@ final class PackageOpsDialectTest extends TestCase
                 return true;
             }
         };
+    }
+
+    private function sudoOps(Connection $connection, SudoStore $store): PackageOps
+    {
+        $sudo = new LifecycleSudoService($store, $this->createStub(SudoVerifier::class));
+
+        return new PackageOps($connection, $this->standingAuthorization(), $sudo, ['127.0.0.1/32']);
+    }
+
+    private function approvedProof(MemorySudoStore $store): PackageWriteProof
+    {
+        $sudoToken = 'sudo_' . bin2hex(random_bytes(32));
+        $store->saveApproval(
+            hash('sha256', $sudoToken),
+            ['approval_id' => '123456789', 'consumed_at' => null] + $this->approvalScope(),
+            new \DateTimeImmutable('+300 seconds', new \DateTimeZone('UTC')),
+        );
+
+        return new PackageWriteProof('uninstall-flow-1', '127.0.0.1', SudoScope::hashPayload([]), $sudoToken);
+    }
+
+    /** @return array<string, mixed> */
+    private function approvalScope(): array
+    {
+        return [
+            'user_id' => 7,
+            'session_id' => '99',
+            'authz_version' => 1,
+            'operation' => SudoOperation::PluginUninstall->value,
+            'plugin_code' => 'flow',
+            'target_version' => null,
+            'package_sha256' => null,
+            'request_hash' => SudoScope::hashPayload([]),
+        ];
     }
 
     private function actor(): OrgActor

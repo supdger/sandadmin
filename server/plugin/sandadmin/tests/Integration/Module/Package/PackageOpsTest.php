@@ -19,9 +19,9 @@ use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Http\PackageController;
+use Sandadmin\Http\SudoController;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Id\SnowflakeRuntime;
-use Sandadmin\Module\Lifecycle\DatabaseSudoStore;
 use Sandadmin\Module\Lifecycle\SudoOperation;
 use Sandadmin\Module\Lifecycle\SudoScope;
 use Sandadmin\Module\Package\DbalLifecycleQueue;
@@ -30,6 +30,7 @@ use Psr\Container\ContainerInterface;
 use Webman\Config;
 use Webman\Context;
 use support\Request;
+use support\Response;
 use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
 use Sandadmin\Tests\Support\JsonCanonical;
@@ -342,7 +343,7 @@ final class PackageOpsTest extends TestCase
         $userId = UserFixture::ensureUser(self::$conn, '13900002008', '网页超管', '插件操作部');
         self::$conn->executeStatement('UPDATE sand_system_user SET is_super = TRUE WHERE id = ?', [$userId]);
         $token = bin2hex(random_bytes(32));
-        $sessionId = $this->addSudoSession($userId, $token);
+        $this->addSudoSession($userId, $token);
         $dir = sys_get_temp_dir() . '/sand-package-http-' . bin2hex(random_bytes(4));
         self::assertTrue(mkdir($dir, 0700));
         // Config::load 只加载同目录带 app.php 的配置文件
@@ -369,13 +370,16 @@ final class PackageOpsTest extends TestCase
             $controller = new PackageController();
             // 受理路径要求来源在受信任管理网络内：裸 Request 没有对端连接，
             // 不做替换时 getRemoteIp 恒为 0.0.0.0，必被网络边界拒绝。
-            $post = static function (string $path, array $headers = []) use ($token): Request {
+            $post = static function (string $path, array $headers = [], string $body = '') use ($token): Request {
                 /** @var array<string, string> $headers */
                 $buffer = "POST {$path} HTTP/1.1\r\nHost: example.test\r\nCookie: " . SessionCookie::NAME . "={$token}\r\n";
                 foreach ($headers as $name => $value) {
                     $buffer .= "{$name}: {$value}\r\n";
                 }
-                $buffer .= "\r\n";
+                if ($body !== '') {
+                    $buffer .= "Content-Type: application/json\r\nContent-Length: " . strlen($body) . "\r\n";
+                }
+                $buffer .= "\r\n" . $body;
 
                 return new class($buffer) extends Request {
                     public function getRemoteIp(): string
@@ -406,32 +410,18 @@ final class PackageOpsTest extends TestCase
             self::assertStringContainsString(ErrorCodeRegistry::SUDO_REQUIRED, $rejected->rawBody());
             self::assertSame(0, OrgSql::int(self::$conn->fetchOne('SELECT COUNT(*) FROM sand_system_lifecycle_request')));
 
-            $authzVersion = OrgSql::int(self::$conn->fetchOne('SELECT authz_version FROM sand_system_user WHERE id = ?', [$userId]));
-            $requestHash = SudoScope::hashPayload([]);
             // 套件靠前用例挂载的短租约到这里可能已过期（CI 实测）：
             // 先停发固定复现该状态，再按集成口径重领后发号。
             SnowflakeRuntime::stop();
             IntegrationSnowflakeFactory::ensureRuntime();
-            $sudoToken = 'sudo_' . bin2hex(random_bytes(32));
-            (new DatabaseSudoStore(self::$conn))->saveApproval(hash('sha256', $sudoToken), [
-                'approval_id' => (string) SnowflakeRuntime::next(),
-                'user_id' => $userId,
-                'session_id' => (string) $sessionId,
-                'authz_version' => $authzVersion,
-                'operation' => SudoOperation::PluginUninstall->value,
-                'plugin_code' => 'flow',
-                'target_version' => null,
-                'package_sha256' => null,
-                'request_hash' => $requestHash,
-                'consumed_at' => null,
-            ], new \DateTimeImmutable('+300 seconds', new \DateTimeZone('UTC')));
+            $sudoToken = $this->passSudoChallenge($post, $userId);
 
             // 前端补完二次验证后带同一幂等键重试：被拒的申请不消耗幂等键，重试必须受理。
             $accepted = $controller->uninstall($post('/api/admin/v1/plugins/flow/uninstall', [
                 'Idempotency-Key' => $clientKey,
                 'X-Sudo-Token' => $sudoToken,
             ]), 'flow');
-            self::assertSame(200, $accepted->getStatusCode());
+            self::assertSame(200, $accepted->getStatusCode(), $accepted->rawBody());
             $queue = new DbalLifecycleQueue(self::$conn);
             $claimed = $queue->claim('executor-http', PHP_INT_MAX - 1);
             self::assertNotNull($claimed);
@@ -447,6 +437,47 @@ final class PackageOpsTest extends TestCase
             unlink($dir . '/app.php');
             rmdir($dir);
         }
+    }
+
+    /**
+     * 与前端同序走一遍挑战与核验接口，换取一次性凭据。
+     *
+     * @param \Closure(string, array<string, string>, string): Request $post
+     */
+    private function passSudoChallenge(\Closure $post, int $userId): string
+    {
+        $password = 'pw-' . bin2hex(random_bytes(8));
+        self::$conn->executeStatement(
+            'UPDATE sand_system_user SET password_hash = ? WHERE id = ?',
+            [password_hash($password, PASSWORD_BCRYPT, ['cost' => 4]), $userId],
+        );
+        $sudo = new SudoController();
+        $challenge = $this->acceptedBody($sudo->createChallenge($post('/api/admin/v1/security/sudo/challenges', [], (string) json_encode([
+            'operation' => SudoOperation::PluginUninstall->value,
+            'plugin_code' => 'flow',
+            'target_version' => null,
+            'package_sha256' => null,
+            'request_hash' => SudoScope::hashPayload([]),
+        ]))));
+        $approval = $this->acceptedBody($sudo->verify($post('/api/admin/v1/security/sudo/verify', [], (string) json_encode([
+            'challenge_id' => $challenge['challenge_id'] ?? null,
+            'method' => 'password',
+            'credential' => $password,
+        ]))));
+        self::assertIsString($approval['sudo_token'] ?? null);
+
+        return $approval['sudo_token'];
+    }
+
+    /** @return array<mixed> */
+    private function acceptedBody(Response $response): array
+    {
+        self::assertSame(200, $response->getStatusCode(), $response->rawBody());
+        $body = json_decode($response->rawBody(), true);
+        self::assertIsArray($body);
+        self::assertIsArray($body['data'] ?? null);
+
+        return $body['data'];
     }
 
     private static function connectionRegistry(): ConnectionRegistry

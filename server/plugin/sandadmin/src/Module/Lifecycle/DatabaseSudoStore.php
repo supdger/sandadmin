@@ -32,6 +32,7 @@ final class DatabaseSudoStore implements SudoStore
 
     public function saveChallenge(string $challengeId, array $record, \DateTimeImmutable $expiresAt): void
     {
+        $record['expires_at'] = $expiresAt->format(DATE_ATOM);
         $this->putRecord(self::CHALLENGE_PREFIX . $challengeId, $record, $expiresAt);
     }
 
@@ -47,6 +48,7 @@ final class DatabaseSudoStore implements SudoStore
 
     public function saveApproval(string $tokenHash, array $record, \DateTimeImmutable $expiresAt): void
     {
+        $record['expires_at'] = $expiresAt->format(DATE_ATOM);
         $this->putRecord(self::APPROVAL_PREFIX . $tokenHash, $record, $expiresAt);
     }
 

@@ -181,17 +181,32 @@ final class PackageOps
     /** @return array{status: int, body: array<string, mixed>} */
     public function uninstall(string $code, bool $deletePluginRow, OrgActor $actor, string $requestId, ?PackageWriteProof $proof = null): array
     {
-        $denied = $this->guard($actor, $requestId, false, $proof === null);
+        $denied = $this->guard($actor, $requestId, false, $proof === null, $proof === null);
         if ($denied !== null) {
             return $denied;
         }
+        if ($proof !== null) {
+            $denied = $this->checkProof($proof, $requestId);
+            if ($denied !== null) {
+                return $denied;
+            }
+            // 回包丢失后的重试要先于占用、目录与凭据检查：原申请可能仍在排队、已卸载完，凭据也已消费。
+            $replayed = $this->replay($proof, self::semanticHash($actor, 'plugin_uninstall', $code, 'official', null, $deletePluginRow, null, null, null, $proof), $requestId);
+            if ($replayed !== null) {
+                return $replayed;
+            }
+            $busy = $this->rejectBusy($requestId);
+            if ($busy !== null) {
+                return $busy;
+            }
+        }
         $entry = $this->catalogEntry($code);
-        if ($entry === null || $this->installedVersion($code) === null) {
+        $installed = $entry === null ? null : $this->installedRow($code);
+        if ($installed === null) {
             return ApiOutcome::fail(404, ErrorCodeRegistry::PLUGIN_NOT_FOUND, '插件不存在或已经被卸载', [], $requestId);
         }
-        $current = $this->installedVersion($code);
 
-        return $this->enqueue($actor, 'plugin_uninstall', $code, 'official', $current, null, $deletePluginRow, null, null, $requestId, null, $proof);
+        return $this->enqueue($actor, 'plugin_uninstall', $code, 'official', $installed['version'], null, $deletePluginRow, null, null, $requestId, null, $proof, $installed['state_version']);
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
@@ -284,7 +299,7 @@ final class PackageOps
     }
 
     /** @return array{status: int, body: array<string, mixed>}|null */
-    private function guard(OrgActor $actor, string $requestId, bool $update, bool $sessionSudo = true): ?array
+    private function guard(OrgActor $actor, string $requestId, bool $update, bool $sessionSudo = true, bool $singleFlight = true): ?array
     {
         if ($actor->userId <= 0) {
             return ApiOutcome::fail(401, ErrorCodeRegistry::UNAUTHENTICATED, '请先登录', [], $requestId);
@@ -297,12 +312,9 @@ final class PackageOps
 
             return ApiOutcome::fail(403, $update ? ErrorCodeRegistry::SYSTEM_UPDATE_OPERATION_FORBIDDEN : ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, $message, [], $requestId);
         }
-        $busy = $this->connection->fetchOne(
-            'SELECT 1 FROM sand_system_lifecycle_request WHERE state = \'running\''
-            . ' OR (state = \'queued\' AND kind NOT IN (\'plugin_upgrade_batch\', \'system_upgrade\')) LIMIT 1',
-        );
-        if ($busy !== false && $busy !== null) {
-            return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_BUSY, '刚才已经有别的安装或升级开始了，做完后再试', [], $requestId);
+        $busy = $singleFlight ? $this->rejectBusy($requestId) : null;
+        if ($busy !== null) {
+            return $busy;
         }
         if ($sessionSudo) {
             try {
@@ -334,6 +346,84 @@ final class PackageOps
         }
 
         return null;
+    }
+
+    /** @return array{status: int, body: array<string, mixed>}|null */
+    private function rejectBusy(string $requestId): ?array
+    {
+        $busy = $this->connection->fetchOne(
+            'SELECT 1 FROM sand_system_lifecycle_request WHERE state = \'running\''
+            . ' OR (state = \'queued\' AND kind NOT IN (\'plugin_upgrade_batch\', \'system_upgrade\')) LIMIT 1',
+        );
+        if ($busy !== false && $busy !== null) {
+            return ApiOutcome::fail(409, ErrorCodeRegistry::PLUGIN_BUSY, '刚才已经有别的安装或升级开始了，做完后再试', [], $requestId);
+        }
+
+        return null;
+    }
+
+    /** @return array{status: int, body: array<string, mixed>}|null */
+    private function checkProof(PackageWriteProof $proof, string $requestId): ?array
+    {
+        if (!PackageWriteProof::validKey($proof->clientKey)) {
+            return ApiOutcome::fail(
+                422,
+                ErrorCodeRegistry::VALIDATION_FAILED,
+                ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED),
+                ['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]],
+                $requestId,
+            );
+        }
+        if (!PackageGate::isTrustedNetwork($proof->clientIp, $this->trustedCidrs)) {
+            return ApiOutcome::fail(403, ErrorCodeRegistry::NETWORK_BOUNDARY_REJECTED, ErrorText::forCode(ErrorCodeRegistry::NETWORK_BOUNDARY_REJECTED), [], $requestId);
+        }
+
+        return null;
+    }
+
+    /**
+     * 同键同体返回已登记的申请，同键异体拒绝；没有登记过返回 null。
+     *
+     * @return array{status: int, body: array<string, mixed>}|null
+     */
+    private function replay(PackageWriteProof $proof, string $semanticHash, string $requestId): ?array
+    {
+        $task = (new DbalLifecycleQueue($this->connection))->findByRequestId($proof->clientKey);
+        if ($task === null) {
+            return null;
+        }
+        if (!hash_equals($task->requestHash, $semanticHash)) {
+            return ApiOutcome::fail(409, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED, ErrorText::forCode(ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED), [], $requestId);
+        }
+
+        return ApiOutcome::ok(['request_id' => $task->publicId, 'state' => $task->state], $requestId);
+    }
+
+    /** 只收客户端真正表达的意图；版本与会话会随执行和重登变化，混进来会让合法重试被判成异体。 */
+    private static function semanticHash(
+        OrgActor $actor,
+        string $kind,
+        string $target,
+        string $source,
+        ?string $toVersion,
+        bool $deletePluginRow,
+        ?int $packageFileId,
+        ?string $packageSha256,
+        ?string $items,
+        ?PackageWriteProof $proof,
+    ): string {
+        return hash('sha256', json_encode([
+            'kind' => $kind,
+            'target' => $target,
+            'source' => $source,
+            'to_version' => $toVersion,
+            'purge_data' => $deletePluginRow,
+            'package_file_id' => $packageFileId,
+            'package_sha256' => $packageSha256,
+            'items' => $items,
+            'user_id' => $actor->userId,
+            'body_hash' => $proof?->requestHash,
+        ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR));
     }
 
     /** @return array{status: int, body: array<string, mixed>}|null */
@@ -378,6 +468,7 @@ final class PackageOps
         string $requestId,
         ?string $packageSha256 = null,
         ?PackageWriteProof $proof = null,
+        ?int $stateVersion = null,
     ): array {
         $unsupported = $this->rejectUnexecutable($kind, $requestId);
         if ($unsupported !== null) {
@@ -390,45 +481,10 @@ final class PackageOps
             return ApiOutcome::fail(403, ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, ErrorText::detail('package_request_revoked'), [], $requestId);
         }
         // 网页与 CLI 都登记同一种统一生命周期申请；网页进程绝不在这里直接执行包。
-        $clientKey = 'pkg_' . bin2hex(random_bytes(16));
-        $binding = null;
-        if ($proof !== null) {
-            if (!PackageWriteProof::validKey($proof->clientKey)) {
-                return ApiOutcome::fail(
-                    422,
-                    ErrorCodeRegistry::VALIDATION_FAILED,
-                    ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED),
-                    ['idempotency_key' => [ErrorText::detail('idempotency_key_invalid')]],
-                    $requestId,
-                );
-            }
-            if (!PackageGate::isTrustedNetwork($proof->clientIp, $this->trustedCidrs)) {
-                return ApiOutcome::fail(403, ErrorCodeRegistry::NETWORK_BOUNDARY_REJECTED, ErrorText::forCode(ErrorCodeRegistry::NETWORK_BOUNDARY_REJECTED), [], $requestId);
-            }
-            $operation = SudoOperation::tryFrom($kind);
-            if ($operation === null) {
-                return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), [], $requestId);
-            }
-            try {
-                $approvalId = $this->lifecycleSudo()->consumeApproval($proof->sudoToken, new SudoScope(
-                    $actor->userId,
-                    (string) $authorization['session_id'],
-                    $authorization['authz_version'],
-                    $operation,
-                    $target,
-                    $toVersion,
-                    $packageSha256,
-                    $proof->requestHash,
-                ));
-            } catch (SudoException $error) {
-                return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), [], $requestId);
-            }
-            $clientKey = $proof->clientKey;
-            $binding = new LifecycleRequestBinding(
-                sessionId: $authorization['session_id'],
-                authzVersion: $authorization['authz_version'],
-                approvalId: is_numeric($approvalId) ? (int) $approvalId : null,
-            );
+        $clientKey = $proof === null ? 'pkg_' . bin2hex(random_bytes(16)) : $proof->clientKey;
+        $operation = SudoOperation::tryFrom($kind);
+        if ($proof !== null && $operation === null) {
+            return ApiOutcome::fail(422, ErrorCodeRegistry::VALIDATION_FAILED, ErrorText::forCode(ErrorCodeRegistry::VALIDATION_FAILED), [], $requestId);
         }
         $payload = [
             'package_file_id' => $packageFileId,
@@ -436,34 +492,57 @@ final class PackageOps
             'items' => $items,
             'authorization' => $authorization,
         ];
-        $semantic = json_encode([
-            'kind' => $kind,
-            'target' => $target,
-            'source' => $source,
-            'from_version' => $fromVersion,
-            'to_version' => $toVersion,
-            'purge_data' => $deletePluginRow,
-            'package_file_id' => $packageFileId,
-            'package_sha256' => $packageSha256,
-            'items' => $items,
-            'authorization' => $authorization,
-        ], JSON_UNESCAPED_SLASHES);
+        $semanticHash = self::semanticHash($actor, $kind, $target, $source, $toVersion, $deletePluginRow, $packageFileId, $packageSha256, $items, $proof);
         try {
-            $task = (new DbalLifecycleQueue($this->connection, $actor->userId))->enqueue(
-                $kind,
-                $target,
-                $source,
-                $clientKey,
-                hash('sha256', is_string($semantic) ? $semantic : ''),
-                'user',
-                'user:' . $actor->userId,
-                $payload,
-                $fromVersion,
-                $toVersion,
-                $deletePluginRow,
-                $binding,
-            );
-        } catch (LifecycleException $error) {
+            // 凭据消费与入队同事务：入队被拒时凭据一并退回，用户不必重做二次验证。
+            $task = $this->connection->transactional(function () use (
+                $actor, $kind, $target, $source, $clientKey, $semanticHash, $payload, $fromVersion, $toVersion,
+                $deletePluginRow, $proof, $operation, $authorization, $packageSha256, $stateVersion,
+            ): LifecycleTask {
+                $binding = null;
+                if ($proof !== null) {
+                    $approvalId = $this->lifecycleSudo()->consumeApproval($proof->sudoToken, new SudoScope(
+                        $actor->userId,
+                        (string) $authorization['session_id'],
+                        $authorization['authz_version'],
+                        $operation,
+                        $target,
+                        $toVersion,
+                        $packageSha256,
+                        $proof->requestHash,
+                    ));
+                    $binding = new LifecycleRequestBinding(
+                        sessionId: $authorization['session_id'],
+                        authzVersion: $authorization['authz_version'],
+                        expectedStateVersion: $stateVersion,
+                        approvalId: is_numeric($approvalId) ? (int) $approvalId : null,
+                    );
+                }
+
+                return (new DbalLifecycleQueue($this->connection, $actor->userId))->enqueue(
+                    $kind,
+                    $target,
+                    $source,
+                    $clientKey,
+                    $semanticHash,
+                    'user',
+                    'user:' . $actor->userId,
+                    $payload,
+                    $fromVersion,
+                    $toVersion,
+                    $deletePluginRow,
+                    $binding,
+                );
+            });
+        } catch (LifecycleException | SudoException $error) {
+            // 并发的同键重试可能刚把申请登记成功，这时要返回那一份而不是占用或凭据错误。
+            $replayed = $proof === null ? null : $this->replay($proof, $semanticHash, $requestId);
+            if ($replayed !== null) {
+                return $replayed;
+            }
+            if ($error instanceof SudoException) {
+                return ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), [], $requestId);
+            }
             $status = in_array($error->errorCode, [ErrorCodeRegistry::PLUGIN_BUSY, ErrorCodeRegistry::IDEMPOTENCY_KEY_REUSED], true) ? 409 : 422;
 
             return ApiOutcome::fail(
@@ -477,7 +556,7 @@ final class PackageOps
 
         return ApiOutcome::ok([
             'request_id' => $task->publicId,
-            'state' => 'queued',
+            'state' => $task->state,
         ], $requestId);
     }
 
@@ -703,6 +782,23 @@ final class PackageOps
         );
 
         return is_string($version) ? $version : null;
+    }
+
+    /** @return array{version: string, state_version: ?int}|null */
+    private function installedRow(string $code): ?array
+    {
+        $row = $this->connection->fetchAssociative(
+            'SELECT version, state_version FROM sand_system_plugin WHERE code = ? AND state <> \'uninstalled\'',
+            [$code],
+        );
+        if (!is_array($row) || !is_string($row['version'])) {
+            return null;
+        }
+
+        return [
+            'version' => $row['version'],
+            'state_version' => is_numeric($row['state_version']) ? (int) $row['state_version'] : null,
+        ];
     }
 
     /** @return array{code: string, name: string, version: string, latest_version: string, description: string}|null */

@@ -22,6 +22,9 @@ final class DbalLifecycleQueue implements LifecycleQueue
 {
     private const CLAIMABLE_KINDS = '\'plugin_install\',\'plugin_upgrade\',\'plugin_uninstall\',\'plugin_enable\',\'plugin_disable\',\'plugin_recover\'';
 
+    /** 沿用启用租约发号时登记的写入者；改名会让已启用宿主的激活证据失效、无法升级。 */
+    private const ID_WRITER = PackageOps::class . '::enqueue';
+
     private ?bool $extendedSchema = null;
 
     private ?bool $payloadColumn = null;
@@ -73,10 +76,10 @@ final class DbalLifecycleQueue implements LifecycleQueue
         $idValue = '';
         $idParams = [];
         $idPolicy = LegacyIdPolicy::current();
-        if ($idPolicy->useExplicitId(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, self::class . '::enqueue')) {
+        if ($idPolicy->useExplicitId(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, self::ID_WRITER)) {
             $idColumn = 'id, ';
             $idValue = ':legacy_id, ';
-            $idParams = ['legacy_id' => $idPolicy->nextFor(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, self::class . '::enqueue')];
+            $idParams = ['legacy_id' => $idPolicy->nextFor(LegacyIdPolicy::TABLE_LIFECYCLE_REQUEST, self::ID_WRITER)];
         }
         try {
             $insertColumns = [];
@@ -131,11 +134,12 @@ final class DbalLifecycleQueue implements LifecycleQueue
             if (in_array('purge_data', $insertColumns, true)) {
                 $params['purge_data'] = $purgeRequested ? 1 : 0;
             }
-            $this->connection->executeStatement(
-                'INSERT INTO sand_system_lifecycle_request (' . implode(', ', $insertColumns) . ')'
-                . ' VALUES (' . implode(', ', $insertValues) . ')',
-                array_merge($idParams, $params),
-            );
+            // 自带一层事务：在外层事务里唯一键冲突时只退回保存点，PostgreSQL 才能继续查询原申请。
+            $sql = 'INSERT INTO sand_system_lifecycle_request (' . implode(', ', $insertColumns) . ')'
+                . ' VALUES (' . implode(', ', $insertValues) . ')';
+            $this->connection->transactional(static function (Connection $connection) use ($sql, $idParams, $params): void {
+                $connection->executeStatement($sql, array_merge($idParams, $params));
+            });
         } catch (UniqueConstraintViolationException $error) {
             $dup = $this->findByRequestId($requestId);
             if ($dup !== null) {
@@ -363,7 +367,7 @@ final class DbalLifecycleQueue implements LifecycleQueue
         return $this->lockTable;
     }
 
-    private function findByRequestId(string $requestId): ?LifecycleTask
+    public function findByRequestId(string $requestId): ?LifecycleTask
     {
         $row = $this->connection->fetchAssociative(
             $this->selectSql() . ' FROM sand_system_lifecycle_request WHERE request_id = ?',
