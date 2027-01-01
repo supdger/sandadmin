@@ -64,6 +64,23 @@ final class PackageMigrationSqlTest extends TestCase
             '反引号引擎名' => [$create . 'ENGINE=`MERGE`', 'mysql', 'engine is not InnoDB'],
             '重复 ENGINE 后者生效' => [$create . 'ENGINE=InnoDB ENGINE=FEDERATED', 'mysql', 'engine is not InnoDB'],
             '注释字符串不能遮住 UNION' => [$create . "COMMENT \"'\" ENGINE=MERGE UNION=(otherdb.t1) COMMENT \"'\"", 'mysql', 'UNION'],
+            'AS TABLE 拷宿主表' => ['CREATE TABLE sand_hello_item (id) AS TABLE sand_system_user', 'pgsql', 'contains query'],
+            'AS 括号包裹 TABLE' => ['CREATE TABLE sand_hello_item (id) AS (TABLE sand_system_user)', 'pgsql', 'contains query'],
+            'AS TABLE 且不取数据' => ['CREATE UNLOGGED TABLE sand_hello_item (id) AS TABLE sand_system_user WITH NO DATA', 'pgsql', 'contains query'],
+            '存储参数后的 AS TABLE' => ['CREATE TABLE sand_hello_item (id) WITH (fillfactor = 70) AS TABLE sand_system_user', 'pgsql', 'contains query'],
+            'AS VALUES' => ['CREATE TABLE sand_hello_item (id) AS VALUES (1)', 'pgsql', 'contains query'],
+            'AS WITH' => ['CREATE TABLE sand_hello_item (id) AS WITH q AS (TABLE sand_system_user) TABLE q', 'pgsql', 'contains query'],
+            'AS EXECUTE' => ['CREATE TABLE sand_hello_item (id) AS EXECUTE host_plan', 'pgsql', 'contains query'],
+            'AS SELECT' => ['CREATE TABLE sand_hello_item (id) AS SELECT 1', 'pgsql', 'embedded SELECT'],
+            'MySQL AS TABLE' => [$create . 'AS TABLE sand_system_user', 'mysql', 'contains query'],
+            'MySQL 省略 AS' => [$create . 'TABLE sand_system_user', 'mysql', 'contains query'],
+            'MySQL 表选项后省略 AS' => [$create . 'ENGINE=InnoDB IGNORE TABLE sand_system_user', 'mysql', 'contains query'],
+            'MySQL 括号包裹 TABLE' => [$create . '(TABLE sand_system_user)', 'mysql', 'contains query'],
+            'MySQL 没有列定义' => ['CREATE TABLE sand_hello_item (TABLE sand_system_user)', 'mysql', 'contains query'],
+            'MySQL VALUES' => [$create . 'VALUES ROW(1)', 'mysql', 'contains query'],
+            'MySQL 括号包裹 VALUES' => [$create . "ENGINE='InnoDB' (VALUES ROW(1))", 'mysql', 'contains query'],
+            'MySQL WITH' => [$create . 'WITH q AS (TABLE sand_system_user) TABLE q', 'mysql', 'contains query'],
+            'MySQL 只有括号 WITH' => ['CREATE TABLE sand_hello_item ((WITH q AS (VALUES ROW(1)) TABLE q))', 'mysql', 'contains query'],
             'ALTER 改引擎' => ['ALTER TABLE sand_hello_item ENGINE=MERGE', 'mysql', 'forbidden action'],
             'ALTER 改 UNION' => ['ALTER TABLE sand_hello_item UNION=(otherdb.t1)', 'mysql', 'forbidden action'],
             'MySQL 从宿主表删索引' => ['DROP INDEX ix_sand_hello_item_name ON sand_system_user', 'mysql', 'outside plugin prefix'],
@@ -109,6 +126,8 @@ final class PackageMigrationSqlTest extends TestCase
                     KEY ix_sand_hello_item_name (name)
                 ) ENGINE InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='UNION (x)';
                 SQL, 'mysql'],
+            '分区与存储参数' => ["CREATE TABLE sand_hello_item (id int, \"table\" text, up int GENERATED ALWAYS AS (id + 1) STORED) PARTITION BY RANGE (id) WITH (fillfactor = 70)", 'pgsql'],
+            'MySQL 分区' => ["CREATE TABLE sand_hello_item (id INT, `table` INT, up INT AS (id + 1)) ENGINE=InnoDB COMMENT='AS TABLE x' PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10), PARTITION p1 VALUES LESS THAN (20))", 'mysql'],
             '引号包裹的 InnoDB' => ["CREATE TABLE sand_hello_item (id INT) ENGINE = 'innodb'", 'mysql'],
         ];
     }

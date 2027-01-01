@@ -205,6 +205,7 @@ final class PackageMigrationSql
             if (!str_starts_with(ltrim($afterName), '(')) {
                 self::reject($app, 'CREATE TABLE shape is not fully parseable');
             }
+            self::assertNoTableQuery($afterName, $app, $dialect);
             self::assertReferencesAllowed($scanLine, $app, $ownedObjects);
             if (preg_match('/\b(?:INHERITS|LIKE)\b/i', $scanLine) === 1) {
                 self::reject($app, 'CREATE TABLE inheritance/copy dependency');
@@ -336,6 +337,35 @@ final class PackageMigrationSql
             if (preg_match($pattern, $upper) === 1) {
                 self::reject($app, 'forbidden construct ' . $detail);
             }
+        }
+    }
+
+    /**
+     * 建表语句不得带查询：TABLE、VALUES、WITH 都能代替 SELECT 把别人的数据拷进插件表，
+     * MySQL 还允许省略 AS 或直接用括号包住查询。
+     */
+    private static function assertNoTableQuery(string $afterName, string $app, string $dialect): void
+    {
+        $tail = self::createTableOptions($afterName);
+        if ($tail === null) {
+            self::reject($app, 'CREATE TABLE shape is not fully parseable');
+        }
+        // 引号包裹的是标识符，不能当关键字
+        $quoted = '/"(?:[^"]|"")*"|`(?:[^`]|``)*`/';
+        $body = preg_replace($quoted, 'x', PackageSqlText::maskStrings($afterName, $dialect));
+        $tail = preg_replace($quoted, 'x', PackageSqlText::maskStrings($tail, $dialect));
+        $topLevel = preg_replace('/\((?:[^()]++|(?R))*+\)/', ' ', (string) $tail);
+        if ($body === null || $tail === null || $topLevel === null) {
+            self::reject($app, 'CREATE TABLE shape is not fully parseable');
+        }
+        $found = preg_match('/\bTABLE\b/i', $body) === 1 || preg_match('/\bAS\b/i', $topLevel) === 1;
+        if ($dialect === 'mysql') {
+            $found = $found
+                || preg_match('/\b(?:VALUES|WITH)\b/i', $topLevel) === 1
+                || preg_match('/\(\s*(?:VALUES|WITH)\b/i', $body) === 1;
+        }
+        if ($found) {
+            self::reject($app, 'CREATE TABLE contains query');
         }
     }
 
