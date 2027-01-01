@@ -403,9 +403,18 @@ final class MigrationRunner
             foreach ($namespacesToCheck as $ns) {
                 $retired = $this->catalog->retiredRangesForNamespace($ns);
                 if ($retired !== []) {
+                    $namespaceRows = array_values(array_filter(
+                        $allRows,
+                        static fn (LedgerRow $row): bool => $row->namespace === $ns,
+                    ));
                     $retiredDiagnostics = array_merge(
                         $retiredDiagnostics,
-                        LedgerConsistency::retiredLedgerDiagnostics($ns, $allRows, $retired),
+                        LedgerConsistency::retiredHistoryDiagnostics(
+                            $ns,
+                            $this->catalog->forNamespace($ns),
+                            $namespaceRows,
+                            $retired,
+                        ),
                     );
                 }
             }

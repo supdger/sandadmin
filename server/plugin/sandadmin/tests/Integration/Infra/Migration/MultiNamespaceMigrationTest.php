@@ -15,6 +15,7 @@ use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationAttempt;
 use Sandadmin\Infra\Migration\MigrationCatalog;
+use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationDownPolicy;
 use Sandadmin\Infra\Migration\MigrationJournal;
@@ -339,6 +340,57 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
         self::assertTrue($this->tableExists('sand_legacy_d01'));
         self::assertTrue($this->tableExists('sand_legacy_d01_40'));
         self::assertTrue($this->tableExists('sand_system_plugin_object'));
+    }
+
+    public function testD01RetiredLedgerGapDiagnoseFailsClosed(): void
+    {
+        $conn = $this->conn;
+        $dialect = self::$dialect;
+        $url = self::$url;
+        self::assertInstanceOf(Connection::class, $conn);
+        self::assertInstanceOf(MigrationDialect::class, $dialect);
+        self::assertIsString($url);
+        $targetProbe = MigrationDownPolicy::probeTarget($conn, $dialect);
+        $identity = $targetProbe['server_id'] . '/' . $targetProbe['database'];
+
+        $hostDir = $this->buildFixtureDir($conn, $dialect, 'host', $this->d01HostSpecs($dialect));
+        $this->writeFrozenAiManifest($hostDir);
+        $catalog = MigrationCatalog::load(
+            ['host' => $hostDir],
+            ['host' => RetiredMigrationManifest::loadForDirectory($hostDir, $dialect)->ranges()],
+        );
+        $this->seedLegacyD01Database($catalog);
+        $target = MigrationTarget::forHost('default', $dialect, $identity, $hostDir, $targetProbe['schema']);
+        $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('d01-gap'), 'phpunit');
+        $runner->adoptLegacyBaseline('d01-gap-recovery', 'd01-gap-evidence');
+        $conn->executeStatement(
+            "DELETE FROM sand_system_schema_migration WHERE namespace = 'host' AND version = '0021'"
+        );
+
+        $commandBase = sys_get_temp_dir() . '/sand_d01_diagnose_' . bin2hex(random_bytes(6));
+        mkdir($commandBase, 0700, true);
+        $this->tempDirs[] = $commandBase;
+        $commandDir = $commandBase;
+        if ($dialect === MigrationDialect::Mysql) {
+            $commandDir = $commandBase . '/mysql';
+            mkdir($commandDir, 0700, true);
+        }
+        foreach (scandir($hostDir) ?: [] as $name) {
+            if (is_file($hostDir . '/' . $name)) {
+                copy($hostDir . '/' . $name, $commandDir . '/' . $name);
+            }
+        }
+
+        ob_start();
+        $exit = MigrationCommand::execute(
+            ['migrate.php', 'diagnose', '--dsn=' . $url, '--migrations=' . $commandBase],
+            dirname(__DIR__, 6),
+        );
+        $output = ob_get_clean();
+
+        self::assertSame(4, $exit);
+        self::assertIsString($output);
+        self::assertStringContainsString('缺少前置版本 0021', $output);
     }
 
     public function testD01InterruptedHistoricalAdoptionCanFinalizeOrAbort(): void

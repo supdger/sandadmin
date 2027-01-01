@@ -129,10 +129,7 @@ final class LedgerConsistency
             return self::problems($scopedFiles, $scopedRows);
         }
 
-        $retiredDiagnostics = self::retiredLedgerDiagnostics($namespace, $scopedRows, $retiredRanges);
-        if ($retiredDiagnostics === []) {
-            $retiredDiagnostics = self::retiredGaps($namespace, $scopedFiles, $scopedRows, $retiredRanges);
-        }
+        $retiredDiagnostics = self::retiredHistoryDiagnostics($namespace, $scopedFiles, $scopedRows, $retiredRanges);
         $activeRows = array_values(array_filter(
             $scopedRows,
             static function (LedgerRow $row) use ($retiredRanges): bool {
@@ -147,6 +144,28 @@ final class LedgerConsistency
         ));
 
         return array_merge($retiredDiagnostics, self::problems($scopedFiles, $activeRows));
+    }
+
+    /**
+     * 退役历史既核验现存行身份，也核验区间内外的连续性。
+     *
+     * @param list<MigrationFile> $files
+     * @param list<LedgerRow> $rows
+     * @param list<RetiredVersionRange> $retiredRanges
+     * @return list<string>
+     */
+    public static function retiredHistoryDiagnostics(string $namespace, array $files, array $rows, array $retiredRanges): array
+    {
+        $scopedRows = array_values(array_filter(
+            $rows,
+            static fn (LedgerRow $row): bool => $row->namespace === $namespace,
+        ));
+        $diagnostics = self::retiredLedgerDiagnostics($namespace, $scopedRows, $retiredRanges);
+        if ($diagnostics !== []) {
+            return $diagnostics;
+        }
+
+        return self::retiredGaps($namespace, $files, $scopedRows, $retiredRanges);
     }
 
     /**

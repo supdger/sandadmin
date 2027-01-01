@@ -734,7 +734,7 @@ final class MigrationCommand
             }
         }
 
-        return ($openAttempts === [] && $schemaProblems === []) ? 0 : 4;
+        return ($openAttempts === [] && $schemaProblems === [] && $retiredDiagnostics === []) ? 0 : 4;
     }
 
     /**
