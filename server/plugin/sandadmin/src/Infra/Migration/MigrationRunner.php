@@ -13,6 +13,9 @@ use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationDownDeniedException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
+use Sandadmin\Infra\Migration\Exception\MigrationUnstartedConsistencyException;
+use Sandadmin\Infra\Migration\Exception\MigrationNotStartedException;
+use Sandadmin\Infra\Migration\Exception\ZeroWriteProof;
 
 /**
  * 统一迁移执行器：先持久化意图，再执行迁移；主账本更新与意图结案同事务。
@@ -31,7 +34,10 @@ final class MigrationRunner
     /** @var array{dialect: string, server_id: string, database: string, schema: string, database_oid: int|string|null, role: string}|null */
     private ?array $protectedTarget = null;
 
-    /** @param (\Closure(string, string): void)|null $onTableLocked 回退窗口持排他表锁后、执行删表前的同步钩子（仅用于集成测试协调迟到连接，生产默认 null） */
+    /**
+     * @param (\Closure(string, string): void)|null $onTableLocked 回退窗口持排他表锁后、执行删表前的同步钩子（仅用于集成测试协调迟到连接，生产默认 null）
+     * @param (\Closure(string, MigrationFile, string): void)|null $statementValidator 执行每条业务 SQL 前的同步核验；抛错即不发送该 SQL
+     */
     public function __construct(
         private readonly Connection $conn,
         private readonly MigrationCatalog $catalog,
@@ -41,6 +47,7 @@ final class MigrationRunner
         ?MigrationDownPolicy $downPolicy = null,
         private readonly ?\Closure $onTableLocked = null,
         private readonly ?MigrationTarget $target = null,
+        private readonly ?\Closure $statementValidator = null,
     ) {
         $this->ledger = new MigrationLedger($conn);
         $this->lock = new MigrationLock($conn);
@@ -53,6 +60,7 @@ final class MigrationRunner
      * 按显式 MigrationTarget 构造单命名空间隔离执行器（P0-01）。
      *
      * @param (\Closure(string, string): void)|null $onTableLocked
+     * @param (\Closure(string, MigrationFile, string): void)|null $statementValidator
      */
     public static function forTarget(
         Connection $conn,
@@ -63,6 +71,7 @@ final class MigrationRunner
         ?MigrationSchema $schema = null,
         ?MigrationDownPolicy $downPolicy = null,
         ?\Closure $onTableLocked = null,
+        ?\Closure $statementValidator = null,
     ): self {
         return new self(
             $conn,
@@ -73,6 +82,7 @@ final class MigrationRunner
             $downPolicy,
             $onTableLocked,
             $target,
+            $statementValidator,
         );
     }
 
@@ -121,72 +131,94 @@ final class MigrationRunner
      *
      * @return array{recovery_point: string, executed: list<array{namespace: string, version: string, execution_ms: int}>, batch_id: string|null}
      */
-    public function upgrade(?string $to = null, ?string $namespace = null): array
+    public function upgrade(?string $to = null, ?string $namespace = null, ?string $expectedTarget = null): array
     {
-        if ($to !== null && preg_match('/^\d{4}$/', $to) !== 1) {
-            throw new MigrationException('目标版本必须是四位数字');
-        }
-        $targetNamespace = $this->resolveTargetNamespace($namespace);
-        $this->assertNoOuterTransaction();
-        $this->assertSupportedPlatform();
-
-        $this->lock->acquire();
-        $primaryError = null;
+        $writePossible = false;
         try {
-            $this->beginProtectedSession();
-            $this->assertNoOpenAttempt();
-            $this->assertLedgerConsistent($targetNamespace);
-            $this->assertLedgerBootstrapAllowed();
-            $pending = $this->pendingUpgrades($targetNamespace, $to);
-            if ($pending === []) {
-                $this->assertAppliedStructure($targetNamespace);
-
-                return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
+            if ($to !== null && preg_match('/^\d{4}$/', $to) !== 1) {
+                throw new MigrationException('目标版本必须是四位数字');
             }
-            $schema = $this->requireVerifiedSchema($targetNamespace);
-            $target = $this->protectedTarget();
-            $reference = $this->recoveryPoint->describe();
-            $ownershipScope = $this->ownershipScopeFor($targetNamespace)
-                ->withOwnedObjects($schema->ownershipObjectKeys($targetNamespace));
-            if ($ownershipScope->isPlugin()) {
-                $targetVerifier = $this->pluginRuntimeTargetVerifier($ownershipScope);
-                foreach ($pending as $file) {
-                    PluginMigrationSqlValidator::assertAllowed($file->sql(), $ownershipScope, $this->dialect(), $targetVerifier);
+            $targetNamespace = $this->resolveTargetNamespace($namespace);
+            $this->assertNoOuterTransaction();
+            $this->assertSupportedPlatform();
+
+            $this->lock->acquire();
+            $primaryError = null;
+            try {
+                $this->beginProtectedSession();
+                if ($expectedTarget !== null && !hash_equals($expectedTarget, self::hashCanonical($this->protectedTarget()))) {
+                    throw new MigrationConsistencyException('迁移前记录的数据库目标与当前连接不一致，拒绝执行');
+                }
+                $this->assertNoOpenAttempt();
+                $this->assertLedgerConsistent($targetNamespace);
+                $this->assertLedgerBootstrapAllowed();
+                $pending = $this->pendingUpgrades($targetNamespace, $to);
+                if ($pending === []) {
+                    $this->assertAppliedStructure($targetNamespace);
+
+                    return ['recovery_point' => '', 'executed' => [], 'batch_id' => null];
+                }
+                $schema = $this->requireVerifiedSchema($targetNamespace);
+                $target = $this->protectedTarget();
+                $reference = $this->recoveryPoint->describe();
+                $ownershipScope = $this->ownershipScopeFor($targetNamespace)
+                    ->withOwnedObjects($schema->ownershipObjectKeys($targetNamespace));
+                if ($ownershipScope->isPlugin()) {
+                    $targetVerifier = $this->pluginRuntimeTargetVerifier($ownershipScope);
+                    foreach ($pending as $file) {
+                        PluginMigrationSqlValidator::assertAllowed($file->sql(), $ownershipScope, $this->dialect(), $targetVerifier);
+                    }
+                }
+                // 只核验当前批次入口边界；后续版本的前态由前一份迁移结案后的终态自然形成，
+                // 不得在 0000 时提前要求 0001/0002 等中间结构已经存在。
+                $first = $pending[0];
+                $entryBoundary = $this->previousVersion($first->namespace, $first->version);
+                $this->assertStructureAt($first->namespace, $entryBoundary);
+
+                $batchId = bin2hex(random_bytes(16));
+                $planHash = $this->planHash('up', $pending, $schema, $target);
+                $plan = new MigrationPlan(
+                    target: $this->effectiveTarget($targetNamespace, $target),
+                    direction: 'up',
+                    entryBoundaryVersion: $entryBoundary,
+                    terminalBoundaryVersion: $pending[count($pending) - 1]->version,
+                    files: $pending,
+                    planHash: $planHash,
+                );
+                $this->assertProtectedSession();
+                // bootstrap 会写入意图表；从这一点起任何失败都只能按“可能已动库”保守处理。
+                $writePossible = true;
+                $this->journal->bootstrap();
+                $done = [];
+                foreach ($plan->files as $file) {
+                    $done[] = [
+                        'namespace' => $file->namespace,
+                        'version' => $file->version,
+                        'execution_ms' => $this->applyWithIntent($file, 'up', $batchId, $plan->planHash, $schema, $target, $reference),
+                    ];
+                }
+
+                return ['recovery_point' => $reference, 'executed' => $done, 'batch_id' => $batchId];
+            } catch (\Throwable $error) {
+                $primaryError = $error;
+                throw $error;
+            } finally {
+                $this->releaseLockAfter($primaryError);
+            }
+        } catch (\Throwable $error) {
+            // 写入前失败必须同时给包层零写证据、给迁移调用方保留原类别。
+            $specific = $error instanceof Exception\MigrationBusyException
+                || $error instanceof Exception\MigrationFailedException
+                || $error instanceof Exception\MigrationDownDeniedException;
+            if (!$writePossible && !$error instanceof ZeroWriteProof) {
+                if ($error instanceof Exception\MigrationConsistencyException) {
+                    throw new MigrationUnstartedConsistencyException('迁移未进入写入阶段：' . $error->getMessage(), 0, $error);
+                }
+                if (!$specific) {
+                    throw new MigrationNotStartedException('迁移未进入写入阶段：' . $error->getMessage(), 0, $error);
                 }
             }
-            // 只核验当前批次入口边界；后续版本的前态由前一份迁移结案后的终态自然形成，
-            // 不得在 0000 时提前要求 0001/0002 等中间结构已经存在。
-            $first = $pending[0];
-            $entryBoundary = $this->previousVersion($first->namespace, $first->version);
-            $this->assertStructureAt($first->namespace, $entryBoundary);
-
-            $batchId = bin2hex(random_bytes(16));
-            $planHash = $this->planHash('up', $pending, $schema, $target);
-            $plan = new MigrationPlan(
-                target: $this->effectiveTarget($targetNamespace, $target),
-                direction: 'up',
-                entryBoundaryVersion: $entryBoundary,
-                terminalBoundaryVersion: $pending[count($pending) - 1]->version,
-                files: $pending,
-                planHash: $planHash,
-            );
-            $this->assertProtectedSession();
-            $this->journal->bootstrap();
-            $done = [];
-            foreach ($plan->files as $file) {
-                $done[] = [
-                    'namespace' => $file->namespace,
-                    'version' => $file->version,
-                    'execution_ms' => $this->applyWithIntent($file, 'up', $batchId, $plan->planHash, $schema, $target, $reference),
-                ];
-            }
-
-            return ['recovery_point' => $reference, 'executed' => $done, 'batch_id' => $batchId];
-        } catch (\Throwable $error) {
-            $primaryError = $error;
             throw $error;
-        } finally {
-            $this->releaseLockAfter($primaryError);
         }
     }
 
@@ -294,6 +326,62 @@ final class MigrationRunner
             }
 
             return ['recovery_point' => $reference, 'executed' => $done, 'batch_id' => $batchId];
+        } catch (\Throwable $error) {
+            $primaryError = $error;
+            throw $error;
+        } finally {
+            $this->releaseLockAfter($primaryError);
+        }
+    }
+
+    /**
+     * 与 upgrade、reconcile 共用写主会话和迁移锁。恢复动作必须在回调内完成，
+     * 否则查账后、回退文件前仍可能有迁移结案。
+     *
+     * @param (\Closure(array{applied: list<string>, open: bool, target: string}): void)|null $inspect
+     * @return array{applied: list<string>, open: bool, target: string}
+     */
+    public function ledgerState(string $namespace, ?\Closure $inspect = null): array
+    {
+        $this->assertNoOuterTransaction();
+        $this->assertSupportedPlatform();
+        $this->lock->acquire();
+        $primaryError = null;
+        try {
+            $this->beginProtectedSession();
+            $target = self::hashCanonical($this->protectedTarget());
+            $shape = $this->ledger->shape();
+            // 仅首次迁移前允许空库。恢复时两本账必须可见，缺表不能当成没有执行过。
+            $empty = $inspect === null && $shape === MigrationLedger::SHAPE_MISSING && !$this->journal->exists();
+            $current = in_array($shape, [MigrationLedger::SHAPE_CURRENT_CREATED, MigrationLedger::SHAPE_CURRENT_UPGRADED], true);
+            if (!$empty && !$current) {
+                throw new MigrationConsistencyException('无法确认迁移账本和意图表，请核对原数据库与表结构');
+            }
+            $applied = [];
+            foreach ($empty ? [] : $this->ledger->rows(required: true) as $row) {
+                if ($row->namespace !== $namespace) {
+                    continue;
+                }
+                if ($row->status === 'applied' && $row->direction === 'up') {
+                    $applied[] = $row->version;
+                } elseif ($row->status !== 'rolled_back' || $row->direction !== 'down') {
+                    throw new MigrationConsistencyException('迁移账本存在未确认的版本，请先核查迁移状态');
+                }
+            }
+            $open = false;
+            foreach ($empty ? [] : $this->journal->openAttempts(required: true) as $attempt) {
+                if ($attempt->namespace === $namespace) {
+                    $open = true;
+                    break;
+                }
+            }
+            $this->assertProtectedSession();
+            $state = ['applied' => $applied, 'open' => $open, 'target' => $target];
+            if ($inspect !== null) {
+                $inspect->__invoke($state);
+            }
+
+            return $state;
         } catch (\Throwable $error) {
             $primaryError = $error;
             throw $error;
@@ -941,6 +1029,14 @@ final class MigrationRunner
             : $this->applyMysql($file, $direction, $statements, $attempt, $schema);
     }
 
+    /** @param 'up'|'down' $direction */
+    private function validateStatementBeforeExecute(string $sql, MigrationFile $file, string $direction): void
+    {
+        if ($this->statementValidator instanceof \Closure) {
+            ($this->statementValidator)($sql, $file, $direction);
+        }
+    }
+
     /**
      * @param 'up'|'down' $direction
      * @param list<string> $statements 已通过校验的语句，数据库只接收这一份
@@ -967,7 +1063,10 @@ final class MigrationRunner
             if ($file->backfillDirection === $direction) {
                 $this->execStatements(SqlStatementSplitter::split($file->backfillSql(), $this->dialect()));
             }
-            $this->execStatements($statements);
+            foreach ($statements as $statement) {
+                $this->validateStatementBeforeExecute($statement, $file, $direction);
+                $this->execNative($statement);
+            }
             $this->assertForeignObjectsUnchanged($file, $foreignBefore);
             $this->ledger->ensureTable();
             $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->namespace, $file->version);
@@ -1047,6 +1146,7 @@ final class MigrationRunner
                     }
                 }
                 foreach ($statements as $statement) {
+                    $this->validateStatementBeforeExecute($statement, $file, $direction);
                     if ($this->isMysqlDataStatement($statement)) {
                         $this->executeMysqlBackfillStatement($statement, $attempt, $completed);
                     } else {
@@ -2158,6 +2258,9 @@ final class MigrationRunner
         $this->assertNoOuterTransaction();
         $this->lock->assertOwnership();
         $observed = MigrationDownPolicy::probeTarget($this->conn, $this->dialect());
+        if ($this->target === null && $this->dialect() === MigrationDialect::Postgres && $observed['schema'] !== 'public') {
+            throw new MigrationConsistencyException('无法使用 PostgreSQL 的 public 模式，请检查迁移账号权限');
+        }
         $this->assertTargetBinding($observed);
         $this->protectedTarget = $observed;
     }
@@ -2299,7 +2402,8 @@ final class MigrationRunner
             if (!MigrationTarget::isValidPgSchema($pgSchema)) {
                 throw new MigrationException("PostgreSQL 目标 schema 非法：{$pgSchema}");
             }
-            $this->conn->executeStatement('SET search_path TO ' . $pgSchema);
+            // 显式把临时模式放在目标模式之后，避免同名临时表遮蔽正式账本。
+            $this->conn->executeStatement('SET search_path TO ' . $pgSchema . ', pg_temp');
             $this->conn->executeStatement("SET lock_timeout = '5s'");
             // 词法按标准字符串切分引号，会话不一致时语句边界会偏移
             $this->conn->executeStatement('SET standard_conforming_strings = on');

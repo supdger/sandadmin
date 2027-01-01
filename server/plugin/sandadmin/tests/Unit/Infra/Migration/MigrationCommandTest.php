@@ -48,6 +48,21 @@ final class MigrationCommandTest extends TestCase
         self::assertSame(0, $connections);
     }
 
+    public function testNamespaceOptionAcceptedForPluginReconcile(): void
+    {
+        $method = new \ReflectionMethod(MigrationCommand::class, 'parseOptions');
+        $options = $method->invoke(null, [
+            '--attempt=' . str_repeat('a', 32),
+            '--resolve=abort',
+            '--evidence=review-1',
+            '--namespace=sand-probe',
+            '--connection=sand_probe_mig',
+        ], 'reconcile');
+
+        self::assertIsArray($options);
+        self::assertSame('sand-probe', $options['namespace'] ?? null);
+    }
+
     public function testConnectionIsClosedWhenCommandFails(): void
     {
         $conn = $this->createMock(Connection::class);

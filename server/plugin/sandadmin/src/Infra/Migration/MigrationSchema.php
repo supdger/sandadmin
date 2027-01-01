@@ -507,6 +507,9 @@ final class MigrationSchema
                             $keys[] = $key;
                         }
                     }
+                    foreach (self::indexKeysOf($rawObjects) as $key) {
+                        $keys[] = $key;
+                    }
                 }
             }
 
@@ -539,6 +542,64 @@ final class MigrationSchema
                     if (is_string($key) && !self::isControlObjectKey($key)) {
                         $keys[] = $key;
                     }
+                }
+                foreach (self::indexKeysOf($versionEntry['objects']) as $key) {
+                    $keys[] = $key;
+                }
+            }
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * 迁移语句可以触碰的对象全集：受管对象加上各版本表内索引。
+     * 清单通常只登记表，索引键要从版本快照补出来。
+     *
+     * @return list<string>
+     */
+    public function ownedObjectKeys(string $namespace): array
+    {
+        $keys = $this->managedObjectKeys($namespace);
+        if ($this->document === null) {
+            $versions = $this->namespaceIndex[$namespace]['versions'] ?? [];
+        } else {
+            $namespaces = $this->document['namespaces'] ?? null;
+            $entry = is_array($namespaces) ? ($namespaces[$namespace] ?? null) : null;
+            $versions = is_array($entry) ? ($entry['versions'] ?? null) : null;
+        }
+        foreach (is_array($versions) ? array_keys($versions) : [] as $version) {
+            foreach (self::indexKeysOf($this->expectedObjects($namespace, (string) $version)) as $key) {
+                $keys[] = $key;
+            }
+        }
+
+        return array_values(array_unique($keys));
+    }
+
+    /**
+     * 表对象下嵌套的索引也占 index: 登记键；验包与执行前核验共用这一份口径。
+     *
+     * @param array<array-key, mixed> $objects
+     * @return list<string>
+     */
+    public static function indexKeysOf(array $objects): array
+    {
+        $keys = [];
+        foreach ($objects as $objectKey => $object) {
+            if (!is_string($objectKey) || !str_starts_with($objectKey, 'table:') || !is_array($object)) {
+                continue;
+            }
+            $schemaPart = substr($objectKey, strlen('table:'));
+            $schemaDot = strrpos($schemaPart, '.');
+            $objectSchema = $schemaDot === false ? $schemaPart : substr($schemaPart, 0, $schemaDot);
+            $indexes = $object['indexes'] ?? null;
+            if (!is_array($indexes)) {
+                continue;
+            }
+            foreach (array_keys($indexes) as $indexName) {
+                if (is_string($indexName) && preg_match('/^[a-z_][a-z0-9_]*$/', strtolower($indexName)) === 1) {
+                    $keys[] = 'index:' . strtolower($objectSchema) . '.' . strtolower($indexName);
                 }
             }
         }

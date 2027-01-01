@@ -4,6 +4,9 @@
     "kernel_api_min": "1.0.0",
     "kernel_api_max": "1.9.9",
     "databases": ["pgsql", "mysql"],
+    "namespace": "plugin\\sandhello\\src\\",
+    "source_dir": "src",
+    "table_prefix": "sand_hello_",
     "frontend": {
         "entry": "plugin-web/sand-hello",
         "route_prefix": "/plugin/sand-hello"

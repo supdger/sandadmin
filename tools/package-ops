@@ -19,15 +19,18 @@ declare(strict_types=1);
 //   php tools/package-ops recover                            连接真实账本对账并恢复
 //   php tools/package-ops trust-add <kid> <pubkey-file>
 //   php tools/package-ops trust-list
-// 验签：check/install/upgrade 用 --signature 指定 JSON 侧车；信任根、
+// 签名：check/install/upgrade 先验 Ed25519 分离签名再解包，验不过一律拒绝。
+//       签名侧车是 {"kid","alg","sig"} JSON 信封；公钥只从内核信任根、
 //       development 测试钥与本地白名单按 kid 选择，不再接受逐次传入公钥。
 //       缺签名默认拒绝，仅本地演练可显式 --allow-unsigned（无值旗标；
 //       编译版闸在前，此口子进不了生产）。
-// 可选项：--db pgsql|mysql（真实账本以实际连接为准，指定不一致即拒绝；仅内存账本按本项取值，缺省 pgsql）
+// 可选项：--db pgsql|mysql（只作核对：与实际连接不一致即拒绝，不替代实测；内存账本按本项取驱动，缺省 pgsql）
 //         --repo-root/--plugin-dir/--work-dir/--trust-dir 覆盖默认路径
 // 账本：生命周期命令默认要连库，从 SAND_DB_URL 建 DBAL 连接；
+//       驱动、服务端版本与扩展能力只从这条目标连接实测。recover 没有数据库配置时只清理无日志的残留。
 //       未配置如实报错退出，不假造内存账本——除非显式 --registry memory
-//       （仅供本地无库演练，账本落 work-dir 下 registry.state）。trust-add 必须写审计，
+//       （仅供本地无库演练，账本落 work-dir 下 registry.state；没有真实库，
+//       按宿主最低版本、无扩展判定，带迁移的包一律拒绝）。trust-add 必须写审计，
 //       不接受 memory 账本，也没有无库绕过口。
 
 require __DIR__ . '/../server/vendor/autoload.php';
@@ -35,7 +38,9 @@ require __DIR__ . '/../server/vendor/autoload.php';
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
+use Sandadmin\Infra\File\SafeFs;
 use Sandadmin\Infra\Id\LegacyIdPolicy;
 use Sandadmin\Infra\Lock\DatabaseLeaseLock;
 use Sandadmin\Infra\Lock\LockDialect;
@@ -50,7 +55,6 @@ use Sandadmin\Module\Package\LifecycleQueue;
 use Sandadmin\Module\Package\MemoryLifecycleQueue;
 use Sandadmin\Module\Package\MigrationConnectionFactory;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
-use Sandadmin\Module\Package\PackageCompatGate;
 use Sandadmin\Module\Package\PackageArchive;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PackageSignature;
@@ -62,6 +66,10 @@ use Sandadmin\Module\Package\PackageTrustKey;
 use Sandadmin\Module\Package\PackageTrustStore;
 use Sandadmin\Module\Package\RunnerMigrationPort;
 use Sandadmin\Module\Package\SessionLifecycleAuthorization;
+use Sandadmin\Module\Package\PluginCompatibility;
+use Sandadmin\Module\Package\PluginDatabaseFacts;
+use Sandadmin\Module\Package\PluginDatabaseRequirement;
+use Sandadmin\Module\Package\PluginInstalledManifests;
 
 function hasPackageDbEnv(): bool
 {
@@ -75,8 +83,8 @@ function hasPackageDbEnv(): bool
     return getenv('DB_PASSWORD') !== false;
 }
 
-/** @return array<string, mixed>|null */
-function packageDbParams(bool $memoryHint): ?array
+/** @return array<string, mixed> 连接参数；未配置或非法时按原口径写错退出 */
+function resolvePackageDbParams(bool $memoryHint): array
 {
     $dbUrl = getenv('SAND_DB_URL');
     $params = null;
@@ -116,38 +124,44 @@ function packageDbParams(bool $memoryHint): ?array
     return $params;
 }
 
-/** @return array{version: ?string, extensions: list<string>} */
-function detectDatabaseCapabilities(Connection $connection, string $driver): array
+/**
+ * recover 专用的容错版参数解析：未配置、协议不支持、连接串解析失败都返回 null，
+ * 由调用方决定退路，不像 resolvePackageDbParams 那样直接退出。
+ * @return array<string, mixed>|null
+ */
+function probePackageDbParams(): ?array
 {
-    $version = null;
-    $extensions = [];
+    $dbUrl = getenv('SAND_DB_URL');
+    if (is_string($dbUrl) && $dbUrl !== '') {
+        try {
+            return DatabaseUrlParser::parse($dbUrl);
+        } catch (\InvalidArgumentException) {
+            return null;
+        }
+    }
+    if (!hasPackageDbEnv()) {
+        return null;
+    }
+    $type = getenv('DB_TYPE');
     try {
-        $rawVersion = $connection->fetchOne($driver === 'pgsql' ? 'SELECT version()' : 'SELECT VERSION()');
-        if (is_string($rawVersion) && preg_match('/(\d+\.\d+(?:\.\d+)?)/', $rawVersion, $match) === 1) {
-            $version = $match[1];
-        }
-        if ($driver === 'pgsql') {
-            foreach ($connection->fetchFirstColumn('SELECT extname FROM pg_extension ORDER BY extname') as $extension) {
-                if (is_string($extension)) {
-                    $extensions[] = $extension;
-                }
-            }
-        }
-    } catch (\Throwable) {
-        // 版本或扩展不可判定时保持 unknown；PackageCompatGate 对声明最低版本 fail-closed
+        $driver = DatabaseUrlParser::normalizeDriver(is_string($type) && trim($type) !== '' ? $type : 'pgsql');
+    } catch (\InvalidArgumentException) {
+        return null;
     }
 
-    return ['version' => $version, 'extensions' => $extensions];
+    return [
+        'driver' => $driver,
+        'host' => (string) getenv('DB_HOST'),
+        'port' => (int) getenv('DB_PORT'),
+        'dbname' => (string) getenv('DB_NAME'),
+        'user' => (string) getenv('DB_USER'),
+        'password' => (string) getenv('DB_PASSWORD'),
+    ];
 }
 
-function openPackageDb(bool $memoryHint): Connection
+function openPackageDb(bool $memoryHint, bool $mountLegacyPolicy = true): Connection
 {
-    $params = packageDbParams($memoryHint);
-    if ($params === null) {
-        exit(2);
-    }
-
-    $connection = DriverManager::getConnection($params);
+    $connection = DriverManager::getConnection(resolvePackageDbParams($memoryHint));
     try {
         $native = $connection->getNativeConnection();
     } catch (\Throwable $error) {
@@ -158,14 +172,25 @@ function openPackageDb(bool $memoryHint): Connection
         fwrite(STDERR, PackageText::message('cli_db_missing', ['hint' => '']) . "\n");
         exit(2);
     }
+    if ($mountLegacyPolicy) {
+        mountPackageIdPolicy($connection);
+    }
+
+    return $connection;
+}
+
+/** 按本库的编号策略挂载旧编号兼容；挂载失败不再继续写库。 */
+function mountPackageIdPolicy(Connection $connection): void
+{
     try {
-        LegacyIdPolicy::mountPdo($native);
+        $native = $connection->getNativeConnection();
+        if ($native instanceof \PDO) {
+            LegacyIdPolicy::mountPdo($native);
+        }
     } catch (\Throwable $error) {
         fwrite(STDERR, '  ' . $error->getMessage() . "\n");
         exit(1);
     }
-
-    return $connection;
 }
 
 /** @return array{zip: string, signature: ?string, sha256: string} */
@@ -270,6 +295,48 @@ function executeLifecycleRequest(
     ];
 }
 
+/** 不是 PostgreSQL/MySQL，或与 --db 指定的不一致，就写错退出。 */
+function assertRequestedDriver(Connection $connection, ?string $requested): void
+{
+    $actual = PackageExecutor::databaseDriver($connection);
+    if ($actual === null) {
+        fwrite(STDERR, PackageText::message('cli_db_platform_unsupported') . "\n");
+        exit(2);
+    }
+    if ($requested !== null && $requested !== $actual) {
+        fwrite(STDERR, PackageText::message('cli_db_mismatch', ['requested' => $requested, 'actual' => $actual]) . "\n");
+        exit(2);
+    }
+}
+
+/** 检包同样先隔离复制；返回 [隔离目录, 隔离副本路径]，调用方负责回收目录。 */
+function isolatePackageForCheck(string $zipFile, string $workDir): array
+{
+    if (!is_file($zipFile)) {
+        fwrite(STDERR, '  安装包不存在：' . $zipFile . "\n");
+        exit(1);
+    }
+    try {
+        $safe = SafeFs::open($workDir);
+        $name = 'iso-check-' . bin2hex(random_bytes(6));
+        $safe->makeDir($name, 0700);
+        $source = fopen($zipFile, 'rb');
+        if ($source === false) {
+            throw new \RuntimeException('无法读取安装包');
+        }
+        try {
+            $safe->writeStream($name . '/package.zip', $source, 0600);
+        } finally {
+            fclose($source);
+        }
+    } catch (\Throwable $error) {
+        fwrite(STDERR, '  ' . PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()]) . "\n");
+        exit(1);
+    }
+
+    return [$safe->root() . '/' . $name, $safe->root() . '/' . $name . '/package.zip'];
+}
+
 function makeTrustStore(string $repoRoot, string $trustDir, string $buildManifest): PackageTrustStore
 {
     return new PackageTrustStore(
@@ -290,13 +357,13 @@ $options = [
     'allow-unsigned' => false,
     'json' => false,
     'data' => 'keep',
-    'db' => null,
     'repo-root' => null,
     'plugin-dir' => null,
     'work-dir' => null,
     'trust-dir' => null,
     'registry' => null,
     'request' => null,
+    'db' => null,
 ];
 // 无值旗标：出现即置 true，不吃下一个参数
 $flags = ['allow-unsigned', 'json'];
@@ -400,11 +467,40 @@ if ($command === 'trust-add') {
     exit(0);
 }
 
+$requestedDriver = is_string($options['db']) ? $options['db'] : null;
+if ($requestedDriver !== null && !in_array($requestedDriver, ['pgsql', 'mysql'], true)) {
+    fwrite(STDERR, PackageText::message('cli_db_invalid') . "\n");
+    exit(2);
+}
+
 if ($command === 'check') {
     $zipFile = $operands[0] ?? null;
     if (!is_string($zipFile)) {
         fwrite(STDERR, $usage);
         exit(2);
+    }
+    [$checkIsolation, $zipFile] = isolatePackageForCheck($zipFile, $workDir);
+    register_shutdown_function(static function () use ($checkIsolation, $workDir): void {
+        try {
+            if (is_dir($checkIsolation)) {
+                SafeFs::removeTreeGuarded($checkIsolation, [$workDir]);
+            }
+        } catch (\Throwable) {
+            // 进程收尾清理失败不改变已经给出的检包结论；recover 会回收 iso 残留
+        }
+    });
+    if ($sha256 !== null) {
+        if (preg_match('/^[0-9a-f]{64}$/i', $sha256) !== 1) {
+            fwrite(STDERR, '  ' . PackageText::message('supply_sha256_format_invalid') . "\n");
+            fwrite(STDERR, PackageText::message('cli_check_failed') . "\n");
+            exit(1);
+        }
+        $digest = is_file($zipFile) ? hash_file('sha256', $zipFile) : false;
+        if (!is_string($digest) || !hash_equals(strtolower($sha256), $digest)) {
+            fwrite(STDERR, '  ' . PackageText::message('supply_sha256_mismatch') . "\n");
+            fwrite(STDERR, PackageText::message('cli_check_failed') . "\n");
+            exit(1);
+        }
     }
     $signature = PackageSignature::checkPackage($zipFile, $signatureFile, $trustStore->load(), $allowUnsigned);
     if ($signature['problems'] !== []) {
@@ -414,7 +510,7 @@ if ($command === 'check') {
         fwrite(STDERR, PackageText::message('cli_signature_failed') . "\n");
         exit(1);
     }
-    $seen = PackageArchive::inspect($zipFile, $sha256);
+    $seen = PackageArchive::inspectStandardRelease($zipFile, $sha256);
     foreach ($seen['problems'] as $problem) {
         fwrite(STDERR, '  ' . $problem . "\n");
     }
@@ -425,7 +521,58 @@ if ($command === 'check') {
         fwrite(STDERR, PackageText::message('cli_check_failed') . "\n");
         exit(1);
     }
+
     $manifest = $seen['manifest'];
+    $refusal = PackageExecutor::migrationRefusal($manifest);
+    if ($refusal !== null) {
+        fwrite(STDERR, '  ' . $refusal . "\n");
+        fwrite(STDERR, '  error_code: ' . ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN . "\n");
+        fwrite(STDERR, PackageText::message('cli_check_failed') . "\n");
+        exit(1);
+    }
+
+    $connection = openPackageDb(false, false);
+    assertRequestedDriver($connection, $requestedDriver);
+    try {
+        $facts = PluginDatabaseFacts::probe($connection);
+    } catch (\RuntimeException $error) {
+        fwrite(STDERR, '  ' . PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()]) . "\n");
+        exit(1);
+    }
+    $registry = new DbalPluginRegistry($connection);
+    $installedVersions = $registry->installedVersions();
+    $currentVersion = $registry->installedVersion($manifest->app);
+    $installedRequires = [];
+    if ($currentVersion !== null) {
+        $loadedRequires = PluginInstalledManifests::requires($pluginDir, $installedVersions);
+        if ($loadedRequires === null) {
+            fwrite(STDERR, '  ' . PackageText::message('installed_requires_unavailable') . "\n");
+            fwrite(STDERR, PackageText::message('cli_check_failed') . "\n");
+            exit(1);
+        }
+        $installedRequires = $loadedRequires;
+    }
+    $compatibility = PluginCompatibility::evaluate(
+        $manifest,
+        $facts->driver,
+        $facts->serverVersion,
+        $facts->extensions,
+        $installedVersions,
+        $registry->occupiedApps(),
+        $currentVersion,
+        $installedRequires,
+    );
+    if (!$compatibility['ok']) {
+        foreach ($compatibility['problems'] as $problem) {
+            fwrite(STDERR, '  ' . $problem . "\n");
+        }
+        if ($compatibility['error_code'] !== null) {
+            fwrite(STDERR, '  error_code: ' . $compatibility['error_code'] . "\n");
+        }
+        fwrite(STDERR, PackageText::message('cli_check_failed') . "\n");
+        exit(1);
+    }
+
     echo PackageText::message('cli_check_pass', [
         'app' => $manifest->app,
         'version' => $manifest->version,
@@ -438,20 +585,14 @@ if ($command === 'check') {
     exit(0);
 }
 
-// 全部生命周期命令（含 recover / status / claim）默认连接真实数据库账本，
-// 仅在显式 --registry memory 时使用演练态状态文件。
-$requestedDriver = is_string($options['db']) ? $options['db'] : null;
-if ($requestedDriver !== null && !in_array($requestedDriver, ['pgsql', 'mysql'], true)) {
-    fwrite(STDERR, PackageText::message('cli_db_invalid') . "\n");
-    exit(2);
-}
+// 全部生命周期命令默认连接真实数据库账本，仅在显式 --registry memory 时使用演练态状态文件。
 $queue = null;
 $dbConn = null;
 $dbParams = null;
 $leasePort = null;
 $migrationPort = null;
 $assemblyPort = null;
-$compatGate = null;
+$databaseFacts = null;
 if ($options['registry'] === 'memory') {
     if ($command === 'claim') {
         fwrite(STDERR, PackageText::message('trust_add_memory_rejected') . "\n");
@@ -466,23 +607,23 @@ if ($options['registry'] === 'memory') {
     }
     $queue = new MemoryLifecycleQueue();
     $dbDriver = $requestedDriver ?? 'pgsql';
-    $compatGate = new PackageCompatGate($dbDriver);
+    // 没有真实库可测，按宿主最低版本、无扩展判定
+    $databaseFacts = PluginDatabaseFacts::of($dbDriver, PluginDatabaseRequirement::driverFloor($dbDriver));
+} elseif ($command === 'recover' && probePackageDbParams() === null) {
+    // 建不了连接时占位账本只用于确认无日志后的文件清理，有日志由执行器保留现场并报失败
+    $registry = new MemoryPluginRegistry();
 } else {
-    $dbConn = openPackageDb(true);
-    $dbParams = packageDbParams(true);
-    if ($dbParams === null) {
-        exit(2);
+    $dbParams = resolvePackageDbParams(true);
+    // 先核对驱动再挂载编号策略：leased 首启会写激活记录，驱动不符必须零写入退出
+    $dbConn = openPackageDb(true, false);
+    assertRequestedDriver($dbConn, $requestedDriver);
+    mountPackageIdPolicy($dbConn);
+    try {
+        $databaseFacts = PluginDatabaseFacts::probe($dbConn);
+    } catch (\RuntimeException $error) {
+        fwrite(STDERR, '  ' . PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()]) . "\n");
+        exit(1);
     }
-    $dbDriver = PackageExecutor::databaseDriver($dbConn);
-    if ($dbDriver === null) {
-        fwrite(STDERR, PackageText::message('cli_db_platform_unsupported') . "\n");
-        exit(2);
-    }
-    if ($requestedDriver !== null && $requestedDriver !== $dbDriver) {
-        fwrite(STDERR, PackageText::message('cli_db_mismatch', ['requested' => $requestedDriver, 'actual' => $dbDriver]) . "\n");
-        exit(2);
-    }
-    $capabilities = detectDatabaseCapabilities($dbConn, $dbDriver);
     $lockConfig = require $serverRoot . '/plugin/sandadmin/config/locks.php';
     if (!is_array($lockConfig) || !is_array($lockConfig['resources'] ?? null)) {
         fwrite(STDERR, "  锁资源登记缺失\n");
@@ -524,7 +665,6 @@ if ($options['registry'] === 'memory') {
     };
     $migrationPort = new RunnerMigrationPort($migrationConnectionFactory);
     $assemblyPort = FileAssemblyPort::forWorkDir($workDir, $repoRoot, pluginRoot: $pluginDir);
-    $compatGate = new PackageCompatGate($dbDriver, $capabilities['version'], $capabilities['extensions']);
 }
 
 try {
@@ -533,14 +673,13 @@ try {
         repoRoot: $repoRoot,
         pluginDir: $pluginDir,
         workDir: $workDir,
-        dbDriver: $dbDriver,
+        databaseFacts: $databaseFacts,
         buildManifest: $buildManifest,
         trustStore: $trustStore,
         queue: $queue,
         leasePort: $leasePort,
         migrationPort: $migrationPort,
         assemblyPort: $assemblyPort,
-        compatGate: $compatGate,
         authorization: $dbConn === null ? null : new SessionLifecycleAuthorization($dbConn),
     );
 } catch (\InvalidArgumentException $error) {
@@ -597,7 +736,7 @@ if ($command === 'recover') {
     if (($result['error_code'] ?? null) !== null) {
         fwrite(STDERR, '  error_code: ' . $result['error_code'] . "\n");
     }
-    exit($result['result'] === 'ok' ? 0 : 1);
+    exit($result['result'] === 'ok' ? 0 : ($result['stage'] === 'config' ? 2 : 1));
 }
 
 if (!$queue instanceof LifecycleQueue) {
@@ -656,9 +795,24 @@ if ($command === 'enable' || $command === 'disable') {
         fwrite(STDERR, $usage);
         exit(2);
     }
+    // 登记申请前先验完整包：不合格的包不留申请记录，执行器认领后仍会重验
+    $failedStage = 'inspect';
     try {
         $controlled = stageControlledPackage($zipFile, $signatureFile, $workDir);
-        $seen = PackageArchive::inspect($controlled['zip'], $sha256 ?? $controlled['sha256']);
+        $signature = PackageSignature::checkPackage($controlled['zip'], $controlled['signature'], $trustStore->load(), $allowUnsigned);
+        if ($sha256 !== null && !hash_equals(strtolower($sha256), $controlled['sha256'])) {
+            $failedStage = 'sha256';
+            $seen = ['manifest' => null, 'payload' => null, 'problems' => [PackageText::message('supply_sha256_mismatch')], 'error_code' => 'PLUGIN_PACKAGE_INVALID'];
+        } elseif ($signature['problems'] !== []) {
+            $failedStage = 'signature';
+            $seen = ['manifest' => null, 'payload' => null, 'problems' => $signature['problems'], 'error_code' => $signature['error_code'] ?? null];
+        } else {
+            $seen = PackageArchive::inspectStandardRelease($controlled['zip'], $controlled['sha256']);
+            $refusal = $seen['manifest'] === null ? null : PackageExecutor::migrationRefusal($seen['manifest']);
+            if ($refusal !== null) {
+                $seen = ['manifest' => null, 'payload' => null, 'problems' => [$refusal], 'error_code' => ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN];
+            }
+        }
     } catch (\Throwable $error) {
         $seen = ['manifest' => null, 'payload' => null, 'problems' => [$error->getMessage()], 'error_code' => 'PLUGIN_PACKAGE_INVALID'];
         $controlled = null;
@@ -668,7 +822,7 @@ if ($command === 'enable' || $command === 'disable') {
             'result' => 'failed',
             'app' => null,
             'version' => null,
-            'stage' => 'inspect',
+            'stage' => $failedStage,
             'problems' => is_array($seen) && is_array($seen['problems'] ?? null) ? $seen['problems'] : ['安装包检查失败'],
             'sha256_verified' => false,
             'signature_verified' => false,

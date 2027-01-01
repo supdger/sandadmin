@@ -17,6 +17,7 @@ use Sandadmin\Module\Package\AssemblyReceipt;
 use Sandadmin\Module\Package\FileAssemblyPort;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageExecutor;
+use Sandadmin\Module\Package\PluginDatabaseFacts;
 use Sandadmin\Module\Package\PluginRuntimeState;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
@@ -101,7 +102,7 @@ final class HostActivationTest extends TestCase
             repoRoot: $this->repo,
             pluginDir: $this->repo . '/server/plugin',
             workDir: $this->dir . '/work',
-            dbDriver: 'pgsql',
+            databaseFacts: PluginDatabaseFacts::of('pgsql', '15.8'),
             buildManifest: $this->repo . '/server/build-manifest.json',
             assemblyPort: $assembly,
         );
@@ -320,7 +321,7 @@ final class HostActivationTest extends TestCase
             repoRoot: $this->repo,
             pluginDir: $this->repo . '/server/plugin',
             workDir: $this->dir . '/work',
-            dbDriver: 'pgsql',
+            databaseFacts: PluginDatabaseFacts::of('pgsql', '15.8'),
             buildManifest: $this->repo . '/server/build-manifest.json',
             assemblyPort: $assembly,
         );

@@ -116,7 +116,7 @@ flowchart LR
 | PKG-INV-5 | signature_verified 如实记录：真验签通过才为 true，allow-unsigned 放行记 false | 审计与输出说谎，验签形同虚设 | 测试 | `server/docs/plugin-signing-keys.md:52-59`；`PackageExecutor.php:289` | main 已落地 |
 | PKG-INV-6 | 官方公钥内嵌内核发行包，部署方公钥只经 CLI 加白名单并记审计；网页通道不能加公钥 | 信任根被网页面替换 | 测试 + CI（设计） | 未实现：`server/docs/plugin-signing-keys.md:61-70` 对照表 | 设计已定但未落地（HR1-a 输入） |
 | PKG-INV-7 | 任何环境变量都不能放宽生产判定；生产判定只认构建期标记 | 漏配或伪造环境变量打开安装面 | 反向测试（设计：环境变量放宽不了的用例） | 现状：`PackageGate.php:29-40` 读 `SAND_COMPILED`/`APP_ENV`；6f HR1-b 要求全仓只留一个判定点 | 现状缺口（见 PKG-E2） |
-| PKG-INV-8 | 安装/升级失败回滚到操作前状态；进程中断由 journal 恢复，不留半成品 | 半成品插件=不可预知行为面 | 测试 | `PackageExecutor.php:290-296` undoPlace、`141-173` recover、`PackageJournal` | main 已落地 |
+| PKG-INV-8 | 安装/升级失败回滚到操作前状态；进程中断由 journal 恢复，不留半成品 | 半成品插件=不可预知行为面 | 测试 | `PackageExecutor` settle / rollForward / recover、`PackageJournal`；迁移改过库后只前滚不回退，结案前拒绝其他包操作（`PackageRecoveryTest`） | main 已落地 |
 | PKG-INV-9 | 迁移执行器未实现前，安装器拒收带 migrations 的包 | 装了包表不存在，半成品库 | 测试（设计） | 设计：6f M-22；迁移执行器现状为未实现（3k R8） | 设计已定但未落地 |
 | PKG-INV-10 | 下载包或读 README 不产生副作用：不执行 SQL、不部署文件、不建注册 | 看市场页面即被投毒 | 测试 + 代码走查 | 现状：网页上传通道把上传字节整读入内存（`server/plugin/sandadmin/src/Http/PackageController.php:53`）、`json_decode` 解析并查硬编码 catalog、拒绝编译态内容（`server/plugin/sandadmin/src/Module/Package/PackageOps.php:214-227`、`:381-397` rejectUpload），随后只落存储+登记生命周期申请——包内容不执行 SQL、不解包、不部署运行时文件、不执行任何包内代码 | main 已落地（指「无副作用」部分；整读入内存的放大风险是缺口，见 PKG-D3） |
 

@@ -120,6 +120,21 @@ final class LedgerConsistencyTest extends TestCase
         self::assertStringContainsString('非法', implode("\n", $problems));
     }
 
+    public function testRowsOutsideCatalogNamespacesDoNotRequireLocalFiles(): void
+    {
+        // 插件执行器只装载本插件目录，但宿主/其他插件迁移共用同一本账；
+        // 目录外命名空间的正常已记账行不能误判成丢文件。
+        $rows = [$this->row('0001', 'applied', 'foreign-checksum', 'up', 'other-plugin')];
+        self::assertSame([], LedgerConsistency::problems($this->files, $rows));
+    }
+
+    public function testFailedRowOutsideCatalogNamespacesStillBlocks(): void
+    {
+        $rows = [$this->row('0001', 'failed', 'foreign-checksum', 'up', 'other-plugin')];
+        $problems = LedgerConsistency::problems($this->files, $rows);
+        self::assertStringContainsString('failed', implode("\n", $problems));
+    }
+
     public function testRetiredVersionsMayBeSkippedOrKeptAsContinuousHistory(): void
     {
         // 0015–0040 为 D01 退役区间，0041 为退役区间后的首个真实活跃迁移。
@@ -232,9 +247,10 @@ final class LedgerConsistencyTest extends TestCase
         string $status,
         string $checksum,
         string $direction = 'up',
+        string $namespace = 'host',
     ): LedgerRow {
         return new LedgerRow(
-            'host',
+            $namespace,
             $version,
             $version . '_x.sql',
             $checksum,

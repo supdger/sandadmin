@@ -54,7 +54,9 @@ final class MigrationDdlRule implements Rule
     {
         $file = str_replace('\\', '/', $file);
 
+        // 迁移执行器与发行包迁移 SQL 静态校验器都只是处理迁移文本，不在业务请求路径内嵌执行 DDL。
         return str_contains($file, '/src/Infra/Migration/')
-            || str_ends_with($file, '/src/Module/Package/RunnerMigrationPort.php');
+            || str_ends_with($file, '/src/Module/Package/RunnerMigrationPort.php')
+            || str_ends_with($file, '/src/Module/Package/PackageMigrationSql.php');
     }
 }

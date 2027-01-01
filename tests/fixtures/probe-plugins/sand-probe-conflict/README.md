@@ -6,7 +6,7 @@
 
 - `manifest.json`：插件标识、版本、MIT 许可、`kernel_api_min`/`kernel_api_max`、数据库支持、路由、菜单与权限。
 - `contract/openapi.yaml`：后台接口契约片段，统一挂在 `/api/admin/v1/plugin/sand-probe/`。
-- `src/`：最小后端控制器、服务与自动加载入口，PHP 命名空间为 `plugin\sandprobe\src`。
+- `src/`：最小后端控制器、服务与自动加载入口，PHP 命名空间为 `plugin\sandprobeconflict\src`。
 - `database/migrations/pgsql/` 与 `database/migrations/mysql/`：按方言拆分的 N00 过渡迁移夹具；每个目录都带 `schema-contract.json` 和测试回退脚本，发行打包时会被排除。
 - `plugin-web/sand-probe/`：使用宿主共享 React/Semi 依赖的最小页面（用 `--with-frontend` 生成时存在）。
 - `composer.lock` 与 `sbom.cdx.json`：随源码冻结的依赖锁和 CycloneDX SBOM；当前骨架没有第三方运行依赖。

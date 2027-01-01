@@ -12,6 +12,7 @@ declare(strict_types=1);
 use Sandadmin\Module\Package\FileAssemblyPort;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageExecutor;
+use Sandadmin\Module\Package\PluginDatabaseFacts;
 
 [, $operation, $repo, $work, $zip] = $argv;
 $kill = ($argv[5] ?? '') === 'kill';
@@ -28,7 +29,7 @@ $executor = new PackageExecutor(
     repoRoot: $repo,
     pluginDir: $repo . '/server/plugin',
     workDir: $work,
-    dbDriver: 'pgsql',
+    databaseFacts: PluginDatabaseFacts::of('pgsql', '15.8'),
     buildManifest: $repo . '/server/build-manifest.json',
     assemblyPort: $port,
 );

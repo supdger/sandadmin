@@ -224,15 +224,17 @@ final class CatalogValidator
             || !is_array($version['kernel_api'])
             || !is_array($version['database_requirements'])
             || !is_array($version['artifact'])
-            || !isset($version['kernel_api']['min'], $version['kernel_api']['max'])
+            || !isset($version['kernel_api']['min'])
             || !is_string($version['kernel_api']['min'])
-            || !is_string($version['kernel_api']['max'])
+            || (array_key_exists('max', $version['kernel_api']) && !is_string($version['kernel_api']['max']))
         ) {
             return $errors;
         }
 
         $kernelMin = $version['kernel_api']['min'];
-        $kernelMax = $version['kernel_api']['max'];
+        $kernelMax = array_key_exists('max', $version['kernel_api']) && is_string($version['kernel_api']['max'])
+            ? $version['kernel_api']['max']
+            : explode('.', $kernelMin)[0] . '.999999.999999';
         if ($this->compareVersions($kernelMin, $kernelMax) > 0) {
             $errors[] = $path . '.kernel_api.min 不能高于 kernel_api.max';
         }
@@ -292,8 +294,8 @@ final class CatalogValidator
                     $errors[] = $path . '.requires 依赖目录中不存在的插件：' . $dependency;
                     continue;
                 }
-                if (!is_string($range) || $this->parseClosedRange($range) === null) {
-                    $errors[] = $path . '.requires 依赖版本区间必须是同主版本 min,max 闭区间：' . $dependency;
+                if (!is_string($range) || $this->parseDependencyRange($range) === null) {
+                    $errors[] = $path . '.requires 依赖版本区间必须是同主版本 min,max 闭区间或单下限 min：' . $dependency;
                     continue;
                 }
                 if (!$this->hasMatchingDependencyVersion($pluginsBySlug[$dependency], $range)) {
@@ -548,10 +550,10 @@ final class CatalogValidator
         return false;
     }
 
-    /** 宿主 manifest 口径：requires 只接受 "min,max" 闭区间，min ≤ max 且不跨主版本。 */
+    /** 宿主 manifest 口径：requires 接受 "min,max" 闭区间或单下限 "min"（同主版本向上兼容）。 */
     private function versionSatisfiesRange(string $version, string $range): bool
     {
-        $bounds = $this->parseClosedRange($range);
+        $bounds = $this->parseDependencyRange($range);
         if ($bounds === null) {
             return false;
         }
@@ -561,15 +563,23 @@ final class CatalogValidator
     }
 
     /** @return array{min: string, max: string}|null */
-    private function parseClosedRange(string $range): ?array
+    private function parseDependencyRange(string $range): ?array
     {
         $ends = explode(',', $range);
+        $semver = '/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/';
+        if (count($ends) === 1) {
+            $min = trim($ends[0]);
+            if (preg_match($semver, $min) !== 1) {
+                return null;
+            }
+
+            return ['min' => $min, 'max' => explode('.', $min)[0] . '.999999.999999'];
+        }
         if (count($ends) !== 2) {
             return null;
         }
         $min = trim($ends[0]);
         $max = trim($ends[1]);
-        $semver = '/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/';
         if (preg_match($semver, $min) !== 1 || preg_match($semver, $max) !== 1) {
             return null;
         }

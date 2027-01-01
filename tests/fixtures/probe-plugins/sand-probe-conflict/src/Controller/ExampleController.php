@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace plugin\sandprobe\src\Controller;
+namespace plugin\sandprobeconflict\src\Controller;
 
-use plugin\sandprobe\src\Service\ExampleService;
+use plugin\sandprobeconflict\src\Service\ExampleService;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\Connection\PluginConnectionIdentity;
 use Webman\Http\Request;

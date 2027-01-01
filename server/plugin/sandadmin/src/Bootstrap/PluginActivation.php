@@ -14,7 +14,6 @@ use Sandadmin\Http\Middleware\PluginStateMiddleware;
 use Sandadmin\Http\PluginHttpEntry;
 use Sandadmin\Infra\AssemblyConfig;
 use Sandadmin\Infra\AssemblyFileStream;
-use Sandadmin\Infra\BuildKind;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\KernelPaths;
@@ -30,7 +29,7 @@ use Webman\Route\Route as RouteItem;
 /**
  * 插件包（带 manifest.json 的目录）的执行准入：账本不是启用态就不装载启动项与旧式路由，
  * 运行期请求同样拒绝；契约式生成路由照常登记，由业务内核返回 PLUGIN_DISABLED。
- * 账本读不到按停用处理；没有登记行的目录只在开发构建且清单在盘时放行。启用后需重载服务才装载启动项。
+ * 账本读不到或没有登记行都按停用处理。启用后需重载服务才装载启动项。
  * 不持有进程静态状态；启动期装载的插件目录与路由归属作为只读实例登记进宿主容器。
  */
 final readonly class PluginActivation
@@ -344,10 +343,7 @@ final readonly class PluginActivation
             return false;
         }
         $snapshot = $ledger->snapshot($app);
-        if ($snapshot === null) {
-            return !BuildKind::compiled($paths);
-        }
 
-        return in_array($snapshot->state, ['enabled', 'installed'], true);
+        return $snapshot !== null && in_array($snapshot->state, ['enabled', 'installed'], true);
     }
 }

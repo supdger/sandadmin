@@ -124,6 +124,18 @@ PHP);
         ], array_diff_key($this->boot(), ['legacy_body' => true, 'closure_body' => true]));
     }
 
+    public function testUnregisteredPluginsRunNothingAndContractRouteIsForbidden(): void
+    {
+        self::assertSame([
+            'legacy_status' => 404,
+            'closure_status' => 404,
+            'legacy_boot' => false,
+            'contract_registered' => true,
+            'contract_status' => 403,
+            'contract_body' => 'PLUGIN_DISABLED',
+        ], array_diff_key($this->boot(), ['legacy_body' => true, 'closure_body' => true]));
+    }
+
     public function testEnabledPluginsServeAfterRestartAndStopOnDisable(): void
     {
         $this->writeLedger('installed');

@@ -12,15 +12,14 @@ use Doctrine\DBAL\Platforms\AbstractMySQLPlatform;
 use Doctrine\DBAL\Platforms\PostgreSQLPlatform;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
-use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\BuildKind;
 use Sandadmin\Infra\File\SafeFs;
 
 /**
  * 插件生命周期唯一执行器与恢复系统（N07 核心）：
- * - 统一承接安装、升级、启用、停用、卸载、保留数据重装、恢复与离线受控清理；
- * - 网页通道与 CLI 通道共用统一申请队列，由本执行器串行认领；
+ * - 网页与 CLI 的安装、升级、启停、卸载、恢复和离线受控清理共用申请队列，由本执行器串行认领；
  * - 严格按冻结加锁顺序（L2 生命周期租约 -> L3 目标库迁移锁 -> 释放 L3 -> L4 装配发布切换 -> 复核 L2 -> 释放 L2）执行；
+ * - 安装与升级只操作隔离副本，按摘要、验签、标准发行包检查、兼容判定的顺序准入，1.0 在改动前拒绝带迁移的包；
  * - 卸载永远保留业务数据表（D03 红线），未确认残留绝不得报告为成功；
  * - 同一工作目录的操作先排队取文件锁，再取生命周期租约。
  *
@@ -37,8 +36,6 @@ final class PackageExecutor
 
     private readonly AssemblyPort $assemblyPort;
 
-    private readonly PackageCompatGate $compatGate;
-
     /** @var list<string> 最近一次执行的锁轨迹（供测试验证冻结加锁顺序） */
     private array $lockTrace = [];
 
@@ -47,14 +44,13 @@ final class PackageExecutor
         private readonly string $repoRoot,
         private readonly string $pluginDir,
         private readonly string $workDir,
-        private readonly string $dbDriver,
+        private readonly ?PluginDatabaseFacts $databaseFacts,
         private readonly string $buildManifest,
         ?PackageTrustStore $trustStore = null,
         private readonly ?LifecycleQueue $queue = null,
         ?LifecycleLeasePort $leasePort = null,
         private readonly ?MigrationPort $migrationPort = null,
         ?AssemblyPort $assemblyPort = null,
-        ?PackageCompatGate $compatGate = null,
         private readonly string $executorId = 'package-ops',
         private readonly ?LifecycleAuthorization $authorization = null,
     ) {
@@ -65,7 +61,6 @@ final class PackageExecutor
         $this->trustStore = $trustStore ?? PackageTrustStore::forRepo($repoRoot, $buildManifest);
         $this->leasePort = $leasePort ?? new MemoryLeasePort();
         $this->assemblyPort = $assemblyPort ?? new ContractAssemblyPort(pluginRoot: $pluginDir);
-        $this->compatGate = $compatGate ?? new PackageCompatGate($dbDriver);
     }
 
     /** 插件兼容性按账本实际连接的数据库判断；不是 PostgreSQL 或 MySQL 返回 null。 */
@@ -77,6 +72,14 @@ final class PackageExecutor
         }
 
         return $platform instanceof PostgreSQLPlatform ? 'pgsql' : null;
+    }
+
+    /** 1.0 没有开放插件迁移的恢复流程：带迁移的包本身合规也不安装；允许安装时返回 null。 */
+    public static function migrationRefusal(PluginPackageManifest $manifest): ?string
+    {
+        return $manifest->migrations === null
+            ? null
+            : PackageText::message('archive_migrations_unsupported', ['subject' => $manifest->app . ' ' . $manifest->version]);
     }
 
     /** @return list<string> */
@@ -205,7 +208,7 @@ final class PackageExecutor
     private function guarded(\Closure $action, \Closure $refuse): mixed
     {
         try {
-            $lock = PackageLifecycleLock::acquire($this->workDir);
+            $lock = PackageLifecycleLock::acquire($this->workDir, $this->pluginDir);
         } catch (\Throwable $error) {
             return $refuse->__invoke('journal', [PackageText::message('cli_operation_interrupted', ['message' => $error->getMessage()])], ErrorCodeRegistry::INTERNAL_ERROR);
         }
@@ -541,11 +544,15 @@ final class PackageExecutor
                 return $this->fail($task->targetCode, $task->toVersion, 'claim', ['registered package digest does not match actual file'], false, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
             }
         }
-        $inspection = PackageArchive::inspect($zip, $actualDigest);
+        $inspection = PackageArchive::inspectStandardRelease($zip, $actualDigest);
         if ($inspection['manifest'] === null || $inspection['problems'] !== []) {
             return $this->fail($task->targetCode, $task->toVersion, 'claim', $inspection['problems'], true, $inspection['error_code'] ?? ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
         }
         $manifest = $inspection['manifest'];
+        $refusal = self::migrationRefusal($manifest);
+        if ($refusal !== null) {
+            return $this->fail($task->targetCode, $manifest->version, 'claim', [$refusal], true, ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN);
+        }
         if ($manifest->app !== $task->targetCode) {
             return $this->fail($task->targetCode, $manifest->version, 'claim', ['request target does not match plugin identity in package'], true, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
         }
@@ -608,11 +615,6 @@ final class PackageExecutor
         $gate = $this->gateProblems('enable', $manifest, $version, $pluginPath, null);
         if ($gate['problems'] !== []) {
             return $this->failState($app, $version, 'gate', $gate['problems'], $gate['error_code'] ?? ErrorCodeRegistry::PLUGIN_VERSION_INCOMPATIBLE);
-        }
-        $records = $this->registry instanceof LifecycleRegistry ? $this->registry->allRecords() : [];
-        $compat = $this->compatGate->check($manifest, $this->readRawManifest($pluginPath . '/manifest.json'), $records, $this->registry);
-        if (!$compat['ok']) {
-            return $this->failState($app, $version, 'gate', $compat['problems'], $compat['error_code'] ?? ErrorCodeRegistry::PLUGIN_VERSION_INCOMPATIBLE);
         }
         foreach (array_keys($manifest->requires) as $dependency) {
             if (!$this->registry->isExecutable($dependency)) {
@@ -700,9 +702,14 @@ final class PackageExecutor
         if (!is_dir($pluginPath)) {
             return $this->fail($app, $current, 'gate', ['插件有安装记录但运行目录缺失：' . $pluginPath], false, ErrorCodeRegistry::PLUGIN_FILES_MISSING);
         }
-        $blocked = $this->dependentsOf($app);
-        if ($blocked !== []) {
-            return $this->fail($app, $current, 'gate', [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED) . ': ' . implode(',', $blocked)], false, ErrorCodeRegistry::PLUGIN_DEPENDENCY_BLOCKED);
+        // 停用中的依赖方也算：卸载后它再也启用不了
+        $installedRequires = PluginInstalledManifests::requires($this->pluginDir, $this->registry->installedVersions());
+        if ($installedRequires === null) {
+            return $this->fail($app, $current, 'gate', [PackageText::message('installed_requires_unavailable')], false, ErrorCodeRegistry::PLUGIN_FILES_MISSING);
+        }
+        $reverseCheck = PluginCompatibility::checkReverseDependencies($app, $installedRequires);
+        if (!$reverseCheck['ok']) {
+            return $this->fail($app, $current, 'gate', $reverseCheck['problems'], false, $reverseCheck['error_code']);
         }
 
         try {
@@ -805,7 +812,7 @@ final class PackageExecutor
             $candidate = $this->assemblyPort->buildCandidate($this->repoRoot);
             if (!$candidate->succeeded || $candidate->releaseId === null) {
                 $problems = $candidate->problems;
-                throw new LifecycleException($candidate->errorCode ?? ErrorCodeRegistry::ASSEMBLY_INTEGRITY_FAILED, 'collect', [...$candidate->problems, '插件契约收集未通过']);
+                throw new LifecycleException($candidate->errorCode ?? ErrorCodeRegistry::ASSEMBLY_INTEGRITY_FAILED, 'collect', [...$candidate->problems, PackageText::message('contract_collect_failed')]);
             }
             $guard->assertLeaseValid();
             $activated = $this->activateFenced($guard, $candidate->releaseId, $previousRelease);
@@ -861,6 +868,15 @@ final class PackageExecutor
     {
         if ($this->registry instanceof LifecycleRegistry) {
             $journal->recordLedger($id, $this->registry->transitionState($app, $target, $patch, $guard->currentLease())->stateVersion);
+        }
+    }
+
+    /** 不走七态接口的账本同样登记写后代次。 */
+    private function recordSnapshotVersion(PackageJournal $journal, string $id, string $app): void
+    {
+        $version = $this->registry->snapshot($app)?->stateVersion;
+        if ($version !== null) {
+            $journal->recordLedger($id, $version);
         }
     }
 
@@ -940,6 +956,10 @@ final class PackageExecutor
     private function runRecover(LifecycleLockGuard $guard, LifecycleLease $lease): array
     {
         $journal = $this->recoveryJournal($guard);
+        if ($this->registry instanceof MemoryPluginRegistry && !$this->registry->isPersistent() && $journal->pendingIds() !== []) {
+            // 无库占位账本证明不了真实登记状态，有日志时只保留现场
+            return $this->recoverReport('config', [PackageText::message('operation_ledger_unavailable')], [], ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, true);
+        }
         $notes = [];
         $problems = [];
         $unsettled = [];
@@ -978,7 +998,8 @@ final class PackageExecutor
         $leftovers = glob($this->workDir . '/staged-*');
         if ($leftovers !== false) {
             foreach ($leftovers as $dir) {
-                if (!is_dir($dir)) {
+                // 落位前中断时，暂存目录可能是未结案操作唯一的新版副本
+                if (!is_dir($dir) || $journal->isPending(substr(basename($dir), strlen('staged-')))) {
                     continue;
                 }
                 try {
@@ -1014,7 +1035,8 @@ final class PackageExecutor
         // 与真实数据库账本对账：任何仍停留在过渡态或 broken 的插件尝试确定性收口或标 recovery_required
         if ($this->registry instanceof LifecycleRegistry) {
             foreach ($this->registry->allRecords() as $record) {
-                if (isset($unsettled[$record->code]) && $record->state !== PluginState::Broken) {
+                // 空键是读不出的日志：说不清属于哪个插件，过渡态账本原样留给人工核对
+                if ((isset($unsettled[$record->code]) || isset($unsettled[''])) && $record->state !== PluginState::Broken) {
                     continue;
                 }
                 if ($record->state === PluginState::Broken) {
@@ -1045,12 +1067,22 @@ final class PackageExecutor
             ? ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED
             : ($problems !== [] ? ErrorCodeRegistry::ASSEMBLY_INTEGRITY_FAILED : null);
 
+        return $this->recoverReport('recover', array_values(array_unique($problems)), $notes, $errorCode, $recoveryRequired);
+    }
+
+    /**
+     * @param list<string> $problems
+     * @param list<string> $notes
+     * @return array{result: string, app: ?string, version: ?string, stage: string, problems: list<string>, notes: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, recovery_required: bool}
+     */
+    private function recoverReport(string $stage, array $problems, array $notes, ?string $errorCode, bool $recoveryRequired): array
+    {
         return [
             'result' => $problems === [] && !$recoveryRequired ? 'ok' : 'failed',
             'app' => null,
             'version' => null,
-            'stage' => 'recover',
-            'problems' => array_values(array_unique($problems)),
+            'stage' => $stage,
+            'problems' => $problems,
             'notes' => $notes,
             'sha256_verified' => false,
             'signature_verified' => false,
@@ -1344,17 +1376,25 @@ final class PackageExecutor
         LifecycleLease $lease,
         ?LifecycleTask $task = null,
     ): array {
+        // 同一份隔离副本按固定顺序准入：可信预期摘要 → Ed25519 验签 → 标准发行包检查
+        if ($sha256 !== null && !$this->shaMatches($zipFile, $sha256)) {
+            return $this->fail(null, null, 'sha256', [PackageText::message('supply_sha256_mismatch')], false, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
+        }
         $signature = PackageSignature::checkPackage($zipFile, $signatureFile, $this->trustStore->load(), $allowUnsigned);
         if ($signature['problems'] !== []) {
             return $this->fail(null, null, 'signature', $signature['problems'], $shaOk, ErrorCodeRegistry::PLUGIN_SIGNATURE_INVALID);
         }
         $packageDigest = hash_file('sha256', $zipFile);
-        $seen = PackageArchive::inspect($zipFile, $sha256);
-        if ($seen['manifest'] === null || $seen['payload'] === null) {
+        $seen = PackageArchive::inspectStandardRelease($zipFile, $sha256);
+        if ($seen['manifest'] === null || $seen['payload'] === null || !isset($seen['entries'])) {
             return $this->fail(null, null, 'inspect', $seen['problems'], $shaOk, $seen['error_code'] ?? ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
         }
         $manifest = $seen['manifest'];
         $app = $manifest->app;
+        $refusal = self::migrationRefusal($manifest);
+        if ($refusal !== null) {
+            return $this->fail($app, $manifest->version, 'inspect', [$refusal], $shaOk, ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN);
+        }
         $pluginPath = $this->pluginDir . '/' . $app;
         $journal = $this->journal($lease);
         $unsettled = $this->unsettled($guard, $app);
@@ -1392,7 +1432,8 @@ final class PackageExecutor
         }
 
         try {
-            $id = $journal->begin($kind, $app, 'keep', $pluginPath, $this->registry->snapshot($app));
+            $snapshot = $this->registry->snapshot($app);
+            $id = $journal->begin($kind, $app, 'keep', $pluginPath, $snapshot);
             $journal->bindRequest($id, $task?->publicId, $lease->fenceToken);
         } catch (\Throwable $error) {
             return $this->fail($app, $manifest->version, 'journal', ['操作中断：' . $error->getMessage()], $shaOk);
@@ -1409,26 +1450,21 @@ final class PackageExecutor
         try {
             $guard->assertLeaseValid();
             $this->ensurePluginDir();
-            PackageArchive::unpack($zipFile, $seen['payload'], $staged, $manifest);
+            PackageArchive::unpack($zipFile, $seen['payload'], $staged, $manifest, [], $seen['entries']);
             $journal->setPaths($id, staged: $staged);
             $journal->recordFileStep($id, 'stage', $staged, 'committed');
             $journal->mark($id, 'staged');
 
-            // 读取原始 manifest JSON，执行 N06 结构化兼容与保留字/前缀校验
             $rawManifest = $this->readRawManifest($staged . '/manifest.json');
             $manifestDigest = hash_file('sha256', $staged . '/manifest.json');
             if (!is_string($manifestDigest) || preg_match('/^[a-f0-9]{64}$/', $manifestDigest) !== 1) {
                 throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'gate', ['cannot calculate real manifest_sha256']);
             }
-            $existingRecords = $lifecycleRegistry !== null ? $lifecycleRegistry->allRecords() : [];
-            $compat = $this->compatGate->check($manifest, $rawManifest, $existingRecords, $this->registry);
-            if (!$compat['ok']) {
-                $pending = $compat['problems'];
-                $stage = 'gate';
-                throw new LifecycleException($compat['error_code'] ?? ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'gate', $compat['problems']);
-            }
-
             // 写过渡态：升级时不提前覆盖 version，保留 resume_state
+            if ($kind === 'upgrade') {
+                // 先落盘再写账本：两步之间中断时，恢复凭它认出 upgrading 是本次写入的
+                $journal->mark($id, 'upgrade_prepared');
+            }
             if ($lifecycleRegistry !== null) {
                 if ($kind === 'install') {
                     $this->transition($journal, $id, $guard, $app, PluginState::Installing, [
@@ -1437,7 +1473,7 @@ final class PackageExecutor
                         'desired_state' => PluginState::Disabled,
                         'manifest_sha256' => $manifestDigest,
                         'package_sha256' => is_string($packageDigest) ? $packageDigest : null,
-                        'publisher_key_id' => is_string($signature['key_id'] ?? null) ? $signature['key_id'] : null,
+                        'publisher_key_id' => $signature['kid'],
                         'database_requirements' => is_array($rawManifest['database_requirements'] ?? null) ? $rawManifest['database_requirements'] : [],
                         'migration_namespace' => $this->resolveMigrationNamespace($app, $rawManifest),
                         'last_request_id' => $task?->id,
@@ -1453,6 +1489,9 @@ final class PackageExecutor
                         'last_error_code' => null,
                     ]);
                 }
+            } elseif ($kind === 'upgrade' && $snapshot !== null) {
+                $this->registry->beginUpgrade($app, $snapshot);
+                $this->recordSnapshotVersion($journal, $id, $app);
             }
 
             $stage = 'place';
@@ -1482,7 +1521,7 @@ final class PackageExecutor
                         $journal->recordBoundary($id, $migrationPort->migrationBoundary($namespace, $connectionName));
                     }
                     $journal->mark($id, 'migrating');
-                    $migReceipt = $migrationPort->migrate($app, $namespace, $pluginPath, $this->dbDriver, [
+                    $migReceipt = $migrationPort->migrate($app, $namespace, $pluginPath, $this->databaseFacts->driver ?? '', [
                         'kind' => $kind,
                         'reinstall' => $reinstallRetained,
                         'request_id' => $task?->id,
@@ -1543,13 +1582,19 @@ final class PackageExecutor
                     'pending_release_id' => null,
                     'manifest_sha256' => $digest,
                     'package_sha256' => is_string($packageDigest) ? $packageDigest : null,
-                    'publisher_key_id' => is_string($signature['key_id'] ?? null) ? $signature['key_id'] : null,
+                    'publisher_key_id' => $signature['kid'],
                     'residue' => null,
                     'last_error_code' => null,
                 ]);
             } else {
                 $this->registry->recordInstall($app, $app, $manifest->version, $digest);
+                $this->recordSnapshotVersion($journal, $id, $app);
+                if ($kind === 'upgrade' && $snapshot !== null) {
+                    $this->registry->finishUpgrade($app, $snapshot, $manifest->version, $digest);
+                    $this->recordSnapshotVersion($journal, $id, $app);
+                }
             }
+            $journal->markRegistered($id, $digest);
             // 提交决定落盘后只向前清备份，中断恢复不得再回滚
             $journal->mark($id, 'committed');
             $committed = true;
@@ -1572,6 +1617,15 @@ final class PackageExecutor
             $problems = array_merge($pending, ['操作中断：' . $error->getMessage()]);
             $errorCode = $error instanceof LifecycleException ? $error->errorCode : null;
             $leaseLost = $errorCode === ErrorCodeRegistry::LIFECYCLE_LEASE_LOST || !$this->leasePort->verify($lease);
+            if ($kind === 'upgrade' && $stage === 'extract'
+                && ($error instanceof PluginRegistryConflictException || $errorCode === ErrorCodeRegistry::STALE_VERSION)) {
+                // 条件更新没有命中：账本不是本操作改的，回滚不得拿旧快照覆盖
+                try {
+                    $journal->mark($id, 'upgrade_unclaimed');
+                } catch (\Throwable $markError) {
+                    $problems[] = $markError->getMessage();
+                }
+            }
             if (!$committed && ($migrationCommitted || $migrationDirty)) {
                 // 库结构已经前进或结果不明：保留现场、备份与 journal 等权威核对，绝不恢复成可执行的旧态
                 if (!$leaseLost) {
@@ -1631,6 +1685,10 @@ final class PackageExecutor
         if ($previousRecord?->state === PluginState::Broken) {
             return ['problems' => [ErrorText::forCode(ErrorCodeRegistry::PLUGIN_BROKEN)], 'error_code' => ErrorCodeRegistry::PLUGIN_BROKEN];
         }
+        if ($kind === 'upgrade' && $current !== null
+            && !in_array($this->registry->snapshot($app)?->state, ['enabled', 'installed', 'disabled'], true)) {
+            return ['problems' => [PackageText::message('registry_restore_conflict', ['app' => $app])], 'error_code' => ErrorCodeRegistry::PLUGIN_STATE_INVALID];
+        }
         if ($kind === 'install') {
             if ($current !== null) {
                 $problems[] = '插件已安装：' . $app . ' ' . $current;
@@ -1647,42 +1705,42 @@ final class PackageExecutor
             } elseif ($kind === 'upgrade' && $current === $manifest->version) {
                 $problems[] = '目标版本与已装版本相同，不算升级：' . $current;
                 $errorCode = ErrorCodeRegistry::PLUGIN_DOWNGRADE_FORBIDDEN;
-            } elseif ($kind === 'upgrade' && KernelApiVersion::isSemver($current) && KernelApiVersion::compare($manifest->version, $current) < 0) {
-                $problems[] = ErrorText::forCode(ErrorCodeRegistry::PLUGIN_DOWNGRADE_FORBIDDEN) . ': ' . $current . ' -> ' . $manifest->version;
-                $errorCode = ErrorCodeRegistry::PLUGIN_DOWNGRADE_FORBIDDEN;
             }
             if ($current !== null && !is_dir($pluginPath)) {
                 $problems[] = '插件有安装记录但运行目录缺失：' . $pluginPath;
                 $errorCode ??= ErrorCodeRegistry::PLUGIN_FILES_MISSING;
             }
         }
-        if (!KernelApiVersion::satisfies($manifest->kernelApiMin, $manifest->kernelApiMax)) {
-            $problems[] = '插件要求 kernel_api ' . $manifest->kernelApiMin . '~' . $manifest->kernelApiMax
-                . '，当前宿主 ' . KernelApiVersion::CURRENT;
-            $errorCode ??= ErrorCodeRegistry::PLUGIN_VERSION_INCOMPATIBLE;
-        }
-        if (!in_array($this->dbDriver, $manifest->databases, true)) {
-            $problems[] = '插件不支持目标数据库 ' . $this->dbDriver . '（声明：' . implode(',', $manifest->databases) . '）';
-            $errorCode ??= ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE;
-        }
-        $installed = $this->registry->installedVersions();
-        foreach ($manifest->requires as $dep => $range) {
-            $ends = explode(',', $range);
-            $depMin = trim($ends[0]);
-            $depMax = trim($ends[1] ?? '');
-            $depVersion = $installed[$dep] ?? null;
-            if ($depVersion === null) {
-                $problems[] = '依赖插件未安装：' . $dep . '（要求 ' . $range . '）';
-                $errorCode ??= ErrorCodeRegistry::PLUGIN_DEPENDENCY_MISSING;
-            } elseif (!KernelApiVersion::isSemver($depVersion)
-                || KernelApiVersion::compare($depVersion, $depMin) < 0
-                || KernelApiVersion::compare($depVersion, $depMax) > 0) {
-                $problems[] = '依赖插件 ' . $dep . ' 版本 ' . $depVersion . ' 不在区间 ' . $range;
-                $errorCode ??= ErrorCodeRegistry::PLUGIN_DEPENDENCY_MISSING;
+        $installedVersions = $this->registry->installedVersions();
+        $installedRequires = [];
+        if ($kind === 'upgrade' && $current !== null) {
+            $loadedRequires = PluginInstalledManifests::requires($this->pluginDir, $installedVersions);
+            if ($loadedRequires === null) {
+                $problems[] = PackageText::message('installed_requires_unavailable');
+                $errorCode ??= ErrorCodeRegistry::PLUGIN_FILES_MISSING;
+            } else {
+                $installedRequires = $loadedRequires;
             }
         }
+        if ($this->databaseFacts === null) {
+            $problems[] = PackageText::message('db_facts_unavailable');
+            $errorCode ??= ErrorCodeRegistry::PLUGIN_DB_INCOMPATIBLE;
+        } else {
+            $compatibility = PluginCompatibility::evaluate(
+                $manifest,
+                $this->databaseFacts->driver,
+                $this->databaseFacts->serverVersion,
+                $this->databaseFacts->extensions,
+                $installedVersions,
+                $this->registry->occupiedApps(),
+                $kind === 'enable' ? null : $current,
+                $installedRequires,
+            );
+            $problems = array_merge($problems, $compatibility['problems']);
+            $errorCode ??= $compatibility['error_code'];
+        }
 
-        return ['problems' => $problems, 'error_code' => $errorCode];
+        return ['problems' => array_values(array_unique($problems)), 'error_code' => $errorCode];
     }
 
     /** @return list<string> 清单声明依赖 $app 且已启用的其他插件 */

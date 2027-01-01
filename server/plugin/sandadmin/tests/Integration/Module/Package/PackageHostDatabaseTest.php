@@ -23,6 +23,7 @@ use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\OwnershipRecord;
 use Sandadmin\Module\Package\PackageJournal;
+use Sandadmin\Module\Package\PluginNamingGuard;
 use Sandadmin\Module\Package\PluginState;
 use Sandadmin\Module\Package\SessionLifecycleAuthorization;
 use Sandadmin\Tests\Support\FileKit;
@@ -112,24 +113,24 @@ final class PackageHostDatabaseTest extends TestCase
         self::assertFalse($this->registry()->isExecutable('sand-alpha'));
     }
 
-    /** @return iterable<string, array{string}> */
+    /** @return iterable<string, array{string, string}> 迁移 SQL 与应得错误码 */
     public static function migrationSql(): iterable
     {
-        yield '只建自己的表' => ['CREATE TABLE sand_alpha_items (id INT NOT NULL PRIMARY KEY);'];
-        yield '删宿主表的列' => ['ALTER TABLE sand_system_user DROP COLUMN phone;'];
-        yield '用 TABLE 查询拷宿主数据' => ['CREATE TABLE sand_alpha_items TABLE sand_system_user;'];
+        yield '只建自己的表' => ['CREATE TABLE sand_alpha_items (id INT NOT NULL PRIMARY KEY);', ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN];
+        yield '删宿主表的列' => ['ALTER TABLE sand_system_user DROP COLUMN phone;', ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION];
+        yield '用 TABLE 查询拷宿主数据' => ['CREATE TABLE sand_alpha_items TABLE sand_system_user;', ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION];
     }
 
     /** 安装和升级都在任何改动之前拒绝：文件、插件登记、迁移账本、申请单与表结构保持原样。 */
     #[DataProvider('migrationSql')]
-    public function testMigrationPackageIsRefusedFirst(string $sql): void
+    public function testMigrationPackageIsRefusedFirst(string $sql, string $code): void
     {
         $hostRows = $this->ledgerRows('host');
         $users = $this->tableRows('sand_system_user');
         $plugin = $this->repo . '/server/plugin/sand-alpha';
 
         self::assertStringContainsString(
-            ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN,
+            $code,
             $this->ops('install', $this->migrationPackage('sand-alpha', '1.0.0', $sql), 1),
         );
         self::assertDirectoryDoesNotExist($plugin);
@@ -140,7 +141,7 @@ final class PackageHostDatabaseTest extends TestCase
         $files = $this->treeHash($plugin);
         $record = $this->registry()->pluginRecord('sand-alpha');
         self::assertStringContainsString(
-            ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN,
+            $code,
             $this->ops('upgrade', $this->migrationPackage('sand-alpha', '1.1.0', $sql), 1),
         );
 
@@ -307,10 +308,7 @@ final class PackageHostDatabaseTest extends TestCase
     private function queueWebUninstall(): array
     {
         $zip = $this->dir . '/flow.zip';
-        PackageKit::makeZip($zip, [
-            'manifest.json' => $this->manifest('flow', '1.0.0'),
-            'plugin/flow/README.md' => 'flow',
-        ]);
+        PackageKit::releaseZip($zip, 'flow', ['version' => '1.0.0']);
         $this->ops('install', $zip);
         $this->ops('enable', 'flow');
         $userId = UserFixture::ensureUser($this->conn, '13900002009', '卸载申请人', '插件操作部');
@@ -377,10 +375,7 @@ final class PackageHostDatabaseTest extends TestCase
     private function plainPackage(string $app, string $version): string
     {
         $zip = $this->dir . '/plain-' . $app . '-' . $version . '.zip';
-        PackageKit::makeZip($zip, [
-            'manifest.json' => $this->manifest($app, $version),
-            "plugin/{$app}/README.md" => $version,
-        ]);
+        PackageKit::releaseZip($zip, $app, ['version' => $version]);
 
         return $zip;
     }
@@ -388,11 +383,27 @@ final class PackageHostDatabaseTest extends TestCase
     private function migrationPackage(string $app, string $version, string $sql): string
     {
         $zip = $this->dir . '/migration-' . $app . '-' . $version . '.zip';
-        PackageKit::makeZip($zip, [
-            'manifest.json' => $this->manifest($app, $version, self::migrationSpec($app)),
-            "plugin/{$app}/database/migrations/0001_create_items.sql" => $sql,
-            "plugin/{$app}/database/migrations/schema-contract.json" => '{}',
-        ]);
+        $driver = $this->isMysql() ? 'mysql' : 'pgsql';
+        $directory = 'database/migrations';
+        $header = "-- target_version: {$version}\n-- change_kind: compatible\n-- 迁移版本（release_version）：{$version}\n";
+        $files = [
+            '0001_create_items.sql' => $header . $sql . "\n",
+            '0001_create_items.down.sql' => $header . "DROP TABLE sand_alpha_items;\n",
+        ];
+        $entries = ["plugin/{$app}/{$directory}/schema-contract.json" => PackageKit::migrationSchemaContract(
+            $app,
+            $driver,
+            $files,
+            [$driver === 'mysql' ? 'table:mysql.sand_alpha_items' : 'table:public.sand_alpha_items'],
+        )];
+        foreach ($files as $name => $content) {
+            $entries["plugin/{$app}/{$directory}/{$name}"] = $content;
+        }
+        PackageKit::releaseZip($zip, $app, [
+            'version' => $version,
+            'databases' => [$driver],
+            'migrations' => ['namespace' => $app, 'directories' => [$driver => $directory]],
+        ], $entries);
 
         return $zip;
     }
@@ -414,6 +425,9 @@ final class PackageHostDatabaseTest extends TestCase
             'kernel_api_min' => '1.0.0',
             'kernel_api_max' => '1.9.9',
             'databases' => ['pgsql', 'mysql'],
+            'namespace' => PluginNamingGuard::expectedPhpNamespace($app),
+            'source_dir' => 'src',
+            'table_prefix' => PluginNamingGuard::expectedTablePrefix($app),
         ] + $extra);
     }
 

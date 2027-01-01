@@ -28,6 +28,7 @@ use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
 use Sandadmin\Infra\Migration\Exception\MigrationConsistencyException;
 use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
+use Sandadmin\Infra\Migration\Exception\ZeroWriteProof;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationAttempt;
 use Sandadmin\Infra\Migration\MigrationCatalog;
@@ -1622,6 +1623,7 @@ final class MigrationRunnerTest extends TestCase
             $this->runner()->upgrade();
             self::fail('非空旧账本必须阻断普通 upgrade');
         } catch (MigrationConsistencyException $exception) {
+            self::assertInstanceOf(ZeroWriteProof::class, $exception);
             self::assertStringContainsString('旧形账本', $exception->getMessage());
         }
         self::assertFalse($this->tableExists('sand_system_migration_attempt'));
@@ -2193,6 +2195,12 @@ final class MigrationRunnerTest extends TestCase
                 return $versions;
             }
 
+            /** @return list<string> */
+            public function occupiedApps(): array
+            {
+                return array_keys($this->installedVersions());
+            }
+
             public function enabledVersion(string $app): ?string
             {
                 return $this->installedVersion($app);
@@ -2201,6 +2209,16 @@ final class MigrationRunnerTest extends TestCase
             public function isExecutable(string $app): bool
             {
                 return $this->installedVersion($app) !== null;
+            }
+
+            public function beginUpgrade(string $app, PluginSnapshot $snapshot): void
+            {
+                throw new \RuntimeException('上一版账本不支持升级阻断');
+            }
+
+            public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void
+            {
+                throw new \RuntimeException('上一版账本不支持升级结案');
             }
 
             public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void

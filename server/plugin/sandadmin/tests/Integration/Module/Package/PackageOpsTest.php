@@ -14,6 +14,7 @@ use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
+use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Auth\SessionCookie;
@@ -484,13 +485,19 @@ final class PackageOpsTest extends TestCase
         try {
             $this->opsOn();
             $this->installPlugin('flow');
-            $accepted = $this->ops->uninstall('flow', false, $this->super, 'legacy-numbering');
-            self::assertSame(200, $accepted['status']);
-            $data = $accepted['body']['data'] ?? null;
-            self::assertIsArray($data);
-            $publicId = $data['request_id'] ?? null;
-            self::assertIsString($publicId);
-            $row = $this->requestRow($publicId);
+            // 网页写通道在 1.0 关闭：先确认不入队，编号兼容改从仍开放的命令行入队路径验证
+            $this->assertRejectedBeforeEnqueue($this->ops->uninstall('flow', false, $this->super, 'legacy-numbering'));
+            $task = (new DbalLifecycleQueue(self::$conn))->enqueue(
+                'plugin_uninstall',
+                'flow',
+                'official',
+                'legacy-numbering',
+                hash('sha256', 'legacy-numbering'),
+                'cli',
+                'cli:phpunit',
+                fromVersion: '1.0.0',
+            );
+            $row = $this->requestRow($task->publicId);
             LegacyIdFixture::assertSnowflakeId($row['id'] ?? null);
             self::assertSame('plugin_uninstall', $row['kind']);
         } finally {

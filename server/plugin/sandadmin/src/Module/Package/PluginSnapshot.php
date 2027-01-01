@@ -18,6 +18,7 @@ final readonly class PluginSnapshot
         public string $desiredState,
         public ?string $uninstallTime = null,
         public ?int $stateVersion = null,
+        public ?string $resumeState = null,
         /** 七态账本的完整记录；写回时一并恢复制品代次、包摘要等其余列 */
         public ?PluginRecord $record = null,
     ) {

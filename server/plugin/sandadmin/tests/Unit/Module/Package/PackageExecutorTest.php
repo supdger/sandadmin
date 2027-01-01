@@ -20,13 +20,15 @@ use Sandadmin\Infra\Migration\PluginMigrationSqlValidator;
 use Sandadmin\Module\Package\ContractAssemblyPort;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\MemoryLeasePort;
+use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\MigrationConnectionFactory;
 use Sandadmin\Module\Package\MigrationPort;
 use Sandadmin\Module\Package\OwnershipRecord;
 use Sandadmin\Module\Package\PackageArchive;
-use Sandadmin\Module\Package\PackageCompatGate;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PackageJournal;
+use Sandadmin\Module\Package\PackageLifecycleLock;
+use Sandadmin\Module\Package\PluginDatabaseFacts;
 use Sandadmin\Module\Package\PluginPackageManifest;
 use Sandadmin\Module\Package\RunnerMigrationPort;
 use Sandadmin\Tests\Support\FakePluginRegistry;
@@ -51,6 +53,18 @@ final class PackageExecutorTest extends TestCase
         x-error-catalog:
           NOT_FOUND: {http_status: 404, summary: 重复声明宿主已登记的码}
         paths: {}
+        YAML;
+
+    private const NAMED_CONNECTION_YAML = <<<'YAML'
+        openapi: 3.1.0
+        info: {title: hello, version: "0.1"}
+        paths: {}
+        x-connections:
+          - name: hello_pg
+            connections_per_process: 1
+            ledger: per_connection
+            outbox: none
+            audit_sink: none
         YAML;
 
     private string $dir = '';
@@ -146,7 +160,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testProbePackagesPassRealAdmissionAndDependencyGate(): void
     {
-        foreach (['sand-probe', 'sand-probe-pg', 'sand-probe-dependent', 'sand-probe-conflict'] as $app) {
+        foreach (['sand-probe', 'sand-pg-probe', 'sand-dependent', 'sand-probe-conflict'] as $app) {
             $raw = file_get_contents(PackageKit::repoRoot() . '/tests/fixtures/probe-plugins/' . $app . '/manifest.json');
             self::assertIsString($raw);
             $parsed = PluginPackageManifest::parse($raw);
@@ -157,12 +171,21 @@ final class PackageExecutorTest extends TestCase
             self::assertNotNull($inspect['manifest']);
         }
 
-        $missing = $this->executor()->install($this->probeZip('sand-probe-dependent'), null, allowUnsigned: true);
+        $executor = $this->executor();
+        // 带迁移的探针包本身合格，但 1.0 一律拒装；下面的依赖闸改用去掉迁移的同一批插件验证
+        foreach (['sand-probe', 'sand-pg-probe'] as $app) {
+            $refused = $this->executor(migrationPort: self::disconnectedMigrationPort())->install($this->probeZip($app), null, allowUnsigned: true);
+            self::assertSame('inspect', $refused['stage'], $app);
+            self::assertSame(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $refused['error_code'], $app);
+            $this->assertNoSideEffects($app);
+        }
+
+        $missing = $executor->install($this->probeZip('sand-dependent', plain: true), null, allowUnsigned: true);
         self::assertSame('failed', $missing['result']);
         self::assertSame('gate', $missing['stage']);
         self::assertStringContainsString('sand-probe', implode("\n", $missing['problems']));
 
-        $standard = $this->executor()->install($this->probeZip('sand-probe'), null, allowUnsigned: true);
+        $standard = $executor->install($this->probeZip('sand-probe', plain: true), null, allowUnsigned: true);
         self::assertSame('ok', $standard['result'], implode("\n", $standard['problems']));
         $routes = file_get_contents($this->repoDir . '/server/plugin/sandadmin/config/plugin-routes.generated.json');
         self::assertIsString($routes);
@@ -176,10 +199,10 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('single', $probeBindings[0]['permission_kind'] ?? null);
         self::assertSame(['sand_probe:record:read'], $probeBindings[0]['permission_codes'] ?? null);
 
-        $satisfied = $this->executor()->install($this->probeZip('sand-probe-dependent'), null, allowUnsigned: true);
+        $satisfied = $executor->install($this->probeZip('sand-dependent', plain: true), null, allowUnsigned: true);
         self::assertSame('ok', $satisfied['result'], implode("\n", $satisfied['problems']));
 
-        $pgOnly = $this->executor()->install($this->probeZip('sand-probe-pg'), null, allowUnsigned: true);
+        $pgOnly = $executor->install($this->probeZip('sand-pg-probe', plain: true), null, allowUnsigned: true);
         self::assertSame('ok', $pgOnly['result'], implode("\n", $pgOnly['problems']));
     }
 
@@ -249,11 +272,44 @@ final class PackageExecutorTest extends TestCase
     public function testInstallPassesWithSatisfiedRequire(): void
     {
         $this->registry->recordInstall('sand-iam', 'sand-iam', '0.8.4', 'x');
+        if (!mkdir($this->pluginPath('sand-iam'), 0755, true) && !is_dir($this->pluginPath('sand-iam'))) {
+            self::fail('无法创建依赖插件目录');
+        }
+        file_put_contents($this->pluginPath('sand-iam') . '/manifest.json', PackageKit::fixtureManifest('sand-hello', [
+            'app' => 'sand-iam',
+            'namespace' => 'plugin\\sandiam\\src\\',
+            'table_prefix' => 'sand_iam_',
+        ]));
         $zip = $this->zip('requires-ok', ['requires' => ['sand-iam' => '0.8.0,0.9.9']]);
 
         $result = $this->executor()->install($zip, null, allowUnsigned: true);
 
         self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+    }
+
+    public function testFreshInstallDoesNotReadInstalledDependencyManifests(): void
+    {
+        // 账本说 sand-iam 已装但磁盘清单缺失：新装包不需要反向依赖事实，
+        // 不能被一个与本次安装无关的坏插件卡住。
+        $this->registry->recordInstall('sand-iam', 'sand-iam', '0.8.4', 'x');
+
+        $result = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+    }
+
+    public function testUpgradeFailsClosedWhenInstalledDependencyManifestUnreadable(): void
+    {
+        $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+        self::assertSame('ok', $first['result'], implode("\n", $first['problems']));
+        $this->registry->recordInstall('sand-iam', 'sand-iam', '0.8.4', 'x');
+
+        $result = $this->executor()->upgrade($this->zip('hello-2', ['version' => '0.2.0']), null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertStringContainsString('依赖不明', implode("\n", $result['problems']));
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
     }
 
     public function testInstallRejectsBannedEntries(): void
@@ -283,7 +339,7 @@ final class PackageExecutorTest extends TestCase
 
     public function testUpgradeRejectsPackageWithMigrations(): void
     {
-        // install/upgrade 共用 applyPackage 一处闸：升级带 migrations 的包同样拒，
+        // install/upgrade 共用 applyPackage 一处闸：升级携带未登记 migrations 路径同样拒，
         // 已装旧版原样保留
         $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
         self::assertSame('ok', $first['result'], implode("\n", $first['problems']));
@@ -305,7 +361,7 @@ final class PackageExecutorTest extends TestCase
     /** @return iterable<string, array{MigrationDialect, string}> */
     public static function tableQueries(): iterable
     {
-        $create = 'CREATE TABLE sand_hello_x ';
+        $create = 'CREATE TABLE sand_hello_item ';
         foreach (MigrationDialect::cases() as $dialect) {
             yield $dialect->value . ' 直接跟 TABLE' => [$dialect, $create . 'TABLE sand_system_user'];
             yield $dialect->value . ' AS TABLE' => [$dialect, $create . 'AS TABLE sand_system_user'];
@@ -319,21 +375,19 @@ final class PackageExecutorTest extends TestCase
     #[DataProvider('tableQueries')]
     public function testTableQueryNeverReachesDatabase(MigrationDialect $dialect, string $sql): void
     {
-        $zip = $this->zip('table-query', self::migrationSpec(), [
-            'plugin/sand-hello/database/migrations/0001_init.sql' => $sql . ';',
-            'plugin/sand-hello/database/migrations/schema-contract.json' => '{}',
-        ]);
+        $zip = $this->controlledMigrationZip('table-query', createSql: $sql, dialect: $dialect);
 
-        $result = $this->executor()->install($zip, null, allowUnsigned: true);
+        $result = $this->executor($dialect === MigrationDialect::Mysql ? 'mysql' : 'pgsql')->install($zip, null, allowUnsigned: true);
 
+        // SQL 校验先于「一律拒绝迁移」给出更具体的越权原因
         self::assertSame('inspect', $result['stage']);
-        self::assertSame(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION, $result['error_code'], implode("\n", $result['problems']));
         $this->assertNoSideEffects('sand-hello');
 
         $this->expectException(MigrationException::class);
         PluginMigrationSqlValidator::assertAllowed(
             $sql . ';',
-            MigrationOwnershipScope::forPlugin('sand-hello', null, ['table:public.sand_hello_x']),
+            MigrationOwnershipScope::forPlugin('sand-hello', null, ['table:public.sand_hello_item']),
             $dialect,
         );
     }
@@ -429,6 +483,65 @@ final class PackageExecutorTest extends TestCase
         return ['migrations' => ['namespace' => 'sand-hello', 'directories' => ['pgsql' => $directory, 'mysql' => $directory]]];
     }
 
+    /** @return iterable<string, array{?string, array<string, string>, string}> 已装状态、替换的包内文件、插件根 */
+    public static function refusedMigrationPackages(): iterable
+    {
+        yield '全新安装' => [null, [], 'repo/server/plugin'];
+        yield '升级停用的插件' => ['disabled', [], 'repo/server/plugin'];
+        yield '升级启用的插件' => ['enabled', [], 'repo/server/plugin'];
+        yield '契约同时有冲突' => [null, ['plugin/sand-hello/contract/openapi.yaml' => self::CONFLICT_YAML], 'repo/server/plugin'];
+        yield '自定义插件目录' => [null, [], 'custom-plugin'];
+    }
+
+    /**
+     * 1.0 不执行插件迁移：结构清单与 SQL 都合格的包，也在连库、落位、写登记之前拒绝。
+     *
+     * @param array<string, string> $entries
+     */
+    #[DataProvider('refusedMigrationPackages')]
+    public function testValidMigrationPackageIsRefusedBeforeAnyChange(?string $state, array $entries, string $pluginRoot): void
+    {
+        if ($state !== null) {
+            $this->installAs($state);
+        }
+        $zip = $this->controlledMigrationZip('refused', $entries, $state === null ? '0.1.0' : '0.2.0');
+        self::assertSame([], PackageArchive::inspectStandardRelease($zip, null)['problems'], '包本身合格，只因带迁移被拒');
+        $snapshot = $this->registry->snapshot('sand-hello');
+        $work = glob($this->dir . '/work/*') ?: [];
+        $executor = $this->executor('pgsql', $this->dir . '/' . $pluginRoot, self::disconnectedMigrationPort());
+
+        $result = $state === null
+            ? $executor->install($zip, null, allowUnsigned: true)
+            : $executor->upgrade($zip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('inspect', $result['stage']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
+        self::assertEquals($snapshot, $this->registry->snapshot('sand-hello'));
+        self::assertSame($work, glob($this->dir . '/work/*') ?: []);
+        if ($state === null) {
+            self::assertDirectoryDoesNotExist($this->dir . '/' . $pluginRoot . '/sand-hello');
+        } else {
+            self::assertSame('0.1.0', $this->pluginVersion());
+            self::assertSame($state, $this->registry->stateOf('sand-hello'));
+        }
+    }
+
+    public function testNamedConnectionMigrationRejectedBeforePlacement(): void
+    {
+        $zip = $this->controlledMigrationZip('hello-named-connection', [
+            'plugin/sand-hello/contract/openapi.yaml' => self::NAMED_CONNECTION_YAML,
+        ]);
+
+        $result = $this->executor(migrationPort: self::disconnectedMigrationPort())->install($zip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('inspect', $result['stage']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code']);
+        self::assertStringContainsString('独立命名连接', implode("\n", $result['problems']));
+        $this->assertNoSideEffects('sand-hello');
+    }
+
     public function testInstallTwiceRejected(): void
     {
         $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
@@ -443,12 +556,29 @@ final class PackageExecutorTest extends TestCase
 
     public function testContractConflictRollsBackFilesAndRegistry(): void
     {
-        $manifest = PackageKit::fixtureManifest('sand-hello', ['app' => 'sand-bad']);
+        $manifest = PackageKit::fixtureManifest('sand-hello', [
+            'app' => 'sand-bad',
+            'namespace' => 'plugin\\sandbad\\src\\',
+            'table_prefix' => 'sand_bad_',
+        ]);
         $file = $this->dir . '/bad.zip';
         PackageKit::makeZip($file, [
             'manifest.json' => $manifest,
+            'composer.lock' => json_encode([
+                'content-hash' => str_repeat('a', 32),
+                'packages' => [],
+                'packages-dev' => [],
+            ], JSON_THROW_ON_ERROR),
+            'sbom.cdx.json' => json_encode([
+                'bomFormat' => 'CycloneDX',
+                'specVersion' => '1.5',
+                'version' => 1,
+                'metadata' => ['component' => ['name' => 'sand-bad']],
+                'components' => [],
+            ], JSON_THROW_ON_ERROR),
+            'LICENSE' => "MIT License\n",
             'plugin/sand-bad/contract/openapi.yaml' => self::CONFLICT_YAML,
-            'plugin/sand-bad/app/thing.php' => '<?php',
+            'plugin/sand-bad/src/thing.php' => "<?php\nnamespace plugin\\sandbad\\src;\n",
         ]);
 
         $result = $this->executor()->install($file, null, allowUnsigned: true);
@@ -533,6 +663,8 @@ final class PackageExecutorTest extends TestCase
         $upgraded = $this->executor()->upgrade($this->zip('hello-2', ['version' => '0.2.0']), null, allowUnsigned: true);
         self::assertSame('ok', $upgraded['result'], implode("\n", $upgraded['problems']));
         self::assertSame($state, $this->registry->stateOf('sand-hello'));
+        self::assertSame($state === 'enabled', $this->registry->isExecutable('sand-hello'));
+        self::assertNull($this->registry->snapshot('sand-hello')?->resumeState);
 
         $file = $this->dir . '/bad-upgrade.zip';
         PackageKit::fixtureZip($file, 'sand-hello', PackageKit::fixtureManifest('sand-hello', ['version' => '0.3.0']), [
@@ -846,6 +978,76 @@ final class PackageExecutorTest extends TestCase
         }
     }
 
+    public function testRecoverRechecksJournalAfterWaitingForLifecycleLock(): void
+    {
+        // 并发回归：recover 启动时还没有 journal，等锁期间并发安装写出 journal；
+        // 无库占位账本不得在取锁后把目录与日志误判成可结案。
+        $work = $this->dir . '/work';
+        $log = $this->dir . '/recover-order.log';
+        $releaseFile = $this->dir . '/release-holder';
+        $children = [];
+        try {
+            $holderPid = pcntl_fork();
+            self::assertGreaterThanOrEqual(0, $holderPid);
+            if ($holderPid === 0) {
+                $lock = PackageLifecycleLock::acquire($work);
+                file_put_contents($log, "holder-ready\n", FILE_APPEND);
+                $deadline = microtime(true) + 5.0;
+                while (!is_file($releaseFile) && microtime(true) < $deadline) {
+                    usleep(10000);
+                }
+                $lock->release();
+                file_put_contents($log, "holder-done\n", FILE_APPEND);
+                exit(0);
+            }
+            $children[] = $holderPid;
+            self::assertTrue($this->waitForText($log, 'holder-ready'), '占锁进程没有启动');
+
+            $recoverPid = pcntl_fork();
+            self::assertGreaterThanOrEqual(0, $recoverPid);
+            if ($recoverPid === 0) {
+                file_put_contents($log, "recover-start\n", FILE_APPEND);
+                $executor = new PackageExecutor(
+                    new MemoryPluginRegistry(),
+                    $this->repoDir,
+                    $this->repoDir . '/server/plugin',
+                    $work,
+                    PluginDatabaseFacts::of('pgsql', '15.8'),
+                    $this->manifestPath(),
+                );
+                $result = $executor->recover();
+                file_put_contents($log, 'recover-done:' . $result['result'] . "\n", FILE_APPEND);
+                exit(0);
+            }
+            $children[] = $recoverPid;
+            self::assertTrue($this->waitForText($log, 'recover-start'), '恢复进程没有启动');
+
+            $plugin = $this->pluginPath('sand-hello');
+            self::assertTrue(mkdir($plugin, 0755, true));
+            file_put_contents($plugin . '/manifest.json', PackageKit::fixtureManifest('sand-hello'));
+            $writer = new PackageJournal($work, $this->repoDir . '/server/plugin', new MemoryPluginRegistry());
+            $id = $writer->begin('install', 'sand-hello', 'keep', $plugin);
+            $writer->setPaths($id, staged: $work . '/staged-' . $id);
+            $writer->mark($id, 'staged');
+            $journalFile = $work . '/' . $id . '.json';
+
+            file_put_contents($releaseFile, '1');
+            self::assertTrue($this->waitForText($log, 'recover-done:'), '恢复进程没有结束');
+            $finished = file_get_contents($log);
+            self::assertIsString($finished);
+            self::assertStringContainsString('recover-done:failed', $finished);
+            self::assertFileExists($journalFile);
+            self::assertFileExists($plugin . '/manifest.json');
+        } finally {
+            if (!is_file($releaseFile)) {
+                file_put_contents($releaseFile, '1');
+            }
+            foreach ($children as $pid) {
+                $this->reapChild($pid);
+            }
+        }
+    }
+
     public function testUninstallDeletePolicyIsForbiddenByD03(): void
     {
         $first = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
@@ -870,6 +1072,30 @@ final class PackageExecutorTest extends TestCase
 
         self::assertSame('failed', $result['result']);
         self::assertSame('gate', $result['stage']);
+    }
+
+    public function testUninstallRejectsWhenAnotherPluginRequiresTarget(): void
+    {
+        $installed = $this->executor()->install($this->zip('hello'), null, allowUnsigned: true);
+        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        $this->registry->recordInstall('sand-needs', 'sand-needs', '0.1.0', 'x');
+        if (!mkdir($this->pluginPath('sand-needs'), 0755, true) && !is_dir($this->pluginPath('sand-needs'))) {
+            self::fail('无法创建依赖方插件目录');
+        }
+        file_put_contents($this->pluginPath('sand-needs') . '/manifest.json', PackageKit::fixtureManifest('sand-hello', [
+            'app' => 'sand-needs',
+            'namespace' => 'plugin\\sandneeds\\src\\',
+            'table_prefix' => 'sand_needs_',
+            'requires' => ['sand-hello' => '0.1.0,0.1.0'],
+        ]));
+
+        $result = $this->executor()->uninstall('sand-hello', 'keep');
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('gate', $result['stage']);
+        self::assertStringContainsString('sand-needs', implode("\n", $result['problems']));
+        self::assertDirectoryExists($this->pluginPath('sand-hello'));
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
     }
 
     public function testRecoverCleansInterruptedInstall(): void
@@ -1192,6 +1418,27 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
     }
 
+    public function testSameSignedPackagePassesPgAndMysqlAdmission(): void
+    {
+        // 同一个已签名 zip 不重打包、不改字节，先后走 PG 与 MySQL 两套真实门禁事实；
+        // 第一次装完清掉文件并换空账本，只验证准入路径，不模拟同实例重复安装。
+        $signed = $this->signedZip('hello-dual-signed');
+
+        $pgResult = $this->executor('pgsql')->install($signed['zip'], null, $signed['signature']);
+
+        self::assertSame('ok', $pgResult['result'], implode("\n", $pgResult['problems']));
+        self::assertTrue($pgResult['signature_verified']);
+
+        FileKit::removeTree($this->pluginPath('sand-hello'));
+        $this->registry = new FakePluginRegistry();
+
+        $mysqlResult = $this->executor('mysql')->install($signed['zip'], null, $signed['signature']);
+
+        self::assertSame('ok', $mysqlResult['result'], implode("\n", $mysqlResult['problems']));
+        self::assertTrue($mysqlResult['signature_verified']);
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+    }
+
     public function testInstallRejectsTamperedPackage(): void
     {
         $signed = $this->signedZip('hello-tampered');
@@ -1285,7 +1532,8 @@ final class PackageExecutorTest extends TestCase
         if (!is_dir($this->pluginPath('sand-hello')) && !mkdir($this->pluginPath('sand-hello'), 0755, true)) {
             self::fail('无法创建插件目录');
         }
-        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->manifestPath());
+        file_put_contents($this->pluginPath('sand-hello') . '/manifest.json', PackageKit::fixtureManifest('sand-hello'));
+        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, PluginDatabaseFacts::of('pgsql', '15.8'), $this->manifestPath());
 
         $result = $executor->uninstall('sand-hello', 'keep');
 
@@ -1298,7 +1546,7 @@ final class PackageExecutorTest extends TestCase
         $workDir = $this->dir . '/work-file';
         file_put_contents($workDir, 'x');
         $registry = new FakePluginRegistry();
-        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, 'pgsql', $this->manifestPath());
+        $executor = new PackageExecutor($registry, $this->repoDir, $this->repoDir . '/server/plugin', $workDir, PluginDatabaseFacts::of('pgsql', '15.8'), $this->manifestPath());
 
         $result = $executor->install($this->zip('hello'), null, allowUnsigned: true);
 
@@ -1532,6 +1780,447 @@ final class PackageExecutorTest extends TestCase
         self::assertSame('stay', file_get_contents($outside . '/keep.txt'));
     }
 
+    /** @return iterable<string, array{array<string, mixed>}> 旧版迁移日志的各种中断点 */
+    public static function legacyMigrationJournals(): iterable
+    {
+        yield '迁移已调用' => [[]];
+        yield '只有一项迁移标记' => [['baseline' => null, 'target' => null]];
+        yield '未绑定数据库' => [['target' => null]];
+        yield '已写回退标记' => [['steps' => ['staged', 'backup', 'placed', 'migration_invoked', 'rollback']]];
+        yield '证明未写库' => [['steps' => ['staged', 'backup', 'placed', 'migration_untouched']]];
+        yield '已写提交标记' => [['steps' => ['staged', 'backup', 'placed', 'migrated', 'registered', 'committed']]];
+    }
+
+    /**
+     * 早先版本留下的迁移中断现场：1.0 不再续跑插件迁移，也证明不了库结构走到哪一步，
+     * 前滚和回滚都不做，原样留给人工核查。
+     *
+     * @param array<string, mixed> $fields
+     */
+    #[DataProvider('legacyMigrationJournals')]
+    public function testRecoverNeverTouchesLegacyMigrationUpgrade(array $fields): void
+    {
+        $this->interruptedMigrationUpgrade($fields);
+
+        $this->assertRecoveryMaterialRetained();
+
+        self::assertSame('0.2.0', $this->pluginVersion());
+        self::assertSame('upgrading', $this->registry->stateOf('sand-hello'));
+    }
+
+    /** 账本在数据库里时同样不动：恢复末尾的账本对账不得把 upgrading 改成别的状态。 */
+    public function testRecoverKeepsLedgerRowOfLegacyMigrationUpgrade(): void
+    {
+        $this->interruptedMigrationUpgrade();
+        $conn = PluginLedgerSchema::open();
+        $this->lease = new MemoryLeasePort();
+        $registry = new DbalPluginRegistry($conn, $this->lease);
+        $registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', 'x');
+        $registry->recordEnable('sand-hello');
+        $snapshot = $registry->snapshot('sand-hello');
+        self::assertNotNull($snapshot);
+        $registry->beginUpgrade('sand-hello', $snapshot);
+        $select = 'SELECT * FROM sand_system_plugin WHERE code = ?';
+        $row = $conn->fetchAssociative($select, ['sand-hello']);
+        self::assertIsArray($row);
+        self::assertSame('upgrading', $row['state']);
+
+        foreach ([1, 2] as $round) {
+            $result = $this->ledgerExecutor($registry, self::disconnectedMigrationPort())->recover();
+
+            self::assertSame('failed', $result['result'], (string) $round);
+            self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $result['error_code']);
+            self::assertSame($row, $conn->fetchAssociative($select, ['sand-hello']));
+            self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+        }
+        $blocked = $this->ledgerExecutor($registry)->uninstall('sand-hello');
+        self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $blocked['error_code'], implode("\n", $blocked['problems']));
+        $blocked = $this->ledgerExecutor($registry)->enable('sand-hello');
+        self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $blocked['error_code'], implode("\n", $blocked['problems']));
+    }
+
+    /** @return iterable<string, array{?string}> */
+    public static function lockedBuildManifests(): iterable
+    {
+        yield '编译制品' => ['{"build_kind":"compiled"}'];
+        yield '清单缺失' => [null];
+        yield '清单损坏' => ['{broken'];
+    }
+
+    #[DataProvider('lockedBuildManifests')]
+    public function testLockedBuildKeepsMigrationRecoveryMaterial(?string $content): void
+    {
+        $this->interruptedMigrationUpgrade();
+        if ($content === null) {
+            self::assertTrue(unlink($this->manifestPath()));
+        } else {
+            self::assertNotFalse(file_put_contents($this->manifestPath(), $content));
+        }
+
+        $this->assertRecoveryMaterialRetained();
+
+        self::assertSame('0.2.0', $this->pluginVersion());
+    }
+
+    /** 新版文件还没落位、只在暂存目录里有一份时，恢复也不得把它当垃圾清掉。 */
+    public function testLegacyMigrationRecoveryKeepsTheOnlyStagedNewFiles(): void
+    {
+        $this->interruptedMigrationUpgrade(['steps' => ['staged', 'backup']]);
+        $files = glob($this->dir . '/work/*.json') ?: [];
+        self::assertCount(1, $files);
+        $data = json_decode((string) file_get_contents($files[0]), true);
+        self::assertIsArray($data);
+        self::assertIsString($data['staged']);
+        self::assertTrue(rename($this->pluginPath('sand-hello'), $data['staged']));
+        $before = $this->treeHashes($this->dir . '/work');
+
+        $result = $this->executor(migrationPort: self::disconnectedMigrationPort())->recover();
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame($before, $this->treeHashes($this->dir . '/work'));
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+    }
+
+    public function testLifecycleLockIsHeldWhileUpgradeWritesLedger(): void
+    {
+        $this->installAs('enabled');
+        $lockFree = null;
+        $this->registry->onBeginUpgrade = function () use (&$lockFree): void {
+            $handle = fopen($this->dir . '/work/.lifecycle.lock', 'c');
+            self::assertIsResource($handle);
+            $lockFree = flock($handle, LOCK_EX | LOCK_NB);
+            fclose($handle);
+        };
+
+        $result = $this->executor()->upgrade($this->upgradeZip(), null, allowUnsigned: true);
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        self::assertFalse($lockFree, '升级期间生命周期锁必须被占住，恢复只能排队');
+    }
+
+    /** 结案写不进账本时当场整体退回旧版：没有迁移就没有只能前滚的理由。 */
+    #[DataProvider('stableStates')]
+    public function testFinishFailureRestoresOldVersionImmediately(string $state): void
+    {
+        $this->installAs($state);
+        $this->registry->failFinish();
+
+        $failed = $this->executor()->upgrade($this->zip('hello-finish-fails', ['version' => '0.2.0']), null, allowUnsigned: true);
+
+        self::assertSame('failed', $failed['result']);
+        self::assertSame('register', $failed['stage']);
+        $this->registry->failFinish(false);
+        $this->assertUpgradeReverted($this->executor()->recover(), $state);
+        self::assertSame($state === 'enabled', $this->registry->isExecutable('sand-hello'));
+    }
+
+    public function testBeginFailureLeavesLiveFilesUntouched(): void
+    {
+        $this->installAs('enabled');
+        $this->registry->failBegin();
+
+        $failed = $this->executor()->upgrade($this->zip('hello-begin-fails', ['version' => '0.2.0']), null, allowUnsigned: true);
+
+        self::assertSame('failed', $failed['result']);
+        self::assertSame('extract', $failed['stage']);
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('enabled', $this->registry->stateOf('sand-hello'));
+        self::assertTrue($this->registry->isExecutable('sand-hello'));
+        self::assertSame([], glob($this->dir . '/work/*.json') ?: []);
+    }
+
+    /** 进程死在账本写成 upgrading 之后、记步骤之前：恢复须回到旧版与原启停状态。 */
+    #[DataProvider('stableStates')]
+    public function testCrashRightAfterUpgradeBeginRecovers(string $state): void
+    {
+        $this->installAs($state);
+        $journalFile = '';
+        $journalBytes = '';
+        $crashed = null;
+        $this->registry->afterBeginUpgrade = function () use (&$journalFile, &$journalBytes, &$crashed): void {
+            $journalFile = (glob($this->dir . '/work/*.json') ?: [''])[0];
+            $journalBytes = (string) file_get_contents($journalFile);
+            $crashed = clone $this->registry;
+        };
+        $upgraded = $this->executor()->upgrade($this->upgradeZip(), null, allowUnsigned: true);
+        self::assertSame('ok', $upgraded['result'], implode("\n", $upgraded['problems']));
+
+        // 把账本、日志与运行目录摆回中断那一刻
+        self::assertInstanceOf(FakePluginRegistry::class, $crashed);
+        $this->registry = $crashed;
+        $this->registry->afterBeginUpgrade = null;
+        file_put_contents($journalFile, $journalBytes);
+        $manifestFile = $this->pluginPath('sand-hello') . '/manifest.json';
+        file_put_contents($manifestFile, str_replace('0.2.0', '0.1.0', (string) file_get_contents($manifestFile)));
+        self::assertStringNotContainsString('"upgrading"', $journalBytes);
+        self::assertSame('upgrading', $this->registry->stateOf('sand-hello'));
+
+        $this->assertUpgradeReverted($this->executor()->recover(), $state);
+    }
+
+    /** 账本已写成功，但随后连接报错：当场就要回到旧版，不留日志。 */
+    #[DataProvider('stableStates')]
+    public function testFailureRightAfterUpgradeBeginRollsBack(string $state): void
+    {
+        $this->installAs($state);
+        $this->registry->afterBeginUpgrade = static function (): void {
+            throw new \RuntimeException('写入后连接中断');
+        };
+
+        $failed = $this->executor()->upgrade($this->upgradeZip(), null, allowUnsigned: true);
+
+        self::assertSame('failed', $failed['result']);
+        $this->registry->afterBeginUpgrade = null;
+        $this->assertUpgradeReverted($this->executor()->recover(), $state);
+    }
+
+    /** @return array<string, array{list<string>, bool}> 日志里能看到的步骤、日志是否继续保留 */
+    public static function foreignUpgradeSteps(): array
+    {
+        return [
+            '没有准备步骤' => [[], true],
+            // 已写明条件更新没命中：本次什么都没改过，日志可以结掉，账本归属方不动
+            '条件更新未命中后日志没删掉' => [['upgrade_prepared', 'upgrade_unclaimed'], false],
+        ];
+    }
+
+    /** @param list<string> $steps */
+    #[DataProvider('foreignUpgradeSteps')]
+    public function testRecoveryKeepsUpgradeOwnedByAnotherProcess(array $steps, bool $retained): void
+    {
+        $this->installAs('enabled');
+        $snapshot = $this->registry->snapshot('sand-hello');
+        self::assertNotNull($snapshot);
+        $writer = new PackageJournal($this->dir . '/work', $this->repoDir . '/server/plugin', $this->registry);
+        $id = $writer->begin('upgrade', 'sand-hello', 'keep', $this->pluginPath('sand-hello'), $snapshot);
+        foreach ($steps as $step) {
+            $writer->mark($id, $step);
+        }
+        $this->registry->beginUpgrade('sand-hello', $snapshot);
+
+        $owned = $this->registry->snapshot('sand-hello');
+        $recovered = $this->executor()->recover();
+
+        self::assertSame($retained ? 'failed' : 'ok', $recovered['result']);
+        self::assertSame('upgrading', $this->registry->stateOf('sand-hello'));
+        self::assertEquals($owned, $this->registry->snapshot('sand-hello'));
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame($retained, $writer->isPending($id));
+    }
+
+    /** 准备步骤在，但账本又被推进过一次：不再是本次写入，不得覆盖。 */
+    public function testRecoveryKeepsAdvancedLedgerDespitePreparedStep(): void
+    {
+        $this->installAs('enabled');
+        $snapshot = $this->registry->snapshot('sand-hello');
+        self::assertNotNull($snapshot);
+        $writer = new PackageJournal($this->dir . '/work', $this->repoDir . '/server/plugin', $this->registry);
+        $id = $writer->begin('upgrade', 'sand-hello', 'keep', $this->pluginPath('sand-hello'), $snapshot);
+        $writer->mark($id, 'upgrade_prepared');
+        $this->registry->beginUpgrade('sand-hello', $snapshot);
+        $this->registry->recordInstall('sand-hello', 'sand-hello', '0.3.0', 'x');
+
+        self::assertSame('failed', $this->executor()->recover()['result']);
+        self::assertSame('upgrading', $this->registry->stateOf('sand-hello'));
+        self::assertSame('0.3.0', $this->registry->installedVersion('sand-hello'));
+        self::assertTrue($writer->isPending($id));
+    }
+
+    public function testUpgradeConflictLeavesOtherUpgradeAndNoJournal(): void
+    {
+        $this->installAs('enabled');
+        $this->registry->onBeginUpgrade = function (): void {
+            $this->registry->onBeginUpgrade = null;
+            $snapshot = $this->registry->snapshot('sand-hello');
+            self::assertNotNull($snapshot);
+            $this->registry->beginUpgrade('sand-hello', $snapshot);
+        };
+
+        $failed = $this->executor()->upgrade($this->upgradeZip(), null, allowUnsigned: true);
+
+        self::assertSame('failed', $failed['result']);
+        self::assertSame('upgrading', $this->registry->stateOf('sand-hello'));
+        self::assertSame([], glob($this->dir . '/work/*.json') ?: []);
+    }
+
+    /** 升级已提交、只差收尾，但登记的摘要对不上落位文件：不得清掉备份与日志。 */
+    public function testCommittedUpgradeKeepsJournalWhenLedgerDiffers(): void
+    {
+        $this->installAs('enabled');
+        $work = $this->dir . '/work';
+        $plugin = $this->pluginPath('sand-hello');
+        $snapshot = $this->registry->snapshot('sand-hello');
+        self::assertNotNull($snapshot);
+        $writer = new PackageJournal($work, $this->repoDir . '/server/plugin', $this->registry);
+        $id = $writer->begin('upgrade', 'sand-hello', 'keep', $plugin, $snapshot);
+        $backup = $work . '/backup-sand-hello-' . $id;
+        $writer->setPaths($id, backup: $backup);
+        $this->registry->beginUpgrade('sand-hello', $snapshot);
+        self::assertTrue(rename($plugin, $backup));
+        self::assertTrue(mkdir($plugin, 0755, true));
+        $manifest = PackageKit::fixtureManifest('sand-hello', ['version' => '0.2.0']);
+        file_put_contents($plugin . '/manifest.json', $manifest);
+        foreach (['staged', 'backup', 'placed'] as $step) {
+            $writer->mark($id, $step);
+        }
+        $writer->markRegistered($id, hash('sha256', $manifest));
+        $writer->mark($id, 'committed');
+        $this->registry->recordInstall('sand-hello', 'sand-hello', '0.2.0', 'x');
+
+        self::assertSame('failed', $this->executor()->recover()['result']);
+        self::assertSame('upgrading', $this->registry->stateOf('sand-hello'));
+        self::assertCount(1, glob($work . '/*.json') ?: []);
+        self::assertCount(1, glob($work . '/backup-*') ?: []);
+    }
+
+    private function upgradeZip(): string
+    {
+        return $this->zip('begin-v2', ['version' => '0.2.0']);
+    }
+
+    /** @param array{result: string, problems: list<string>, ...} $recovered */
+    private function assertUpgradeReverted(array $recovered, string $state): void
+    {
+        self::assertSame('ok', $recovered['result'], implode("\n", $recovered['problems']));
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->installedVersion('sand-hello'));
+        self::assertSame($state, $this->registry->stateOf('sand-hello'));
+        self::assertNull($this->registry->snapshot('sand-hello')?->resumeState);
+        self::assertSame([], glob($this->dir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
+    }
+
+    public function testUnfinishedMigrationBlocksEnableAndOtherPlugins(): void
+    {
+        $this->interruptedMigrationUpgrade();
+        $this->registry->recordInstall('sand-other', 'sand-other', '0.1.0', 'x');
+
+        foreach (['sand-hello', 'sand-other'] as $app) {
+            $enabled = $this->executor()->enable($app);
+            self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $enabled['error_code'], $app);
+            self::assertSame($app === 'sand-hello' ? 'upgrading' : 'disabled', $this->registry->stateOf($app));
+            self::assertFalse($this->registry->isExecutable($app));
+            self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $this->executor()->uninstall($app)['error_code'], $app);
+        }
+        self::assertSame(
+            ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED,
+            $this->executor()->upgrade($this->zip('after-break', ['version' => '0.3.0']), null, allowUnsigned: true)['error_code'],
+        );
+        $this->assertRecoveryMaterialRetained();
+    }
+
+    /** 早先版本装好、带迁移目录的插件仍可启停：拒绝的是安装包，不是已经建好的表。 */
+    public function testEnableNeedsNoRecoveryPointForPluginWithMigrations(): void
+    {
+        $this->installAs('disabled');
+        $plugin = $this->pluginPath('sand-hello');
+        self::assertTrue(mkdir($plugin . '/database/migrations', 0755, true));
+        $manifest = PackageKit::fixtureManifest('sand-hello', self::migrationSpec());
+        file_put_contents($plugin . '/manifest.json', $manifest);
+        $this->registry->recordInstall('sand-hello', 'sand-hello', '0.1.0', hash('sha256', $manifest));
+        self::assertSame('ok', ContractBuild::collectPlugins($this->repoDir)['result']);
+
+        $enabled = $this->executor(migrationPort: self::disconnectedMigrationPort())->enable('sand-hello');
+
+        self::assertSame('ok', $enabled['result'], implode("\n", $enabled['problems']));
+        self::assertSame('enabled', $this->registry->stateOf('sand-hello'));
+    }
+
+    public function testRecoverRestoresUpgradeInterruptedBetweenPlaceAndMark(): void
+    {
+        $this->installAs('enabled');
+        $work = $this->dir . '/work';
+        $writer = new PackageJournal($work, $this->repoDir . '/server/plugin', $this->registry);
+        $id = $writer->begin('upgrade', 'sand-hello', 'keep', $this->pluginPath('sand-hello'), $this->registry->snapshot('sand-hello'));
+        $backup = $work . '/backup-sand-hello-' . $id;
+        $writer->setPaths($id, staged: $work . '/staged-' . $id, backup: $backup);
+        $writer->mark($id, 'staged');
+        self::assertTrue(rename($this->pluginPath('sand-hello'), $backup));
+        $writer->mark($id, 'backup');
+        // 进程死在落位之后、记步骤之前；登记已被写成新版
+        self::assertTrue(mkdir($this->pluginPath('sand-hello')));
+        file_put_contents($this->pluginPath('sand-hello') . '/manifest.json', PackageKit::fixtureManifest('sand-hello', ['version' => '0.2.0']));
+        $this->registry->recordInstall('sand-hello', 'sand-hello', '0.2.0', 'x');
+
+        $result = $this->executor()->recover();
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        self::assertSame('0.1.0', $this->pluginVersion());
+        self::assertSame('0.1.0', $this->registry->enabledVersion('sand-hello'));
+    }
+
+    /**
+     * 早先版本执行过迁移、升级到一半断掉的现场：旧版在备份里，新版已落位，日志按旧格式记着迁移基线。
+     *
+     * @param array<string, mixed> $journalFields 覆盖或追加的日志字段
+     */
+    private function interruptedMigrationUpgrade(array $journalFields = []): void
+    {
+        $this->installAs('enabled');
+        $work = $this->dir . '/work';
+        $plugin = $this->pluginPath('sand-hello');
+        $snapshot = $this->registry->snapshot('sand-hello');
+        self::assertNotNull($snapshot);
+        $writer = new PackageJournal($work, $this->repoDir . '/server/plugin', $this->registry);
+        $id = $writer->begin('upgrade', 'sand-hello', 'keep', $plugin, $snapshot);
+        $backup = $work . '/backup-sand-hello-' . $id;
+        $writer->setPaths($id, staged: $work . '/staged-' . $id, backup: $backup);
+        $this->registry->beginUpgrade('sand-hello', $snapshot);
+        self::assertTrue(rename($plugin, $backup));
+        self::assertTrue(mkdir($plugin . '/database/migrations', 0755, true));
+        file_put_contents($plugin . '/manifest.json', PackageKit::fixtureManifest('sand-hello', ['version' => '0.2.0'] + self::migrationSpec()));
+        file_put_contents($plugin . '/database/migrations/0002_drop.sql', 'DROP TABLE sand_hello_item;');
+        $file = $work . '/' . $id . '.json';
+        $data = json_decode((string) file_get_contents($file), true);
+        self::assertIsArray($data);
+        $data['steps'] = ['staged', 'backup', 'placed', 'migration_invoked'];
+        file_put_contents($file, json_encode($journalFields + [
+            'migration' => true,
+            'baseline' => ['0001'],
+            'target' => str_repeat('1', 64),
+        ] + $data, JSON_THROW_ON_ERROR));
+    }
+
+    /** 反复恢复都失败，且新旧文件、日志与登记一个字节不动。 */
+    private function assertRecoveryMaterialRetained(): void
+    {
+        $before = [$this->treeHashes($this->pluginPath('sand-hello')), $this->treeHashes($this->dir . '/work')];
+        self::assertCount(1, glob($this->dir . '/work/*.json') ?: []);
+        self::assertCount(1, glob($this->dir . '/work/backup-*') ?: []);
+        $snapshot = $this->registry->snapshot('sand-hello');
+        foreach ([1, 2] as $round) {
+            $result = $this->executor(migrationPort: self::disconnectedMigrationPort())->recover();
+
+            self::assertSame('failed', $result['result'], (string) $round);
+            self::assertSame($before, [$this->treeHashes($this->pluginPath('sand-hello')), $this->treeHashes($this->dir . '/work')]);
+            self::assertEquals($snapshot, $this->registry->snapshot('sand-hello'));
+            self::assertFalse($this->registry->isExecutable('sand-hello'));
+        }
+    }
+
+    /** @return array<string, string> 相对路径 => 摘要，不含锁文件 */
+    private function treeHashes(string $root): array
+    {
+        $hashes = [];
+        $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS));
+        foreach ($files as $file) {
+            if ($file instanceof \SplFileInfo && $file->isFile() && $file->getExtension() !== 'lock') {
+                $hashes[substr($file->getPathname(), strlen($root))] = (string) hash_file('sha256', $file->getPathname());
+            }
+        }
+        ksort($hashes);
+
+        return $hashes;
+    }
+
+    private function pluginVersion(): string
+    {
+        $manifest = json_decode((string) file_get_contents($this->pluginPath('sand-hello') . '/manifest.json'), true);
+        self::assertIsArray($manifest);
+        self::assertIsString($manifest['version']);
+
+        return $manifest['version'];
+    }
+
     /**
      * 打一个夹具 zip，并用仓内 development-only 测试钥对应的测试种子签名。
      *
@@ -1587,17 +2276,28 @@ final class PackageExecutorTest extends TestCase
         pcntl_waitpid($pid, $status);
     }
 
-    private function executor(string $dbDriver = 'pgsql', ?string $pluginDir = null): PackageExecutor
+    private function executor(string $dbDriver = 'pgsql', ?string $pluginDir = null, ?MigrationPort $migrationPort = null): PackageExecutor
     {
         return new PackageExecutor(
             $this->registry,
             $this->repoDir,
             $pluginDir ?? $this->repoDir . '/server/plugin',
             $this->dir . '/work',
-            $dbDriver,
+            PluginDatabaseFacts::of($dbDriver, $dbDriver === 'mysql' ? '8.4.3' : '15.8'),
             $this->manifestPath(),
-            compatGate: new PackageCompatGate($dbDriver, $dbDriver === 'mysql' ? '8.4.0' : '15.0'),
+            migrationPort: $migrationPort,
         );
+    }
+
+    /** 一连库就报错的迁移端口：用它装配时，任何连接尝试都会让用例失败。 */
+    private static function disconnectedMigrationPort(): RunnerMigrationPort
+    {
+        return new RunnerMigrationPort(new class () implements MigrationConnectionFactory {
+            public function connect(string $connectionName): Connection
+            {
+                throw new \LogicException('拒绝迁移时不得连接数据库');
+            }
+        });
     }
 
     /** 真库账本必须显式装配租约、迁移与装配端口。 */
@@ -1608,7 +2308,7 @@ final class PackageExecutorTest extends TestCase
             $this->repoDir,
             $this->repoDir . '/server/plugin',
             $this->dir . '/work',
-            'pgsql',
+            PluginDatabaseFacts::of('pgsql', '15.8'),
             $this->manifestPath(),
             leasePort: $this->lease,
             migrationPort: $port ?? new NoopMigrationPort(),
@@ -1633,10 +2333,22 @@ final class PackageExecutorTest extends TestCase
         return $this->repoDir . '/server/plugin/' . $app;
     }
 
-    private function probeZip(string $app): string
+    /** @param bool $plain 去掉清单的迁移声明与迁移目录，得到 1.0 装得上的同一个插件 */
+    private function probeZip(string $app, bool $plain = false): string
     {
         $source = PackageKit::repoRoot() . '/tests/fixtures/probe-plugins/' . $app;
-        $file = $this->dir . '/' . $app . '.zip';
+        $manifestFile = $source . '/manifest.json';
+        $manifestRaw = file_get_contents($manifestFile);
+        self::assertIsString($manifestRaw);
+        $manifestFields = json_decode($manifestRaw, true);
+        self::assertIsArray($manifestFields);
+        if ($plain) {
+            unset($manifestFields['migrations']);
+            $manifestFile = $this->dir . '/' . $app . '-plain-manifest.json';
+            file_put_contents($manifestFile, json_encode($manifestFields, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
+        }
+        $includeMigrations = isset($manifestFields['migrations']);
+        $file = $this->dir . '/' . $app . ($plain ? '-plain' : '') . '.zip';
         $zip = new \ZipArchive();
         if ($zip->open($file, \ZipArchive::CREATE | \ZipArchive::OVERWRITE) !== true) {
             self::fail('无法创建探针发行包');
@@ -1650,7 +2362,8 @@ final class PackageExecutorTest extends TestCase
             self::assertIsString($hash);
             $checksums[$zipName] = $hash;
         };
-        foreach (['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE'] as $rootFile) {
+        $addFile($manifestFile, 'manifest.json');
+        foreach (['composer.lock', 'sbom.cdx.json', 'LICENSE'] as $rootFile) {
             $addFile($source . '/' . $rootFile, $rootFile);
         }
         $iterator = new \RecursiveIteratorIterator(
@@ -1662,7 +2375,10 @@ final class PackageExecutorTest extends TestCase
                 continue;
             }
             $relative = str_replace('\\', '/', substr($item->getPathname(), strlen($source) + 1));
-            if (str_starts_with($relative, 'database/migrations/')) {
+            if ((!$includeMigrations && str_starts_with($relative, 'database/migrations/'))
+                || str_starts_with($relative, 'app/')
+                || str_starts_with($relative, 'tests/')
+                || in_array($relative, ['manifest.json', 'composer.lock', 'sbom.cdx.json', 'LICENSE', 'README.md', '.gitignore'], true)) {
                 continue;
             }
             $files[$relative] = $item->getPathname();
@@ -1679,6 +2395,58 @@ final class PackageExecutorTest extends TestCase
         self::assertIsString($checksumJson);
         $zip->addFromString('checksums.json', $checksumJson . "\n");
         $zip->close();
+
+        return $file;
+    }
+
+    /**
+     * 打一份声明了受控迁移且契约完整的 sand-hello 测试包。
+     * @param array<string, string> $extra
+     */
+    private function controlledMigrationZip(
+        string $name,
+        array $extra = [],
+        string $version = '0.1.0',
+        string $createSql = 'CREATE TABLE sand_hello_item (id INT PRIMARY KEY)',
+        MigrationDialect $dialect = MigrationDialect::Postgres,
+    ): string {
+        $driver = $dialect === MigrationDialect::Mysql ? 'mysql' : 'pgsql';
+        $upSql = <<<SQL
+            -- target_version: 0.1.0
+            -- change_kind: compatible
+            -- 迁移版本（release_version）：0.1.0
+            {$createSql};
+            SQL;
+        $downSql = <<<'SQL'
+            -- target_version: 0.1.0
+            -- change_kind: compatible
+            -- 迁移版本（release_version）：0.1.0
+            DROP TABLE sand_hello_item;
+            SQL;
+        $sqlFiles = [
+            '0001_create_item.sql' => $upSql,
+            '0001_create_item.down.sql' => $downSql,
+        ];
+        $contract = PackageKit::migrationSchemaContract(
+            'sand-hello',
+            $driver,
+            $sqlFiles,
+            [$driver === 'mysql' ? 'table:mysql.sand_hello_item' : 'table:public.sand_hello_item'],
+        );
+        $file = $this->dir . '/' . $name . '.zip';
+        PackageKit::fixtureZip($file, 'sand-hello', PackageKit::fixtureManifest('sand-hello', [
+            'version' => $version,
+            'databases' => [$driver],
+            'migrations' => [
+                'namespace' => 'sand-hello',
+                'directories' => [$driver => 'database/migrations'],
+            ],
+        ]), array_merge([
+            'plugin/sand-hello/contract/openapi.yaml' => "openapi: 3.1.0\n",
+            'plugin/sand-hello/database/migrations/schema-contract.json' => $contract,
+            'plugin/sand-hello/database/migrations/0001_create_item.sql' => $upSql,
+            'plugin/sand-hello/database/migrations/0001_create_item.down.sql' => $downSql,
+        ], $extra));
 
         return $file;
     }

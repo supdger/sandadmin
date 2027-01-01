@@ -28,9 +28,10 @@ use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\MigrationPort;
 use Sandadmin\Module\Package\MigrationReceipt;
 use Sandadmin\Module\Package\OwnershipRecord;
-use Sandadmin\Module\Package\PackageCompatGate;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PackageJournal;
+use Sandadmin\Module\Package\PluginDatabaseFacts;
+use Sandadmin\Module\Package\PluginNamingGuard;
 use Sandadmin\Module\Package\PluginState;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\NoopMigrationPort;
@@ -481,8 +482,7 @@ final class LifecycleExecutorFaultTest extends TestCase
     public function testCompatGateBlocksReservedNamespaceAndMissingExtension(): void
     {
         $registry = new MemoryPluginRegistry();
-        $gate = new PackageCompatGate('pgsql', '16.4', ['pg_trgm']);
-        $executor = $this->makeExecutor($registry, compatGate: $gate);
+        $executor = $this->makeExecutor($registry, databaseFacts: PluginDatabaseFacts::of('pgsql', '16.4', ['pg_trgm']));
 
         // 保留字拦截
         $reserved = $executor->install($this->zip('sys', 'sand-system'), null, allowUnsigned: true);
@@ -564,7 +564,7 @@ final class LifecycleExecutorFaultTest extends TestCase
     #[DataProvider('committedTerminals')]
     public function testRecoverCommittedTerminalOnlyCleansEvidenceAndNeverDeletesPlugin(bool $marked): void
     {
-        $registry = new MemoryPluginRegistry();
+        $registry = new MemoryPluginRegistry($this->dir . '/registry.state');
         $work = $this->dir . '/work';
         $plugin = $this->repoDir . '/server/plugin/sand-committed';
         $backup = $work . '/backup-sand-committed-upgrade-000000000000';
@@ -779,7 +779,7 @@ final class LifecycleExecutorFaultTest extends TestCase
     public function testRecoverClosesTheInterruptedRequest(?string $journaled, string $stage, string $state): void
     {
         $queue = new MemoryLifecycleQueue();
-        $executor = $this->makeExecutor(new MemoryPluginRegistry(), queue: $queue);
+        $executor = $this->makeExecutor(new MemoryPluginRegistry($this->dir . '/registry.state'), queue: $queue);
         $work = $this->dir . '/work';
         self::assertTrue(is_dir($work) || mkdir($work, 0755, true));
         $queue->enqueue('plugin_install', 'sand-lost', 'official', 'lost', hash('sha256', 'lost'), 'cli', 'cli:test');
@@ -892,20 +892,19 @@ final class LifecycleExecutorFaultTest extends TestCase
         ?MemoryLeasePort $leasePort = null,
         ?MigrationPort $migrationPort = null,
         ?AssemblyPort $assemblyPort = null,
-        ?PackageCompatGate $compatGate = null,
+        ?PluginDatabaseFacts $databaseFacts = null,
     ): PackageExecutor {
         return new PackageExecutor(
             registry: $registry,
             repoRoot: $this->repoDir,
             pluginDir: $this->repoDir . '/server/plugin',
             workDir: $this->dir . '/work',
-            dbDriver: $dbDriver,
+            databaseFacts: $databaseFacts ?? PluginDatabaseFacts::of($dbDriver, $dbDriver === 'mysql' ? '8.4.3' : '15.8'),
             buildManifest: $this->manifestPath(),
             queue: $queue,
             leasePort: $leasePort ?? new MemoryLeasePort(),
             migrationPort: $migrationPort ?? new NoopMigrationPort(),
             assemblyPort: $assemblyPort ?? new ContractAssemblyPort(),
-            compatGate: $compatGate,
         );
     }
 
@@ -999,7 +998,7 @@ final class LifecycleExecutorFaultTest extends TestCase
                         detail: $this->failUnconfirmed ? 'mysql ddl implicit commit interrupted' : 'pgsql tx rolled back',
                     );
                 }
-                $prefix = PackageCompatGate::tablePrefix($app);
+                $prefix = PluginNamingGuard::expectedTablePrefix($app);
                 $entry = new OwnershipRecord(
                     pluginCode: $app,
                     connectionName: 'default',
@@ -1089,19 +1088,11 @@ final class LifecycleExecutorFaultTest extends TestCase
     private function zip(string $name, string $app, ?array $overrides = null): string
     {
         $file = $this->dir . '/' . $name . '.zip';
-        $manifest = PackageKit::fixtureManifest('sand-hello', array_merge(['app' => $app], $overrides ?? []));
         if ($app === 'sand-hello') {
-            PackageKit::fixtureZip($file, 'sand-hello', $manifest);
-
-            return $file;
+            PackageKit::fixtureZip($file, 'sand-hello', PackageKit::fixtureManifest('sand-hello', $overrides));
+        } else {
+            PackageKit::releaseZip($file, $app, $overrides ?? []);
         }
-        $openapi = "openapi: 3.1.0\ninfo: {title: " . $app . ", version: \"0.1\"}\npaths: {}\n";
-        PackageKit::makeZip($file, [
-            'manifest.json' => $manifest,
-            'plugin/' . $app . '/manifest.json' => $manifest,
-            'plugin/' . $app . '/contract/openapi.yaml' => $openapi,
-            'plugin/' . $app . '/app/init.php' => '<?php',
-        ]);
 
         return $file;
     }

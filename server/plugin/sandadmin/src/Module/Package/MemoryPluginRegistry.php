@@ -85,6 +85,15 @@ final class MemoryPluginRegistry implements LifecycleRegistry
         return $versions;
     }
 
+    /** @return list<string> */
+    public function occupiedApps(): array
+    {
+        $apps = array_keys($this->records);
+        sort($apps, SORT_STRING);
+
+        return $apps;
+    }
+
     public function enabledVersion(string $app): ?string
     {
         $record = $this->records[$app] ?? null;
@@ -106,6 +115,33 @@ final class MemoryPluginRegistry implements LifecycleRegistry
     public function allRecords(): array
     {
         return array_values($this->records);
+    }
+
+    public function beginUpgrade(string $app, PluginSnapshot $snapshot): void
+    {
+        $resume = self::stableState($app, $snapshot);
+        $existing = $this->records[$app] ?? null;
+        if ($existing === null || $snapshot->stateVersion === null
+            || $existing->state !== $resume || $existing->desiredState->value !== $snapshot->desiredState
+            || $existing->version !== $snapshot->version || $existing->manifestSha256 !== $snapshot->manifestSha256
+            || $existing->stateVersion !== $snapshot->stateVersion || $existing->resumeState !== null) {
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+        $this->store($existing->patched(PluginState::Upgrading, ['resume_state' => $resume]));
+    }
+
+    public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void
+    {
+        $resume = self::stableState($app, $snapshot);
+        $existing = $this->records[$app] ?? null;
+        $targetMatches = $existing !== null && $existing->version === $version && $existing->manifestSha256 === $manifestSha256;
+        if ($targetMatches && $existing->state !== PluginState::Upgrading && $existing->resumeState === null) {
+            return;
+        }
+        if (!$targetMatches || $existing->state !== PluginState::Upgrading || $existing->resumeState !== $resume) {
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+        }
+        $this->store($existing->patched($resume, ['desired_state' => $snapshot->desiredState, 'resume_state' => null]));
     }
 
     public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
@@ -171,6 +207,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
             $record->desiredState->value,
             null,
             $record->stateVersion,
+            $record->resumeState?->value,
             $record,
         );
     }
@@ -182,7 +219,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
             return;
         }
         if ($expectedStateVersion !== null && $existing->stateVersion !== $expectedStateVersion) {
-            throw new \RuntimeException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+            throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
         }
         $restored = PluginRecord::fromArray($app, [
             'name' => $snapshot->name,
@@ -190,6 +227,7 @@ final class MemoryPluginRegistry implements LifecycleRegistry
             'manifest_sha256' => $snapshot->manifestSha256,
             'state' => $snapshot->state,
             'desired_state' => $snapshot->desiredState,
+            'resume_state' => $snapshot->resumeState,
         ] + ($snapshot->record ?? $existing)->toArray());
         $this->store($restored->withStateVersion($existing->stateVersion + 1));
         $this->markObjectsState($app, $restored->state === PluginState::Uninstalled ? OwnershipRecord::STATE_RETAINED : OwnershipRecord::STATE_ACTIVE);
@@ -322,6 +360,23 @@ final class MemoryPluginRegistry implements LifecycleRegistry
                 }
             }
         }
+    }
+
+    private static function stableState(string $app, PluginSnapshot $snapshot): PluginState
+    {
+        if (in_array($snapshot->state, ['enabled', 'installed'], true) && $snapshot->desiredState === 'enabled') {
+            return PluginState::Enabled;
+        }
+        if ($snapshot->state === 'disabled' && $snapshot->desiredState === 'disabled') {
+            return PluginState::Disabled;
+        }
+        throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
+    }
+
+    /** 是否跨进程落盘；无落盘的进程内账本不能用来判定真实恢复现场。 */
+    public function isPersistent(): bool
+    {
+        return $this->stateFile !== null;
     }
 
     /** 先写临时文件再原子改名：进程死在半途也不会留下半个账本；写失败要抛出来。 */
