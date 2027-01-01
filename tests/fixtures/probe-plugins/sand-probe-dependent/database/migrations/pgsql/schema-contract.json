@@ -10,23 +10,23 @@
                 "0001": {
                     "down": {
                         "name": "0001_create_record.down.sql",
-                        "sha256": "6107c3b3bee52a20d8a2e061320e6b6857efdf0689c6a9b08c4f7fee68fc6869",
+                        "sha256": "31ae68e466ffabcbc064cc58fb20a9bc92869ea2617ef76d5c650986a93afa20",
                         "steps": [
                             {
                                 "kind": "drop_table",
                                 "seq": 1,
-                                "sha256": "2d48da62a7e87c7ffc28ac6698c294f36a2bdaeaadbce590c6699fef1a21e801"
+                                "sha256": "54ba90814b17c52f17c8cdf9d464c0e6a5e7563dd426c5f3c29b5a4ef322c39f"
                             }
                         ]
                     },
                     "up": {
                         "name": "0001_create_record.sql",
-                        "sha256": "e181edcc463d34c0bd28bf6a8de54687b50c12e84c71aa71a394fe4ffda84490",
+                        "sha256": "f3d9b9b740307fbce0f99888d50094289ca5787d72fcfc2062809bdb00b833f2",
                         "steps": [
                             {
                                 "kind": "create_table",
                                 "seq": 1,
-                                "sha256": "8e24f437fb52d03488974749e20e3ee6c457d91177eee610949ee193fcdd35cd"
+                                "sha256": "8fd08a4421eaa1f0f5cb1ad4975ccf7df8154dc2619112e9bd572f5f0904d3be"
                             }
                         ]
                     }

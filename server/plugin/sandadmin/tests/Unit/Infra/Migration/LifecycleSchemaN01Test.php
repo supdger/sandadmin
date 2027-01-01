@@ -186,7 +186,7 @@ final class LifecycleSchemaN01Test extends TestCase
         self::assertStringContainsString('UPDATE sand_system_plugin', $sql);
         self::assertStringContainsString("WHERE state = 'installed'", $sql);
         self::assertSame($sql, file_get_contents(self::MYSQL_DIR . '/backfill/legacy_plugin_state_to_enabled.sql'), '双库回填必须同文');
-        $statements = \Sandadmin\Infra\Migration\SqlStatementSplitter::split($sql);
+        $statements = \Sandadmin\Infra\Migration\SqlStatementSplitter::split($sql, \Sandadmin\Infra\Migration\MigrationDialect::Mysql);
         self::assertCount(1, $statements);
         self::assertStringContainsString("SET state = 'enabled'", $statements[0]);
         foreach (['sand_system_menu_override', 'm.visible = FALSE', 's.enabled = TRUE', 'suspend_time'] as $inference) {
