@@ -287,6 +287,52 @@ x-target-paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/LifecycleRequestRecord'}
+  /api/admin/v1/security/sudo/challenges:
+    owner_package: N09
+    post:
+      operationId: securitySudoChallengeCreate
+      summary: 发起高危操作二次验证挑战
+      description: >-
+        为插件安装、升级、启用、停用、卸载等高危操作签发一次性二次验证挑战，
+        严格绑定操作类型、插件标识、目标版本、包摘要与请求体摘要（request_hash）。
+      tags: [security]
+      x-handler: 'Sandadmin\Http\SudoController::createChallenge'
+      x-permission: super
+      x-error-codes: [PLUGIN_OPERATION_FORBIDDEN, WEB_CHANNEL_DISABLED, NETWORK_BOUNDARY_REJECTED]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SudoChallengeRequest'}
+      responses:
+        '200':
+          description: 契约信封（data 为 SudoChallengeResponse）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SudoChallengeResponse'}
+  /api/admin/v1/security/sudo/verify:
+    owner_package: N09
+    post:
+      operationId: securitySudoChallengeVerify
+      summary: 校验二次验证挑战并换取一次性高危操作凭据
+      description: >-
+        核验口令或双因素验证码后签发一次性 SudoApprovalToken（默认 TTL 300 秒、单次消费），
+        后续写请求通过 X-Sudo-Token 请求头携带。
+      tags: [security]
+      x-handler: 'Sandadmin\Http\SudoController::verifyChallenge'
+      x-permission: super
+      x-error-codes: [CREDENTIAL_INVALID, SUDO_CHALLENGE_INVALID, SUDO_CHALLENGE_CONSUMED]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/SudoVerifyRequest'}
+      responses:
+        '200':
+          description: 契约信封（data 为 SudoApprovalToken）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/SudoApprovalToken'}
 
 x-plugin-manifest-contract:
   contract_version: "1.0.0"
@@ -1040,50 +1086,6 @@ paths:
       x-permission: authenticated
       x-error-codes: [CREDENTIAL_INVALID]
       responses: {'200': {description: 契约信封}}
-  /api/admin/v1/security/sudo/challenges:
-    post:
-      operationId: securitySudoChallengeCreate
-      summary: 发起高危操作二次验证挑战
-      description: >-
-        为插件安装、升级、启用、停用、卸载等高危操作签发一次性二次验证挑战，
-        严格绑定操作类型、插件标识、目标版本、包摘要与请求体摘要（request_hash）。
-      tags: [security]
-      x-handler: 'Sandadmin\Http\SudoController::createChallenge'
-      x-permission: super
-      x-error-codes: [PLUGIN_OPERATION_FORBIDDEN, WEB_CHANNEL_DISABLED, NETWORK_BOUNDARY_REJECTED, VALIDATION_FAILED]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/SudoChallengeRequest'}
-      responses:
-        '200':
-          description: 契约信封（data 为 SudoChallengeResponse）
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/SudoChallengeResponse'}
-  /api/admin/v1/security/sudo/verify:
-    post:
-      operationId: securitySudoChallengeVerify
-      summary: 校验二次验证挑战并换取一次性高危操作凭据
-      description: >-
-        核验口令或双因素验证码后签发一次性 SudoApprovalToken（默认 TTL 300 秒、单次消费），
-        后续写请求通过 X-Sudo-Token 请求头携带。
-      tags: [security]
-      x-handler: 'Sandadmin\Http\SudoController::verify'
-      x-permission: super
-      x-error-codes: [CREDENTIAL_INVALID, SUDO_CHALLENGE_INVALID, SUDO_CHALLENGE_CONSUMED, PLUGIN_OPERATION_FORBIDDEN, NETWORK_BOUNDARY_REJECTED, VALIDATION_FAILED]
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema: {$ref: '#/components/schemas/SudoVerifyRequest'}
-      responses:
-        '200':
-          description: 契约信封（data 为 SudoApprovalToken）
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/SudoApprovalToken'}
   /api/admin/v1/auth/me:
     get:
       operationId: authMe
@@ -1821,7 +1823,8 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upgradeAll'
       x-permission: super
-      x-error-codes: [PLUGIN_BUSY, UPDATE_NOT_AVAILABLE, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED]
+      description: 1.0 网页写通道关闭，登录后固定返回 403；请在服务器上用命令行执行。
+      x-error-codes: [PLUGIN_OPERATION_FORBIDDEN]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/plugins/upload:
     post:
@@ -1830,7 +1833,8 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upload'
       x-permission: super
-      x-error-codes: [PLUGIN_PACKAGE_INVALID, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, PLUGIN_ALREADY_INSTALLED, SUDO_REQUIRED]
+      description: 1.0 网页写通道关闭，登录后固定返回 403；请在服务器上用命令行执行。
+      x-error-codes: [PLUGIN_OPERATION_FORBIDDEN]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/plugins/{plugin_code}:
     get:
@@ -1850,7 +1854,8 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::install'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_ALREADY_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED]
+      description: 1.0 网页写通道关闭，登录后固定返回 403；请在服务器上用命令行执行。
+      x-error-codes: [PLUGIN_OPERATION_FORBIDDEN]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1861,7 +1866,8 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::upgrade'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_VERSION_INCOMPATIBLE, PLUGIN_MIGRATIONS_FORBIDDEN, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED]
+      description: 1.0 网页写通道关闭，登录后固定返回 403；请在服务器上用命令行执行。
+      x-error-codes: [PLUGIN_OPERATION_FORBIDDEN]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1872,7 +1878,8 @@ paths:
       tags: [plugins]
       x-handler: 'Sandadmin\Http\PackageController::uninstall'
       x-permission: super
-      x-error-codes: [PLUGIN_NOT_FOUND, PLUGIN_NOT_INSTALLED, PLUGIN_BUSY, PLUGIN_OPERATION_FORBIDDEN, SUDO_REQUIRED, SUDO_CHALLENGE_INVALID, SUDO_CHALLENGE_CONSUMED, NETWORK_BOUNDARY_REJECTED, IDEMPOTENCY_KEY_REUSED, STALE_VERSION]
+      description: 1.0 网页写通道关闭，登录后固定返回 403；请在服务器上用命令行执行。
+      x-error-codes: [PLUGIN_OPERATION_FORBIDDEN]
       parameters:
         - {name: plugin_code, in: path, required: true, schema: {type: string}}
       responses: {'200': {description: 契约信封}}
@@ -1911,7 +1918,8 @@ paths:
       tags: [system]
       x-handler: 'Sandadmin\Http\PackageController::startUpdate'
       x-permission: super
-      x-error-codes: [SYSTEM_UPDATE_OPERATION_FORBIDDEN, PLUGIN_BUSY, UPDATE_NOT_AVAILABLE, SUDO_REQUIRED]
+      description: 1.0 网页写通道关闭，登录后固定返回 403；请在服务器上用命令行执行。
+      x-error-codes: [SYSTEM_UPDATE_OPERATION_FORBIDDEN, PLUGIN_OPERATION_FORBIDDEN]
       responses: {'200': {description: 契约信封}}
   /api/admin/v1/scheduled-tasks/{code}:
     put:

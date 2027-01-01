@@ -7,12 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
-use Sandadmin\Application\Security\ClientIpResolver;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
-use Sandadmin\Module\Lifecycle\SudoScope;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Package\PackageOps;
-use Sandadmin\Module\Package\PackageWriteProof;
 use support\Request;
 use support\Response;
 use Throwable;
@@ -40,18 +37,10 @@ final class PackageController
 
     public function uninstall(Request $request, string $plugin_code): Response
     {
-        $body = $this->body($request);
-        $purge = ($body['purge_data'] ?? null) === true;
-        $clientKey = $request->header('Idempotency-Key');
-        $sudoToken = $request->header('X-Sudo-Token');
-        $proof = new PackageWriteProof(
-            is_string($clientKey) ? trim($clientKey) : '',
-            ClientIpResolver::clientIp($request),
-            SudoScope::hashPayload($body),
-            is_string($sudoToken) && trim($sudoToken) !== '' ? trim($sudoToken) : null,
-        );
+        $body = $request->post();
+        $purge = is_array($body) && ($body['purge_data'] ?? null) === true;
 
-        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->uninstall($plugin_code, $purge, $actor, $requestId, $proof));
+        return $this->run($request, fn (PackageOps $ops, \Sandadmin\Module\Org\OrgActor $actor, string $requestId): array => $ops->uninstall($plugin_code, $purge, $actor, $requestId));
     }
 
     public function upgradeAll(Request $request): Response
@@ -134,39 +123,6 @@ final class PackageController
 
             return $this->send(ApiOutcome::unexpected($error, $requestId));
         }
-    }
-
-    /** @return array<string, mixed> */
-    private function body(Request $request): array
-    {
-        $posted = $request->post();
-        if (is_array($posted) && $posted !== []) {
-            return $this->stringKeys($posted);
-        }
-        $raw = $request->rawBody();
-        if ($raw === '') {
-            return [];
-        }
-        $decoded = json_decode($raw, true);
-
-        return is_array($decoded) ? $this->stringKeys($decoded) : [];
-    }
-
-    /**
-     * @param array<mixed> $raw
-     *
-     * @return array<string, mixed>
-     */
-    private function stringKeys(array $raw): array
-    {
-        $result = [];
-        foreach ($raw as $key => $value) {
-            if (is_string($key)) {
-                $result[$key] = $value;
-            }
-        }
-
-        return $result;
     }
 
     private function failEarly(Request $request, int $status, string $code, string $message): Response

@@ -12,7 +12,7 @@ use Symfony\Component\HttpFoundation\IpUtils;
 
 /**
  * 网页安装与高危通道闸门。生产等于编译制品，构建形态只委托 BuildKind 判定；
- * SAND_PACKAGE_OPS 只是未编译开发构建里的网页申请通道开关；
+ * SAND_PACKAGE_OPS 只决定未编译开发构建是否展示内置目录，不能放开网页写操作；
  * 受信任管理网络默认仅允许回环与 RFC1918/ULA 内网段，可通过配置收紧。
  */
 final class PackageGate
@@ -20,8 +20,6 @@ final class PackageGate
     public const COMPILED_MESSAGE = '这个后台不能在网页上安装或升级插件，要加插件请找负责部署的人。';
 
     public const UPDATE_COMPILED_MESSAGE = '这个后台不能在网页上升级，要升级请找负责部署的人。';
-
-    public const COMPILED_PLUGIN_MESSAGE = '这个后台不能在网页上安装或升级插件，要加插件请找负责部署的人。';
 
     /** @var list<string> */
     private const DEFAULT_TRUSTED_CIDRS = [
@@ -47,7 +45,7 @@ final class PackageGate
         return BuildKind::compiled();
     }
 
-    public static function opsEnabled(?string $buildManifest = null): bool
+    public static function catalogVisible(?string $buildManifest = null): bool
     {
         if (self::compiled($buildManifest)) {
             return false;

@@ -3,7 +3,7 @@ import { useEffect, useState } from 'react';
 import { Input, Modal, Typography } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 
-import { confirmSudo, createSudoChallenge, verifySudoChallenge } from '@/api/v1/security';
+import { confirmSudo } from '@/api/v1/security';
 import { adminErrorMessage } from '@/lib/adminError';
 import { onAppEvent, type AppEvents } from '@/lib/eventBus';
 
@@ -49,25 +49,11 @@ export function SudoPromptModal() {
     setErrorText(null);
     void (async () => {
       try {
-        let sudoToken: string | undefined;
-        if (current.sudo) {
-          // 每次提交都新签挑战：挑战短时有效，复用旧的只会撞上过期或已消费。
-          const challenge = await createSudoChallenge({
-            operation: current.sudo.operation,
-            plugin_code: current.sudo.plugin_code,
-            target_version: current.sudo.target_version ?? null,
-            package_sha256: current.sudo.package_sha256 ?? null,
-            request_hash: current.sudo.request_hash,
-          });
-          const approval = await verifySudoChallenge(challenge.challenge_id, password);
-          sudoToken = approval.sudo_token;
-        } else {
-          await confirmSudo(password);
-        }
+        await confirmSudo(password);
         const retry = current.retry;
         finishCurrent();
         // 重试结果仍交还原调用方；这里只吞掉同一 promise 的二次 rejection。
-        void retry(sudoToken).catch(() => undefined);
+        void retry().catch(() => undefined);
       } catch (error) {
         setErrorText(adminErrorMessage(error, t('sudo.failed')));
         setSubmitting(false);

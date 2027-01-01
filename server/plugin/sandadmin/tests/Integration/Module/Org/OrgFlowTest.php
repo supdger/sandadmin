@@ -751,7 +751,14 @@ final class OrgFlowTest extends TestCase
         }
     }
 
-    public function testEnvironmentDoesNotTightenDevelopmentBuild(): void
+    private function requestsOf(OrgActor $owner): int
+    {
+        return $this->rowsMatching(
+            'SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE requested_by = ' . $owner->userId,
+        );
+    }
+
+    public function testEnvironmentCannotOpenWebPackageOps(): void
     {
         $this->withPackageOpsEnabled(function (): void {
             $owner = $this->ownerActor('13700009051', 'pkgowner', '甲测安装人');
@@ -761,16 +768,13 @@ final class OrgFlowTest extends TestCase
             $phar = $ops->upload('evil.phar', '{"code":"flow"}', $owner, 'req-pkg-phar');
             $this->assertSame(403, $phar['status']);
             $this->insertInstalledFlow();
-            $accepted = $ops->uninstall('flow', false, $owner, 'req-pkg-prod');
-            $this->assertSame(200, $accepted['status']);
-            $this->assertSame(1, $this->rowsMatching(
-                "SELECT COUNT(*) FROM sand_system_lifecycle_request WHERE target_code = 'flow'"
-                . " AND state = 'queued' AND actor_type = 'user' AND actor_ref = 'user:" . $owner->userId . "'",
-            ));
+            $denied = $ops->uninstall('flow', false, $owner, 'req-pkg-prod');
+            $this->assertSame(403, $denied['status']);
+            $this->assertSame(0, $this->requestsOf($owner));
         });
     }
 
-    public function testPackageInstallRegistersWithoutExecutingCode(): void
+    public function testWebPackageWritesLeaveNoTrace(): void
     {
         $root = sys_get_temp_dir() . '/sandadmin-export-' . getmypid();
         $previous = getenv('SAND_FILE_ROOT');
@@ -782,31 +786,15 @@ final class OrgFlowTest extends TestCase
                 $compiled = $ops->upload('pack.json', '{"compiled":true,"code":"flow"}', $owner, 'req-pkg-c');
                 $this->assertSame(403, $compiled['status']);
                 $bad = $ops->upload('pack.json', 'not-json', $owner, 'req-pkg-b');
-                $this->assertSame(422, $bad['status']);
+                $this->assertSame(403, $bad['status']);
                 $this->assertSame(403, $ops->install('flow', $owner, 'req-pkg-ok')['status']);
                 $this->assertSame(403, $ops->startUpdate($owner, 'req-up')['status']);
                 $this->assertSame(0, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow'"));
 
                 $this->insertInstalledFlow();
-                $accepted = $ops->uninstall('flow', false, $owner, 'req-pkg-remove');
-                $this->assertSame(200, $accepted['status']);
-                $data = $accepted['body']['data'] ?? null;
-                $this->assertIsArray($data);
-                $requestId = $data['request_id'] ?? '';
-                $this->assertIsString($requestId);
-                $ops->advance($requestId);
-                $row = self::$conn->fetchAssociative(
-                    'SELECT state, stage_key, progress, executor_id, actor_type, actor_ref'
-                    . ' FROM sand_system_lifecycle_request WHERE public_id = ?',
-                    [$requestId],
-                );
-                $this->assertIsArray($row);
-                $this->assertSame('queued', $row['state']);
-                $this->assertNull($row['stage_key']);
-                $this->assertSame(0, OrgSql::int($row['progress']));
-                $this->assertNull($row['executor_id']);
-                $this->assertSame('user', $row['actor_type']);
-                $this->assertSame('user:' . $owner->userId, $row['actor_ref']);
+                $this->assertSame(403, $ops->uninstall('flow', false, $owner, 'req-pkg-remove')['status']);
+                $this->assertSame(1, $this->rowsMatching("SELECT COUNT(*) FROM sand_system_plugin WHERE code = 'flow' AND state = 'installed'"));
+                $this->assertSame(0, $this->requestsOf($owner));
             });
         } finally {
             if (is_string($previous) && $previous !== '') {

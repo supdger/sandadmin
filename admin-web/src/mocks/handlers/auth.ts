@@ -163,17 +163,6 @@ let sessionUser: MockUser | undefined;
 const loginTickets = new Map<string, string>();
 let loginTicketSeq = 0;
 
-interface MockSudoChallenge {
-  challenge_id: string;
-  operation: string;
-  plugin_code: string;
-  target_version: string | null;
-  package_sha256: string | null;
-  request_hash: string;
-}
-
-const sudoChallenges = new Map<string, MockSudoChallenge>();
-
 let captchaSeq = 0;
 
 const CHAR_POOL = '安装验证后台管理数据安全用户系统时间沙盒';
@@ -410,55 +399,6 @@ export default [
     return okAuthV1({
       sudo_until_time: new Date(Date.now() + 10 * 60 * 1000).toISOString(),
       expires_in: 600,
-    });
-  }),
-
-  http.post(`${v1AuthBase}/security/sudo/challenges`, async ({ request }) => {
-    const user = mockUserForRequest(request);
-    if (!user) {
-      return failAuthV1(401, 'UNAUTHENTICATED', '登录状态已失效，请重新登录');
-    }
-    const body = (await request.json()) as {
-      operation?: string;
-      plugin_code?: string;
-      target_version?: string | null;
-      package_sha256?: string | null;
-      request_hash?: string;
-    };
-    const challenge = {
-      challenge_id: `mock-challenge-${crypto.randomUUID()}`,
-      operation: body.operation ?? 'plugin_uninstall',
-      plugin_code: body.plugin_code ?? '',
-      target_version: body.target_version ?? null,
-      package_sha256: body.package_sha256 ?? null,
-      request_hash: body.request_hash ?? '',
-    };
-    sudoChallenges.set(challenge.challenge_id, challenge);
-    return okAuthV1({
-      challenge_id: challenge.challenge_id,
-      methods: ['password'],
-      expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
-    });
-  }),
-
-  http.post(`${v1AuthBase}/security/sudo/verify`, async ({ request }) => {
-    const user = mockUserForRequest(request);
-    const body = (await request.json()) as { challenge_id?: string; method?: string; credential?: string };
-    if (!user) {
-      return failAuthV1(401, 'UNAUTHENTICATED', '登录状态已失效，请重新登录');
-    }
-    const challenge = sudoChallenges.get(body.challenge_id ?? '');
-    if (!challenge) {
-      return failAuthV1(422, 'SUDO_CHALLENGE_INVALID', '二次验证凭据无效、已过期或与本次操作不匹配');
-    }
-    if (user.password === undefined || body.credential !== user.password) {
-      return failAuthV1(401, 'CREDENTIAL_INVALID', '密码不正确，请检查后再试');
-    }
-    sudoChallenges.delete(challenge.challenge_id);
-    return okAuthV1({
-      approval_id: `mock-approval-${crypto.randomUUID()}`,
-      sudo_token: `mock-sudo-${crypto.randomUUID()}`,
-      expires_at: new Date(Date.now() + 5 * 60 * 1000).toISOString(),
     });
   }),
 

@@ -19,10 +19,10 @@ use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationSchema;
-use Sandadmin\Module\Org\OrgActor;
+use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\DbalPluginRegistry;
-use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Module\Package\PluginState;
+use Sandadmin\Module\Package\SessionLifecycleAuthorization;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
 use Sandadmin\Tests\Support\UserFixture;
@@ -466,20 +466,22 @@ final class PackageHostDatabaseTest extends TestCase
             'expire_time' => gmdate('Y-m-d H:i:s', time() + 86400),
             'sudo_until_time' => gmdate('Y-m-d H:i:s', time() + 600),
         ]);
-        $actor = new OrgActor($userId, '卸载申请人', null, true, ['*'], (int) $this->conn->lastInsertId());
-        $saved = getenv('SAND_PACKAGE_OPS');
-        putenv('SAND_PACKAGE_OPS=1');
-        try {
-            $accepted = (new PackageOps($this->conn))->uninstall('flow', false, $actor, 'req-host-db');
-        } finally {
-            putenv($saved === false ? 'SAND_PACKAGE_OPS' : 'SAND_PACKAGE_OPS=' . $saved);
-        }
-        self::assertSame(200, $accepted['status']);
-        $data = $accepted['body']['data'] ?? null;
-        self::assertIsArray($data);
-        self::assertIsString($data['request_id'] ?? null);
+        $authorization = (new SessionLifecycleAuthorization($this->conn))->snapshot($userId, (int) $this->conn->lastInsertId());
+        self::assertNotNull($authorization);
+        // 网页入口已关闭；旧版本留在队列里的网页申请被认领时仍须复核授权
+        $task = (new DbalLifecycleQueue($this->conn, $userId))->enqueue(
+            'plugin_uninstall',
+            'flow',
+            'official',
+            'req-host-db',
+            hash('sha256', 'req-host-db'),
+            'user',
+            'user:' . $userId,
+            ['authorization' => $authorization],
+            '1.0.0',
+        );
 
-        return [$userId, $data['request_id']];
+        return [$userId, $task->publicId];
     }
 
     /**

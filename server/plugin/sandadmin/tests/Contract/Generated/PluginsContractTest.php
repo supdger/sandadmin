@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:fc780d8f1595f56ad2a841eb9a46cae66f5c17b8305e36b2a6c3a908d4912864
+// 源哈希: sha256:c00bae8f2065d6971992353779415bcc18cf6d54e65a69e39bb5c76c968c80fe
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -53,21 +53,8 @@ final class PluginsContractTest extends TestCase
     public function testErrorCodesRegistered(): void
     {
         $codes = [
-            'PLUGIN_BUSY',
-            'UPDATE_NOT_AVAILABLE',
             'PLUGIN_OPERATION_FORBIDDEN',
-            'SUDO_REQUIRED',
-            'PLUGIN_PACKAGE_INVALID',
-            'PLUGIN_MIGRATIONS_FORBIDDEN',
-            'PLUGIN_ALREADY_INSTALLED',
             'PLUGIN_NOT_FOUND',
-            'PLUGIN_VERSION_INCOMPATIBLE',
-            'PLUGIN_NOT_INSTALLED',
-            'SUDO_CHALLENGE_INVALID',
-            'SUDO_CHALLENGE_CONSUMED',
-            'NETWORK_BOUNDARY_REJECTED',
-            'IDEMPOTENCY_KEY_REUSED',
-            'STALE_VERSION',
         ];
         self::assertSame([], array_diff($codes, ErrorCodeRegistry::ALL),
             '存在未进注册表的错误码');

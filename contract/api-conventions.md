@@ -175,7 +175,8 @@ x-connections:
   不再保留内置 SandAI 管理或对话端点；历史 AI 数据、权限映射与接管路径仍由
   `x-migration-bridge-contract` 冻结，独立 sand-ai 插件声明自己的契约片段。
 - **目标冻结态**：新增端点（`/api/admin/v1/plugins/runtime`、`/{plugin_code}/enable`、
-  `/{plugin_code}/disable`）已在 `contract/openapi.yaml` 的 `x-target-paths`、`x-plugin-lifecycle`、
+  `/{plugin_code}/disable`、`/api/admin/v1/security/sudo/challenges`、`verify`）
+  已在 `contract/openapi.yaml` 的 `x-target-paths`、`x-plugin-lifecycle`、
   `x-plugin-manifest-contract`、`x-plugin-naming-rules`、`x-assembly-contract`、
   `x-migration-bridge-contract` 与 `components.schemas` 冻结；对应错误码已进入
   `x-error-catalog`。`N08/N09` 落地控制器方法后，由 `N11` 正式将 `x-target-paths`
@@ -245,16 +246,17 @@ x-connections:
 
 ## 11. 网页通道二次验证（sudo）与卸载数据保留（D03）
 
-### 11.1 网页通道五项硬条件
+### 11.1 网页写通道关闭
 
-在源码开发态允许提交插件安装/升级/上传/卸载申请，必须同时满足：
-1. 真实开发构建（`BuildKind === development`；生产编译态对应路由返回 404）；
-2. 显式开启网页申请通道（否则 `403 WEB_CHANNEL_DISABLED`）；
-3. 来源位于受信任管理网络（否则 `403 NETWORK_BOUNDARY_REJECTED`）；
-4. 平台超管身份与有效会话（执行器认领前复核撤权状态）；
-5. 完成操作级一次性二次验证（`X-Sudo-Token`，否则 `403 SUDO_REQUIRED`）。
+1.0 的安装、升级、批量升级、上传、卸载和系统升级只能由负责部署的人在服务器上用命令行执行。
+对应网页接口在任何构建形态与环境变量下都固定返回 `403`（插件为 `PLUGIN_OPERATION_FORBIDDEN`，
+系统升级为 `SYSTEM_UPDATE_OPERATION_FORBIDDEN`），不读写申请表；概览与升级状态里的
+`package_ops_enabled` 恒为 `false`。未登录仍先返回 `401`。
 
-### 11.2 一次性二次验证凭据
+### 11.2 重新开放的前提
+
+下面的冻结契约尚未实现，也不注册路由。重新开放网页写通道前，必须同时具备已装配的消费者、
+受信任管理网络校验和操作级一次性二次验证：
 
 - 流程：`POST /api/admin/v1/security/sudo/challenges` 发起挑战 →
   `POST /api/admin/v1/security/sudo/verify` 校验口令或 TOTP → 签发 `SudoApprovalToken`
@@ -268,9 +270,10 @@ x-connections:
 ### 11.3 卸载与数据清理边界（D03）
 
 - 普通卸载永远保留业务数据与迁移历史快照。
-- 网页或接口提交 `purge_data=true` 一律返回 `422 PLUGIN_PURGE_FORBIDDEN`。
+- 网页卸载接口整体关闭，提交 `purge_data=true` 同样被拒绝。
 - 1.0 不开放网页删表清理，也不随生产宿主提供删表工具；独立清理仅限离线维护流程，且
-  必须逐对象核验所有权登记表 `sand_system_plugin_object`、恢复点与独立审批凭据。
+  必须逐对象核验所有权登记表 `sand_system_plugin_object`、恢复点与独立审批凭据；该流程
+  目前没有实现，执行器一律拒绝。
 
 ## 12. 插件 `manifest.json`、发行包布局与所有权契约（D02）
 

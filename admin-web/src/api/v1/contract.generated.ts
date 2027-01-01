@@ -1,7 +1,7 @@
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:fc780d8f1595f56ad2a841eb9a46cae66f5c17b8305e36b2a6c3a908d4912864
+// 源哈希: sha256:c00bae8f2065d6971992353779415bcc18cf6d54e65a69e39bb5c76c968c80fe
 // 生成器: contract-build v1
 
 /** 成功信封：code 固定字符串 OK，成功判定只看这一个字段 */
@@ -531,24 +531,6 @@ export const OPERATIONS: readonly ContractOperation[] = [
     permissionCodes: [],
     errorCodes: ['CREDENTIAL_INVALID'],
     tags: ['auth'],
-  },
-  {
-    method: 'POST',
-    path: '/api/admin/v1/security/sudo/challenges',
-    operationId: 'securitySudoChallengeCreate',
-    permissionKind: 'super',
-    permissionCodes: [],
-    errorCodes: ['PLUGIN_OPERATION_FORBIDDEN', 'WEB_CHANNEL_DISABLED', 'NETWORK_BOUNDARY_REJECTED', 'VALIDATION_FAILED'],
-    tags: ['security'],
-  },
-  {
-    method: 'POST',
-    path: '/api/admin/v1/security/sudo/verify',
-    operationId: 'securitySudoChallengeVerify',
-    permissionKind: 'super',
-    permissionCodes: [],
-    errorCodes: ['CREDENTIAL_INVALID', 'SUDO_CHALLENGE_INVALID', 'SUDO_CHALLENGE_CONSUMED', 'PLUGIN_OPERATION_FORBIDDEN', 'NETWORK_BOUNDARY_REJECTED', 'VALIDATION_FAILED'],
-    tags: ['security'],
   },
   {
     method: 'GET',
@@ -1186,7 +1168,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUpgradeAll',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
+    errorCodes: ['PLUGIN_OPERATION_FORBIDDEN'],
     tags: ['plugins'],
   },
   {
@@ -1195,7 +1177,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUpload',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_PACKAGE_INVALID', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'PLUGIN_ALREADY_INSTALLED', 'SUDO_REQUIRED'],
+    errorCodes: ['PLUGIN_OPERATION_FORBIDDEN'],
     tags: ['plugins'],
   },
   {
@@ -1213,7 +1195,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsInstall',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_ALREADY_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
+    errorCodes: ['PLUGIN_OPERATION_FORBIDDEN'],
     tags: ['plugins'],
   },
   {
@@ -1222,7 +1204,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUpgrade',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_VERSION_INCOMPATIBLE', 'PLUGIN_MIGRATIONS_FORBIDDEN', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED'],
+    errorCodes: ['PLUGIN_OPERATION_FORBIDDEN'],
     tags: ['plugins'],
   },
   {
@@ -1231,7 +1213,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'pluginsUninstall',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['PLUGIN_NOT_FOUND', 'PLUGIN_NOT_INSTALLED', 'PLUGIN_BUSY', 'PLUGIN_OPERATION_FORBIDDEN', 'SUDO_REQUIRED', 'SUDO_CHALLENGE_INVALID', 'SUDO_CHALLENGE_CONSUMED', 'NETWORK_BOUNDARY_REJECTED', 'IDEMPOTENCY_KEY_REUSED', 'STALE_VERSION'],
+    errorCodes: ['PLUGIN_OPERATION_FORBIDDEN'],
     tags: ['plugins'],
   },
   {
@@ -1267,7 +1249,7 @@ export const OPERATIONS: readonly ContractOperation[] = [
     operationId: 'systemUpdateStart',
     permissionKind: 'super',
     permissionCodes: [],
-    errorCodes: ['SYSTEM_UPDATE_OPERATION_FORBIDDEN', 'PLUGIN_BUSY', 'UPDATE_NOT_AVAILABLE', 'SUDO_REQUIRED'],
+    errorCodes: ['SYSTEM_UPDATE_OPERATION_FORBIDDEN', 'PLUGIN_OPERATION_FORBIDDEN'],
     tags: ['system'],
   },
   {

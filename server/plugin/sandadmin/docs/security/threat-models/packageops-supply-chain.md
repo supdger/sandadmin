@@ -297,10 +297,10 @@ flowchart LR
 | 受影响资产/边界 | 网页登记通道；公网客户端→内核边界 |
 | #109 编号 | X1、E2 |
 | 3k 高危编号 | S1（HR4-a/M-06）、S2（HR4-b/M-07） |
-| 现有防护 | guard 有实质检查：`$actor->userId <= 0` 返 401、`!$actor->isSuper` 返 403「只有超级管理员能安装和升级」（`server/plugin/sandadmin/src/Module/Package/PackageOps.php` guard，约 355-362 行）；并发占用检查（同文件约 371 行）；`PackageGate::opsEnabled()` 双条件 `PackageGate.php:42-49`；设计：仅平台后台超管+sudo+内网+默认关闭（packaging.md:50-55） |
+| 现有防护 | guard 有实质检查：`$actor->userId <= 0` 返 401、`!$actor->isSuper` 返 403「只有超级管理员能安装和升级」；网页安装、升级、批量升级、上传、卸载和系统升级整体关闭，`PackageOps::refuseWrite` 在任何数据库读写前固定返回 403，不受构建形态和 `SAND_PACKAGE_OPS` 影响，写操作只能走服务器命令行 |
 | 缺口 | 现状缺口：**超管判定代码已存在，但输入可信度不足**——guard 信任的 `OrgActor` 从哪来取决于身份链，而生产 PrincipalProvider 恒 null（`server/plugin/sandadmin/src/Http/BizKernel.php:88-93` 哨兵外即 `UnavailablePrincipalProvider`），生产身份链未接通时 isSuper 断言的输入无法被证明真实，通道在真实生产身份下如何收口无法用 main 证据证明；五个硬条件中的 sudo 二次验证与内网限制（网络层）两条未实现。规模化后新增缺口：无额外，首期即高危 |
 | 归属 | 1.0（依赖 HR4-a 身份链落地后通道才可开） |
-| 验证/门禁 | 未认证/非超管/无 sudo 调用 install/upgrade/uninstall/upload 一律 401/403 的契约测试 |
+| 验证/门禁 | 任意身份调用 install/upgrade/upgradeAll/uninstall/upload/startUpdate 一律 401/403 且不入队：`PackageOpsTest`、`PackageOpsDialectTest` |
 
 | 字段 | 内容 |
 | --- | --- |

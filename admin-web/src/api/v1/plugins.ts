@@ -242,7 +242,6 @@ export function uninstallPlugin(pluginCode: string, options?: PluginWriteOptions
     purge_data: false,
   }, {
     idempotencyKey: options?.idempotencyKey,
-    sudo: { operation: 'plugin_uninstall', plugin_code: pluginCode },
   });
 }
 
