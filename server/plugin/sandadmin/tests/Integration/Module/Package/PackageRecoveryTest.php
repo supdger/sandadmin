@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\Schema\Column;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
@@ -37,6 +38,7 @@ use Sandadmin\Tests\Support\HookedMigrationExecutor;
 use Sandadmin\Tests\Support\LedgerReadConnection;
 use Sandadmin\Tests\Support\MigrationDatabaseReset;
 use Sandadmin\Tests\Support\PackageKit;
+use Sandadmin\Tests\Support\PluginTargetKit;
 use Sandadmin\Tests\Support\SwitchingMysqlDriver;
 
 /**
@@ -121,7 +123,7 @@ final class PackageRecoveryTest extends TestCase
         if (!$this->isPostgres()) {
             $this->assertMigrationRejected(
                 'CREATE TABLE sand_hello_note (id INT) ENGINE=MRG_MYISAM UNION (sand_system_plugin)',
-                'UNION',
+                'MRG_MYISAM',
             );
             self::assertFalse($this->db()->createSchemaManager()->tablesExist([self::TABLES['0002']]));
 
@@ -140,15 +142,22 @@ final class PackageRecoveryTest extends TestCase
         $this->db()->executeStatement("SELECT setval('host_probe_seq', 1, false)");
         self::assertEquals($before, $this->db()->fetchAssociative($sequence));
 
-        $this->assertMigrationRejected($sql, 'prefixed string literal');
+        $this->assertMigrationRejected($sql, '无法可靠解析');
 
         self::assertEquals($before, $this->db()->fetchAssociative($sequence));
+    }
+
+    /** 统一执行器放行 e'' 字面量，包层不放行：能拒绝就证明发送前确实经过包层核验。 */
+    #[Group('pgsql')]
+    public function testPackageRulesApplyAfterRunnerRules(): void
+    {
+        $this->assertMigrationRejected("ALTER TABLE sand_hello_item ADD COLUMN c text DEFAULT e'x'", 'prefixed string literal');
     }
 
     public function testSqlHiddenInsideLiteralLeavesHostSequenceUntouched(): void
     {
         if (!$this->isPostgres()) {
-            $this->assertMigrationRejected('ALTER TABLE sand_hello_item ADD COLUMN c INT DEFAULT (sleep(1))', 'allowlist: sleep');
+            $this->assertMigrationRejected('ALTER TABLE sand_hello_item ADD COLUMN c INT DEFAULT (sleep(1))', '未审定的函数 sleep');
 
             return;
         }
@@ -159,7 +168,7 @@ final class PackageRecoveryTest extends TestCase
 
         $this->assertMigrationRejected(
             "ALTER TABLE sand_hello_item ADD COLUMN c text DEFAULT query_to_xml('select setval(''host_probe_seq'', 99)', true, true, '')::text",
-            'allowlist: query_to_xml',
+            '未审定的函数 query_to_xml',
         );
 
         self::assertEquals($before, $this->db()->fetchAssociative($sequence));
@@ -172,8 +181,8 @@ final class PackageRecoveryTest extends TestCase
         $this->db()->executeStatement('CREATE INDEX ix_sand_hello_item_id ON host_probe (id)');
 
         $this->isPostgres()
-            ? $this->assertMigrationRejected('DROP INDEX ix_sand_hello_item_id', 'DROP INDEX catalog owner', 'ix_sand_hello_item_id')
-            : $this->assertMigrationRejected('DROP INDEX ix_sand_hello_item_id ON host_probe', 'outside plugin prefix', 'ix_sand_hello_item_id');
+            ? $this->assertMigrationRejected('DROP INDEX ix_sand_hello_item_id', '未经宿主对象所有权登记', 'ix_sand_hello_item_id')
+            : $this->assertMigrationRejected('DROP INDEX ix_sand_hello_item_id ON host_probe', '越界访问非所属表 host_probe', 'ix_sand_hello_item_id');
 
         self::assertArrayHasKey('ix_sand_hello_item_id', $this->db()->createSchemaManager()->listTableIndexes('host_probe'));
     }
@@ -749,8 +758,9 @@ final class PackageRecoveryTest extends TestCase
     {
         $dir = $this->repoDir . '/server/plugin/sand-hello/database/migrations';
 
-        return new MigrationRunner(
+        return MigrationRunner::forTarget(
             $connection,
+            PluginTargetKit::resolver($connection)(self::APP, $dir),
             MigrationCatalog::load([self::APP => $dir]),
             new ManualRecoveryPoint('package-recovery-test'),
             'phpunit',
@@ -768,7 +778,7 @@ final class PackageRecoveryTest extends TestCase
             PluginDatabaseFacts::probe($connection),
             $this->repoDir . '/server/build-manifest.json',
             null,
-            new DbalMigrationExecutor($connection, 'package-recovery-test', 'phpunit'),
+            new DbalMigrationExecutor($connection, 'package-recovery-test', 'phpunit', PluginTargetKit::resolver($connection)),
         );
     }
 
@@ -806,7 +816,7 @@ final class PackageRecoveryTest extends TestCase
 
     private function migrator(): DbalMigrationExecutor
     {
-        return new DbalMigrationExecutor($this->db(), 'package-recovery-test', 'phpunit');
+        return new DbalMigrationExecutor($this->db(), 'package-recovery-test', 'phpunit', PluginTargetKit::resolver($this->db()));
     }
 
     private function executor(?PluginRegistry $registry = null, ?\Closure $afterApply = null, ?\Closure $afterState = null): PackageExecutor

@@ -254,6 +254,7 @@ return [
     'operation_journal_lost' => '操作日志 {{id}} 缺失或无法解析，需要人工核查',
     'upgrade_close_failed' => '插件 {{app}} 新版已装配，但恢复升级前启停状态失败；新版保持禁用，请运行 package-ops recover 完成结案。原因：{{message}}',
     'migration_executor_unavailable' => '当前安装通道没有数据库迁移执行器，带迁移的包拒绝安装',
+    'migration_target_unregistered' => '当前安装通道没有登记插件专用的迁移连接和受限账号，带迁移的包拒绝安装',
     'migration_recovery_point_required' => '带迁移的包必须先提供有效恢复点，请用 --recovery-point 传入快照号或 PITR 位点',
     'migration_driver_dir_missing' => '插件迁移清单没有声明当前数据库 {{driver}} 的迁移目录，拒绝安装',
     'db_facts_driver_unsupported' => '目标数据库连接真实驱动不受支持：{{driver}}',

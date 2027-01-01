@@ -41,6 +41,7 @@ use Sandadmin\Infra\Migration\MigrationSchema;
 use Sandadmin\Infra\Migration\MigrationLock;
 use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationRetirement;
+use Sandadmin\Infra\Migration\RetiredMigrationManifest;
 use Sandadmin\Infra\Migration\SqlStatementSplitter;
 use Sandadmin\Infra\Plugin\PluginResidue;
 use Sandadmin\Module\Auth\AdminInitializer;
@@ -137,6 +138,9 @@ final class MigrationRunnerTest extends TestCase
         $report = $runner->upgrade();
         self::assertCount(76, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
+        $this->assertFrozenTableAbsent('0032_create_ai_message.sql');
+        $this->assertFrozenTableAbsent('0039_create_ai_knowledge_chunk.sql');
+        self::assertTrue($this->tableExists('sand_system_plugin_object'));
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
         self::assertTrue($this->tableExists('sand_system_id_node'));
@@ -429,7 +433,7 @@ final class MigrationRunnerTest extends TestCase
         $native = $this->conn()->getNativeConnection();
         self::assertInstanceOf(\PDO::class, $native);
         $native->setAttribute(\PDO::ATTR_ERRMODE, \PDO::ERRMODE_EXCEPTION);
-        foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+        foreach (SqlStatementSplitter::split($file->sql(), self::dialect()) as $statement) {
             $native->exec($statement);
         }
 
@@ -442,7 +446,7 @@ final class MigrationRunnerTest extends TestCase
         self::assertCount(1, $runner->status()['open_attempts']);
 
         // 人工恢复原态（撤销 0015 历史表）后，abort 方可结案
-        foreach (SqlStatementSplitter::split($file->downSql()) as $statement) {
+        foreach (SqlStatementSplitter::split($file->downSql(), self::dialect()) as $statement) {
             $native->exec($statement);
         }
         $runner->reconcile($attempt->id, 'abort', 'integration-retired-abort-clean');
@@ -453,7 +457,7 @@ final class MigrationRunnerTest extends TestCase
         $second = $newAttempt();
         $journal->insertPrepared($second);
         $journal->markExecuting($second);
-        foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+        foreach (SqlStatementSplitter::split($file->sql(), self::dialect()) as $statement) {
             $native->exec($statement);
         }
         if (self::dialect() === MigrationDialect::Mysql) {
@@ -472,7 +476,7 @@ final class MigrationRunnerTest extends TestCase
                 self::assertStringContainsString('禁止 finalize', $exception->getMessage());
             }
             self::assertCount(1, $runner->status()['open_attempts']);
-            foreach (SqlStatementSplitter::split($file->downSql()) as $statement) {
+            foreach (SqlStatementSplitter::split($file->downSql(), self::dialect()) as $statement) {
                 $native->exec($statement);
             }
             $runner->reconcile($second->id, 'abort', 'integration-retired-abort-pg');
@@ -497,13 +501,16 @@ final class MigrationRunnerTest extends TestCase
         foreach (glob(self::migrationsDir() . '/backfill/*.sql') ?: [] as $path) {
             copy($path, $dir . '/backfill/' . basename($path));
         }
+        $manifest = RetiredMigrationManifest::pathForDirectory(self::migrationsDir());
+        self::assertIsString($manifest);
+        copy($manifest, $dir . '/' . RetiredMigrationManifest::FILE_NAME);
         $probes = ['0103' => 'sand_system_probe_alpha', '0104' => 'sand_system_probe_beta'];
         foreach ($probes as $version => $table) {
             $header = "-- 迁移版本（release_version）：1.2.0\n";
             file_put_contents("{$dir}/{$version}_add_{$table}.sql", $header . "CREATE TABLE {$table} (id INT NOT NULL PRIMARY KEY);\n");
             file_put_contents("{$dir}/{$version}_add_{$table}.down.sql", $header . "DROP TABLE {$table};\n");
         }
-        $catalog = MigrationCatalog::load(['host' => $dir]);
+        $catalog = self::hostCatalog($dir);
         $document = MigrationSchema::fromFile(self::migrationsDir() . '/schema-contract.json')->document();
         $namespaces = $document['namespaces'];
         self::assertIsArray($namespaces);
@@ -556,11 +563,11 @@ final class MigrationRunnerTest extends TestCase
         $native = $this->conn()->getNativeConnection();
         self::assertInstanceOf(\PDO::class, $native);
         $ledger = new MigrationLedger($this->conn());
-        foreach ($catalog->forNamespace('host') as $file) {
+        foreach ($catalog->historicalFilesForNamespace('host') as $file) {
             if (!MigrationRetirement::isRetired($file) || $file->version > $through) {
                 continue;
             }
-            foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+            foreach (SqlStatementSplitter::split($file->sql(), self::dialect()) as $statement) {
                 $native->exec($statement);
             }
             $ledger->record($file, 'up', 'applied', $file->name, $file->checksum, 'phpunit', 0);
@@ -821,23 +828,27 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $dir = sys_get_temp_dir() . '/sand_migration_bad_' . bin2hex(random_bytes(6));
         mkdir($dir, 0700, true);
+        $migrationDir = self::dialect() === MigrationDialect::Mysql ? $dir . '/mysql' : $dir;
+        if ($migrationDir !== $dir) {
+            mkdir($migrationDir, 0700, true);
+        }
         file_put_contents(
-            $dir . '/0001_broken_table.sql',
+            $migrationDir . '/0001_broken_table.sql',
             "-- 迁移版本（release_version）：9.9.9；兼容标记：breaking\n"
-            . "CREATE TABLE broken syntax error;\n",
+            . "CREATE TABLE bad_broken (id int PRIMARY KEY);\nCREATE TABLE bad_broken syntax error;\n",
         );
         file_put_contents(
-            $dir . '/0001_broken_table.down.sql',
-            "-- bad 命名空间测试占位 down；up 语法错误时不会执行\n",
+            $migrationDir . '/0001_broken_table.down.sql',
+            "DROP TABLE bad_broken;\n",
         );
-        $upBytes = (string) file_get_contents($dir . '/0001_broken_table.sql');
-        $downBytes = (string) file_get_contents($dir . '/0001_broken_table.down.sql');
-        file_put_contents($dir . '/schema-contract.json', MigrationSchema::encodeCanonical([
+        $upBytes = (string) file_get_contents($migrationDir . '/0001_broken_table.sql');
+        $downBytes = (string) file_get_contents($migrationDir . '/0001_broken_table.down.sql');
+        file_put_contents($migrationDir . '/schema-contract.json', MigrationSchema::encodeCanonical([
             'format_version' => 1,
             'dialect' => self::dialect()->value,
             'namespaces' => [
-                'bad' => [
-                    'managed_objects' => [self::dialect() === MigrationDialect::Mysql ? 'table:mysql.broken' : 'table:public.broken'],
+                'host' => [
+                    'managed_objects' => [self::dialect() === MigrationDialect::Mysql ? 'table:mysql.bad_broken' : 'table:public.bad_broken'],
                     'down_terminal' => ['0001' => '0000'],
                     'files' => [
                         '0001' => [
@@ -849,7 +860,7 @@ final class MigrationRunnerTest extends TestCase
                             'down' => [
                                 'name' => '0001_broken_table.down.sql',
                                 'sha256' => hash('sha256', $downBytes),
-                                'steps' => [],
+                                'steps' => MigrationSchema::stepsForSql($downBytes, '0001', 'down', self::dialect()),
                             ],
                         ],
                     ],
@@ -863,7 +874,7 @@ final class MigrationRunnerTest extends TestCase
         ]));
         $runner = new MigrationRunner(
             $this->conn(),
-            MigrationCatalog::load(['bad' => $dir]),
+            self::hostCatalog($migrationDir),
             new ManualRecoveryPoint('integration-test'),
             'phpunit',
             null,
@@ -897,14 +908,20 @@ final class MigrationRunnerTest extends TestCase
         }
         self::assertTrue($replayed, '开放意图未结案时普通 upgrade 必须零重放并拒绝');
         self::assertSame(4, MigrationCommand::execute(
-            ['migrate.php', 'status', '--dsn=' . (string) self::$url],
+            ['migrate.php', 'status', '--dsn=' . (string) self::$url, '--migrations=' . $dir],
             dirname(__DIR__, 6),
         ));
         self::assertSame(4, MigrationCommand::execute(
-            ['migrate.php', 'diagnose', '--dsn=' . (string) self::$url],
+            ['migrate.php', 'diagnose', '--dsn=' . (string) self::$url, '--migrations=' . $dir],
             dirname(__DIR__, 6),
         ));
 
+        if (self::dialect() === MigrationDialect::Mysql) {
+            self::assertTrue($this->tableExists('bad_broken'), 'MySQL 首句 DDL 必须如实保留半成品');
+            $this->conn()->executeStatement('DROP TABLE bad_broken');
+        } else {
+            self::assertFalse($this->tableExists('bad_broken'), 'PostgreSQL 失败事务必须整体回滚');
+        }
         $attemptId = $this->conn()->fetchOne(
             'SELECT id FROM sand_system_migration_attempt WHERE open_slot = 1'
         );
@@ -1147,7 +1164,8 @@ final class MigrationRunnerTest extends TestCase
 
         // 下一独立发布版本 Contract 前显式执行独立回填脚本：首次回填 6 行，重跑影响 0 行
         $statements = SqlStatementSplitter::split(
-            (string) file_get_contents(self::migrationsDir() . '/backfill/legacy_plugin_state_to_enabled.sql')
+            (string) file_get_contents(self::migrationsDir() . '/backfill/legacy_plugin_state_to_enabled.sql'),
+            self::dialect(),
         );
         self::assertCount(1, $statements);
         self::assertSame(6, (int) $this->conn()->executeStatement($statements[0]));
@@ -1639,6 +1657,10 @@ final class MigrationRunnerTest extends TestCase
                 copy($source . '/' . $name, $copy . '/' . $name);
             }
         }
+        $parentManifest = dirname($source) . '/retired-host-migrations.json';
+        if (is_file($parentManifest)) {
+            copy($parentManifest, $copy . '/retired-host-migrations.json');
+        }
         mkdir($copy . '/backfill', 0700, true);
         foreach (glob($source . '/backfill/*.sql') ?: [] as $backfillFile) {
             copy($backfillFile, $copy . '/backfill/' . basename($backfillFile));
@@ -1649,7 +1671,7 @@ final class MigrationRunnerTest extends TestCase
         }
         $tamperedRunner = new MigrationRunner(
             $this->conn(),
-            MigrationCatalog::load(['host' => $copy]),
+            self::hostCatalog($copy),
             new ManualRecoveryPoint('integration-test'),
             'phpunit',
             null,
@@ -1748,6 +1770,16 @@ final class MigrationRunnerTest extends TestCase
         }
 
         return $attempt->id;
+    }
+
+    private static function hostCatalog(string $dir): MigrationCatalog
+    {
+        $retiredRangeMap = [];
+        if (RetiredMigrationManifest::directoryNeedsManifest($dir)) {
+            $retiredRangeMap['host'] = RetiredMigrationManifest::loadForDirectory($dir, self::dialect())->ranges();
+        }
+
+        return MigrationCatalog::load(['host' => $dir], $retiredRangeMap);
     }
 
 
@@ -1867,7 +1899,7 @@ final class MigrationRunnerTest extends TestCase
     {
         return new MigrationRunner(
             $this->conn(),
-            MigrationCatalog::load(['host' => self::migrationsDir()]),
+            self::hostCatalog(self::migrationsDir()),
             new ManualRecoveryPoint('integration-test'),
             'phpunit',
             null,
@@ -1886,6 +1918,17 @@ final class MigrationRunnerTest extends TestCase
     /**
      * MySQL 迁移文件在迁移目录的 mysql/ 子目录（与 MigrationCommand 同一约定）。
      */
+    private function assertFrozenTableAbsent(string $filename): void
+    {
+        $path = self::migrationsDir() . '/' . $filename;
+        $sql = is_file($path) ? file_get_contents($path) : false;
+        self::assertIsString($sql);
+        self::assertSame(1, preg_match('/^CREATE\s+TABLE\s+([a-z0-9_]+)/mi', $sql, $match));
+        $table = $match[1] ?? '';
+        self::assertNotSame('', $table);
+        self::assertFalse($this->tableExists($table), "D01 冻结表 {$table} 不得进入全新安装");
+    }
+
     private static function migrationsDir(): string
     {
         if (self::dialect() === MigrationDialect::Mysql) {
@@ -1987,7 +2030,7 @@ final class MigrationRunnerTest extends TestCase
 
     private function installLegacyBaseline(): void
     {
-        $catalog = MigrationCatalog::load(['host' => self::migrationsDir()]);
+        $catalog = self::hostCatalog(self::migrationsDir());
         $baseline = $catalog->forNamespace('host')[0];
         $native = $this->conn()->getNativeConnection();
         self::assertInstanceOf(\PDO::class, $native);
@@ -1997,7 +2040,7 @@ final class MigrationRunnerTest extends TestCase
 
             return;
         }
-        foreach (SqlStatementSplitter::split($baseline->sql()) as $statement) {
+        foreach (SqlStatementSplitter::split($baseline->sql(), self::dialect()) as $statement) {
             $native->exec($statement);
         }
     }
@@ -2311,6 +2354,14 @@ final class MigrationRunnerTest extends TestCase
     /** @return list<string> 从 $from 递减到 $to 的四位迁移版本号 */
     private static function versionsDown(int $from, int $to): array
     {
-        return array_map(static fn (int $version): string => sprintf('%04d', $version), range($from, $to, -1));
+        $versions = [];
+        foreach (range($from, $to, -1) as $version) {
+            if ($version >= 15 && $version <= 40) {
+                continue;
+            }
+            $versions[] = sprintf('%04d', $version);
+        }
+
+        return $versions;
     }
 }

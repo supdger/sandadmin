@@ -126,6 +126,50 @@ final class ReadinessCheckerPgTest extends TestCase
         self::assertTrue(ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database))['ok']);
     }
 
+    public function testVerifiedRetiredRowsKeepReadinessAndFailedRetiredRowsRejectIt(): void
+    {
+        $database = self::database();
+        $database->beginUse();
+        $dbal = $database->dbal();
+        $dbal->beginTransaction();
+        try {
+            $catalog = ReadinessChecker::loadHostCatalog($database);
+            $retiredFile = $catalog->retiredFilesForNamespace('host')[0] ?? null;
+            self::assertNotNull($retiredFile);
+            $insert = static function () use ($dbal, $retiredFile): void {
+                // 显式逐列写入，避免依赖测试库外键默认值掩盖账本形状变化。
+                $dbal->executeStatement(
+                    'INSERT INTO sand_system_schema_migration'
+                    . ' (namespace, version, filename, checksum, direction, status, release_version, applied_by, execution_ms)'
+                    . ' VALUES (:namespace, :version, :filename, :checksum, :direction, :status, :release_version, :applied_by, :execution_ms)',
+                    [
+                        'namespace' => 'host',
+                        'version' => $retiredFile->version,
+                        'filename' => $retiredFile->name,
+                        'checksum' => $retiredFile->checksum,
+                        'direction' => 'up',
+                        'status' => 'applied',
+                        'release_version' => $retiredFile->releaseVersion,
+                        'applied_by' => 'legacy',
+                        'execution_ms' => 1,
+                    ],
+                );
+            };
+            $insert();
+            self::assertTrue(ReadinessChecker::migrationStatus($database, $catalog)['ok'], '经可信清单核验的退役行不得误报未就绪');
+
+            $dbal->executeStatement(
+                "UPDATE sand_system_schema_migration SET status = 'failed' WHERE namespace = 'host' AND version = :version",
+                ['version' => $retiredFile->version],
+            );
+            self::assertFalse(ReadinessChecker::migrationStatus($database, $catalog)['ok'], '退役区间 failed 行必须继续阻断就绪');
+        } finally {
+            $dbal->rollBack();
+        }
+
+        self::assertTrue(ReadinessChecker::migrationStatus($database, ReadinessChecker::loadHostCatalog($database))['ok']);
+    }
+
     /**
      * @param list<MigrationFile> $files
      *

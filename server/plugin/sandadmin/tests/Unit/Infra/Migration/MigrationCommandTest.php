@@ -56,6 +56,7 @@ final class MigrationCommandTest extends TestCase
             '--resolve=abort',
             '--evidence=review-1',
             '--namespace=sand-probe',
+            '--connection=sand_probe_mig',
         ], 'reconcile');
 
         self::assertIsArray($options);

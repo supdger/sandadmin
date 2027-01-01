@@ -12,6 +12,7 @@ use Sandadmin\Module\Package\DbalMigrationExecutor;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PluginDatabaseFacts;
+use Sandadmin\Tests\Support\PluginTargetKit;
 
 require dirname(__DIR__) . '/bootstrap.php';
 
@@ -30,7 +31,7 @@ $executor = new PackageExecutor(
     PluginDatabaseFacts::probe($connection),
     $repoDir . '/server/build-manifest.json',
     null,
-    new DbalMigrationExecutor($connection, 'package-recovery-test', 'phpunit'),
+    new DbalMigrationExecutor($connection, 'package-recovery-test', 'phpunit', PluginTargetKit::resolver($connection)),
 );
 $result = $executor->recover();
 fwrite(STDOUT, json_encode($result, JSON_THROW_ON_ERROR) . "\n");

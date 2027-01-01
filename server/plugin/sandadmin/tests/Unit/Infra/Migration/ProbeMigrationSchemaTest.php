@@ -20,7 +20,6 @@ final class ProbeMigrationSchemaTest extends TestCase
         $cases = [
             'sand-probe' => ['pgsql', 'mysql'],
             'sand-dependent' => ['pgsql', 'mysql'],
-            'sand-probe-conflict' => ['pgsql', 'mysql'],
             'sand-pg-probe' => ['pgsql'],
         ];
         foreach ($cases as $app => $drivers) {
@@ -51,6 +50,17 @@ final class ProbeMigrationSchemaTest extends TestCase
                 self::assertSame(true, $version['complete'] ?? false);
             }
         }
+    }
+
+    public function testConflictProbeMigrationIsRejectedByOwnershipBoundary(): void
+    {
+        $dir = dirname(__DIR__, 7) . '/tests/fixtures/probe-plugins/sand-probe-conflict/database/migrations/pgsql';
+        $catalog = MigrationCatalog::load(['sand-probe-conflict' => $dir]);
+        $schema = MigrationSchema::fromFile($dir . '/schema-contract.json', MigrationDialect::Postgres);
+
+        $problems = $schema->catalogProblems($catalog);
+        self::assertNotSame([], $problems);
+        self::assertStringContainsString('越界', implode("\n", $problems), '冲突探针必须因对象所有权越界被拒绝');
     }
 
     public function testPostgresPrimaryKeyShapeMatchesTruncatedIdentifier(): void

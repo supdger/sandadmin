@@ -14,6 +14,7 @@ use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationFile;
 use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationSchema;
+use Sandadmin\Infra\Migration\MigrationTarget;
 
 /**
  * 用目标数据库连接执行插件迁移。这里只挑选包内对应方言目录并交给统一
@@ -23,10 +24,15 @@ final class DbalMigrationExecutor implements PluginMigrationExecutor
 {
     private ?MigrationDialect $dialect = null;
 
+    /**
+     * @param (\Closure(string, string): MigrationTarget)|null $targetResolver 按命名空间与迁移目录给出已登记的插件迁移目标；
+     *                                                                         缺省表示没有登记，带迁移的包一律拒绝，不借用宿主连接身份
+     */
     public function __construct(
         private readonly Connection $connection,
         private readonly string $recoveryPoint,
         private readonly string $actor,
+        private readonly ?\Closure $targetResolver = null,
     ) {
     }
 
@@ -38,6 +44,9 @@ final class DbalMigrationExecutor implements PluginMigrationExecutor
             return [];
         }
         $problems = [];
+        if ($this->targetResolver === null) {
+            $problems[] = PackageText::message('migration_target_unregistered');
+        }
         if (!ManualRecoveryPoint::validReference(trim($this->recoveryPoint))) {
             $problems[] = PackageText::message('migration_recovery_point_required');
         }
@@ -62,11 +71,15 @@ final class DbalMigrationExecutor implements PluginMigrationExecutor
         if ($directory === null) {
             throw new \RuntimeException(PackageText::message('migration_driver_dir_missing', ['driver' => $this->driverKey()]));
         }
+        if ($this->targetResolver === null) {
+            throw new \RuntimeException(PackageText::message('migration_target_unregistered'));
+        }
         $migrationDir = $payloadRoot . '/' . $directory;
         $dialect = $this->dialect();
         try {
             $catalog = MigrationCatalog::load([$decl->namespace => $migrationDir]);
             $schema = MigrationSchema::fromFile($migrationDir . '/schema-contract.json', $dialect);
+            $target = ($this->targetResolver)($decl->namespace, $migrationDir);
         } catch (\Throwable $error) {
             // 装载在迁移意图写入之前失败：库确定没动过，按零写证据上报，
             // 包层据此回滚文件与账本结案，而不是把现场留成未结案迁移
@@ -87,12 +100,25 @@ final class DbalMigrationExecutor implements PluginMigrationExecutor
                 $indexTableResolver,
             );
         };
-        $this->runner($catalog, $schema, $validator)->upgrade(expectedTarget: $expectedTarget);
+        MigrationRunner::forTarget(
+            $this->connection,
+            $target,
+            $catalog,
+            new ManualRecoveryPoint(trim($this->recoveryPoint)),
+            $this->actor,
+            $schema,
+            statementValidator: $validator,
+        )->upgrade(expectedTarget: $expectedTarget);
     }
 
     public function ledgerState(string $namespace, ?\Closure $inspect = null): array
     {
-        return $this->runner(new MigrationCatalog())->ledgerState($namespace, $inspect);
+        return (new MigrationRunner(
+            $this->connection,
+            new MigrationCatalog(),
+            new ManualRecoveryPoint(trim($this->recoveryPoint)),
+            $this->actor,
+        ))->ledgerState($namespace, $inspect);
     }
 
     /**
@@ -122,21 +148,6 @@ final class DbalMigrationExecutor implements PluginMigrationExecutor
 
             return strtolower($row['table_name']);
         };
-    }
-
-    /** @param (\Closure(string, MigrationFile, string): void)|null $statementValidator */
-    private function runner(MigrationCatalog $catalog, ?MigrationSchema $schema = null, ?\Closure $statementValidator = null): MigrationRunner
-    {
-        return new MigrationRunner(
-            $this->connection,
-            $catalog,
-            new ManualRecoveryPoint(trim($this->recoveryPoint)),
-            $this->actor,
-            $schema,
-            null,
-            null,
-            $statementValidator,
-        );
     }
 
     private function migrationDirectory(PluginPackageManifest $manifest): ?string
