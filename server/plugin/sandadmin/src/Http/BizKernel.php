@@ -12,6 +12,7 @@ use Sandadmin\Infra\Audit\AuditModuleOptions;
 use Sandadmin\Infra\Db\Connection\ConnectionAccessException;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Bootstrap\PluginActivation;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Application\Plugin\PluginExecutionCatalog;
 use Sandadmin\Infra\Idempotency\ConnectionIdempotencyStore;
@@ -159,6 +160,7 @@ final readonly class BizKernel
         } catch (OrgException $error) {
             return self::response(ApiOutcome::fail($error->status, $error->errorCode, $error->getMessage(), $error->fields, $effectiveRequestId));
         }
+        $pluginCode = null;
         if ($this->executionCatalog instanceof PluginExecutionCatalog) {
             $pluginCode = $this->executionCatalog->pluginForHttp($method, $path, $handlerKey);
             if (is_string($pluginCode) && $scope->enabledVersion($pluginCode) === null) {
@@ -170,6 +172,15 @@ final readonly class BizKernel
                     $effectiveRequestId,
                 ));
             }
+        }
+        if (is_string($pluginCode) && !PluginActivation::isCurrentGeneration($pluginCode)) {
+            return self::response(ApiOutcome::fail(
+                409,
+                ErrorCodeRegistry::ASSEMBLY_MISMATCH,
+                ErrorText::forCode(ErrorCodeRegistry::ASSEMBLY_MISMATCH),
+                [],
+                $effectiveRequestId,
+            ));
         }
         $registry->beginUse();
         if ($boundRequest) {

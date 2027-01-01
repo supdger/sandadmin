@@ -736,7 +736,7 @@ final class LifecycleExecutorFaultTest extends TestCase
         }
     }
 
-    public function testPurgeOfflineIsRefusedBeforeTouchingData(): void
+    public function testPurgeOfflineIsRefusedUpFront(): void
     {
         $registry = new MemoryPluginRegistry();
         $executor = $this->makeExecutor($registry, migrationPort: $this->makeFakeMigration('pgsql', 'db:pg-main'));

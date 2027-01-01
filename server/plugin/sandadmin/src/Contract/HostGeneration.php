@@ -93,6 +93,48 @@ final class HostGeneration
         return null;
     }
 
+    /**
+     * 本进程载入的某插件内容是否仍是已激活的那一代；读不出任何一侧时按不一致处理。
+     * 其他插件发布也会换代次号，只比较该插件自己的成员摘要。
+     */
+    public static function isPluginCurrent(string $serverRoot, string $pluginRoot, string $app): bool
+    {
+        $baseline = self::pointer($serverRoot, self::BASELINE_POINTER);
+        $active = self::pointer($serverRoot, self::ACTIVE_POINTER) ?? $baseline;
+        $pinned = self::pinned()?->releaseId;
+        if ($active === null || $active === ($pinned ?? $baseline)) {
+            return true;
+        }
+        // 没固定代次的进程读的是宿主文件：代次已不适用于宿主时没有可比对象，否则以首次发布前的封存为准
+        if ($pinned === null && self::resolve($serverRoot, $pluginRoot) === null) {
+            return true;
+        }
+        $loaded = self::membersOf($serverRoot, $pinned ?? $baseline);
+        $current = self::membersOf($serverRoot, $active);
+
+        return $loaded !== null && $current !== null && ($loaded[$app] ?? null) === ($current[$app] ?? null);
+    }
+
+    private static function pointer(string $serverRoot, string $pointer): ?string
+    {
+        $file = self::directory($serverRoot) . '/' . $pointer;
+        $raw = is_file($file) ? file_get_contents($file) : false;
+        $releaseId = is_string($raw) ? trim($raw) : '';
+
+        return $releaseId === '' ? null : $releaseId;
+    }
+
+    /** @return array<array-key, mixed>|null */
+    private static function membersOf(string $serverRoot, ?string $releaseId): ?array
+    {
+        if ($releaseId === null || preg_match('/^rel-[a-f0-9]{32}$/', $releaseId) !== 1) {
+            return null;
+        }
+        $members = self::manifestOf(self::directory($serverRoot) . '/releases/' . $releaseId)['plugins'] ?? null;
+
+        return is_array($members) ? $members : null;
+    }
+
     /** 已固定代次里的文件；未固定代次时返回宿主自己的文件。 */
     public static function path(string $rel, string $liveFile): string
     {

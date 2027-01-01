@@ -1674,6 +1674,13 @@ final class MigrationRunner
                 'MySQL 迁移会话缺少严格模式开关：' . implode(',', $missingModes)
             );
         }
+        // 这些模式改变引号与反斜杠的含义，执行时断句会与预先校验的结果不同
+        $lexicalModes = array_values(array_intersect(['ANSI', 'ANSI_QUOTES', 'NO_BACKSLASH_ESCAPES'], $enabledModes));
+        if ($lexicalModes !== []) {
+            throw new MigrationException(
+                'MySQL 迁移会话不支持这些词法模式：' . implode(',', $lexicalModes)
+            );
+        }
         $checks = $this->conn->fetchAssociative('SELECT @@foreign_key_checks AS foreign_key_checks, @@unique_checks AS unique_checks');
         if (!is_array($checks)
             || !self::mysqlSwitchEnabled($checks['foreign_key_checks'] ?? null)

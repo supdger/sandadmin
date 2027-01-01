@@ -8,9 +8,11 @@ declare(strict_types=1);
 namespace Sandadmin\Bootstrap;
 
 use Psr\Container\ContainerInterface;
+use Sandadmin\Contract\HostGeneration;
 use Sandadmin\Contract\PluginName;
 use Sandadmin\Http\Middleware\PluginStateMiddleware;
 use Sandadmin\Http\PluginHttpEntry;
+use Sandadmin\Infra\AssemblyConfig;
 use Sandadmin\Infra\AssemblyFileStream;
 use Sandadmin\Infra\BuildKind;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
@@ -329,9 +331,16 @@ final readonly class PluginActivation
         return new DbalPluginRegistry($database->dbal());
     }
 
+    /** 换代后旧 Worker 里的代码与权限表还是上一代，重启前不得继续受理该插件的请求。 */
+    public static function isCurrentGeneration(string $app): bool
+    {
+        return AssemblyConfig::snapshot() !== null
+            || HostGeneration::isPluginCurrent(base_path(), KernelLocationGuard::assert(base_path())->pluginDir(), $app);
+    }
+
     private static function allows(KernelPaths $paths, PluginRegistry $ledger, string $app): bool
     {
-        if (!self::hasManifest($paths, $app)) {
+        if (!self::hasManifest($paths, $app) || !self::isCurrentGeneration($app)) {
             return false;
         }
         $snapshot = $ledger->snapshot($app);

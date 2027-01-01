@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Unit\Module\Package;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractBuild;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\HostGeneration;
 use Sandadmin\Module\Package\AssemblyPort;
 use Sandadmin\Module\Package\AssemblyReceipt;
@@ -149,9 +150,53 @@ final class HostActivationTest extends TestCase
         self::assertTrue(is_dir($override) || mkdir($override, 0755, true));
         file_put_contents($override . '/assembly.php', "<?php\nreturn ['enabled' => true];\n");
 
-        $candidate = FileAssemblyPort::forWorkDir($this->dir . '/work', $this->repo)->buildCandidate($this->repo);
+        $port = FileAssemblyPort::forWorkDir($this->dir . '/work', $this->repo);
 
-        self::assertFalse($candidate->succeeded);
+        self::assertFalse($port->buildCandidate($this->repo)->succeeded);
+
+        $zip = $this->dir . '/sand-hello.zip';
+        PackageKit::fixtureZip($zip, 'sand-hello');
+        $refused = $this->executor($port)->install($zip, null, allowUnsigned: true);
+        self::assertSame(ErrorCodeRegistry::ASSEMBLY_MISMATCH, $refused['error_code']);
+        self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/sand-hello');
+        self::assertSame([], glob($this->dir . '/work/install-*.json'));
+    }
+
+    public function testLegacyRouteUpgradeIsRefusedBeforeAnyChange(): void
+    {
+        $port = FileAssemblyPort::forWorkDir($this->dir . '/work', $this->repo);
+        $zip = $this->dir . '/sand-hello.zip';
+        PackageKit::fixtureZip($zip, 'sand-hello');
+        $executor = $this->executor($port);
+        self::assertSame('ok', $executor->install($zip, null, allowUnsigned: true)['result']);
+        $plugin = $this->repo . '/server/plugin/sand-hello';
+        self::assertTrue(unlink($plugin . '/contract/openapi.yaml'));
+        $before = FileAssemblyPort::treeContentHash($plugin);
+        PackageKit::fixtureZip($zip, 'sand-hello', PackageKit::fixtureManifest('sand-hello', ['version' => '0.2.0']));
+
+        $refused = $executor->upgrade($zip, null, allowUnsigned: true);
+
+        self::assertSame(ErrorCodeRegistry::ASSEMBLY_MISMATCH, $refused['error_code']);
+        self::assertSame($before, FileAssemblyPort::treeContentHash($plugin));
+        self::assertSame([], glob($this->dir . '/work/upgrade-*.json'));
+    }
+
+    /** 本测试进程没有固定代次，等同首次发布前就已启动的旧 Worker。 */
+    public function testOldWorkerStopsServingOnlyTheReplacedPlugin(): void
+    {
+        $server = $this->repo . '/server';
+        $port = FileAssemblyPort::forWorkDir($this->dir . '/work', $this->repo);
+        self::assertTrue(HostGeneration::isPluginCurrent($server, $server . '/plugin', 'sand-hello'));
+        $zip = $this->dir . '/sand-hello.zip';
+        PackageKit::fixtureZip($zip, 'sand-hello');
+
+        self::assertSame('ok', $this->executor($port)->install($zip, null, allowUnsigned: true)['result']);
+
+        self::assertFalse(HostGeneration::isPluginCurrent($server, $server . '/plugin', 'sand-hello'));
+        self::assertTrue(HostGeneration::isPluginCurrent($server, $server . '/plugin', 'sand-other'));
+        // 以新代次启动的进程照常受理
+        file_put_contents(HostGeneration::directory($server) . '/' . HostGeneration::BASELINE_POINTER, (string) $port->currentReleaseId());
+        self::assertTrue(HostGeneration::isPluginCurrent($server, $server . '/plugin', 'sand-hello'));
     }
 
     /** 发布逐个替换宿主文件；替换到任何一步时重启，读到的都必须是同一个已提交代次。 */

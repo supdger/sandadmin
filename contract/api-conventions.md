@@ -253,6 +253,18 @@ x-connections:
 系统升级为 `SYSTEM_UPDATE_OPERATION_FORBIDDEN`），不读写申请表；概览与升级状态里的
 `package_ops_enabled` 恒为 `false`。未登录仍先返回 `401`。
 
+命令行操作在改动文件、账本和数据库之前拒绝下面几种不支持的情况：
+
+- 宿主启用了签名装配，或已装插件仍用旧式 `config/route.php` 且没有 `contract/openapi.yaml`
+  时要求升级：返回 `ASSEMBLY_MISMATCH`。后者请保留数据卸载后再安装新版本。
+- 包内 `migrations` 声明写错、缺少所支持数据库的目录，或有迁移文件没被声明：返回
+  `PLUGIN_PACKAGE_INVALID`。
+- 迁移表达式只能使用固定的内置函数，不能写子查询、`DROP … CASCADE`、外部存储目录或
+  InnoDB 之外的引擎；MySQL 会话不能启用 `ANSI_QUOTES`、`NO_BACKSLASH_ESCAPES`。
+
+插件安装、升级或卸载换代后，尚未重启的宿主进程不再受理该插件的请求，默认路由返回
+`403 PLUGIN_DISABLED`，契约路由返回 `409 ASSEMBLY_MISMATCH`；其他插件不受影响，重启宿主后恢复。
+
 ### 11.2 重新开放的前提
 
 下面的冻结契约尚未实现，也不注册路由。重新开放网页写通道前，必须同时具备已装配的消费者、

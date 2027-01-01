@@ -10,6 +10,7 @@ namespace Sandadmin\Module\Package;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
+use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\MigrationCatalog;
@@ -228,26 +229,77 @@ final class RunnerMigrationPort implements MigrationPort
     }
 
     /**
-     * 恢复时为 PostgreSQL 已随事务回滚的迁移结案；须先持有该连接的迁移锁。
-     * MySQL 的 DDL 会先于账本提交，这里不代为判断，意图保持开放。
+     * 迁移前后各取一次：同一个库里多出来的版本才是本次操作提交的，历史版本不算。
+     *
+     * @return ?array{database: string, versions: list<string>} 读不出时返回 null
      */
-    public function abortRolledBack(string $namespace, string $pluginPath, string $connectionName): void
+    public function migrationBoundary(string $namespace, string $connectionName): ?array
+    {
+        try {
+            $conn = $this->connectionFor($connectionName);
+            $dialect = MigrationDialect::fromConnection($conn);
+            self::pinSchema($conn, $dialect);
+            $ledger = new MigrationLedger($conn);
+
+            return [
+                'database' => $this->databaseIdentity($conn, $dialect),
+                'versions' => $ledger->exists() ? $this->appliedUpVersions($ledger, $namespace) : [],
+            ];
+        } catch (\Throwable) {
+            return null;
+        }
+    }
+
+    /**
+     * 同一个库里比迁移前多出版本才算本次提交；任何一侧读不出或换了库都按已提交处理。
+     *
+     * @param ?array{database: string, versions: list<string>} $current
+     */
+    public static function hasAdvanced(mixed $before, ?array $current): bool
+    {
+        $known = is_array($before) && is_array($before['versions'] ?? null) ? $before['versions'] : null;
+        if ($current === null || $known === null || $current['database'] !== ($before['database'] ?? null)) {
+            return true;
+        }
+
+        return array_filter($current['versions'], static fn (string $version): bool => !in_array($version, $known, true)) !== [];
+    }
+
+    /** 账本固定在 public；连接角色自带的 search_path 不能把它指到别的模式。 */
+    private static function pinSchema(Connection $conn, MigrationDialect $dialect): void
+    {
+        if ($dialect === MigrationDialect::Postgres) {
+            $conn->executeStatement('SET search_path TO public');
+        }
+    }
+
+    /**
+     * 恢复时为中断留下的开放意图结案；须先持有该连接的迁移锁。
+     * 结构与账本都停在原边界的才撤销；MySQL 的 DDL 先于账本提交，结构已到终态的补记账。
+     * 两者都证明不了时抛错，意图保持开放。
+     */
+    public function settleAttempts(string $namespace, string $pluginPath, string $connectionName): void
     {
         $this->acquireLock($connectionName);
         $held = $this->locks[$connectionName];
         $dialect = MigrationDialect::fromConnection($held['conn']);
-        if ($dialect !== MigrationDialect::Postgres) {
-            return;
-        }
-        $migrationDir = $this->resolveMigrationDirectory($pluginPath, 'pgsql', $namespace);
+        $migrationDir = $this->resolveMigrationDirectory($pluginPath, $dialect === MigrationDialect::Postgres ? 'pgsql' : 'mysql', $namespace);
         if ($migrationDir === null) {
             return;
         }
-        $this->abortOpenAttempts(
-            $this->runner($held, MigrationCatalog::load([$namespace => $migrationDir]), MigrationSchema::fromFile($migrationDir . '/schema-contract.json', $dialect)),
-            $held['conn'],
-            $namespace,
-        );
+        $runner = $this->runner($held, MigrationCatalog::load([$namespace => $migrationDir]), MigrationSchema::fromFile($migrationDir . '/schema-contract.json', $dialect));
+        try {
+            $this->abortOpenAttempts($runner, $held['conn'], $namespace);
+        } catch (MigrationException $error) {
+            if ($dialect !== MigrationDialect::Mysql) {
+                throw $error;
+            }
+            foreach ((new MigrationJournal($held['conn']))->openAttempts() as $attempt) {
+                if ($attempt->namespace === $namespace) {
+                    $runner->reconcile($attempt->id, 'finalize', 'package-ops-terminal-' . $attempt->id);
+                }
+            }
+        }
     }
 
     /** 结案前由 Runner 核对账本与实际结构都停在原边界，对不上即抛错并保留意图。 */
@@ -300,6 +352,7 @@ final class RunnerMigrationPort implements MigrationPort
         try {
             $conn = $this->connectionFactory->connect($connectionName);
             try {
+                self::pinSchema($conn, MigrationDialect::fromConnection($conn));
                 $versions = $this->appliedUpVersions(new MigrationLedger($conn), $namespace);
                 $open = [];
                 foreach ((new MigrationJournal($conn))->openAttempts() as $attempt) {
@@ -384,7 +437,7 @@ final class RunnerMigrationPort implements MigrationPort
         $decoded = is_string($raw) ? json_decode($raw, true) : null;
 
         if (!is_array($decoded) || array_is_list($decoded)) {
-            return [];
+            throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['plugin manifest is missing or unreadable']);
         }
         $manifest = [];
         foreach ($decoded as $key => $value) {
@@ -399,9 +452,13 @@ final class RunnerMigrationPort implements MigrationPort
     private function resolveMigrationDirectory(string $pluginPath, string $driver, string $namespace): ?string
     {
         $manifest = $this->pluginManifest($pluginPath);
-        $migrations = is_array($manifest['migrations'] ?? null) ? $manifest['migrations'] : null;
-        if ($migrations === null) {
+        $migrations = $manifest['migrations'] ?? null;
+        if (($migrations === null || $migrations === []) && !is_dir($pluginPath . '/database/migrations')) {
             return null;
+        }
+        // 写错的声明或没声明的迁移文件都不能当作「没有迁移」跳过
+        if (!is_array($migrations) || $migrations === []) {
+            throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['migration declaration is invalid or missing while migration files exist']);
         }
         if (is_string($migrations['namespace'] ?? null) && $migrations['namespace'] !== $namespace) {
             throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['migration namespace does not match manifest declaration']);
@@ -423,9 +480,16 @@ final class RunnerMigrationPort implements MigrationPort
         }
         foreach ($candidates as $relative) {
             $dir = $pluginPath . '/' . trim(str_replace('\\', '/', $relative), '/');
-            if (is_dir($dir) && is_file($dir . '/schema-contract.json')) {
-                return $dir;
+            if (!is_dir($dir) || !is_file($dir . '/schema-contract.json')) {
+                continue;
             }
+            // 软链接或 .. 会把执行的 SQL 指到签名载荷之外
+            $root = realpath($pluginPath);
+            if ($root === false || realpath($dir) !== $root . '/' . trim(str_replace('\\', '/', $relative), '/')) {
+                throw new LifecycleException(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, 'migrate', ['migration directory must be a real path inside the plugin']);
+            }
+
+            return $dir;
         }
 
         throw new LifecycleException(

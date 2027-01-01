@@ -318,9 +318,67 @@ final class PackageHostDatabaseTest extends TestCase
 
     /**
      * 建表已执行、账本还没写时杀掉执行器。
-     * MySQL 的建表已经隐式提交，恢复必须保留现场并报失败；PostgreSQL 随事务回滚，核实后可以干净收口。
+     * MySQL 的建表已经隐式提交，恢复补记账但保留现场并报失败；PostgreSQL 随事务回滚，核实后可以干净收口。
      */
     public function testKilledBetweenDdlAndLedgerIsNeverReportedAsCleanRollback(): void
+    {
+        $this->killBeforeLedger('install', $this->package('sand-alpha', '1.0.0', 1));
+        self::assertSame([], $this->ledgerRows('sand-alpha'));
+
+        $plugin = $this->repo . '/server/plugin/sand-alpha';
+        $journals = $this->repo . '/server/runtime/package-ops/install-*.json';
+        $requestSql = "SELECT state, recovery_required FROM sand_system_lifecycle_request WHERE target_code = 'sand-alpha' ORDER BY id LIMIT 1";
+        if (!$this->isMysql()) {
+            $this->ops('recover', null);
+            self::assertSame([], $this->existingTables());
+            self::assertSame('aborted', $this->attemptState('sand-alpha'));
+            self::assertDirectoryDoesNotExist($plugin);
+            self::assertSame([], glob($journals));
+            self::assertSame('failed', $this->conn->fetchOne($requestSql), '已回滚的申请必须结案');
+            $this->ops('install', $this->package('sand-alpha', '1.0.0', 1));
+
+            return;
+        }
+        self::assertSame(['sand_alpha_items'], $this->existingTables(), 'MySQL 建表已先于账本提交');
+        // 重复恢复也不得变成成功
+        for ($round = 0; $round < 2; $round++) {
+            $output = $this->ops('recover', null, 1);
+            self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $output);
+            self::assertFileExists($plugin . '/manifest.json');
+            self::assertCount(1, (array) glob($journals));
+            self::assertSame(['sand_alpha_items'], $this->existingTables());
+            self::assertSame('succeeded', $this->attemptState('sand-alpha'), '结构已到终态的意图应补记账结案');
+            self::assertSame(['0001'], $this->ledgerRows('sand-alpha'));
+            self::assertSame(PluginState::Broken, $this->registry()->pluginRecord('sand-alpha')?->state);
+        }
+        $this->ops('install', $this->package('sand-beta', '1.0.0', 1));
+        self::assertSame(['0001'], $this->ledgerRows('sand-beta'), '意图结案后不得再挡住其他插件');
+        $request = $this->conn->fetchAssociative($requestSql);
+        self::assertIsArray($request);
+        self::assertSame('recovering', $request['state']);
+        self::assertContains($request['recovery_required'], [true, 1, '1', 't']);
+    }
+
+    /** 历史版本不算本次提交：PostgreSQL 升级随事务回滚后，旧文件与账本必须能恢复。 */
+    public function testKilledUpgradeRestoresPreviousVersion(): void
+    {
+        $this->ops('install', $this->package('sand-alpha', '1.0.0', 1));
+        $this->killBeforeLedger('upgrade', $this->package('sand-alpha', '1.1.0', 2));
+
+        $this->ops('recover', null, $this->isMysql() ? 1 : 0);
+
+        $manifest = (string) file_get_contents($this->repo . '/server/plugin/sand-alpha/manifest.json');
+        if ($this->isMysql()) {
+            self::assertStringContainsString('1.1.0', $manifest, 'MySQL 结构已前进，不得恢复旧文件');
+
+            return;
+        }
+        self::assertStringContainsString('1.0.0', $manifest);
+        self::assertSame(['0001'], $this->ledgerRows('sand-alpha'));
+        self::assertSame('1.0.0', $this->registry()->installedVersion('sand-alpha'));
+    }
+
+    private function killBeforeLedger(string $operation, string $package): void
     {
         $blocker = $this->connect();
         // 只拦账本写入：读取放行，迁移会恰好停在建表之后、记账之前
@@ -331,11 +389,10 @@ final class PackageHostDatabaseTest extends TestCase
             $blocker->executeStatement('LOCK TABLE sand_system_schema_migration IN SHARE MODE');
         }
         try {
-            $package = $this->package('sand-alpha', '1.0.0', 1);
             $sessions = $this->otherSessions();
-            $process = $this->start('install', $package, $pipes);
+            $process = $this->start($operation, $package, $pipes);
             $reached = $this->waitFor(fn (): bool => $this->isMysql()
-                ? $this->attemptState('sand-alpha') === 'sql_done'
+                ? $this->conn->fetchOne("SELECT COUNT(*) FROM sand_system_migration_attempt WHERE namespace = 'sand-alpha' AND state = 'sql_done'") > 0
                 : $this->conn->fetchOne('SELECT COUNT(*) FROM pg_locks WHERE NOT granted AND relation = \'sand_system_schema_migration\'::regclass') > 0);
             self::assertTrue($reached, '执行器没有停在记账之前');
             proc_terminate($process, SIGKILL);
@@ -353,39 +410,6 @@ final class PackageHostDatabaseTest extends TestCase
         }
         self::assertTrue($this->waitFor(fn (): bool => array_diff($this->otherSessions(), $sessions) === []), '被杀执行器的数据库会话未退出');
         $this->expireLease();
-        self::assertSame([], $this->ledgerRows('sand-alpha'));
-
-        $plugin = $this->repo . '/server/plugin/sand-alpha';
-        $journals = $this->repo . '/server/runtime/package-ops/install-*.json';
-        if (!$this->isMysql()) {
-            $this->ops('recover', null);
-            self::assertSame([], $this->existingTables());
-            self::assertSame('aborted', $this->attemptState('sand-alpha'));
-            self::assertDirectoryDoesNotExist($plugin);
-            self::assertSame([], glob($journals));
-            $this->ops('install', $this->package('sand-alpha', '1.0.0', 1));
-
-            return;
-        }
-        self::assertSame(['sand_alpha_items'], $this->existingTables(), 'MySQL 建表已先于账本提交');
-        // 重复恢复也不得变成成功
-        for ($round = 0; $round < 2; $round++) {
-            $output = $this->ops('recover', null, 1);
-            self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $output);
-            self::assertFileExists($plugin . '/manifest.json');
-            self::assertCount(1, (array) glob($journals));
-            self::assertSame(['sand_alpha_items'], $this->existingTables());
-            self::assertSame('sql_done', $this->attemptState('sand-alpha'));
-            self::assertSame(PluginState::Broken, $this->registry()->pluginRecord('sand-alpha')?->state);
-        }
-        $next = $this->ops('install', $this->package('sand-beta', '1.0.0', 1), 1);
-        self::assertStringContainsString('error_code', $next);
-        self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/sand-beta', '没执行过任何语句的插件应干净退出');
-        self::assertSame(PluginState::Uninstalled, $this->registry()->pluginRecord('sand-beta')?->state);
-        $request = $this->conn->fetchAssociative("SELECT state, recovery_required FROM sand_system_lifecycle_request WHERE target_code = 'sand-alpha'");
-        self::assertIsArray($request);
-        self::assertSame('recovering', $request['state']);
-        self::assertContains($request['recovery_required'], [true, 1, '1', 't']);
     }
 
     /** PostgreSQL 单份迁移失败会整体回滚；遗留意图必须一并结案，不能挡住其他插件。 */

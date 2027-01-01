@@ -143,7 +143,8 @@ final class PackageArchive
         } else {
             $problems[] = '安装包缺少插件载荷：既无 plugin/' . $manifest->app . '/ 也无 server/ 子树';
         }
-        $migrationDeclared = is_array($decodedManifest) && !empty($decodedManifest['migrations']);
+        $migrationSpec = is_array($decodedManifest) ? $decodedManifest['migrations'] ?? null : null;
+        $migrationDeclared = $migrationSpec !== null && $migrationSpec !== [];
         $migrationRoots = [];
         if ($payload === 'plugin/' . $manifest->app . '/') {
             $migrationRoots[] = 'plugin/' . $manifest->app . '/database/migrations/';
@@ -185,6 +186,12 @@ final class PackageArchive
         if ($migrationDeclared && !$hasMigrationEntries) {
             $problems[] = 'manifest declares migrations but package has no migration file or schema-contract.json';
             $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+        }
+        if ($migrationDeclared && $payload !== null) {
+            foreach (self::migrationProblems($migrationSpec, $manifest, $names, $payload, $migrationRoots) as $issue) {
+                $problems[] = $issue;
+                $errorCode ??= ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID;
+            }
         }
         $zip->close();
 
@@ -357,6 +364,49 @@ final class PackageArchive
     }
 
     /** 条目路径是否含 migrations 目录段（目录项自身也算；大小写归一）。 */
+    /**
+     * 声明写错时执行器会找不到目录；必须在安装前拒绝，不能当作没有迁移继续发布。
+     *
+     * @param list<string> $names
+     * @param list<string> $roots
+     * @return list<string>
+     */
+    private static function migrationProblems(mixed $spec, PluginPackageManifest $manifest, array $names, string $payload, array $roots): array
+    {
+        $directories = is_array($spec) ? $spec['directories'] ?? null : null;
+        if (!is_array($directories) || array_is_list($directories)) {
+            return ['manifest migrations must declare directories keyed by database'];
+        }
+        if (array_key_exists('namespace', $spec) && !is_string($spec['namespace'])) {
+            return ['manifest migrations.namespace must be a string'];
+        }
+        $problems = [];
+        $covered = [];
+        foreach ($directories as $database => $directory) {
+            $path = is_string($directory) ? $payload . $directory . '/' : '';
+            $inside = array_filter($roots, static fn (string $root): bool => str_starts_with($path, $root)) !== [];
+            if (!in_array($database, ['pgsql', 'mysql'], true) || !$inside || self::entryProblem($path . 'schema-contract.json') !== null) {
+                $problems[] = 'manifest migrations.directories entry is invalid: ' . $database;
+                continue;
+            }
+            $covered[$database] = $path;
+        }
+        foreach ($manifest->databases as $database) {
+            $path = $covered[$database] ?? null;
+            if ($path === null || !in_array($path . 'schema-contract.json', $names, true)) {
+                $problems[] = 'manifest migrations directory or schema-contract.json is missing for ' . $database;
+            }
+        }
+        foreach ($names as $name) {
+            if (self::isMigrationsEntry($name) && !str_ends_with($name, '/')
+                && !in_array(dirname($name) . '/', $covered, true)) {
+                $problems[] = 'migration file is outside the declared directories: ' . $name;
+            }
+        }
+
+        return $problems;
+    }
+
     private static function isMigrationsEntry(string $name): bool
     {
         try {

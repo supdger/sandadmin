@@ -62,6 +62,17 @@ final class LifecycleRecoveryBoundaryTest extends TestCase
         self::assertSame($unconfirmed, $settled['unconfirmed']);
     }
 
+    public function testOnlyVersionsAddedSinceTheBoundaryCountAsCommitted(): void
+    {
+        $before = ['database' => 'db-a', 'versions' => ['0001']];
+
+        self::assertFalse(RunnerMigrationPort::hasAdvanced($before, $before));
+        self::assertTrue(RunnerMigrationPort::hasAdvanced($before, ['database' => 'db-a', 'versions' => ['0001', '0002']]));
+        self::assertTrue(RunnerMigrationPort::hasAdvanced($before, ['database' => 'db-b', 'versions' => ['0001']]));
+        self::assertTrue(RunnerMigrationPort::hasAdvanced($before, null));
+        self::assertTrue(RunnerMigrationPort::hasAdvanced(null, $before));
+    }
+
     public function testHeartbeatKeepsBeatingWhileTheExecutorIsBlocked(): void
     {
         if (!LeaseHeartbeat::supported()) {

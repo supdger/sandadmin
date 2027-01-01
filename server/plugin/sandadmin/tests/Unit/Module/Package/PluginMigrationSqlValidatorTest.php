@@ -48,13 +48,15 @@ final class PluginMigrationSqlValidatorTest extends TestCase
                 CONSTRAINT fk_sand_alpha_items_parent FOREIGN KEY (parent_id) REFERENCES sand_alpha_items (id)
             );
             ALTER TABLE sand_alpha_items ADD COLUMN note text;
+            ALTER TABLE sand_alpha_items ADD CONSTRAINT ck_note CHECK (length(note) > 0 AND (id > 0 OR lower(note) IN ('a', 'b')));
+            ALTER TABLE sand_alpha_items ADD CONSTRAINT fk_self FOREIGN KEY (parent_id) REFERENCES sand_alpha_items (id) ON DELETE CASCADE;
             CREATE UNIQUE INDEX uk_sand_alpha_items_title ON sand_alpha_items (title);
             COMMENT ON TABLE sand_alpha_items IS 'mentions sand_system_user and GRANT inside a string';
             COMMENT ON COLUMN sand_alpha_items.title IS 'DROP TABLE sand_system_user inside a string';
             SQL;
         yield 'postgres' => [
             MigrationDialect::Postgres,
-            $create . "\nDROP INDEX IF EXISTS uk_sand_alpha_items_title CASCADE;\n",
+            $create . "\nDROP INDEX IF EXISTS uk_sand_alpha_items_title;\n",
         ];
         yield 'mysql' => [
             MigrationDialect::Mysql,
@@ -143,6 +145,40 @@ final class PluginMigrationSqlValidatorTest extends TestCase
 
         self::assertNotSame([], $problems);
         self::assertStringContainsString('forbidden', implode("\n", $problems));
+    }
+
+    /** @return iterable<string, array{MigrationDialect, string, string}> */
+    public static function indirectEffects(): iterable
+    {
+        $pg = MigrationDialect::Postgres;
+        $mysql = MigrationDialect::Mysql;
+        $function = 'outside the allowed list';
+        yield 'default advances host sequence' => [$pg, "ALTER TABLE sand_alpha_items ADD COLUMN n bigint DEFAULT nextval('sand_system_user_id_seq');", $function];
+        yield 'numeric argument call' => [$pg, 'ALTER TABLE sand_alpha_items ADD COLUMN n int DEFAULT lo_unlink(1);', $function];
+        yield 'quoted call' => [$pg, 'ALTER TABLE sand_alpha_items ADD CONSTRAINT c CHECK ("host_fn"(id));', $function];
+        yield 'qualified call' => [$pg, 'ALTER TABLE sand_alpha_items ADD CONSTRAINT c CHECK (public.lower(note) = note);', $function];
+        yield 'conversion call' => [$pg, 'ALTER TABLE sand_alpha_items ALTER COLUMN note TYPE text USING host_fn(note);', $function];
+        yield 'index expression' => [$pg, 'CREATE INDEX ix_sand_alpha_items_x ON sand_alpha_items (host_fn(note));', $function];
+        yield 'subquery' => [$pg, 'ALTER TABLE sand_alpha_items ADD CONSTRAINT c CHECK (id IN (SELECT id FROM sand_system_user));', 'subquery'];
+        yield 'table cascade' => [$pg, 'DROP TABLE sand_alpha_items CASCADE;', 'CASCADE'];
+        yield 'column cascade' => [$pg, 'ALTER TABLE sand_alpha_items DROP COLUMN note CASCADE;', 'CASCADE'];
+        yield 'foreign engine' => [$mysql, "CREATE TABLE sand_alpha_items (id INT) ENGINE=MERGE UNION=(sand_system_user);", 'forbidden'];
+        yield 'csv engine' => [$mysql, 'CREATE TABLE sand_alpha_items (id INT) ENGINE CSV;', 'InnoDB'];
+        yield 'file location' => [$mysql, "CREATE TABLE sand_alpha_items (id INT) DATA DIRECTORY='/tmp';", 'directory'];
+    }
+
+    #[DataProvider('indirectEffects')]
+    public function testIndirectEffectOutsidePluginIsRejected(MigrationDialect $dialect, string $sql, string $expected): void
+    {
+        self::assertStringContainsString($expected, implode("\n", $this->problems($sql, $dialect)));
+    }
+
+    public function testMysqlColumnAndIndexOptionsPass(): void
+    {
+        $sql = 'CREATE TABLE sand_alpha_items (id INT NOT NULL, title varchar(64), kind ENUM(\'a\',\'b\'), price DECIMAL(10,2),'
+            . ' UNIQUE KEY uk_title (title(20)), KEY ix_kind (kind, price)) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;';
+
+        self::assertSame([], $this->problems($sql, MigrationDialect::Mysql));
     }
 
     public function testPostgresStatementBoundaryUsesPostgresStringRules(): void

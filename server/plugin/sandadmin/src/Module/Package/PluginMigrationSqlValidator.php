@@ -22,6 +22,30 @@ final class PluginMigrationSqlValidator
 {
     private const NAME_PATTERN = '/^[a-z0-9_]+$/';
 
+    /** 可以直接跟括号的语法词与带长度的类型；不在这两张表里的一律当作函数调用拒绝。 */
+    private const SYNTAX_WORDS = [
+        'CHECK', 'KEY', 'UNIQUE', 'INDEX', 'IN', 'AND', 'OR', 'NOT', 'AS', 'DEFAULT', 'WITH', 'WHERE', 'INCLUDE',
+        'USING', 'WHEN', 'THEN', 'ELSE', 'BETWEEN', 'LIKE', 'IS', 'ANY', 'ALL', 'DISTINCT', 'ADD', 'SET', 'ENUM',
+        'IDENTITY', 'BY', 'HASH', 'RANGE', 'LIST', 'COLUMNS', 'THAN', 'PARTITION',
+        'BTREE', 'GIN', 'GIST', 'SPGIST', 'BRIN', 'HNSW', 'IVFFLAT',
+        'VARCHAR', 'CHAR', 'CHARACTER', 'VARYING', 'NUMERIC', 'DECIMAL', 'TIMESTAMP', 'TIMESTAMPTZ', 'TIME', 'TIMETZ',
+        'DATETIME', 'INTERVAL', 'BIT', 'VARBIT', 'FLOAT', 'DOUBLE', 'BINARY', 'VARBINARY', 'TEXT', 'BLOB', 'YEAR',
+        'TINYINT', 'SMALLINT', 'MEDIUMINT', 'INT', 'INTEGER', 'BIGINT', 'VECTOR', 'HALFVEC', 'SPARSEVEC',
+    ];
+
+    /** 只依赖入参、不读写其他对象的内置函数。 */
+    private const PURE_FUNCTIONS = [
+        'CURRENT_TIMESTAMP', 'CURRENT_TIME', 'LOCALTIME', 'LOCALTIMESTAMP', 'NOW', 'CLOCK_TIMESTAMP', 'UTC_TIMESTAMP',
+        'LOWER', 'UPPER', 'LENGTH', 'CHAR_LENGTH', 'OCTET_LENGTH', 'TRIM', 'BTRIM', 'LTRIM', 'RTRIM', 'SUBSTRING', 'SUBSTR',
+        'LEFT', 'RIGHT', 'CONCAT', 'REPLACE', 'COALESCE', 'NULLIF', 'IFNULL', 'IF', 'GREATEST', 'LEAST',
+        'ABS', 'ROUND', 'CEIL', 'FLOOR', 'MOD', 'DATE', 'DATE_TRUNC', 'EXTRACT', 'CAST', 'MD5', 'REGEXP_LIKE',
+        'JSON_VALID', 'JSON_TYPE', 'JSON_TYPEOF', 'JSONB_TYPEOF', 'JSON_LENGTH', 'JSON_ARRAY_LENGTH', 'JSONB_ARRAY_LENGTH',
+        'JSON_EXTRACT', 'JSON_UNQUOTE', 'JSON_ARRAY', 'JSON_OBJECT', 'TO_TSVECTOR', 'GEN_RANDOM_UUID', 'UUID', 'UUID_TO_BIN',
+    ];
+
+    /** 这些词后面的名字是表名、索引名或约束名，名字后的括号是列清单。 */
+    private const NAME_LEADERS = ['TABLE', 'EXISTS', 'ON', 'ONLY', 'REFERENCES', 'KEY', 'INDEX', 'UNIQUE'];
+
     private function __construct(
         private readonly string $tablePrefix,
         private readonly MigrationDialect $dialect,
@@ -85,12 +109,67 @@ final class PluginMigrationSqlValidator
         }
 
         return match (self::word($tokens, 0)) {
-            'CREATE' => $this->createProblem($tokens),
-            'ALTER' => $this->alterProblem($tokens),
-            'DROP' => $this->dropProblem($tokens),
+            'CREATE' => $this->createProblem($tokens) ?? $this->reachProblem($tokens),
+            'ALTER' => $this->alterProblem($tokens) ?? $this->reachProblem($tokens),
+            'DROP' => $this->dropProblem($tokens) ?? $this->reachProblem($tokens),
             'COMMENT' => $this->commentProblem($tokens),
             default => 'forbidden migration operation: ' . self::operationName($tokens),
         };
+    }
+
+    /**
+     * 目标表合法仍可能经表达式、级联或存储选项影响别的对象。
+     *
+     * @param list<SqlToken> $tokens
+     */
+    private function reachProblem(array $tokens): ?string
+    {
+        foreach ($tokens as $index => $token) {
+            $word = self::word($tokens, $index);
+            if ($word === 'SELECT') {
+                return 'subquery is forbidden in plugin migrations';
+            }
+            if ($word === 'CASCADE' && !in_array(self::word($tokens, $index - 1), ['DELETE', 'UPDATE'], true)) {
+                return 'CASCADE is forbidden outside foreign key actions';
+            }
+            if (in_array($word, ['DATA', 'INDEX'], true) && self::isWord($tokens, $index + 1, 'DIRECTORY')) {
+                return 'storage directory option is forbidden';
+            }
+            if ($this->dialect === MigrationDialect::Mysql && $word === 'ENGINE') {
+                $engine = self::word($tokens, self::isSymbol($tokens, $index + 1, '=') ? $index + 2 : $index + 1);
+                if ($engine !== 'INNODB') {
+                    return 'only the InnoDB storage engine is allowed';
+                }
+            }
+            if (self::isSymbol($tokens, $index + 1, '(') && !$this->isCallAllowed($tokens, $index)) {
+                return 'expression calls a function outside the allowed list: ' . $token['text'];
+            }
+        }
+
+        return null;
+    }
+
+    /** @param list<SqlToken> $tokens */
+    private function isCallAllowed(array $tokens, int $index): bool
+    {
+        if (!in_array($tokens[$index]['kind'], ['word', 'ident'], true)) {
+            return true;
+        }
+        if (self::isSymbol($tokens, $index - 1, '.')) {
+            return false;
+        }
+        $word = self::word($tokens, $index);
+        if ($word !== null && (in_array($word, self::SYNTAX_WORDS, true) || in_array($word, self::PURE_FUNCTIONS, true))) {
+            return true;
+        }
+        if (in_array(self::word($tokens, $index - 1), self::NAME_LEADERS, true)) {
+            return true;
+        }
+
+        // MySQL 索引列的前缀长度，如 title(20)；PostgreSQL 没有这种写法，不能放过只带数字的函数
+        return $this->dialect === MigrationDialect::Mysql
+            && preg_match('/^\d+$/', $tokens[$index + 2]['text'] ?? '') === 1
+            && self::isSymbol($tokens, $index + 3, ')');
     }
 
     /**

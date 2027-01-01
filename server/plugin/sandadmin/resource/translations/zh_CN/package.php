@@ -56,6 +56,7 @@ return [
     'journal_registry_restore_failed' => '插件账本恢复失败 {{app}}：{{message}}',
     'journal_registry_restore_mismatch' => '快照写回后校验不一致',
     'journal_rollback_mark_failed' => 'journal 回滚标记更新失败，需人工核查：{{message}}',
+    'executor_legacy_route_upgrade' => '插件 {{app}} 使用旧式路由，不支持直接升级；请保留数据卸载后再安装新版本',
     'journal_not_closed' => 'journal 未能结案',
     'journal_unparseable' => 'journal 无法解析，留待人工核查：{{file}}',
     'journal_residue_unconfirmed' => '有未确认的残留，需人工核查：{{residue}}',

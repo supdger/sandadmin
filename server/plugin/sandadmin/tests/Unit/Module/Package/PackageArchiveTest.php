@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Module\Package;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Package\PackageArchive;
@@ -655,6 +656,50 @@ final class PackageArchiveTest extends TestCase
         self::assertNull($seen['manifest']);
         self::assertStringContainsString('migrations', implode("\n", $seen['problems']));
         self::assertSame(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $seen['error_code']);
+    }
+
+    /** @return iterable<string, array{mixed}> */
+    public static function invalidMigrations(): iterable
+    {
+        $directory = 'database/migrations';
+        yield '不是对象' => ['database/migrations'];
+        yield '布尔值' => [true];
+        yield '缺目录表' => [['namespace' => 'sand-hello']];
+        yield '目录表是列表' => [['directories' => [$directory]]];
+        yield '未知方言' => [['directories' => ['pgsql' => $directory, 'mysql' => $directory, 'oracle' => $directory]]];
+        yield '少声明一种数据库' => [['directories' => ['pgsql' => $directory]]];
+        yield '目录越界' => [['directories' => ['pgsql' => 'database/migrations/../../app', 'mysql' => $directory]]];
+        yield '目录不存在' => [['directories' => ['pgsql' => $directory . '/pgsql', 'mysql' => $directory]]];
+        yield '命名空间类型错误' => [['namespace' => 1, 'directories' => ['pgsql' => $directory, 'mysql' => $directory]]];
+    }
+
+    #[DataProvider('invalidMigrations')]
+    public function testInvalidMigrationsDeclarationRejected(mixed $declaration): void
+    {
+        $seen = $this->inspectMigrations($declaration);
+
+        self::assertNull($seen['manifest']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID, $seen['error_code']);
+    }
+
+    public function testValidMigrationsDeclarationAllowed(): void
+    {
+        $directory = 'database/migrations';
+        $seen = $this->inspectMigrations(['namespace' => 'sand-hello', 'directories' => ['pgsql' => $directory, 'mysql' => $directory]]);
+
+        self::assertSame([], $seen['problems']);
+    }
+
+    /** @return array{manifest: mixed, payload: ?string, problems: list<string>, error_code: ?string} */
+    private function inspectMigrations(mixed $declaration): array
+    {
+        $file = $this->zip('migrations-' . bin2hex(random_bytes(4)));
+        PackageKit::fixtureZip($file, 'sand-hello', PackageKit::fixtureManifest('sand-hello', ['migrations' => $declaration]), [
+            'plugin/sand-hello/database/migrations/0001_init.sql' => 'create table t(id int)',
+            'plugin/sand-hello/database/migrations/schema-contract.json' => '{}',
+        ]);
+
+        return PackageArchive::inspect($file, null);
     }
 
     public function testManifestEmptyMigrationsFieldAllowed(): void

@@ -22,6 +22,8 @@ use Sandadmin\Infra\AssemblySwitch;
  */
 final class FileAssemblyPort implements AssemblyPort
 {
+    private const SIGNED_HOST_PROBLEM = 'host has signed assembly enabled; package activation here would not be loaded by it';
+
     public function __construct(
         private readonly string $assemblyDir,
         private readonly ?string $liveRoot = null,
@@ -42,6 +44,9 @@ final class FileAssemblyPort implements AssemblyPort
 
     public function sealCurrent(string $repoRoot): void
     {
+        if ($this->isSignedHost()) {
+            throw new LifecycleException(ErrorCodeRegistry::ASSEMBLY_MISMATCH, 'assembly', [self::SIGNED_HOST_PROBLEM]);
+        }
         if ($this->liveRoot === null || HostGeneration::resolve($this->liveRoot . '/server', $this->pluginRoot) !== null) {
             return;
         }
@@ -55,6 +60,13 @@ final class FileAssemblyPort implements AssemblyPort
         } finally {
             $this->releasePublisherLock($lock);
         }
+    }
+
+    /** 启用签名装配的宿主只认随包签名代次，这里发布的产物它不会读，不能报成功。 */
+    private function isSignedHost(): bool
+    {
+        return $this->liveRoot !== null
+            && AssemblySwitch::read($this->liveRoot . '/server', $this->liveRoot . '/server/plugin/sandadmin')->enabled === true;
     }
 
     public function currentReleaseId(): ?string
@@ -74,10 +86,8 @@ final class FileAssemblyPort implements AssemblyPort
 
     public function buildCandidate(string $repoRoot): AssemblyReceipt
     {
-        if ($this->liveRoot !== null
-            && AssemblySwitch::read($this->liveRoot . '/server', $this->liveRoot . '/server/plugin/sandadmin')->enabled === true) {
-            // 启用签名装配的宿主只认随包签名代次，这里发布的产物它不会读，不能报成功
-            return new AssemblyReceipt(false, null, $this->currentReleaseId(), null, false, ['host has signed assembly enabled; package activation here would not be loaded by it'], ErrorCodeRegistry::ASSEMBLY_MISMATCH);
+        if ($this->isSignedHost()) {
+            return new AssemblyReceipt(false, null, $this->currentReleaseId(), null, false, [self::SIGNED_HOST_PROBLEM], ErrorCodeRegistry::ASSEMBLY_MISMATCH);
         }
         $render = ContractBuild::build($repoRoot, write: false, pluginRoot: $this->pluginRoot($repoRoot), compareExisting: false);
         if ($render['result'] !== 'ok') {

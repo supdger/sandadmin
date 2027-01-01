@@ -706,6 +706,12 @@ final class PackageExecutor
         }
 
         try {
+            $this->assemblyPort->sealCurrent($this->repoRoot);
+        } catch (LifecycleException $error) {
+            return $this->fail($app, $current, $error->stage, $error->problems, false, $error->errorCode);
+        }
+
+        try {
             $id = $journal->begin('uninstall', $app, 'keep', $pluginPath, $snapshot);
             $journal->bindRequest($id, $task?->publicId, $lease->fenceToken);
         } catch (\Throwable $error) {
@@ -725,7 +731,6 @@ final class PackageExecutor
                 }
                 $this->transition($journal, $id, $guard, $app, PluginState::Uninstalling, ['last_request_id' => $task?->id]);
             }
-            $this->assemblyPort->sealCurrent($this->repoRoot);
             $journal->setPaths($id, backup: $backup);
             SafeFs::moveGuarded($pluginPath, $backup, [$this->pluginDir], [$this->workDir]);
             $journal->recordFileStep($id, 'backup', $backup, 'committed');
@@ -1117,19 +1122,18 @@ final class PackageExecutor
             return false;
         }
         $receiptCommitted = false;
+        $unconfirmed = false;
         $receiptNamespace = null;
         foreach ($entry['migration_receipts'] as $receipt) {
             if (is_string($receipt['namespace'] ?? null) && $receipt['namespace'] !== '') {
                 $receiptNamespace = $receipt['namespace'];
             }
-            if (($receipt['unconfirmed_residue'] ?? false) === true) {
-                return true;
-            }
+            $unconfirmed = $unconfirmed || ($receipt['unconfirmed_residue'] ?? false) === true;
             $receiptCommitted = $receiptCommitted
                 || (($receipt['succeeded'] ?? false) === true && ($receipt['applied_versions'] ?? []) !== []);
         }
         // 没走到迁移这一步，账本里的版本都是此前安装留下的
-        if (!$receiptCommitted && !in_array('migrating', $entry['steps'], true)) {
+        if (!$receiptCommitted && !$unconfirmed && !in_array('migrating', $entry['steps'], true)) {
             return false;
         }
 
@@ -1138,33 +1142,42 @@ final class PackageExecutor
         if ($this->migrationPort instanceof RunnerMigrationPort) {
             [$namespace, $connectionName] = $this->journalMigrationContext($entry, $receiptNamespace);
             if ($namespace !== null) {
-                $this->abortRolledBackMigration($this->migrationPort, $guard, $entry, $namespace, $connectionName);
+                $current = $this->settleMigration($this->migrationPort, $guard, $entry, $namespace, $connectionName);
                 $inspection = $this->migrationPort->inspectAppliedMigrations($namespace, $connectionName);
-                if ($inspection['committed'] !== false) {
+                if ($unconfirmed || $inspection['committed'] === null) {
                     return true;
                 }
 
-                return false;
+                return $inspection['committed'] && RunnerMigrationPort::hasAdvanced($entry['migration_boundary'], $current);
             }
         }
 
-        return $receiptCommitted;
+        return $receiptCommitted || $unconfirmed;
     }
 
     /**
-     * 进程死在 PostgreSQL 迁移事务内时库里已自动回滚，只剩未结案意图；在迁移锁内核实后结案，
-     * 否则它会挡住此后所有迁移。核实不了就保持原样，由调用方按结果不明处理。
+     * 中断留下的未结案意图会挡住此后所有迁移；在迁移锁内核实后结案，并读出此刻的已应用版本。
+     * 核实不了就保持原样，由调用方按结果不明处理。
      *
      * @param JournalEntry $entry
+     * @return ?array{database: string, versions: list<string>}
      */
-    private function abortRolledBackMigration(RunnerMigrationPort $port, LifecycleLockGuard $guard, array $entry, string $namespace, string $connectionName): void
+    private function settleMigration(RunnerMigrationPort $port, LifecycleLockGuard $guard, array $entry, string $namespace, string $connectionName): ?array
     {
         $pluginPath = $entry['plugin'] ?? '';
         try {
             $guard->enterMigration($port, $connectionName);
-            $port->abortRolledBack($namespace, $pluginPath, $connectionName);
+            try {
+                $port->settleAttempts($namespace, $pluginPath, $connectionName);
+            } catch (\Throwable $error) {
+                error_log('migration attempt left open: ' . $namespace . ' ' . $error->getMessage());
+            }
+
+            return $port->migrationBoundary($namespace, $connectionName);
         } catch (\Throwable $error) {
-            error_log('migration attempt left open: ' . $namespace . ' ' . $error->getMessage());
+            error_log('migration lock unavailable: ' . $namespace . ' ' . $error->getMessage());
+
+            return null;
         } finally {
             $guard->leaveMigration($port, $connectionName);
         }
@@ -1376,6 +1389,16 @@ final class PackageExecutor
             }
         }
 
+        // 旧式路由文件不进代次；换目录后中断，旧代次会找不到它而让宿主起不来
+        if ($kind === 'upgrade' && is_file($pluginPath . '/config/route.php') && !is_file($pluginPath . '/contract/openapi.yaml')) {
+            return $this->fail($app, $manifest->version, 'gate', [PackageText::message('executor_legacy_route_upgrade', ['app' => $app])], $shaOk, ErrorCodeRegistry::ASSEMBLY_MISMATCH);
+        }
+        try {
+            $this->assemblyPort->sealCurrent($this->repoRoot);
+        } catch (LifecycleException $error) {
+            return $this->fail($app, $manifest->version, $error->stage, $error->problems, $shaOk, $error->errorCode);
+        }
+
         try {
             $id = $journal->begin($kind, $app, 'keep', $pluginPath, $this->registry->snapshot($app));
             $journal->bindRequest($id, $task?->publicId, $lease->fenceToken);
@@ -1447,7 +1470,6 @@ final class PackageExecutor
             }
 
             $stage = 'place';
-            $this->assemblyPort->sealCurrent($this->repoRoot);
             if ($kind === 'upgrade' && is_dir($pluginPath)) {
                 $journal->setPaths($id, backup: $backup);
                 SafeFs::moveGuarded($pluginPath, $backup, [$this->pluginDir], [$this->workDir]);
@@ -1470,6 +1492,9 @@ final class PackageExecutor
                 $connectionName = is_string($rawManifest['connection'] ?? null) ? $rawManifest['connection'] : 'default';
                 $guard->enterMigration($migrationPort, $connectionName);
                 try {
+                    if ($migrationPort instanceof RunnerMigrationPort) {
+                        $journal->recordBoundary($id, $migrationPort->migrationBoundary($namespace, $connectionName));
+                    }
                     $journal->mark($id, 'migrating');
                     $migReceipt = $migrationPort->migrate($app, $namespace, $pluginPath, $this->dbDriver, [
                         'kind' => $kind,

@@ -15,7 +15,7 @@ use Sandadmin\Infra\File\SafeFs;
  * 账本、契约恢复到动作前同一代，任一步无法确认就保留 journal。
  * 有未确认残留（如 MySQL DDL 已隐式提交）的 journal 不自动动目录和账本，也不结案。
  *
- * @phpstan-type JournalEntry array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, ledger_version: ?int, operation_id: mixed, directory_fingerprint: mixed, request_public_id: ?string, fence_token: ?int, release_id: ?string, previous_release_id: ?string, migration_receipts: list<array<string, mixed>>, file_receipts: list<array<string, mixed>>, assembly_receipt: ?array<string, mixed>, unconfirmed_residue: list<string>}
+ * @phpstan-type JournalEntry array{kind: string, app: string, data_policy: string, steps: list<string>, staged: ?string, backup: ?string, plugin: ?string, registry_snapshot: mixed, ledger_version: ?int, operation_id: mixed, directory_fingerprint: mixed, request_public_id: ?string, fence_token: ?int, release_id: ?string, previous_release_id: ?string, migration_boundary: mixed, migration_receipts: list<array<string, mixed>>, file_receipts: list<array<string, mixed>>, assembly_receipt: ?array<string, mixed>, unconfirmed_residue: list<string>}
  * @phpstan-type JournalOutcome array{status: string, notes: list<string>, problems: list<string>, entry: ?JournalEntry}
  */
 final class PackageJournal
@@ -51,6 +51,7 @@ final class PackageJournal
             'fence_token' => null,
             'release_id' => null,
             'previous_release_id' => null,
+            'migration_boundary' => null,
             'migration_receipts' => [],
             'file_receipts' => [],
             'assembly_receipt' => null,
@@ -83,6 +84,14 @@ final class PackageJournal
         if ($status === 'unknown') {
             $data['unconfirmed_residue'][] = 'file:' . $action . ':' . $path;
         }
+        $this->write($id, $data);
+    }
+
+    /** @param ?array{database: string, versions: list<string>} $boundary 迁移前该库已应用的版本；读不出为 null */
+    public function recordBoundary(string $id, ?array $boundary): void
+    {
+        $data = $this->require($id);
+        $data['migration_boundary'] = $boundary;
         $this->write($id, $data);
     }
 
@@ -989,6 +998,7 @@ final class PackageJournal
             'fence_token' => is_int($data['fence_token'] ?? null) ? $data['fence_token'] : null,
             'release_id' => is_string($data['release_id'] ?? null) ? $data['release_id'] : null,
             'previous_release_id' => is_string($data['previous_release_id'] ?? null) ? $data['previous_release_id'] : null,
+            'migration_boundary' => $data['migration_boundary'] ?? null,
             'migration_receipts' => self::receipts($data['migration_receipts'] ?? null),
             'file_receipts' => self::receipts($data['file_receipts'] ?? null),
             'assembly_receipt' => self::receipts([$data['assembly_receipt'] ?? null])[0] ?? null,
