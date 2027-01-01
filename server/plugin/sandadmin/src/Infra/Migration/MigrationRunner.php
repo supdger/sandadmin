@@ -598,7 +598,10 @@ final class MigrationRunner
                         : '';
                     $file = $version !== '' ? ($filesByVersion[$version] ?? null) : null;
                     if (!$file instanceof MigrationFile) {
-                        throw new MigrationConsistencyException("旧账本版本 {$rawVersion} 无法对照可信迁移文件，禁止接管");
+                        throw new MigrationConsistencyException(
+                            "旧账本版本 {$rawVersion} 无法对照可信迁移文件，禁止接管；"
+                            . '含 0015–0040 历史的旧库须在携带冻结迁移的源码树上接管'
+                        );
                     }
                     $logicalName = substr($file->name, 0, -4);
                     if (!in_array($rawVersion, [$version, $file->name, $logicalName], true)) {
@@ -624,6 +627,17 @@ final class MigrationRunner
                 $adoptionFiles = array_slice($historicalFiles, 0, count($actualVersions));
                 $file = $adoptionFiles[count($adoptionFiles) - 1];
                 $terminalVersion = $file->version;
+                if ($terminalVersion >= MigrationLedger::HOST_EXPAND_FROM) {
+                    // 0042 起改用新命名空间记账，旧形账本不可能由正常升级走到这里
+                    throw new MigrationConsistencyException(
+                        "旧账本只支持接管到 0041，当前已记到 {$terminalVersion}，未做任何写入"
+                    );
+                }
+            }
+            if ($terminalVersion !== '0001' && !$this->journal->acceptsPrefixAdoption()) {
+                throw new MigrationConsistencyException(
+                    '意图表由旧版本创建，只能登记 0001 基线接管；多版本旧账本不在自动接管范围，未做任何写入'
+                );
             }
             $schema = $this->requireVerifiedSchema('host');
             $target = $this->protectedTarget();
@@ -877,16 +891,17 @@ final class MigrationRunner
         $stepCount = $this->stepCount($file, $direction);
         $filename = $direction === 'up' ? $file->name : (string) $file->downName;
         $checksum = $direction === 'up' ? $file->checksum : $file->downChecksum();
-        if ($file->namespace !== 'host') {
-            $ownershipScope = $this->ownershipScopeFor($file->namespace)
-                ->withOwnedObjects($schema->ownershipObjectKeys($file->namespace));
-            PluginMigrationSqlValidator::assertAllowed(
-                $direction === 'up' ? $file->sql() : $file->downSql(),
-                $ownershipScope,
-                $this->dialect(),
-                $this->pluginRuntimeTargetVerifier($ownershipScope),
-            );
+        $isPlugin = $file->namespace !== 'host';
+        $ownershipScope = $this->ownershipScopeFor($file->namespace);
+        if ($isPlugin) {
+            $ownershipScope = $ownershipScope->withOwnedObjects($schema->ownershipObjectKeys($file->namespace));
         }
+        $statements = PluginMigrationSqlValidator::assertAllowed(
+            $direction === 'up' ? $file->sql() : $file->downSql(),
+            $ownershipScope,
+            $this->dialect(),
+            $isPlugin ? $this->pluginRuntimeTargetVerifier($ownershipScope) : null,
+        );
         $attempt = MigrationAttempt::prepared(
             $batchId,
             $file->namespace,
@@ -913,17 +928,19 @@ final class MigrationRunner
         $this->assertProtectedSession();
 
         return $this->dialect() === MigrationDialect::Postgres
-            ? $this->applyPostgres($file, $direction, $attempt, $schema)
-            : $this->applyMysql($file, $direction, $attempt, $schema);
+            ? $this->applyPostgres($file, $direction, $statements, $attempt, $schema)
+            : $this->applyMysql($file, $direction, $statements, $attempt, $schema);
     }
 
-    /** @param 'up'|'down' $direction */
-    private function applyPostgres(MigrationFile $file, string $direction, MigrationAttempt $attempt, MigrationSchema $schema): int
+    /**
+     * @param 'up'|'down' $direction
+     * @param list<string> $statements 已通过校验的语句，数据库只接收这一份
+     */
+    private function applyPostgres(MigrationFile $file, string $direction, array $statements, MigrationAttempt $attempt, MigrationSchema $schema): int
     {
         $start = microtime(true);
         $filename = $direction === 'up' ? $file->name : (string) $file->downName;
         $checksum = $direction === 'up' ? $file->checksum : $file->downChecksum();
-        $sql = $direction === 'up' ? $file->sql() : $file->downSql();
         $status = $direction === 'up' ? 'applied' : 'rolled_back';
         $protectedTable = $this->protectedDownTable($file, $direction);
         $this->conn->beginTransaction();
@@ -939,9 +956,9 @@ final class MigrationRunner
             }
             $foreignBefore = $this->foreignObjectSnapshot($file);
             if ($file->backfillDirection === $direction) {
-                $this->execNative($file->backfillSql());
+                $this->execStatements(SqlStatementSplitter::split($file->backfillSql(), $this->dialect()));
             }
-            $this->execNative($sql);
+            $this->execStatements($statements);
             $this->assertForeignObjectsUnchanged($file, $foreignBefore);
             $this->ledger->ensureTable();
             $terminalVersion = $direction === 'up' ? $file->version : $this->previousVersion($file->namespace, $file->version);
@@ -980,13 +997,15 @@ final class MigrationRunner
         }
     }
 
-    /** @param 'up'|'down' $direction */
-    private function applyMysql(MigrationFile $file, string $direction, MigrationAttempt $attempt, MigrationSchema $schema): int
+    /**
+     * @param 'up'|'down' $direction
+     * @param list<string> $statements 已通过校验的语句，数据库只接收这一份
+     */
+    private function applyMysql(MigrationFile $file, string $direction, array $statements, MigrationAttempt $attempt, MigrationSchema $schema): int
     {
         $start = microtime(true);
         $filename = $direction === 'up' ? $file->name : (string) $file->downName;
         $checksum = $direction === 'up' ? $file->checksum : $file->downChecksum();
-        $sql = $direction === 'up' ? $file->sql() : $file->downSql();
         $status = $direction === 'up' ? 'applied' : 'rolled_back';
         $completed = 0;
         try {
@@ -1014,11 +1033,11 @@ final class MigrationRunner
                 }
                 $foreignBefore = $this->foreignObjectSnapshot($file);
                 if ($file->backfillDirection === $direction) {
-                    foreach (SqlStatementSplitter::split($file->backfillSql()) as $backfillStatement) {
+                    foreach (SqlStatementSplitter::split($file->backfillSql(), $this->dialect()) as $backfillStatement) {
                         $this->executeMysqlBackfillStatement($backfillStatement, $attempt, $completed);
                     }
                 }
-                foreach (SqlStatementSplitter::split($sql) as $statement) {
+                foreach ($statements as $statement) {
                     if ($this->isMysqlDataStatement($statement)) {
                         $this->executeMysqlBackfillStatement($statement, $attempt, $completed);
                     } else {
@@ -1106,9 +1125,9 @@ final class MigrationRunner
             return 1;
         }
         $sql = $direction === 'up' ? $file->sql() : $file->downSql();
-        $count = count(SqlStatementSplitter::split($sql));
+        $count = count(SqlStatementSplitter::split($sql, $this->dialect()));
         if ($file->backfillDirection === $direction) {
-            $count += count(SqlStatementSplitter::split($file->backfillSql()));
+            $count += count(SqlStatementSplitter::split($file->backfillSql(), $this->dialect()));
         }
         $isBaseline = $file->namespace === 'host' && $file->version === '0001';
         if ($isBaseline || !$this->ledger->exists()) {
@@ -2273,6 +2292,8 @@ final class MigrationRunner
             }
             $this->conn->executeStatement('SET search_path TO ' . $pgSchema);
             $this->conn->executeStatement("SET lock_timeout = '5s'");
+            // 词法按标准字符串切分引号，会话不一致时语句边界会偏移
+            $this->conn->executeStatement('SET standard_conforming_strings = on');
 
             return;
         }
@@ -2301,6 +2322,9 @@ final class MigrationRunner
         if (in_array('STRICT_ALL_TABLES', $enabledModes, true)) {
             $enabledModes[] = 'STRICT_TRANS_TABLES';
         }
+        if (array_intersect(['NO_BACKSLASH_ESCAPES', 'ANSI_QUOTES', 'ANSI'], $enabledModes) !== []) {
+            throw new MigrationException('MySQL 迁移会话不得启用 NO_BACKSLASH_ESCAPES 或 ANSI_QUOTES，语句边界会偏移');
+        }
         $missingModes = array_values(array_diff(MigrationDialect::MYSQL_REQUIRED_SQL_MODES, $enabledModes));
         if ($missingModes !== []) {
             throw new MigrationException(
@@ -2320,6 +2344,14 @@ final class MigrationRunner
     {
         return $value === 1 || $value === '1' || $value === true
             || $value === 'ON' || $value === 'on';
+    }
+
+    /** @param list<string> $statements */
+    private function execStatements(array $statements): void
+    {
+        foreach ($statements as $statement) {
+            $this->execNative($statement);
+        }
     }
 
     private function execNative(string $sql): void

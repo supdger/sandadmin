@@ -257,11 +257,7 @@ function executeReferenceSql(Doctrine\DBAL\Connection $conn, MigrationDialect $d
         throw new RuntimeException('参考目标必须使用 PDO 连接');
     }
     $native->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
-    if ($dialect === MigrationDialect::Postgres) {
-        $native->exec($sql);
-        return;
-    }
-    foreach (SqlStatementSplitter::split($sql) as $statement) {
+    foreach (SqlStatementSplitter::split($sql, $dialect) as $statement) {
         $native->exec($statement);
     }
 }

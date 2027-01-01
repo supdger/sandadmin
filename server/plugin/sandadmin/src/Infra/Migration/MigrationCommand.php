@@ -23,6 +23,8 @@ use Sandadmin\Infra\Migration\Exception\MigrationFailedException;
  */
 final class MigrationCommand
 {
+    private const CONTRACT_SCHEMA = 'public';
+
     /** @param list<string> $argv */
     public static function main(array $argv, string $serverRoot): int
     {
@@ -63,11 +65,9 @@ final class MigrationCommand
             }
 
             $namespace = $options['namespace'] ?? 'host';
-            if ($command === 'reconcile' && isset($options['adopt-legacy-baseline']) && $namespace !== 'host') {
-                throw new \InvalidArgumentException('adopt-legacy-baseline 只允许用于 host 命名空间');
-            }
-            if ($namespace !== 'host' && !isset($options['connection'])) {
-                throw new \InvalidArgumentException('插件迁移必须使用已登记的独立插件迁移连接，禁止 --dsn 或宿主环境凭据回落');
+            if ($namespace !== 'host') {
+                // 宿主配置还没有插件迁移连接与受限账号的登记方式，放行只会借用宿主凭据
+                throw new \InvalidArgumentException('迁移命令当前只支持 host 命名空间，插件迁移入口未开放');
             }
             $namedProvider = null;
             $provider = null;
@@ -113,20 +113,20 @@ final class MigrationCommand
                     $schemaName = $probedTarget['schema'];
                 }
                 $targetIdentity = $probedTarget['server_id'] . '/' . $probedTarget['database'];
-                if ($dialect === MigrationDialect::Postgres && !MigrationTarget::isValidPgSchema($schemaName)) {
-                    throw new \InvalidArgumentException("PostgreSQL schema 非法：{$schemaName}");
+                if ($dialect === MigrationDialect::Postgres && $schemaName !== self::CONTRACT_SCHEMA) {
+                    throw new \InvalidArgumentException(
+                        '结构契约只审定 PostgreSQL 的 public schema，拒绝迁移到 ' . $schemaName
+                    );
                 }
                 $dir = self::resolveMigrationsDir($baseDir, $dialect, $namespace);
                 $retiredRangeMap = [];
-                if ($namespace === 'host' && RetiredMigrationManifest::directoryNeedsManifest($dir)) {
+                if (RetiredMigrationManifest::directoryNeedsManifest($dir)) {
                     $retiredRangeMap['host'] = RetiredMigrationManifest::loadForDirectory($dir, $dialect)->ranges();
                 }
                 $catalog = MigrationCatalog::load([$namespace => $dir], $retiredRangeMap);
                 $actor = self::actor($environment);
                 $connectionName = $options['connection'] ?? 'dsn';
-                $target = $namespace === 'host'
-                    ? MigrationTarget::forHost($connectionName, $dialect, $targetIdentity, $dir, $schemaName, null, $expectedServerId, $expectedRole)
-                    : MigrationTarget::forPlugin($connectionName, $dialect, $targetIdentity, $namespace, $dir, $schemaName, null, null, $expectedServerId, $expectedRole);
+                $target = MigrationTarget::forHost($connectionName, $dialect, $targetIdentity, $dir, $schemaName, null, $expectedServerId, $expectedRole);
                 $runner = MigrationRunner::forTarget(
                     $conn,
                     $target,
@@ -145,9 +145,6 @@ final class MigrationCommand
                 }
                 if ($command === 'reconcile') {
                     if (isset($options['adopt-legacy-baseline'])) {
-                        if ($namespace !== 'host') {
-                            throw new \InvalidArgumentException('adopt-legacy-baseline 只允许用于 host 命名空间');
-                        }
                         $runner->adoptLegacyBaseline($options['recovery-point'] ?? '', $options['evidence'] ?? '');
                         echo "基线接管结案完成\n";
 
@@ -784,10 +781,11 @@ final class MigrationCommand
               reconcile --adopt-legacy-baseline --recovery-point=<ref> --evidence=<ref>
             选项：
               --dsn=<scheme://u:p@host:port/db>  常规连接串；down 禁止显式传入
-              --connection=<name>                已登记的宿主或插件命名迁移连接（与 --dsn 二选一）
-              --namespace=<ns>                   目标迁移命名空间，默认 host
-              --schema=<name>                    目标 schema（PostgreSQL 可选，默认 public）
-              --migrations=<dir>                 迁移目录，默认宿主或对应插件的 database/migrations
+              --connection=<name>                已登记的宿主命名迁移连接（与 --dsn 二选一）
+              --namespace=<ns>                   目标迁移命名空间，当前只支持 host
+              --schema=<name>                    目标 schema（PostgreSQL 只支持 public）
+              --migrations=<dir>                 迁移目录，默认宿主的 database/migrations
+            旧账本接管边界：只接管到 0041；含 0015–0040 历史时须在携带冻结迁移的源码树上执行。
             退出码：0 成功/一致；1 基础设施；2 用法；3 锁占用；4 不一致/开放意图/结果未知；
                     5 已知执行失败且开放意图保留；6 down 门禁拒绝
             TXT);

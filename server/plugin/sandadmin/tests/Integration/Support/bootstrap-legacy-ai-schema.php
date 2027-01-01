@@ -47,7 +47,7 @@ try {
             fwrite(STDERR, "legacy AI 冻结迁移不可读：{$name}\n");
             exit(1);
         }
-        foreach (SqlStatementSplitter::split($bytes) as $statement) {
+        foreach (SqlStatementSplitter::split($bytes, $dialect) as $statement) {
             $conn->executeStatement($statement);
         }
     }

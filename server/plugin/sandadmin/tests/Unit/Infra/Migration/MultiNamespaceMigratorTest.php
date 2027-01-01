@@ -1029,6 +1029,26 @@ final class MultiNamespaceMigratorTest extends TestCase
 
         self::assertSame(2, $code);
 
+        foreach (['status', 'diagnose'] as $command) {
+            $schemaConn = new MemoryMigrationConnection();
+            self::assertSame(2, MigrationCommand::execute(
+                ['migrate.php', $command, '--schema=tenant_a', '--dsn=pgsql://u:p@127.0.0.1:5432/app'],
+                dirname(__DIR__, 4),
+                new class ($schemaConn) implements MigrationConnectionProvider {
+                    public function __construct(private readonly Connection $conn)
+                    {
+                    }
+
+                    public function connect(string $dsn): Connection
+                    {
+                        return $this->conn;
+                    }
+                },
+                ['APP_ENV' => 'test'],
+            ), '结构契约未审定的 schema 必须在写入前拒绝');
+            self::assertSame([], $schemaConn->writes());
+        }
+
         $schemaOverrideCode = MigrationCommand::execute(
             [
                 'migrate.php',
@@ -1042,6 +1062,12 @@ final class MultiNamespaceMigratorTest extends TestCase
             ['APP_ENV' => 'test'],
         );
         self::assertSame(2, $schemaOverrideCode);
+        self::assertSame(2, MigrationCommand::execute(
+            ['migrate.php', 'up', '--connection=sand_alpha_mig', '--namespace=sand-alpha', '--recovery-point=rec-1'],
+            '/nonexistent-server-root',
+            null,
+            ['APP_ENV' => 'test'],
+        ), '插件迁移入口未开放，必须在读取连接配置前拒绝');
         $migrationOverrideCode = MigrationCommand::execute(
             [
                 'migrate.php',
@@ -1153,6 +1179,155 @@ final class MultiNamespaceMigratorTest extends TestCase
         );
     }
 
+    public function testRunnerSendsOnlyValidatedStatements(): void
+    {
+        $conn = $this->connectionWithHost();
+        $alphaDir = $this->buildPluginFixture('sand-alpha', 'sand_alpha_item');
+        $this->pluginRunner($conn, $alphaDir)->upgrade();
+
+        self::assertSame(
+            ["-- 迁移版本（release_version）：1.0.0\nCREATE TABLE sand_alpha_item (id int PRIMARY KEY)"],
+            array_slice($conn->sentStatements(), -1),
+        );
+    }
+
+    public function testRunnerRejectsStatementHiddenAfterCarriageReturn(): void
+    {
+        $conn = $this->connectionWithHost();
+        $alphaDir = $this->buildPluginFixture(
+            'sand-alpha',
+            'sand_alpha_item',
+            "-- 说明\rDROP TABLE sand_system_user;\n",
+        );
+        $sentBefore = $conn->sentStatements();
+        try {
+            $this->pluginRunner($conn, $alphaDir)->upgrade();
+            self::fail('CR 之后的语句必须参与校验');
+        } catch (MigrationException $error) {
+            self::assertStringContainsString('越界访问非所属表 sand_system_user', $error->getMessage());
+        }
+        self::assertSame($sentBefore, $conn->sentStatements());
+    }
+
+    public function testLegacyAdoptionBeyondExpandBoundaryIsRejectedBeforeWrite(): void
+    {
+        $this->assertAdoptionRejected('0042', true, '只支持接管到 0041');
+    }
+
+    public function testLegacyAdoptionWithOldJournalIsRejectedBeforeWrite(): void
+    {
+        $this->assertAdoptionRejected('0014', false, '意图表由旧版本创建');
+    }
+
+    public function testLegacyAdoptionWithoutFrozenSqlIsRejectedBeforeWrite(): void
+    {
+        $this->assertAdoptionRejected('0020', true, '须在携带冻结迁移的源码树上接管', $this->buildReleaseTree());
+    }
+
+    private function assertAdoptionRejected(
+        string $through,
+        bool $acceptsPrefix,
+        string $expected,
+        ?string $releaseDir = null,
+    ): void {
+        $sourceDir = dirname(__DIR__, 4) . '/database/migrations';
+        $dir = $releaseDir ?? $sourceDir;
+        $ranges = RetiredMigrationManifest::loadForDirectory($sourceDir, MigrationDialect::Postgres)->ranges();
+        $history = MigrationCatalog::load(['host' => $sourceDir], ['host' => $ranges])->historicalFilesForNamespace('host');
+        $catalog = MigrationCatalog::load(['host' => $dir], ['host' => $ranges]);
+        $conn = new MemoryMigrationConnection();
+        $checksums = [];
+        foreach ($history as $file) {
+            if ($file->version <= $through) {
+                $checksums[$file->version] = $file->checksum;
+            }
+        }
+        $conn->seedLegacyLedger($checksums, $acceptsPrefix);
+        $target = MigrationTarget::forHost('default', MigrationDialect::Postgres, 'pg-1/app', $dir);
+        $runner = MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('rec-legacy'), 'phpunit');
+        try {
+            $runner->adoptLegacyBaseline('rec-legacy', 'review-legacy');
+            self::fail('超出支持边界的旧账本必须拒绝接管');
+        } catch (MigrationConsistencyException $error) {
+            self::assertStringContainsString($expected, $error->getMessage());
+        }
+        self::assertSame([], $conn->writes(), '拒绝接管不得留下任何写入');
+    }
+
+    public function testReleaseTreeWithoutFrozenSqlStaysUsable(): void
+    {
+        $releaseDir = $this->buildReleaseTree();
+        foreach ([[MigrationDialect::Postgres, ''], [MigrationDialect::Mysql, '/mysql']] as [$dialect, $part]) {
+            $dir = $releaseDir . $part;
+            self::assertSame([], glob($dir . '/00{15,40}_*.sql', GLOB_BRACE));
+            $range = RetiredMigrationManifest::loadForDirectory($dir, $dialect)->ranges();
+            $catalog = MigrationCatalog::load(['host' => $dir], ['host' => $range]);
+            self::assertSame([], $catalog->retiredFilesForNamespace('host'));
+            self::assertSame([], MigrationSchema::fromFile($dir . '/schema-contract.json', $dialect)->catalogProblems($catalog, 'host'));
+
+            $rows = [];
+            foreach ($catalog->forNamespace('host') as $file) {
+                $rows[$file->version] = self::appliedRow($file->version, $file->name, $file->checksum);
+            }
+            self::assertSame([], LedgerConsistency::problemsForNamespace('host', $catalog->forNamespace('host'), array_values($rows), $range));
+            foreach ($range[0]->frozenFileHashes as $name => $hash) {
+                if (!str_ends_with($name, '.down.sql')) {
+                    $rows[substr($name, 0, 4)] = self::appliedRow(substr($name, 0, 4), $name, $hash);
+                }
+            }
+            self::assertCount(count($catalog->forNamespace('host')) + 26, $rows);
+            self::assertSame([], LedgerConsistency::problemsForNamespace('host', $catalog->forNamespace('host'), array_values($rows), $range));
+        }
+    }
+
+    /** 与 tools/dev-only-paths.txt 的剔除规则一致：不含 D01 冻结 SQL，只留清单摘要。 */
+    private function buildReleaseTree(): string
+    {
+        $baseDir = dirname(__DIR__, 4) . '/database/migrations';
+        $releaseDir = $this->makeTempDir();
+        foreach (['/backfill', '/mysql', '/mysql/backfill'] as $part) {
+            mkdir($releaseDir . $part, 0700);
+        }
+        foreach (['', '/backfill', '/mysql', '/mysql/backfill'] as $part) {
+            foreach (glob($baseDir . $part . '/*.{sql,json}', GLOB_BRACE) ?: [] as $path) {
+                if (!fnmatch('00*_ai_*.sql', basename($path))) {
+                    copy($path, $releaseDir . $part . '/' . basename($path));
+                }
+            }
+        }
+
+        return $releaseDir;
+    }
+
+    private static function appliedRow(string $version, string $name, string $checksum): LedgerRow
+    {
+        return new LedgerRow('host', $version, $name, $checksum, 'up', 'applied', '1.0.0', 'cli', '2026-12-21 00:00:00+00', 1);
+    }
+
+    private function connectionWithHost(): MemoryMigrationConnection
+    {
+        $conn = new MemoryMigrationConnection();
+        $hostDir = $this->buildHostFixture();
+        $target = MigrationTarget::forHost('default', MigrationDialect::Postgres, 'pg-1/app', $hostDir);
+        $catalog = MigrationCatalog::load(['host' => $hostDir]);
+        MigrationRunner::forTarget($conn, $target, $catalog, new ManualRecoveryPoint('rec-host'), 'phpunit')->upgrade('0001');
+
+        return $conn;
+    }
+
+    private function pluginRunner(Connection $conn, string $dir): MigrationRunner
+    {
+        $target = MigrationTarget::forPlugin('sand_alpha_mig', MigrationDialect::Postgres, 'pg-1/app', 'sand-alpha', $dir, null, null, null, '999888777', 'migrator');
+
+        return MigrationRunner::forTarget(
+            $conn,
+            $target,
+            MigrationCatalog::load(['sand-alpha' => $dir]),
+            new ManualRecoveryPoint('rec-alpha'),
+            'phpunit',
+        );
+    }
+
     private function buildHostFixture(): string
     {
         $dir = $this->makeTempDir();
@@ -1215,10 +1390,10 @@ final class MultiNamespaceMigratorTest extends TestCase
         return $dir;
     }
 
-    private function buildPluginFixture(string $namespace, string $tableName): string
+    private function buildPluginFixture(string $namespace, string $tableName, string $leadingSql = ''): string
     {
         $dir = $this->makeTempDir();
-        $itemSql = "-- 迁移版本（release_version）：1.0.0\nCREATE TABLE {$tableName} (id int PRIMARY KEY);";
+        $itemSql = "-- 迁移版本（release_version）：1.0.0\n{$leadingSql}CREATE TABLE {$tableName} (id int PRIMARY KEY);";
         $itemDownSql = "-- 迁移版本（release_version）：1.0.0\nDROP TABLE {$tableName};";
         file_put_contents($dir . '/0001_create_item.sql', $itemSql);
         file_put_contents($dir . '/0001_create_item.down.sql', $itemDownSql);
@@ -1318,6 +1493,13 @@ final class MemoryMigrationConnection extends Connection
     private bool $txActive = false;
     /** @var list<array{namespace: string, type: string, name: string}> */
     private array $pluginObjects = [];
+    /** @var \ArrayObject<int, string> 经原生连接发送的业务 SQL */
+    private readonly \ArrayObject $sent;
+    /** @var list<string> 经 DBAL 执行且会改动库的 SQL */
+    private array $writes = [];
+    /** @var list<array<string, mixed>>|null */
+    private ?array $legacyRows = null;
+    private bool $acceptsPrefix = true;
     private readonly \PDO $pdo;
 
     /** @param array<string, mixed> $params */
@@ -1331,12 +1513,16 @@ final class MemoryMigrationConnection extends Connection
         }
 
         $tables = &$this->tables;
-        $this->pdo = new class ($tables) extends \PDO {
+        $this->sent = new \ArrayObject();
+        $this->pdo = new class ($tables, $this->sent) extends \PDO {
             /** @var array<string, true> */
             private array $tables;
 
-            /** @param array<string, true> $tables */
-            public function __construct(array &$tables)
+            /**
+             * @param array<string, true> $tables
+             * @param \ArrayObject<int, string> $sent
+             */
+            public function __construct(array &$tables, private readonly \ArrayObject $sent)
             {
                 $this->tables = &$tables;
             }
@@ -1353,6 +1539,7 @@ final class MemoryMigrationConnection extends Connection
 
             public function exec(string $statement): int
             {
+                $this->sent->append($statement);
                 if (preg_match_all('/CREATE\s+TABLE\s+([a-z0-9_]+)/i', $statement, $matches) > 0) {
                     foreach ($matches[1] as $table) {
                         $this->tables[strtolower($table)] = true;
@@ -1367,6 +1554,41 @@ final class MemoryMigrationConnection extends Connection
                 return 0;
             }
         };
+    }
+
+    /** @param array<array-key, string> $checksums 版本 => checksum */
+    public function seedLegacyLedger(array $checksums, bool $acceptsPrefix): void
+    {
+        $this->ledgerExists = true;
+        $this->journalExists = true;
+        $this->acceptsPrefix = $acceptsPrefix;
+        $this->legacyRows = [];
+        foreach ($checksums as $version => $checksum) {
+            $this->legacyRows[] = [
+                'version' => (string) $version,
+                'checksum' => $checksum,
+                'release_version' => '1.0.0',
+                'applied_time' => '2026-12-21 00:00:00+00',
+                'execution_ms' => 1,
+            ];
+        }
+    }
+
+    /** @return list<string> */
+    public function sentStatements(): array
+    {
+        $statements = [];
+        foreach ($this->sent as $statement) {
+            $statements[] = $statement;
+        }
+
+        return $statements;
+    }
+
+    /** @return list<string> */
+    public function writes(): array
+    {
+        return $this->writes;
     }
 
     public function registerPluginObject(string $namespace, string $type, string $name): void
@@ -1410,6 +1632,9 @@ final class MemoryMigrationConnection extends Connection
 
     public function executeStatement(string $sql, array $params = [], array $types = []): int
     {
+        if (!str_starts_with($sql, 'SET ')) {
+            $this->writes[] = $sql;
+        }
         if (str_contains($sql, 'CREATE TABLE sand_system_migration_attempt')) {
             $this->journalExists = true;
 
@@ -1565,6 +1790,10 @@ final class MemoryMigrationConnection extends Connection
 
             return $count;
         }
+        if (str_contains($query, 'con.conname = :name')) {
+            return "CHECK ((operation = 'migrate') OR (operation = 'adopt_baseline' AND namespace = 'host'"
+                . ($this->acceptsPrefix ? '))' : " AND version = '0001'))");
+        }
         if (str_contains($query, 'server_version_num')) {
             return '170000';
         }
@@ -1670,7 +1899,23 @@ final class MemoryMigrationConnection extends Connection
                 static fn (array $row): bool => ($row['batch_id'] ?? null) === $batchId,
             ));
         }
+        if ($this->legacyRows !== null && ($params['table'] ?? null) === 'sand_system_schema_migration') {
+            if (str_contains($query, 'information_schema.columns')) {
+                return array_map(
+                    static fn (string $name): array => ['column_name' => $name, 'is_nullable' => 'NO', 'data_type' => 'text'],
+                    ['version', 'checksum', 'release_version', 'applied_time', 'execution_ms'],
+                );
+            }
+
+            return [
+                ['conname' => 'ck_sand_system_schema_migration_checksum', 'convalidated' => true],
+                ['conname' => 'ck_sand_system_schema_migration_execution_ms', 'convalidated' => true],
+            ];
+        }
         if (str_contains($query, 'FROM sand_system_schema_migration')) {
+            if ($this->legacyRows !== null) {
+                return $this->legacyRows;
+            }
             $rows = array_values($this->ledgerRows);
             usort($rows, static function (array $a, array $b): int {
                 $ns = strcmp(self::strParam($a, 'namespace'), self::strParam($b, 'namespace'));

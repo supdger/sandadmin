@@ -66,12 +66,13 @@ final readonly class RetiredVersionRange
         return array_keys($this->frozenFileHashes);
     }
 
-    /** 已接管账本行是否仍完整携带可信退役清单登记的原始文件名与 checksum。 */
-    public function isVerifiedRetiredRow(string $filename, string $checksum): bool
+    /** 账本行的版本、原始文件名与 checksum 是否与可信退役清单的同一条登记吻合。 */
+    public function isVerifiedRetiredRow(string $version, string $filename, string $checksum): bool
     {
         $expected = $this->frozenFileHashes[$filename] ?? null;
 
-        return is_string($expected) && hash_equals($expected, strtolower($checksum));
+        return is_string($expected)
+            && str_starts_with($filename, $version . '_') && hash_equals($expected, strtolower($checksum));
     }
 
     /** 冻结迁移文件及 down 文件是否逐字节命中可信退役清单。 */

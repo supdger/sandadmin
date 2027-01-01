@@ -25,7 +25,7 @@ final class MigrationLedger
      */
     public const HOST_EXPAND_NAMESPACE = 'host:expand';
 
-    private const HOST_EXPAND_FROM = '0042';
+    public const HOST_EXPAND_FROM = '0042';
 
     public const SHAPE_MISSING = 'missing';
     public const SHAPE_LEGACY = 'legacy';

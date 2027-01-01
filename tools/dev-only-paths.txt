@@ -80,6 +80,12 @@ rm tools/perf
 rm tools/package-ops
 rm tools/accept-graceful-drain.php
 
+# ── D01 冻结历史迁移：旧 AI 建表 SQL 不随核心发行包分发 ───────
+# 历史账本由随包的 retired-host-migrations.json 摘要核验；
+# 含 0015–0040 历史的旧形账本只在携带这些文件的源码树上接管
+rm server/plugin/sandadmin/database/migrations/00*_ai_*.sql
+rm server/plugin/sandadmin/database/migrations/mysql/00*_ai_*.sql
+
 # ── 其他开发专用 ─────────────────────────────────────────────
 # Windows 本地启动器；生产部署形态是 Linux 编译制品
 rm server/windows.php

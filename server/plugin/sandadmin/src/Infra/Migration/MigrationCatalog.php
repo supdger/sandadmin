@@ -115,7 +115,8 @@ final class MigrationCatalog
                     }
                 }
             }
-            if ($missingFrozen !== []) {
+            // 发行包整体剔除冻结 SQL，由清单摘要核验历史；只缺一部分说明目录被改动
+            if ($missingFrozen !== [] && isset($catalog->retiredFiles[$namespace])) {
                 throw new \InvalidArgumentException(
                     '可信退役清单登记的冻结历史文件缺失：' . implode(', ', $missingFrozen)
                 );

@@ -805,7 +805,7 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
                 'down' => $downEntry,
             ];
 
-            foreach (SqlStatementSplitter::split($spec['up']) as $statement) {
+            foreach (SqlStatementSplitter::split($spec['up'], $dialect) as $statement) {
                 $conn->executeStatement($statement);
             }
             $probed = MigrationSchema::probeObjects($conn, $dialect);
@@ -883,7 +883,7 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
             if ((int) $file->version > 40) {
                 continue;
             }
-            foreach (SqlStatementSplitter::split($file->sql()) as $statement) {
+            foreach (SqlStatementSplitter::split($file->sql(), $dialect) as $statement) {
                 $conn->executeStatement($statement);
             }
             $checksums[$file->version] = $file->checksum;
@@ -1011,7 +1011,7 @@ CREATE INDEX ix_sand_gamma_item_lookup ON sand_gamma_item (tenant_id);",
             $downSql = file_get_contents($downPath);
             self::assertIsString($upSql);
             self::assertIsString($downSql);
-            foreach (SqlStatementSplitter::split($upSql) as $statement) {
+            foreach (SqlStatementSplitter::split($upSql, $dialect) as $statement) {
                 $conn->executeStatement($statement);
             }
             $table = $version === 15 ? 'sand_legacy_d01' : 'sand_legacy_d01_' . $version;

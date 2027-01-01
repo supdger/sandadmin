@@ -29,9 +29,14 @@ final class LedgerConsistency
         }
 
         $rowsByNs = [];
+        $recordedKeys = [];
         foreach ($rows as $row) {
             $rowsByNs[$row->namespace][] = $row;
             $key = $row->namespace . '' . $row->version;
+            if (isset($recordedKeys[$key])) {
+                $problems[] = "账本 {$row->namespace}/{$row->version} 存在多条同版本记录，无法判定当前状态";
+            }
+            $recordedKeys[$key] = true;
             $file = $fileByKey[$key] ?? null;
             if ($row->status === 'failed') {
                 $problems[] = "账本存在 failed 记录 {$row->namespace}/{$row->version}"
@@ -125,6 +130,9 @@ final class LedgerConsistency
         }
 
         $retiredDiagnostics = self::retiredLedgerDiagnostics($namespace, $scopedRows, $retiredRanges);
+        if ($retiredDiagnostics === []) {
+            $retiredDiagnostics = self::retiredGaps($namespace, $scopedFiles, $scopedRows, $retiredRanges);
+        }
         $activeRows = array_values(array_filter(
             $scopedRows,
             static function (LedgerRow $row) use ($retiredRanges): bool {
@@ -139,6 +147,50 @@ final class LedgerConsistency
         ));
 
         return array_merge($retiredDiagnostics, self::problems($scopedFiles, $activeRows));
+    }
+
+    /**
+     * 退役历史须从区间起点连续记账，且已应用部分只能是前缀、回退部分只能是尾部；
+     * 区间之前的活动版本是它的前置，状态不得落后于退役历史。
+     *
+     * @param list<MigrationFile> $files
+     * @param list<LedgerRow> $rows
+     * @param list<RetiredVersionRange> $retiredRanges
+     * @return list<string>
+     */
+    private static function retiredGaps(string $namespace, array $files, array $rows, array $retiredRanges): array
+    {
+        $statuses = [];
+        foreach ($rows as $row) {
+            $statuses[(int) $row->version] = $row->status;
+        }
+        $problems = [];
+        foreach ($retiredRanges as $range) {
+            $recorded = array_filter(array_keys($statuses), $range->contains(...));
+            if ($recorded === []) {
+                continue;
+            }
+            $expected = range($range->from, max($recorded));
+            foreach ($files as $file) {
+                if ((int) $file->version < $range->from) {
+                    $expected[] = (int) $file->version;
+                }
+            }
+            sort($expected, SORT_NUMERIC);
+            $isRolledBack = false;
+            foreach ($expected as $number) {
+                $status = $statuses[$number] ?? null;
+                $version = str_pad((string) $number, 4, '0', STR_PAD_LEFT);
+                if ($status === null) {
+                    $problems[] = "命名空间 {$namespace} 的退役历史 {$range->label()} 缺少前置版本 {$version} 的账本行";
+                } elseif ($isRolledBack && $status === 'applied') {
+                    $problems[] = "命名空间 {$namespace} 的版本 {$version} 已应用，但更早的版本已回退，退役历史顺序错乱";
+                }
+                $isRolledBack = $isRolledBack || $status === 'rolled_back';
+            }
+        }
+
+        return $problems;
     }
 
     /**
@@ -203,7 +255,7 @@ final class LedgerConsistency
                         . "落在宿主退役编号区间 {$range->label()} 内且状态证据不完整：{$stateProblem}";
                     break;
                 }
-                if (!$range->isVerifiedRetiredRow($row->filename, $row->checksum)) {
+                if (!$range->isVerifiedRetiredRow($row->version, $row->filename, $row->checksum)) {
                     $diagnostics[] = "账本 {$row->namespace}/{$row->version}（{$row->filename}）"
                         . "落在宿主退役编号区间 {$range->label()} 内且未通过可信退役清单核验：需先完成历史接管，禁止复用编号";
                     break;
