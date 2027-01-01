@@ -71,7 +71,49 @@ final class PackageSqlCalls
             : ['table', 'references', 'on', 'only'];
         $columnComment = $dialect === 'pgsql'
             && strtoupper(implode(' ', array_slice($tokens, 0, 3))) === 'COMMENT ON COLUMN';
+        // MySQL 索引列清单里允许 name(16) 这类前缀长度写法：key/index/unique/on
+        // 引出的左括号是列清单，清单内层紧跟纯数字的圆括号按前缀长度而不是函数看
+        $depth = 0;
+        $indexLists = [];
         foreach ($tokens as $index => $token) {
+            if ($token === '(') {
+                $name = $tokens[$index - 1] ?? '';
+                $isWord = $index > 0 && preg_match('/^[A-Za-z0-9_"`\x80-\xff]/', $name) === 1;
+                $indexColumnGroup = false;
+                if ($isWord) {
+                    $before = strtolower($tokens[$index - 2] ?? '');
+                    $known = isset($allowed[strtolower($name)]);
+                    if ($before === '.') {
+                        // 能走到这里的点号前面只可能是 pg_catalog，函数名仍须在白名单
+                        $known = $known && $dialect === 'pgsql';
+                    } elseif (!$known) {
+                        $known = in_array($before, $holders, true) && !ctype_digit($name[0]);
+                        $indexColumnGroup = $known && in_array($before, ['index', 'key', 'unique', 'on'], true);
+                    }
+                    if (!$known && $dialect === 'mysql' && in_array($depth, $indexLists, true)) {
+                        $length = $tokens[$index + 1] ?? '';
+                        if (ctype_digit($length) && ($tokens[$index + 2] ?? '') === ')') {
+                            $known = true;
+                        }
+                    }
+                    if (!$known) {
+                        return 'function or type is not in the allowlist: ' . $name;
+                    }
+                }
+                $depth++;
+                if ($indexColumnGroup) {
+                    $indexLists[] = $depth;
+                }
+                continue;
+            }
+            if ($token === ')') {
+                $indexLists = array_values(array_filter(
+                    $indexLists,
+                    static fn (int $listDepth): bool => $listDepth < $depth,
+                ));
+                $depth = max(0, $depth - 1);
+                continue;
+            }
             // 点号可以跨库取表，PostgreSQL 还能用 (值).函数 的写法调用函数
             if ($token === '.') {
                 $catalogCall = $dialect === 'pgsql'
@@ -80,25 +122,6 @@ final class PackageSqlCalls
                 if (!$catalogCall && !($columnComment && $index === 4)) {
                     return 'qualified name is not allowed';
                 }
-                continue;
-            }
-            if ($token !== '(' || $index === 0) {
-                continue;
-            }
-            $name = $tokens[$index - 1];
-            if (preg_match('/^[A-Za-z0-9_"`\x80-\xff]/', $name) !== 1) {
-                continue;
-            }
-            $before = strtolower($tokens[$index - 2] ?? '');
-            $known = isset($allowed[strtolower($name)]);
-            if ($before === '.') {
-                // 能走到这里的点号前面只可能是 pg_catalog，函数名仍须在白名单
-                $known = $known && $dialect === 'pgsql';
-            } elseif (!$known) {
-                $known = in_array($before, $holders, true) && !ctype_digit($name[0]);
-            }
-            if (!$known) {
-                return 'function or type is not in the allowlist: ' . $name;
             }
         }
 

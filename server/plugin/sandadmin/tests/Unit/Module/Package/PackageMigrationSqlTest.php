@@ -107,6 +107,8 @@ final class PackageMigrationSqlTest extends TestCase
             'REFERENCES 后没有表名' => ['CREATE TABLE sand_hello_item (id int REFERENCES)', 'pgsql', 'not reliably parseable'],
             'REFERENCES 表名带非 ASCII 尾巴' => ['CREATE TABLE sand_hello_item (id int REFERENCES sand_hello_item表 (id))', 'pgsql', 'not reliably parseable'],
             'MySQL 从宿主表删索引' => ['DROP INDEX ix_sand_hello_item_name ON sand_system_user', 'mysql', 'outside plugin prefix'],
+            '默认值里的伪前缀函数' => ['CREATE TABLE sand_hello_item (id INT, n INT DEFAULT evil(16))', 'mysql', 'not in the allowlist'],
+            'CHECK 里的伪前缀函数' => ['CREATE TABLE sand_hello_item (id INT, n INT, CHECK (n > evil(16)))', 'mysql', 'not in the allowlist'],
         ];
     }
 
@@ -154,6 +156,11 @@ final class PackageMigrationSqlTest extends TestCase
             '制表符与回车换行' => ["-- 编号 1a\r\nCREATE TABLE sand_hello_item (\r\n\tid int NOT NULL,\r\n\tv1 int DEFAULT 1,\f\vrate numeric(5, 2) DEFAULT 1.25\r\n);", 'pgsql'],
             '字符串里的控制字符与点号' => ["ALTER TABLE sand_hello_item ADD COLUMN c text DEFAULT 'a.b 1e1TABLE\x01'", 'pgsql'],
             '数字后接符号' => ['CREATE TABLE sand_hello_item (id INT, n2 DECIMAL(5,2) DEFAULT 1.50, CHECK (n2>0.5 AND n2<10)) AUTO_INCREMENT=100 ENGINE=InnoDB', 'mysql'],
+            '科学记号默认值' => ['CREATE TABLE sand_hello_item (id INT, rate double DEFAULT 1e-6, cap double DEFAULT 1.5E+10)', 'mysql'],
+            'pgsql 科学记号默认值' => ['CREATE TABLE sand_hello_item (id int, rate numeric DEFAULT 2e4)', 'pgsql'],
+            'MySQL 前缀索引' => ['CREATE TABLE `sand_hello_item` (id INT, name varchar(128), KEY ix_sand_hello_item_name (name(16)))', 'mysql'],
+            'MySQL 建索引前缀长度' => ['CREATE INDEX ix_sand_hello_item_name ON sand_hello_item (name(16))', 'mysql'],
+            'MySQL 多列混合前缀索引' => ['CREATE TABLE `sand_hello_item` (id INT, name varchar(128), slug varchar(64), UNIQUE KEY ux_sand_hello_item_name (name(16), slug))', 'mysql'],
             '列注释目标' => ["COMMENT ON COLUMN sand_hello_item.name IS 'a.b'", 'pgsql'],
             '引号包裹的列注释目标' => ["COMMENT ON COLUMN \"sand_hello_item\".\"name\" IS 'x'", 'pgsql'],
             '外键紧跟反引号' => ['CREATE TABLE sand_hello_item (id INT PRIMARY KEY, up_id INT, FOREIGN KEY (up_id) REFERENCES`sand_hello_item`(id))', 'mysql'],
