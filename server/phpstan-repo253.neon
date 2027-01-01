@@ -1,5 +1,0 @@
-includes:
-    - plugin/sandadmin/phpstan.neon.dist
-
-parameters:
-    tmpDir: /Users/supdger/.tmp/phpstan-repo253
