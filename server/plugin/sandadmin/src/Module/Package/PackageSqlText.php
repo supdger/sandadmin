@@ -17,9 +17,8 @@ final class PackageSqlText
     /** 返回首个边界有歧义的写法；null 表示各处扫描结果与数据库一致。 */
     public static function boundaryProblem(string $sql, string $dialect): ?string
     {
-        if (str_contains($sql, "\0")) {
-            return 'nul byte';
-        }
+        // 控制字符会改变注释与空白的认定，字符串之外只接受普通空白
+        $control = '/[\x00-\x08\x0e-\x1f\x7f]/';
         $postgres = $dialect === 'pgsql';
         $length = strlen($sql);
         $offset = 0;
@@ -41,6 +40,21 @@ final class PackageSqlText
                 $offset = $end;
                 continue;
             }
+            if (preg_match($control, $char) === 1) {
+                return 'control character outside string literal';
+            }
+            if (preg_match('/\G[A-Za-z_\x80-\xff][A-Za-z0-9_$\x80-\xff]*+/', $sql, $word, 0, $offset) === 1) {
+                $offset += strlen($word[0]);
+                continue;
+            }
+            if (preg_match('/\G[0-9][0-9.]*+/', $sql, $number, 0, $offset) === 1) {
+                $offset += strlen($number[0]);
+                // 1e1TABLE 这类写法会被数据库切成数字加关键字，词边界匹配看不见
+                if (preg_match('/\G[A-Za-z_$\x80-\xff]/', $sql, $match, 0, $offset) === 1) {
+                    return 'number joined with a word';
+                }
+                continue;
+            }
             if ($postgres && $char === '$' && preg_match('/\G\$(?:[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*)?\$/', $sql, $match, 0, $offset) === 1) {
                 return 'dollar quoted literal';
             }
@@ -60,6 +74,9 @@ final class PackageSqlText
             if ($char === '#' || ($char === '-' && $next === '-')) {
                 $newline = strpos($sql, "\n", $offset);
                 $end = $newline === false ? $length : $newline;
+                if (preg_match($control, substr($sql, $offset, $end - $offset)) === 1) {
+                    return 'control character outside string literal';
+                }
                 // PostgreSQL 把单独的回车也当行尾，之后的内容会被执行
                 if ($postgres && str_contains(rtrim(substr($sql, $offset, $end - $offset), "\r"), "\r")) {
                     return 'carriage return inside line comment';
@@ -75,6 +92,9 @@ final class PackageSqlText
                 $body = substr($sql, $offset + 2, $end - $offset - 2);
                 if (preg_match('/^(?:!|M!|\+)/i', $body) === 1) {
                     return 'executable mysql comment';
+                }
+                if (preg_match($control, $body) === 1) {
+                    return 'control character outside string literal';
                 }
                 if (str_contains($body, '/*')) {
                     return 'nested block comment';

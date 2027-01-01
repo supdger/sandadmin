@@ -69,7 +69,19 @@ final class PackageSqlCalls
         $holders = $dialect === 'mysql'
             ? ['table', 'references', 'on', 'index', 'key', 'unique']
             : ['table', 'references', 'on', 'only'];
+        $columnComment = $dialect === 'pgsql'
+            && strtoupper(implode(' ', array_slice($tokens, 0, 3))) === 'COMMENT ON COLUMN';
         foreach ($tokens as $index => $token) {
+            // 点号可以跨库取表，PostgreSQL 还能用 (值).函数 的写法调用函数
+            if ($token === '.') {
+                $catalogCall = $dialect === 'pgsql'
+                    && strtolower($tokens[$index - 1] ?? '') === 'pg_catalog'
+                    && ($tokens[$index + 2] ?? '') === '(';
+                if (!$catalogCall && !($columnComment && $index === 4)) {
+                    return 'qualified name is not allowed';
+                }
+                continue;
+            }
             if ($token !== '(' || $index === 0) {
                 continue;
             }
@@ -80,9 +92,8 @@ final class PackageSqlCalls
             $before = strtolower($tokens[$index - 2] ?? '');
             $known = isset($allowed[strtolower($name)]);
             if ($before === '.') {
-                $known = $known && $dialect === 'pgsql'
-                    && strtolower($tokens[$index - 3] ?? '') === 'pg_catalog'
-                    && ($tokens[$index - 4] ?? '') !== '.';
+                // 能走到这里的点号前面只可能是 pg_catalog，函数名仍须在白名单
+                $known = $known && $dialect === 'pgsql';
             } elseif (!$known) {
                 $known = in_array($before, $holders, true) && !ctype_digit($name[0]);
             }

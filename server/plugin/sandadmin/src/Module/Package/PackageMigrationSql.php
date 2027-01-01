@@ -665,10 +665,15 @@ final class PackageMigrationSql
     /** @param list<string> $ownedObjects */
     private static function assertReferencesAllowed(string $scanLine, string $app, array $ownedObjects): void
     {
-        if (preg_match_all('/\bREFERENCES\s+([^\s(]+)/i', $scanLine, $matches) > 0) {
-            foreach ($matches[1] as $rawRef) {
-                self::assertOwnedTable($rawRef, $app, $ownedObjects, 'FOREIGN KEY REFERENCES');
-            }
+        // 引号包裹的同名标识符要跳过；关键字与表名之间可以没有空白
+        $pattern = '/(?:"(?:[^"]|"")*"|`(?:[^`]|``)*`)(*SKIP)(*FAIL)|\bREFERENCES\b/i';
+        if (preg_match_all($pattern, $scanLine, $matches, PREG_OFFSET_CAPTURE) === false) {
+            self::reject($app, 'FOREIGN KEY REFERENCES is not fully parseable');
+        }
+        foreach ($matches[0] as $match) {
+            $target = substr($scanLine, (int) $match[1] + strlen((string) $match[0]));
+            [$table] = self::consumeIdentifier($target, $app, 'FOREIGN KEY REFERENCES');
+            self::assertOwnedTable($table, $app, $ownedObjects, 'FOREIGN KEY REFERENCES');
         }
     }
 
@@ -676,7 +681,7 @@ final class PackageMigrationSql
     private static function consumeIdentifier(string $input, string $app, string $context): array
     {
         $input = ltrim($input);
-        if (preg_match('/\G("(?:[^"]|"")*"|`(?:[^`]|``)*`|[A-Za-z_][A-Za-z0-9_$]*)/', $input, $match) !== 1) {
+        if (preg_match('/\G("(?:[^"]|"")*"|`(?:[^`]|``)*`|[A-Za-z_][A-Za-z0-9_$]*+(?![\x80-\xff]))/', $input, $match) !== 1) {
             self::reject($app, $context . ' object identifier is not reliably parseable');
         }
         $raw = $match[1];
