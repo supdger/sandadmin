@@ -47,7 +47,7 @@ final class PackageSqlText
                 $offset += strlen($word[0]);
                 continue;
             }
-            if (preg_match('/\G[0-9][0-9.]*+/', $sql, $number, 0, $offset) === 1) {
+            if (preg_match('/\G[0-9][0-9.]*+(?:[eE][+-]?[0-9]++)?/', $sql, $number, 0, $offset) === 1) {
                 $offset += strlen($number[0]);
                 // 1e1TABLE 这类写法会被数据库切成数字加关键字，词边界匹配看不见
                 if (preg_match('/\G[A-Za-z_$\x80-\xff]/', $sql, $match, 0, $offset) === 1) {
