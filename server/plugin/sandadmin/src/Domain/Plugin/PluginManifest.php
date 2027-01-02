@@ -15,7 +15,7 @@ final readonly class PluginManifest
 {
     /**
      * @param list<PluginMenuEntry> $menus
-     * @param list<string>          $extensionSlots 启用的扩展槽位，如 sand_ai.workbench_card
+     * @param list<string>          $extensionSlots 启用的扩展槽位，如 sand_demo.workbench_card
      */
     public function __construct(
         public string $code,
