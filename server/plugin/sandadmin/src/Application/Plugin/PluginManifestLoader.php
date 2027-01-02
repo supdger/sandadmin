@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace Sandadmin\Application\Plugin;
 
+use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Domain\Plugin\ExtensionManifest;
 use Sandadmin\Domain\Plugin\InvalidExtensionException;
 use Sandadmin\Domain\Plugin\PluginLocaleSpec;
 use Sandadmin\Domain\Plugin\PluginManifest;
@@ -14,9 +16,9 @@ use Sandadmin\Domain\Plugin\PluginMenuEntry;
 use Sandadmin\Infra\Observability\CacheMetrics;
 
 /**
- * 从 <插件根>/<code>/manifest.json 读取宿主消费的声明段（menus、locales）。
+ * 从 <插件根>/<code>/manifest.json 读取宿主消费的声明段（menus、locales、frontend、扩展位）。
  * 清单缺失、JSON 非法或字段不合法都按「无声明」处理并记 warning，
- * 单个插件的清单问题不能拖垮菜单等消费方。
+ * 单个插件的清单问题不能拖垮菜单等消费方；前端与扩展位段出错也不连累菜单。
  * 进程内按 code 缓存结果，manifest 是不可变文件内容，可安全跨请求复用。
  */
 final class PluginManifestLoader
@@ -79,15 +81,26 @@ final class PluginManifestLoader
             return PluginManifest::empty($code);
         }
         try {
-            return new PluginManifest(
-                $code,
-                self::menus($decoded['menus'] ?? null, $code),
-                self::locales($decoded['locales'] ?? null),
-            );
+            $menus = self::menus($decoded['menus'] ?? null, $code);
+            $locales = self::locales($decoded['locales'] ?? null);
         } catch (InvalidExtensionException $error) {
-            $this->notice($code, 'manifest.json 声明不合法：' . $error->getMessage());
+            $this->noticeInvalid($code, $error);
             return PluginManifest::empty($code);
         }
+        $entry = null;
+        try {
+            $entry = self::frontendEntry($decoded['frontend'] ?? null, $code);
+        } catch (InvalidExtensionException $error) {
+            $this->noticeInvalid($code, $error);
+        }
+        $slots = [];
+        try {
+            $slots = self::extensionSlots($decoded, $code);
+        } catch (InvalidExtensionException $error) {
+            $this->noticeInvalid($code, $error);
+        }
+
+        return new PluginManifest($code, $menus, $locales, $entry, $slots);
     }
 
     /**
@@ -158,6 +171,44 @@ final class PluginManifestLoader
             $sort,
             $children,
         );
+    }
+
+    private static function frontendEntry(mixed $raw, string $code): ?string
+    {
+        if ($raw === null) {
+            return null;
+        }
+        $object = self::object($raw, 'frontend');
+        self::only($object, ['entry', 'route_prefix'], 'frontend');
+        foreach (['entry' => 'plugin-web/' . $code, 'route_prefix' => '/plugin/' . $code] as $field => $expected) {
+            if (self::requireString($object, $field, 'frontend') !== $expected) {
+                throw new InvalidExtensionException(
+                    ErrorText::detail('plugin_frontend_invalid', ['field' => 'frontend.' . $field, 'expected' => $expected]),
+                    ['frontend.' . $field => 'pattern'],
+                );
+            }
+        }
+
+        return $code;
+    }
+
+    /**
+     * @param array<array-key, mixed> $manifest
+     *
+     * @return list<string>
+     */
+    private static function extensionSlots(array $manifest, string $code): array
+    {
+        $stem = str_replace('-', '_', str_starts_with($code, 'sand-') ? substr($code, 5) : $code);
+        $slots = [];
+        foreach (ExtensionManifest::drafts($manifest) as $draft) {
+            if ($draft->enabled) {
+                $slots['sand_' . $stem . '.' . $draft->kind->value] = true;
+            }
+        }
+        ksort($slots);
+
+        return array_keys($slots);
     }
 
     private static function locales(mixed $raw): ?PluginLocaleSpec
@@ -235,6 +286,11 @@ final class PluginManifestLoader
         }
 
         return $item[$field];
+    }
+
+    private function noticeInvalid(string $code, InvalidExtensionException $error): void
+    {
+        $this->notice($code, 'manifest.json 声明不合法：' . $error->getMessage());
     }
 
     private function notice(string $code, string $reason): void

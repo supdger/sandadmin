@@ -10,31 +10,26 @@ namespace Sandadmin\Module\Package;
 use Doctrine\DBAL\Connection;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Application\Error\ErrorText;
+use Sandadmin\Application\Plugin\PluginManifestLoader;
+use Sandadmin\Domain\Plugin\PluginManifest;
+use Sandadmin\Domain\Plugin\PluginMenuEntry;
 use Sandadmin\Http\ApiOutcome;
 use Sandadmin\Infra\Db\SqlDialect;
+use Sandadmin\Infra\RuntimeAssembly;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
 
 /**
  * 插件与系统升级的网页入口。只提供查询；安装、升级、卸载只能走服务器命令行。
  * 网页没有消费者也没有操作级授权，任何构建和开关下都在读写数据库之前拒绝。
- * 官方目录里的条目只是名称和版本，没有可执行代码。
+ * 插件列表以账本为准；没有在线市场来源，所以不提供可升级版本。
  */
 final class PackageOps
 {
-    /** @var list<array{code: string, name: string, version: string, latest_version: string, description: string}> */
-    private const CATALOG = [
-        [
-            'code' => 'flow',
-            'name' => '流程审批',
-            'version' => '1.0.0',
-            'latest_version' => '1.1.0',
-            'description' => '同事提交申请后，按设定的步骤审批',
-        ],
-    ];
-
-    public function __construct(private readonly Connection $connection)
-    {
+    public function __construct(
+        private readonly Connection $connection,
+        private ?PluginManifestLoader $manifests = null,
+    ) {
     }
 
     private ?SqlDialect $dialect = null;
@@ -52,21 +47,14 @@ final class PackageOps
     /** @return array{status: int, body: array<string, mixed>} */
     public function market(string $requestId): array
     {
-        if (!PackageGate::catalogVisible()) {
-            return ApiOutcome::ok(['items' => []], $requestId);
-        }
-
-        return ApiOutcome::ok(['items' => $this->marketItems()], $requestId);
+        return ApiOutcome::ok(['items' => $this->pluginItems()], $requestId);
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
     public function installed(string $requestId): array
     {
-        if (!PackageGate::catalogVisible()) {
-            return ApiOutcome::ok(['items' => []], $requestId);
-        }
         $items = [];
-        foreach ($this->marketItems() as $item) {
+        foreach ($this->pluginItems() as $item) {
             if ($item['installed'] === true) {
                 $items[] = $item;
             }
@@ -78,13 +66,54 @@ final class PackageOps
     /** @return array{status: int, body: array<string, mixed>} */
     public function showPlugin(string $code, string $requestId): array
     {
-        foreach ($this->marketItems() as $item) {
-            if ($item['code'] === $code) {
-                return ApiOutcome::ok($item, $requestId);
-            }
+        foreach ($this->pluginItems($code) as $item) {
+            return ApiOutcome::ok($item, $requestId);
         }
 
         return ApiOutcome::fail(404, ErrorCodeRegistry::PLUGIN_NOT_FOUND, '插件不存在或已经被卸载', [], $requestId);
+    }
+
+    /**
+     * 已启用插件的运行清单。总版本取账本全部行之和，任一插件启停、升级、卸载都会变大；离线清除插件行除外。
+     *
+     * @return array{status: int, body: array<string, mixed>}
+     */
+    public function runtimeManifest(RuntimeAssembly $assembly, PluginRuntimeProbe $probe, int $authzVersion, string $requestId): array
+    {
+        $stateVersion = 0;
+        $plugins = [];
+        foreach ($this->pluginRecords() as $record) {
+            $stateVersion += $record->stateVersion;
+            if (!$record->isExecutable()) {
+                continue;
+            }
+            $derived = $probe->runtimeState($record->code);
+            $manifest = $derived === PluginRuntimeState::FilesMissing
+                ? PluginManifest::empty($record->code)
+                : $this->manifest($record->code);
+            $plugins[] = [
+                'app' => $record->code,
+                'version' => $record->version,
+                'state' => $record->state->value,
+                'derived_state' => $derived->value,
+                'state_version' => $record->stateVersion,
+                'route_prefix' => '/api/admin/v1/plugin/' . $record->code . '/',
+                'frontend_route_prefix' => '/plugin/' . $record->code . '/',
+                'frontend_entry' => $manifest->frontendEntry,
+                'menu_keys' => self::menuKeys('plugin:' . $record->code, $manifest->menus),
+                'extension_slots' => $manifest->extensionSlots,
+                'active_release_id' => $assembly->releaseId,
+            ];
+        }
+
+        return ApiOutcome::ok([
+            'assembly_release_id' => $assembly->releaseId,
+            'assembly_sha256' => $assembly->sha256,
+            'state_version' => $stateVersion,
+            'authz_version' => max(0, $authzVersion),
+            'generated_time' => gmdate(DATE_ATOM),
+            'plugins' => $plugins,
+        ], $requestId);
     }
 
     /** @return array{status: int, body: array<string, mixed>} */
@@ -185,37 +214,96 @@ final class PackageOps
     }
 
     /** @return list<array<string, mixed>> */
-    private function marketItems(): array
+    private function pluginItems(?string $code = null): array
     {
+        $tasks = $this->connection->fetchAllKeyValue(
+            'SELECT target_code, state FROM sand_system_lifecycle_request WHERE state IN (\'queued\', \'running\') ORDER BY id',
+        );
         $items = [];
-        foreach (self::CATALOG as $entry) {
-            $installedVersion = $this->installedVersion($entry['code']);
-            $installed = $installedVersion !== null;
-            $version = $installedVersion ?? $entry['version'];
+        foreach ($this->pluginRows($code) as $row) {
+            $record = PluginRecord::fromArray(OrgSql::str($row['code']), $row);
+            $installed = $record->state->isInstalled();
             $items[] = [
-                'id' => $entry['code'],
-                'code' => $entry['code'],
-                'name' => $entry['name'],
-                'version' => $version,
-                'state' => $installed ? 'installed' : 'uninstalled',
-                'task_state' => $this->taskState($entry['code']),
+                'id' => $record->code,
+                'code' => $record->code,
+                'name' => $record->name,
+                'version' => $record->version,
+                'state' => $record->state->value,
+                'state_version' => $record->stateVersion,
+                'task_state' => $tasks[$record->code] ?? null,
                 'rolled_back' => false,
-                // 未接真验签，一律如实 false：目录条目只做了 sha256 完整性校验
-                'signature_verified' => false,
-                'description' => $entry['description'],
-                'provides' => [
-                    'menus' => [
-                        ['title' => $entry['name'], 'url' => '/plugin/' . $entry['code']],
-                    ],
-                ],
-                'install_time' => null,
-                'latest_version' => $entry['latest_version'],
+                // 只有验签通过的包才登记签名人
+                'signature_verified' => $record->publisherKeyId !== null,
+                'description' => null,
+                'provides' => $installed ? ['menus' => $this->menuLinks($record)] : null,
+                'install_time' => $installed ? OrgSql::time($row['install_time'] ?? null) : null,
+                'latest_version' => $record->version,
                 'installed' => $installed,
-                'upgrade_available' => $installed && $version !== $entry['latest_version'],
+                'upgrade_available' => false,
             ];
         }
 
         return $items;
+    }
+
+    /** @return list<PluginRecord> */
+    private function pluginRecords(): array
+    {
+        return array_map(
+            static fn (array $row): PluginRecord => PluginRecord::fromArray(OrgSql::str($row['code']), $row),
+            $this->pluginRows(null),
+        );
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function pluginRows(?string $code): array
+    {
+        return $this->connection->fetchAllAssociative(
+            'SELECT code, name, version, state, state_version, publisher_key_id, install_time FROM sand_system_plugin'
+            . ($code === null ? '' : ' WHERE code = ?') . ' ORDER BY code',
+            $code === null ? [] : [$code],
+        );
+    }
+
+    private function manifest(string $code): PluginManifest
+    {
+        $this->manifests ??= PluginManifestLoader::atDefault();
+
+        return $this->manifests->load($code);
+    }
+
+    /**
+     * 可直接打开的页面；没有声明菜单时与侧栏一致，给出插件首页。
+     *
+     * @return list<array{title: string, url: string}>
+     */
+    private function menuLinks(PluginRecord $record): array
+    {
+        $links = [];
+        foreach ($this->manifest($record->code)->menus as $menu) {
+            foreach ($menu->children === [] ? [$menu] : $menu->children as $page) {
+                $links[] = ['title' => $page->title, 'url' => $page->path];
+            }
+        }
+
+        return $links === [] ? [['title' => $record->name, 'url' => '/plugin/' . $record->code]] : $links;
+    }
+
+    /**
+     * 与侧栏节点使用同一套键名。
+     *
+     * @param list<PluginMenuEntry> $menus
+     *
+     * @return list<string>
+     */
+    private static function menuKeys(string $parent, array $menus): array
+    {
+        $keys = [$parent];
+        foreach ($menus as $menu) {
+            array_push($keys, ...self::menuKeys($parent . ':' . $menu->key, $menu->children));
+        }
+
+        return $keys;
     }
 
     /** @return array<string, mixed> */
@@ -309,25 +397,5 @@ final class PackageOps
             'start_time' => $row['start_time'],
             'finish_time' => $row['finish_time'],
         ];
-    }
-
-    private function taskState(string $code): ?string
-    {
-        $state = $this->connection->fetchOne(
-            'SELECT state FROM sand_system_lifecycle_request WHERE target_code = ? AND state IN (\'queued\', \'running\') ORDER BY id DESC LIMIT 1',
-            [$code],
-        );
-
-        return is_string($state) ? $state : null;
-    }
-
-    private function installedVersion(string $code): ?string
-    {
-        $version = $this->connection->fetchOne(
-            'SELECT version FROM sand_system_plugin WHERE code = ? AND state <> \'uninstalled\'',
-            [$code],
-        );
-
-        return is_string($version) ? $version : null;
     }
 }

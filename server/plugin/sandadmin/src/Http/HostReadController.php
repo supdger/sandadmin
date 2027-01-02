@@ -7,8 +7,11 @@ declare(strict_types=1);
 
 namespace Sandadmin\Http;
 
+use Sandadmin\Bootstrap\KernelLocationGuard;
+use Sandadmin\Bootstrap\PluginActivation;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Domain\Plugin\InvalidExtensionException;
+use Sandadmin\Infra\RuntimeAssembly;
 use Sandadmin\Module\Org\OrgException;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Module\Package\UpdateProbe;
@@ -39,6 +42,16 @@ final class HostReadController
     public function pluginsInstalled(Request $request): Response
     {
         return $this->run($request, fn (string $requestId): array => $this->packages()->installed($requestId));
+    }
+
+    public function pluginsRuntime(Request $request): Response
+    {
+        return $this->run($request, fn (string $requestId): array => $this->packages()->runtimeManifest(
+            RuntimeAssembly::current(KernelLocationGuard::assert(base_path())),
+            new PluginActivation(),
+            $this->contexts->ensure($request)->authzVersion(),
+            $requestId,
+        ));
     }
 
     public function updateStatus(Request $request): Response

@@ -183,4 +183,37 @@ final class PluginManifestLoaderTest extends TestCase
         $loader = $this->fixtureLoader();
         self::assertSame($loader->load('sand-hello'), $loader->load('sand-hello'));
     }
+
+    public function testReadsFrontendEntryAndSlots(): void
+    {
+        self::assertSame('sand-hello', $this->fixtureLoader()->load('sand-hello')->frontendEntry);
+
+        $this->plant('sand-card', ['workbench_cards' => [
+            ['key' => 'main', 'title' => '卡片', 'component' => 'MainCard'],
+        ]]);
+        $manifest = $this->loader->load('sand-card');
+        self::assertNull($manifest->frontendEntry);
+        self::assertSame(['sand_card.workbench_card'], $manifest->extensionSlots);
+
+        $this->plant('sand-dark', ['workbench_cards' => [
+            ['key' => 'main', 'title' => '卡片', 'component' => 'MainCard', 'enabled' => false],
+        ]]);
+        self::assertSame([], $this->loader->load('sand-dark')->extensionSlots, '关闭的扩展位不下发');
+        self::assertSame([], $this->warnings);
+    }
+
+    public function testBadFrontendKeepsMenus(): void
+    {
+        $this->plant('sand-part', [
+            'menus' => [['key' => 'home', 'path' => '/plugin/sand-part', 'title' => '首页']],
+            'frontend' => ['entry' => 'plugin-web/sand-hello', 'route_prefix' => '/plugin/sand-part'],
+            'workbench_cards' => 'not-a-list',
+        ]);
+        $manifest = $this->loader->load('sand-part');
+
+        self::assertTrue($manifest->declaresMenus(), '前端或扩展位写错不能让菜单消失');
+        self::assertNull($manifest->frontendEntry, '不能指向别的插件的前端包');
+        self::assertSame([], $manifest->extensionSlots);
+        self::assertCount(2, $this->warnings);
+    }
 }

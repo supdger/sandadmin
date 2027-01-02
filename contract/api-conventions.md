@@ -174,7 +174,8 @@ x-connections:
 - **现有运行态**：`contract/openapi.yaml` 的 `paths` 段已切换为纯核心宿主路由，
   不再保留内置 SandAI 管理或对话端点；历史 AI 数据、权限映射与接管路径仍由
   `x-migration-bridge-contract` 冻结，独立 sand-ai 插件声明自己的契约片段。
-- **目标冻结态**：新增端点（`/api/admin/v1/plugins/runtime`、`/{plugin_code}/enable`、
+- **已落地**：`GET /api/admin/v1/plugins/runtime` 已迁入 `paths`，返回值见第 10 节。
+- **目标冻结态**：新增端点（`/api/admin/v1/plugins/{plugin_code}/enable`、
   `/{plugin_code}/disable`、`/api/admin/v1/security/sudo/challenges`、`verify`）
   已在 `contract/openapi.yaml` 的 `x-target-paths`、`x-plugin-lifecycle`、
   `x-plugin-manifest-contract`、`x-plugin-naming-rules`、`x-assembly-contract`、

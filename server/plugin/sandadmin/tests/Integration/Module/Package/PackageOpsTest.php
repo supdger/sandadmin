@@ -20,18 +20,20 @@ use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Http\PackageController;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
+use Sandadmin\Infra\RuntimeAssembly;
 use Psr\Container\ContainerInterface;
 use Webman\Config;
 use Webman\Context;
 use support\Request;
 use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
+use Sandadmin\Tests\Support\FakeRuntimeProbe;
 use Sandadmin\Tests\Support\JsonCanonical;
 use Sandadmin\Tests\Support\LifecycleFixture;
 use Sandadmin\Tests\Support\UserFixture;
 
 /**
- * 插件与系统升级网页入口的落库行为：目录、入队（RETURNING public_id::text
+ * 插件与系统升级网页入口的落库行为：插件列表、运行清单、入队（RETURNING public_id::text
  * 与 CAST jsonb 是 PG 方言，只能在这里跑）、updateStatus 与 advance 推进。
  * 需要 SAND_TEST_DB_URL 指向已应用基线迁移的 PostgreSQL；
  * lifecycle_request 与插件行在 setUp 整清（测试库即用即弃）。
@@ -179,47 +181,83 @@ final class PackageOpsTest extends TestCase
         return $row;
     }
 
-    public function testMarketReturnsCatalogEntry(): void
+    public function testMarketReadsLedgerRow(): void
     {
-        $this->opsOn();
-        $items = $this->marketRows('req-3');
+        self::assertNotContains('flow', array_column($this->marketRows('req-3'), 'code'), '没有登记就不列出');
+        $this->installPlugin('flow', '1.0.0', 'uninstalled');
+        $flow = $this->flowRow($this->marketRows('req-3'));
 
-        self::assertCount(1, $items);
-        $flow = $items[0];
-        self::assertSame('flow', $flow['code']);
         self::assertSame('流程审批', $flow['name']);
         self::assertSame('1.0.0', $flow['version']);
-        self::assertSame('1.1.0', $flow['latest_version']);
         self::assertFalse($flow['installed']);
-        self::assertFalse($flow['upgrade_available']);
         self::assertSame('uninstalled', $flow['state']);
         self::assertNull($flow['task_state']);
+        self::assertNull($flow['install_time']);
     }
 
-    public function testMarketFlagsInstalledAndUpgradeAvailable(): void
+    public function testMarketShowsRunningTask(): void
     {
-        $this->opsOn();
         $this->installPlugin('flow', '1.0.0');
         LifecycleFixture::insert(self::$conn, self::PUBLIC_ID, ['target_code' => 'flow', 'state' => 'running']);
-        $item = $this->marketRows('req-4')[0];
+        $flow = $this->flowRow($this->marketRows('req-4'));
 
-        self::assertTrue($item['installed']);
-        self::assertTrue($item['upgrade_available'], '1.0.0 < 最新 1.1.0 时可升级');
-        self::assertSame('installed', $item['state']);
-        self::assertSame('running', $item['task_state'], '进行中的申请状态带出来');
+        self::assertTrue($flow['installed']);
+        self::assertFalse($flow['upgrade_available'], '没有在线来源，不提示可升级');
+        self::assertFalse($flow['signature_verified'], '没登记签名人就不能显示已验签');
+        self::assertSame('enabled', $flow['state']);
+        self::assertSame('running', $flow['task_state'], '进行中的申请状态带出来');
+        self::assertNotNull($flow['install_time']);
     }
 
     public function testInstalledFiltersToInstalledOnly(): void
     {
-        $this->opsOn();
-        self::assertSame([], $this->installedRows('req-5'));
-        $this->installPlugin('flow');
-        self::assertCount(1, $this->installedRows('req-5'));
+        $this->installPlugin('flow', '1.0.0', 'uninstalled');
+        self::assertNotContains('flow', array_column($this->installedRows('req-5'), 'code'));
+        self::$conn->update('sand_system_plugin', ['state' => 'disabled'], ['code' => 'flow']);
+        self::assertContains('flow', array_column($this->installedRows('req-5'), 'code'));
+    }
+
+    public function testRuntimeManifestFollowsLedger(): void
+    {
+        $this->installPlugin('flow', '1.0.0');
+        self::assertSame('enabled', $this->flowRow($this->runtimeRows(), 'app')['state']);
+
+        self::$conn->update('sand_system_plugin', ['state' => 'disabled'], ['code' => 'flow']);
+        self::assertNotContains('flow', array_column($this->runtimeRows(), 'app'));
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function runtimeRows(): array
+    {
+        $data = $this->ops->runtimeManifest(
+            new RuntimeAssembly('rel-now', str_repeat('a', 64)),
+            new FakeRuntimeProbe(),
+            1,
+            'req-5',
+        )['body']['data'] ?? null;
+        self::assertIsArray($data);
+
+        return self::rows($data['plugins'] ?? null);
+    }
+
+    /**
+     * @param list<array<string, mixed>> $rows
+     *
+     * @return array<string, mixed>
+     */
+    private function flowRow(array $rows, string $key = 'code'): array
+    {
+        foreach ($rows as $row) {
+            if ($row[$key] === 'flow') {
+                return $row;
+            }
+        }
+        self::fail('没有列出 flow');
     }
 
     public function testShowPluginFoundAndMissing(): void
     {
-        $this->opsOn();
+        $this->installPlugin('flow');
         $found = $this->ops->showPlugin('flow', 'req-6');
         self::assertSame(200, $found['status']);
         $data = $found['body']['data'] ?? null;
