@@ -24,7 +24,7 @@ final class PluginLedgerSchema
             . ' state_version INTEGER NOT NULL DEFAULT 1, active_release_id VARCHAR(64), pending_release_id VARCHAR(64),'
             . ' package_sha256 VARCHAR(64), publisher_key_id VARCHAR(64), database_requirements TEXT,'
             . ' migration_namespace VARCHAR(64), last_request_id INTEGER, residue TEXT, last_error_code VARCHAR(64),'
-            . ' uninstall_time DATETIME, update_time DATETIME)',
+            . ' install_time DATETIME, uninstall_time DATETIME, update_time DATETIME)',
             'CREATE TABLE sand_system_plugin_object ('
             . ' id INTEGER PRIMARY KEY AUTOINCREMENT, plugin_code VARCHAR(64) NOT NULL, connection_name VARCHAR(64) NOT NULL,'
             . ' database_identity VARCHAR(128) NOT NULL, schema_name VARCHAR(64) NOT NULL, object_type VARCHAR(24) NOT NULL,'

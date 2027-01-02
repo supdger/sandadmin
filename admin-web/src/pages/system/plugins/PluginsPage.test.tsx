@@ -448,6 +448,26 @@ describe('PluginsPage', () => {
     expect(within(cardOf('flow')).getByRole('button', { name: '停用' })).toBeEnabled();
   });
 
+  it('网页通道关闭时卡片和详情都没有启停按钮，仍可打开插件', async () => {
+    mockPluginApi([
+      plugin({
+        code: 'flow', name: '流程审批', state: 'enabled', installed: true,
+        provides: { menus: [{ title: '审批中心', url: '/plugin/flow' }] },
+      }),
+      plugin({ code: 'stats', name: '数据看板', state: 'disabled', installed: true }),
+    ], { compiled: true, package_ops_enabled: false });
+    renderPage();
+
+    await screen.findByText('数据看板');
+    expect(await screen.findByText(/插件状态版本 7/)).toBeInTheDocument();
+    expect(within(cardOf('flow')).getByRole('button', { name: '打开' })).toBeEnabled();
+
+    await userEvent.click(screen.getByText('数据看板'));
+    await screen.findByText('运行状态');
+    expect(screen.queryByRole('button', { name: '停用' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '启用' })).not.toBeInTheDocument();
+  });
+
   it('别的会话还有操作时会继续刷新列表，不一直锁住页面', async () => {
     const item = plugin({ code: 'flow', name: '流程审批', state: 'enabled', installed: true, task_state: 'running' });
     let marketRequests = 0;

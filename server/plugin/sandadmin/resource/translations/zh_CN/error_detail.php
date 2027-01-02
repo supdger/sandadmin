@@ -189,6 +189,7 @@ return [
     'audit_system_update_label' => '系统更新',
     'audit_plugin_operation_label' => '插件操作',
     'package_web_unsupported' => '网页上还不能安装或升级插件，请让负责部署的人在服务器上用命令行处理。',
+    'plugin_frontend_invalid' => '{{field}} 必须为 {{expected}}',
     'package_request_revoked' => '提交申请的管理员已退出登录或权限已变更，这次操作没有执行，请重新登录后再提交。',
     'system_update_web_unsupported' => '网页上还不能升级系统，请让负责部署的人处理。',
     'audit_user_fallback_label' => '用户',

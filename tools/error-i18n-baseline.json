@@ -475,8 +475,6 @@
         "'无法编码 journal：'": 1
     },
     "server\/plugin\/sandadmin\/src\/Module\/Package\/PackageOps.php": {
-        "'流程审批'": 1,
-        "'同事提交申请后，按设定的步骤审批'": 1,
         "'插件不存在或已经被卸载'": 1,
         "'请先登录'": 1,
         "'只有超级管理员能安装和升级'": 1
