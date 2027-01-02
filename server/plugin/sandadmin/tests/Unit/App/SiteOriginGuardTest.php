@@ -88,6 +88,7 @@ final class SiteOriginGuardTest extends TestCase
      */
     private function runStart(?string $appEnv, array $securityConfig, bool &$halted): void
     {
+        $previous = getenv('APP_ENV');
         if ($appEnv === null) {
             putenv('APP_ENV');
         } else {
@@ -102,7 +103,8 @@ final class SiteOriginGuardTest extends TestCase
                 },
             );
         } finally {
-            putenv('APP_ENV');
+            // 必须还原而不是清空：同进程后面的用例还要读 CI 设置的 APP_ENV
+            putenv($previous === false ? 'APP_ENV' : 'APP_ENV=' . $previous);
         }
     }
 }

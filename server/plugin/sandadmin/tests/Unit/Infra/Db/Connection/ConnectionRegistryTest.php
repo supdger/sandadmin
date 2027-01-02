@@ -1238,7 +1238,8 @@ final class ConnectionRegistryTest extends TestCase
     {
         $root = dirname(__DIR__, 5);
 
-        self::assertSame(2, MigrationCommand::main(['migrate', 'status'], $root));
+        // 显式给空环境：CI 的 SAND_TEST_DB_URL 会被当成已指定目标，真去连库
+        self::assertSame(2, MigrationCommand::execute(['migrate', 'status'], $root, environment: []));
         self::assertSame(2, MigrationCommand::main([
             'migrate',
             'status',
