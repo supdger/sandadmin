@@ -5,7 +5,7 @@ declare(strict_types=1);
 // <contract-generated> 本文件由 tools/contract-build 生成，请勿手改；
 // 改了会在契约一致性门禁（tools/contract-build --check）被打回。
 // 源: contract/openapi.yaml
-// 源哈希: sha256:c00bae8f2065d6971992353779415bcc18cf6d54e65a69e39bb5c76c968c80fe
+// 源哈希: sha256:b2346be4605dafc8278b0115c21c35af7ac2b03fcb10a2371545f2f4591c7961
 // 生成器: contract-build v1
 
 namespace Sandadmin\Tests\Contract\Generated;
@@ -26,6 +26,7 @@ final class PluginsContractTest extends TestCase
             ['pluginsOverview', 'GET', '/api/admin/v1/plugins/overview'],
             ['pluginsMarket', 'GET', '/api/admin/v1/plugins/market'],
             ['pluginsInstalled', 'GET', '/api/admin/v1/plugins/installed'],
+            ['pluginsRuntime', 'GET', '/api/admin/v1/plugins/runtime'],
             ['pluginsUpgradeAll', 'POST', '/api/admin/v1/plugins/upgrade-all'],
             ['pluginsUpload', 'POST', '/api/admin/v1/plugins/upload'],
             ['pluginsShow', 'GET', '/api/admin/v1/plugins/{plugin_code}'],
@@ -53,6 +54,7 @@ final class PluginsContractTest extends TestCase
     public function testErrorCodesRegistered(): void
     {
         $codes = [
+            'DEPENDENCY_UNAVAILABLE',
             'PLUGIN_OPERATION_FORBIDDEN',
             'PLUGIN_NOT_FOUND',
         ];

@@ -187,26 +187,6 @@ x-plugin-lifecycle:
 
 x-target-paths:
   # 目标新增端点（N08/N09 实现控制器方法后，由 N11 正式迁入 paths）
-  /api/admin/v1/plugins/runtime:
-    owner_package: N08
-    registration_note: 必须注册在 /api/admin/v1/plugins/{plugin_code} 之前，避免动态路径冲突（P1-14）
-    get:
-      operationId: pluginsRuntime
-      summary: 获取运行期启用插件清单
-      description: >-
-        下发当前已启用插件的权威运行清单（assembly_release_id、state_version、authz_version、
-        路由前缀、菜单键、扩展槽位、懒加载前端入口）。前端按版本驱动刷新并配最长 5 秒兜底；
-        停用插件由后端鉴权层 0 延迟拦截，不依赖前端刷新延迟。
-      tags: [plugins]
-      x-handler: 'Sandadmin\Http\HostReadController::pluginsRuntime'
-      x-permission: authenticated
-      x-error-codes: [ASSEMBLY_MISMATCH, DEPENDENCY_UNAVAILABLE]
-      responses:
-        '200':
-          description: 契约信封（data 为 PluginRuntimeManifest）
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/PluginRuntimeManifest'}
   /api/admin/v1/plugins/{plugin_code}/enable:
     owner_package: N09
     post:
@@ -1816,6 +1796,25 @@ paths:
       x-handler: 'Sandadmin\Http\HostReadController::pluginsInstalled'
       x-permission: authenticated
       responses: {'200': {description: 契约信封}}
+  # 必须排在 /plugins/{plugin_code} 之前，否则会被当成插件编码
+  /api/admin/v1/plugins/runtime:
+    get:
+      operationId: pluginsRuntime
+      summary: 获取运行期启用插件清单
+      description: >-
+        下发当前已启用插件的权威运行清单（assembly_release_id、state_version、authz_version、
+        路由前缀、菜单键、扩展槽位、懒加载前端入口）。前端按版本驱动刷新并配最长 5 秒兜底；
+        停用插件由后端鉴权层 0 延迟拦截，不依赖前端刷新延迟。
+      tags: [plugins]
+      x-handler: 'Sandadmin\Http\HostReadController::pluginsRuntime'
+      x-permission: authenticated
+      x-error-codes: [DEPENDENCY_UNAVAILABLE]
+      responses:
+        '200':
+          description: 契约信封（data 为 PluginRuntimeManifest）
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PluginRuntimeManifest'}
   /api/admin/v1/plugins/upgrade-all:
     post:
       operationId: pluginsUpgradeAll
@@ -2007,7 +2006,7 @@ components:
       properties:
         assembly_release_id: {type: string, description: 当前生效的不可变装配代次 ID}
         assembly_sha256:     {type: string, pattern: '^[a-f0-9]{64}$'}
-        state_version:       {type: integer, minimum: 0, description: 全局插件启停状态单调递增版本号}
+        state_version:       {type: integer, minimum: 0, description: '全局插件状态版本号；安装、升级、启停、卸载都会变大，离线清除插件记录后会变小，只用来判断是否变化'}
         authz_version:       {type: integer, minimum: 0, description: 当前主体权限版本号}
         generated_time:      {type: string, format: date-time}
         plugins:

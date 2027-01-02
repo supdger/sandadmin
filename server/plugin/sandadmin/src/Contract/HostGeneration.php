@@ -192,6 +192,11 @@ final class HostGeneration
         return isset($this->artifacts[$rel]) ? $this->artifactRoot . '/' . self::storagePath($rel) : null;
     }
 
+    public function manifestFile(): string
+    {
+        return dirname($this->artifactRoot) . '/assembly-manifest.json';
+    }
+
     /** 路由清单条目（相对 server 根，自定义插件根时含 ../）对应的代次内文件。 */
     public function routeFile(string $serverRoot, string $entry): ?string
     {

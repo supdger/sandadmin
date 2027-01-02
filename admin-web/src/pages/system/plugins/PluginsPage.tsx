@@ -247,7 +247,7 @@ export function PluginsPage() {
   const compiled = overview.data?.compiled === true;
   const opsEnabled = overview.data?.package_ops_enabled === true;
   const canPackageOps = isSuper && opsEnabled && !compiled;
-  const canToggle = isSuper && runtime.isSuccess;
+  const canToggle = isSuper && opsEnabled && runtime.isSuccess;
 
   const handleSubmitError = (error: unknown) => {
     if (isAdminApiError(error) && error.code === PLUGIN_ERROR_CODES.SUDO_REQUIRED) {
@@ -471,8 +471,10 @@ export function PluginsPage() {
           </Button>,
         );
       }
-      buttons.push(actionButton(item, 'disable', false, !canToggle, canToggle ? undefined : t('runtimeDown')));
-    } else if (item.state === 'disabled') {
+      if (opsEnabled) {
+        buttons.push(actionButton(item, 'disable', false, !canToggle, canToggle ? undefined : t('runtimeDown')));
+      }
+    } else if (item.state === 'disabled' && opsEnabled) {
       buttons.push(actionButton(item, 'enable', buttons.length === 0, !canToggle || incompatible, incompatible ? incompatibleReason : canToggle ? undefined : t('runtimeDown')));
     }
     return buttons;
@@ -608,12 +610,12 @@ export function PluginsPage() {
               {actionButton(item, 'upgrade', true, incompatible, incompatible ? incompatibleReason : undefined)}
             </span>
           ) : null}
-          {isPluginEnabled(item) ? (
+          {isPluginEnabled(item) && opsEnabled ? (
             <span onClick={(event) => event.stopPropagation()}>
               {actionButton(item, 'disable', false, !canToggle, canToggle ? undefined : t('runtimeDown'))}
             </span>
           ) : null}
-          {item.state === 'disabled' ? (
+          {item.state === 'disabled' && opsEnabled ? (
             <span onClick={(event) => event.stopPropagation()}>
               {actionButton(item, 'enable', true, !canToggle || incompatible, incompatible ? incompatibleReason : canToggle ? undefined : t('runtimeDown'))}
             </span>

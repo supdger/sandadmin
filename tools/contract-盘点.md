@@ -183,6 +183,7 @@
 | GET | /api/admin/v1/plugins/overview | HostReadController::pluginsOverview | 登录即可 |
 | GET | /api/admin/v1/plugins/market | HostReadController::pluginsMarket | 登录即可 |
 | GET | /api/admin/v1/plugins/installed | HostReadController::pluginsInstalled | 登录即可 |
+| GET | /api/admin/v1/plugins/runtime | HostReadController::pluginsRuntime | 登录即可 |
 | POST | /api/admin/v1/plugins/upgrade-all | PackageController::upgradeAll | 超管（PackageOps::guard 判 isSuper） |
 | POST | /api/admin/v1/plugins/upload | PackageController::upload | 超管 |
 | GET | /api/admin/v1/plugins/{plugin_code} | PackageController::show | 登录即可 |

@@ -19,6 +19,8 @@ use Sandadmin\Infra\Db\ProcessDatabase;
 use Sandadmin\Infra\KernelPaths;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Module\Package\PluginRuntimeProbe;
+use Sandadmin\Module\Package\PluginRuntimeState;
 use support\Container;
 use Webman\App;
 use Webman\Container as WebmanContainer;
@@ -32,7 +34,7 @@ use Webman\Route\Route as RouteItem;
  * 账本读不到或没有登记行都按停用处理。启用后需重载服务才装载启动项。
  * 不持有进程静态状态；启动期装载的插件目录与路由归属作为只读实例登记进宿主容器。
  */
-final readonly class PluginActivation
+final readonly class PluginActivation implements PluginRuntimeProbe
 {
     /**
      * @param list<string>          $packaged 插件目录名
@@ -335,6 +337,16 @@ final readonly class PluginActivation
     {
         return AssemblyConfig::snapshot() !== null
             || HostGeneration::isPluginCurrent(base_path(), KernelLocationGuard::assert(base_path())->pluginDir(), $app);
+    }
+
+    /** 判断条件与请求准入一致，不含账本状态。 */
+    public function runtimeState(string $app): PluginRuntimeState
+    {
+        if (!self::hasManifest(KernelLocationGuard::assert(base_path()), $app)) {
+            return PluginRuntimeState::FilesMissing;
+        }
+
+        return self::isCurrentGeneration($app) ? PluginRuntimeState::Ready : PluginRuntimeState::AssemblyMismatch;
     }
 
     private static function allows(KernelPaths $paths, PluginRegistry $ledger, string $app): bool
