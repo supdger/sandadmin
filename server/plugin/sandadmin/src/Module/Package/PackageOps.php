@@ -273,20 +273,23 @@ final class PackageOps
     }
 
     /**
-     * 可直接打开的页面；没有声明菜单时与侧栏一致，给出插件首页。
+     * 可直接打开的页面；没有声明菜单时按前端入口给出插件首页，无前端入口的插件没有可打开页面。
      *
      * @return list<array{title: string, url: string}>
      */
     private function menuLinks(PluginRecord $record): array
     {
+        $manifest = $this->manifest($record->code);
         $links = [];
-        foreach ($this->manifest($record->code)->menus as $menu) {
+        foreach ($manifest->menus as $menu) {
             foreach ($menu->children === [] ? [$menu] : $menu->children as $page) {
                 $links[] = ['title' => $page->title, 'url' => $page->path];
             }
         }
 
-        return $links === [] ? [['title' => $record->name, 'url' => '/plugin/' . $record->code]] : $links;
+        return $links === [] && $manifest->frontendEntry !== null
+            ? [['title' => $record->name, 'url' => '/plugin/' . $record->code]]
+            : $links;
     }
 
     /**

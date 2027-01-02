@@ -98,7 +98,7 @@ final class PackageOpsTest extends TestCase
 
         self::assertFalse($off['signature_verified'], '没登记签名人就不能显示已验签');
         self::assertNull($off['task_state']);
-        self::assertSame(['menus' => [['title' => '停用插件', 'url' => '/plugin/sand-off']]], $off['provides']);
+        self::assertSame(['menus' => []], $off['provides'], '没有前端入口的插件给不出可打开页面，点了只会 404');
     }
 
     public function testShowPluginReadsLedgerRow(): void
