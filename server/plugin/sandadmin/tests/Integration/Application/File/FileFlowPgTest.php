@@ -18,7 +18,10 @@ use Sandadmin\Application\File\UploadService;
 use Sandadmin\Domain\File\FileActor;
 use Sandadmin\Domain\File\FileException;
 use Sandadmin\Domain\File\FileKind;
+use Sandadmin\Domain\File\FileRecord;
+use Sandadmin\Domain\File\FileUsage;
 use Sandadmin\Domain\File\FileVisibility;
+use Sandadmin\Domain\File\UsageDraft;
 use Sandadmin\Infra\File\FinfoMimeSniffer;
 use Sandadmin\Infra\File\LocalFileStorage;
 use Sandadmin\Infra\File\PdoCleanupQueue;
@@ -30,7 +33,14 @@ use Sandadmin\Http\RequestContextStore;
 use Sandadmin\Http\SessionPrincipalProvider;
 use Sandadmin\Domain\Auth\SessionCookie;
 use Sandadmin\Infra\Idempotency\PdoIdempotencyStore;
+use Sandadmin\Task\Handler\FileCleanupTaskHandler;
+use Sandadmin\Task\MappedTaskHandlerFactory;
+use Sandadmin\Task\PdoTaskStore;
 use Sandadmin\Task\PrincipalTaskActorProvider;
+use Sandadmin\Task\SystemClock;
+use Sandadmin\Task\TaskConfig;
+use Sandadmin\Task\TaskExecutor;
+use Sandadmin\Task\TaskState;
 use Sandadmin\Tests\Integration\Support\PgFileCase;
 use Sandadmin\Tests\Support\FileKit;
 use support\Request;
@@ -345,5 +355,56 @@ final class FileFlowPgTest extends PgFileCase
         // 同键重放返回同一任务
         $again = $service->cleanup(self::$userId, 'pg-clean-1');
         self::assertSame($accepted['task_id'], $again['task_id']);
+    }
+
+    public function testCleanupTaskDeletesOnlyExpiredUnreferencedFiles(): void
+    {
+        $expired = $this->uploadReleased('expired.png');
+        $avatar = $this->uploadReleased('avatar.png');
+        self::pdo()->exec("UPDATE sand_system_file SET create_time = '2000-01-01 00:00:00'");
+        $recent = $this->uploadReleased('recent.png');
+        $setAvatar = self::pdo()->prepare('UPDATE sand_system_user SET avatar_file_id = :file WHERE id = :user');
+        $setAvatar->execute(['file' => $avatar->id, 'user' => self::$userId]);
+
+        $accepted = $this->service()->cleanup(self::$userId, 'pg-clean-run');
+        $handler = new FileCleanupTaskHandler(
+            static fn (): \PDO => self::pdo(),
+            fn (): LocalFileStorage => $this->storage,
+        );
+        $executor = new TaskExecutor(
+            new PdoTaskStore(self::pdo()),
+            new MappedTaskHandlerFactory(['cleanup.files' => $handler]),
+            new SystemClock(),
+            'file-cleanup-worker',
+            TaskConfig::fromArray([]),
+        );
+        try {
+            $done = $executor->tick();
+        } finally {
+            $setAvatar->execute(['file' => null, 'user' => self::$userId]);
+        }
+
+        self::assertSame($accepted['task_id'], $done?->publicId);
+        self::assertSame(TaskState::Succeeded, $done->state, (string) $done->errorMessage);
+        self::assertSame(1, $done->result['deleted_count'] ?? null);
+        self::assertSame($expired->sizeBytes, $done->result['freed_bytes'] ?? null);
+        self::assertNull($this->repository->findById($expired->id));
+        self::assertFalse($this->storage->exists($expired->storageKey));
+        foreach ([$avatar, $recent] as $kept) {
+            self::assertNotNull($this->repository->findById($kept->id));
+            self::assertTrue($this->storage->exists($kept->storageKey));
+        }
+    }
+
+    /** 上传时登记用途、随后取消引用的附件。 */
+    private function uploadReleased(string $name): FileRecord
+    {
+        $stream = FileKit::stream(self::PNG);
+        $usage = new UsageDraft('announcement', $name, '旧公告附件');
+        $file = $this->uploads()->upload($stream, null, $name, FileVisibility::Private, $usage, self::$userId);
+        fclose($stream);
+        $this->repository->removeUsage(new FileUsage($file->id, 'announcement', $name, '旧公告附件'));
+
+        return $file;
     }
 }

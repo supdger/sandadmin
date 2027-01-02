@@ -39,6 +39,7 @@ use Sandadmin\Infra\Migration\MigrationCommand;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
+use Sandadmin\Task\Handler\FileCleanupTaskHandler;
 use Sandadmin\Task\MappedTaskHandlerFactory;
 use Sandadmin\Task\SystemClock;
 use Sandadmin\Task\TaskExecutor;
@@ -95,6 +96,18 @@ final class ConnectionRegistryTest extends TestCase
         self::assertSame('host_read', $thirdRead->getParams()['dbname'] ?? null, '只取写连接不算真实写操作，不得错误粘滞主库');
         self::assertSame('host_write', $write->getParams()['dbname'] ?? null);
         self::assertSame('host_read', $read->getParams()['dbname'] ?? null);
+    }
+
+    public function testHostTaskFactoryRunsFileCleanupOnItsOwnRegistry(): void
+    {
+        $registry = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        $registry->freezeHostExecutionAssembly();
+        $factory = $registry->taskHandlerFactory();
+
+        self::assertInstanceOf(FileCleanupTaskHandler::class, $factory?->forType('cleanup.files'));
+        self::assertSame($factory, TaskRuntime::hostHandlerFactory($registry), '同一注册表重复装配必须复用');
+        $other = ConnectionRegistry::fromDatabaseConfig(self::databaseConfig());
+        self::assertNotSame($factory, TaskRuntime::hostHandlerFactory($other), '清理任务不得连到另一注册表的库');
     }
 
     public function testPluginOwnershipIsIsolatedFromHost(): void

@@ -13,8 +13,11 @@ use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Infra\Db\Connection\ConnectionLifecycleInterface;
 use Sandadmin\Infra\Db\Connection\ConnectionRegistry;
 use Sandadmin\Infra\Db\ProcessDatabase;
+use Sandadmin\Infra\File\LocalFileStorage;
+use Sandadmin\Infra\File\PdoCleanupQueue;
 use Sandadmin\Module\Package\DbalPluginRegistry;
 use Sandadmin\Module\Package\PluginRegistry;
+use Sandadmin\Task\Handler\FileCleanupTaskHandler;
 
 /**
  * 任务子系统的运行时装配：存储、投递、执行、处理器清单。
@@ -101,7 +104,7 @@ final readonly class TaskRuntime
         $config = TaskConfig::fromArray($taskConfig);
         $store = new PdoTaskStore($database->pdo());
         $clock = new SystemClock();
-        $resolvedHandlers = $handlers ?? self::hostHandlerFactory();
+        $resolvedHandlers = $handlers ?? self::hostHandlerFactory($registry);
         // 任务 worker 与 HTTP 进程每轮都重新装配运行时：默认工厂在进程内 memoize 复用，
         // 重复装配拿到同一实例才能通过注册表的首次绑定冻结；注入另一份工厂实例当场拒绝。
         $registry->resolveTaskHandlerFactory($resolvedHandlers);
@@ -156,20 +159,38 @@ final readonly class TaskRuntime
     }
 
     /**
-     * 宿主默认任务工厂在进程内 memoize：worker 与 HTTP 进程每轮重复装配拿到同一实例，
-     * 注册表的任务处理器冻结才有稳定的同一对象可认；插件任务处理器将来经扩展位
-     * 合并时也必须走进程内单例装配，否则冻结语义会当场拒绝后来的不同实例。
+     * 宿主默认任务工厂按注册表在进程内 memoize：同一注册表重复装配拿到同一实例，
+     * 任务处理器冻结才有稳定的同一对象可认；插件任务处理器将来经扩展位合并时也必须
+     * 走这里。不同注册表各用各的工厂，清理任务不会连到另一个库上删文件。
      *
      * @internal 除运行时装配外，仅供连接注册表启动期强制冻结取同一份宿主装配。
      */
-    public static function hostHandlerFactory(): TaskHandlerFactory
+    public static function hostHandlerFactory(ConnectionRegistry $registry): TaskHandlerFactory
     {
-        static $factory = null;
+        static $factories = null;
+        if (!$factories instanceof \WeakMap) {
+            $factories = new \WeakMap();
+        }
+        $factory = $factories[$registry] ?? null;
         if (!$factory instanceof TaskHandlerFactory) {
-            $factory = new MappedTaskHandlerFactory(TaskHandlerCatalog::host());
+            $factory = new MappedTaskHandlerFactory(TaskHandlerCatalog::host() + [
+                PdoCleanupQueue::TASK_TYPE => new FileCleanupTaskHandler(
+                    static fn (): \PDO => $registry->hostDatabase()->pdo(),
+                    self::fileStorage(...),
+                ),
+            ]);
+            $factories[$registry] = $factory;
         }
 
         return $factory;
+    }
+
+    private static function fileStorage(): LocalFileStorage
+    {
+        $fileConfig = function_exists('config') ? config('plugin.sandadmin.file') : null;
+        $root = is_array($fileConfig) ? $fileConfig['root'] ?? null : null;
+
+        return LocalFileStorage::open(is_string($root) ? $root : '');
     }
 
     /**

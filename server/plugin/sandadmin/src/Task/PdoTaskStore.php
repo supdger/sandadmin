@@ -275,9 +275,22 @@ final class PdoTaskStore implements TaskStore
             'public_id' => $publicId,
             'worker' => $workerId,
         ]);
-        if ($statement->rowCount() !== 1) {
+        // MySQL 对同一秒内取值不变的心跳返回 0 行，须再查归属才能断定租约已失效
+        if ($statement->rowCount() !== 1 && !$this->isRunningBy($publicId, $workerId)) {
             throw new TaskStorageException('任务执行租约已失效');
         }
+    }
+
+    private function isRunningBy(string $publicId, string $workerId): bool
+    {
+        $statement = $this->prepare(
+            'SELECT 1 FROM ' . self::TABLE . '
+             WHERE public_id = ' . $this->dialect->uuidParameter(':public_id') . '
+               AND state = \'running\' AND locked_by = :worker'
+        );
+        $statement->execute(['public_id' => $publicId, 'worker' => $workerId]);
+
+        return $statement->fetchColumn() !== false;
     }
 
     public function markSucceeded(string $publicId, string $workerId, ?array $result, \DateTimeImmutable $now): void

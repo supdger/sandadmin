@@ -253,14 +253,14 @@ final class ConnectionRegistry implements ConnectionRegistryInterface, Connectio
             }
             $this->resolvePluginScope(new DeferredPluginRegistry($this));
             $this->resolveExecutionCatalog($this->hostExecutionCatalog());
-            $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory());
+            $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory($this));
             $this->hostExecutionFrozen = true;
 
             return;
         }
         $this->resolvePluginScope();
         $this->resolveExecutionCatalog($this->hostExecutionCatalog());
-        $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory());
+        $this->resolveTaskHandlerFactory(TaskRuntime::hostHandlerFactory($this));
     }
 
     /** 宿主权威执行登记表：契约产物 HTTP 绑定 + 宿主 file 配置显式登记的文件用途。 */

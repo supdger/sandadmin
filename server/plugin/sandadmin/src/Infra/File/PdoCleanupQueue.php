@@ -21,7 +21,7 @@ use Sandadmin\Infra\Id\LegacyIdPolicy;
  */
 final class PdoCleanupQueue implements CleanupQueue
 {
-    private const TASK_TYPE = 'cleanup.files';
+    public const TASK_TYPE = 'cleanup.files';
 
     private readonly SqlDialect $dialect;
 
