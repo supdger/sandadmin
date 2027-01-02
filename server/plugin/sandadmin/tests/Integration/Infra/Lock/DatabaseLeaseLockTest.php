@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Infra\Lock;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Doctrine\DBAL\ParameterType;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Lock\DatabaseLease;
@@ -18,6 +19,7 @@ use Sandadmin\Infra\Lock\LockRegistry;
 use Sandadmin\Infra\Lock\LockResource;
 use Sandadmin\Infra\Lock\LockUnavailable;
 use Sandadmin\Infra\Migration\MigrationDialect;
+use Sandadmin\Tests\Support\RestrictedMysqlAccount;
 
 /**
  * 数据库租约真库验证：两会话竞争、过期易主、fencing 写保护与 fence 单调性。
@@ -283,6 +285,41 @@ final class DatabaseLeaseLockTest extends TestCase
             if ($this->connA->isTransactionActive()) {
                 $this->connA->rollBack();
             }
+        }
+    }
+
+    /** 正式部署的业务账号只有本库权限，租约的授予、受保护写入与释放都得在这种账号下成立。 */
+    #[Group('mysql')]
+    public function testRestrictedAccountHoldsLeaseUntilSessionChanges(): void
+    {
+        self::assertNotNull($this->connA);
+        self::assertIsString(self::$url);
+        $account = RestrictedMysqlAccount::create($this->connA, self::$url);
+        $conn = null;
+        try {
+            $conn = DriverManager::getConnection(DatabaseUrlParser::parse($account->url));
+            $lock = $this->lock($conn, str_repeat('c', 32));
+            $resource = LockResource::create('host.cache.cleanup', LockResource::BACKEND_DATABASE);
+
+            $lease = $lock->acquire($resource);
+            self::assertInstanceOf(DatabaseLease::class, $lease);
+            $this->guardedCacheWrite($lock, $lease, $conn, hash('sha256', 'restricted'));
+            self::assertSame(1, $this->cacheRowCount());
+            $lock->release($lease);
+
+            $stale = $lock->acquire($resource);
+            self::assertInstanceOf(DatabaseLease::class, $stale, '释放后可以再次领取');
+            $conn->close();
+            try {
+                $this->guardedCacheWrite($lock, $stale, $conn, hash('sha256', 'after reconnect'));
+                self::fail('物理会话更换后旧凭证必须被拒绝');
+            } catch (LockUnavailable $unavailable) {
+                self::assertSame('session_mismatch', $unavailable->reason());
+            }
+            self::assertSame(1, $this->cacheRowCount());
+        } finally {
+            $conn?->close();
+            $account->drop();
         }
     }
 

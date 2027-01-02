@@ -539,8 +539,9 @@ final class PackageExecutor
         if (!is_string($actualDigest)) {
             return $this->fail($task->targetCode, $task->toVersion, 'claim', ['cannot re-verify package sha256'], false, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
         }
-        foreach ([$sha, $task->packageSha256, is_string($task->payload['package_sha256'] ?? null) ? $task->payload['package_sha256'] : null] as $expected) {
-            if (is_string($expected) && $expected !== '' && !hash_equals(strtolower($expected), $actualDigest)) {
+        // 没登记摘要就无从确认是不是当初那个包；--sha256 是操作者另给的预期值，可以没有
+        foreach ([$task->packageSha256 ?? '', $task->payload['package_sha256'] ?? '', $sha ?? $actualDigest] as $expected) {
+            if (!is_string($expected) || !hash_equals($actualDigest, strtolower($expected))) {
                 return $this->fail($task->targetCode, $task->toVersion, 'claim', ['registered package digest does not match actual file'], false, ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID);
             }
         }
@@ -570,21 +571,21 @@ final class PackageExecutor
     {
         $signature = $task->payload['signature'] ?? null;
         $allowUnsigned = ($task->payload['allow_unsigned'] ?? false) === true;
+        $registeredKid = $task->signatureKeyId ?? '';
+        if (($task->payload['signature_key_id'] ?? '') !== $registeredKid) {
+            return false;
+        }
         if ($signature === null) {
-            return $allowUnsigned;
+            // 登记过签名人却没了签名，不能当成未签名包放行
+            return $allowUnsigned && $registeredKid === '';
         }
         if (!is_string($signature) || !is_file($signature)) {
             return false;
         }
         $raw = file_get_contents($signature);
         $decoded = is_string($raw) ? json_decode($raw, true) : null;
-        if (!is_array($decoded)) {
-            return false;
-        }
-        $kid = is_string($decoded['kid'] ?? null) ? $decoded['kid'] : null;
 
-        return $kid !== null
-            && (!is_string($task->signatureKeyId) || $task->signatureKeyId === '' || $task->signatureKeyId === $kid);
+        return is_array($decoded) && $registeredKid !== '' && ($decoded['kid'] ?? null) === $registeredKid;
     }
 
     /** @return array{result: string, app: string, version: ?string, stage: string, problems: list<string>, sha256_verified: bool, signature_verified: bool, data_removed: bool, error_code: ?string, state: ?string} */

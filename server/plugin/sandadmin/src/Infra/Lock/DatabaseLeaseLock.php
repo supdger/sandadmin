@@ -380,17 +380,15 @@ final class DatabaseLeaseLock
     }
 
     /**
-     * 当前物理主库会话代次。MySQL 用 server_uuid + 启动秒 + connection_id，
-     * PostgreSQL 用 postmaster 启动时间 + backend pid + backend_start；进程重启或
-     * 会话重建后代次必然改变，无法可靠证明时直接失败，不用应用侧时间或连接对象猜测。
+     * 当前物理主库会话代次，重启或会话重建后必然改变，证明不了就失败。
+     * MySQL 连接号重启后会复用，启动时间又不保证业务账号能读、按秒相减还会跳动，
+     * 所以用只活在本会话里的随机标记；PostgreSQL 用启动时间、进程号与会话开始时间。
      */
     private function sessionGeneration(): string
     {
         if ($this->dialect === LockDialect::Mysql) {
             $row = $this->conn->executeQuery(
                 'SELECT @@server_uuid AS server_uuid, CONNECTION_ID() AS connection_id,'
-                . ' UNIX_TIMESTAMP() AS now_epoch,'
-                . ' (SELECT VARIABLE_VALUE FROM performance_schema.global_status WHERE VARIABLE_NAME = \'UPTIME\') AS uptime,'
                 . ' @@global.read_only AS read_only, @@global.super_read_only AS super_read_only',
             )->fetchAssociative();
             if (!is_array($row)) {
@@ -403,20 +401,21 @@ final class DatabaseLeaseLock
             if (!$readOnlyOff || !$superWritable) {
                 throw new LockUnavailable('cross_backend', 'MySQL 当前会话不是可写主库');
             }
+            $sessionMark = $this->conn->fetchOne('SELECT @sandadmin_lock_session_generation');
+            if (!is_string($sessionMark) || $sessionMark === '') {
+                $this->conn->executeStatement('SET @sandadmin_lock_session_generation = UUID()');
+                $sessionMark = $this->conn->fetchOne('SELECT @sandadmin_lock_session_generation');
+            }
             $uuid = $row['server_uuid'] ?? null;
             $connectionId = $row['connection_id'] ?? null;
-            $nowEpoch = $row['now_epoch'] ?? null;
-            $uptime = $row['uptime'] ?? null;
             if (!is_string($uuid) || $uuid === ''
+                || !is_string($sessionMark) || $sessionMark === ''
                 || (!is_int($connectionId) && !(is_string($connectionId) && ctype_digit($connectionId)))
-                || (!is_int($nowEpoch) && !(is_string($nowEpoch) && ctype_digit($nowEpoch)))
-                || (!is_int($uptime) && !(is_string($uptime) && ctype_digit($uptime)))
             ) {
                 throw new LockUnavailable('grant_unknown', 'MySQL 会话代次字段无法证明');
             }
-            $bootEpoch = (int) $nowEpoch - (int) $uptime;
 
-            return 'mysql:' . hash('sha256', $uuid . ':' . $bootEpoch . ':' . (int) $connectionId);
+            return 'mysql:' . hash('sha256', $uuid . ':' . (int) $connectionId . ':' . $sessionMark);
         }
 
         $row = $this->conn->executeQuery(
