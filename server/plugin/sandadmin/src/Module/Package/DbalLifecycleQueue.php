@@ -228,7 +228,14 @@ final class DbalLifecycleQueue implements LifecycleQueue
 
     public function claim(string $executorId, int $fenceToken, ?string $publicId = null): ?LifecycleTask
     {
-        return $this->connection->transactional(function (Connection $connection) use ($executorId, $fenceToken, $publicId): ?LifecycleTask {
+        // 表结构探测须在事务外完成
+        $hasLockTable = $this->hasLockTable();
+
+        return $this->connection->transactional(function (Connection $connection) use ($executorId, $fenceToken, $publicId, $hasLockTable): ?LifecycleTask {
+            if ($hasLockTable) {
+                // 失租后认领会把申请卡在 running：旧执行器随后既写不了进度，也写不了终态
+                $this->assertFenceCurrent($connection, $publicId ?? 'claim', $fenceToken);
+            }
             $this->settleInterrupted($fenceToken);
             $this->settleUnclaimable($connection);
             if ($publicId !== null) {

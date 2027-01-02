@@ -67,6 +67,8 @@ final class MemoryLifecycleQueue implements LifecycleQueue
             toVersion: $toVersion,
             purgeRequested: $purgeRequested,
             payload: $payload,
+            packageSha256: is_string($payload['package_sha256'] ?? null) ? $payload['package_sha256'] : null,
+            signatureKeyId: is_string($payload['signature_key_id'] ?? null) ? $payload['signature_key_id'] : null,
             sessionId: $binding?->sessionId,
             authzVersion: $binding?->authzVersion,
             approvalId: $binding?->approvalId,

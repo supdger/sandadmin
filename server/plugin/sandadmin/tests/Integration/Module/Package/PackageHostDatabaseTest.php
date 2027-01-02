@@ -10,6 +10,7 @@ namespace Sandadmin\Tests\Integration\Module\Package;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
@@ -28,6 +29,7 @@ use Sandadmin\Module\Package\PluginState;
 use Sandadmin\Module\Package\SessionLifecycleAuthorization;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\PackageKit;
+use Sandadmin\Tests\Support\RestrictedMysqlAccount;
 use Sandadmin\Tests\Support\UserFixture;
 
 /**
@@ -302,6 +304,31 @@ final class PackageHostDatabaseTest extends TestCase
 
         self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/flow');
         self::assertSame(PluginState::Uninstalled, $this->registry()->pluginRecord('flow')?->state);
+    }
+
+    /** 正式部署的业务账号只有本库权限：安装、认领排队申请和恢复中断申请都得跑通。 */
+    #[Group('mysql')]
+    public function testRestrictedAccountClaimsAndRecovers(): void
+    {
+        $account = RestrictedMysqlAccount::create($this->conn, $this->url);
+        $this->url = $account->url;
+        try {
+            [, $publicId] = $this->queueWebUninstall();
+
+            $this->ops('claim', null, 0, ['--request', $publicId]);
+            self::assertDirectoryDoesNotExist($this->repo . '/server/plugin/flow');
+            self::assertSame(PluginState::Uninstalled, $this->registry()->pluginRecord('flow')?->state);
+
+            // 认领后、改动任何文件前进程就没了
+            $this->conn->executeStatement(
+                "UPDATE sand_system_lifecycle_request SET state = 'running', stage = NULL, recovery_ref = NULL WHERE public_id = ?",
+                [$publicId],
+            );
+            $this->ops('recover', null);
+            self::assertSame('failed', $this->conn->fetchOne('SELECT state FROM sand_system_lifecycle_request WHERE public_id = ?', [$publicId]));
+        } finally {
+            $account->drop();
+        }
     }
 
     /** leased 宿主的命令行没有发号许可：全部插件变更在写库和暂存安装包之前拒绝，切回 compat 后照常可用。 */

@@ -895,6 +895,61 @@ final class PackageExecutorTest extends TestCase
         self::assertFalse($registry->isExecutable('sand-hello'));
     }
 
+    public function testWrongSignatureDoesNotStickToPackage(): void
+    {
+        $signed = $this->signedZip('hello-retry');
+        $wrong = $this->wrongSignature();
+
+        [$code, $output] = $this->packageCli(['install', $signed['zip'], '--signature', $wrong]);
+        self::assertSame(1, $code, $output);
+        self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_SIGNATURE_INVALID, $output);
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+
+        [$code, $output] = $this->packageCli(['install', $signed['zip'], '--signature', $signed['signature']]);
+        self::assertSame(0, $code, $output);
+    }
+
+    public function testEarlierValidSignatureDoesNotCoverWrongOne(): void
+    {
+        $signed = $this->signedZip('hello-reuse');
+        foreach ([['install', $signed['zip'], '--signature', $signed['signature']], ['uninstall', 'sand-hello']] as $arguments) {
+            [$code, $output] = $this->packageCli($arguments);
+            self::assertSame(0, $code, $output);
+        }
+
+        [$code, $output] = $this->packageCli(['install', $signed['zip'], '--signature', $this->wrongSignature()]);
+
+        self::assertSame(1, $code, $output);
+        self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_SIGNATURE_INVALID, $output);
+        self::assertDirectoryDoesNotExist($this->pluginPath('sand-hello'));
+    }
+
+    public function testInterruptedCopyIsReplacedOnRetry(): void
+    {
+        $signed = $this->signedZip('hello-partial');
+        $bytes = (string) file_get_contents($signed['zip']);
+        $envelope = (string) file_get_contents($signed['signature']);
+        $stored = $this->dir . '/work/controlled-packages/' . hash('sha256', $bytes);
+        self::assertTrue(mkdir($stored, 0700, true));
+        file_put_contents($stored . '/package.zip', substr($bytes, 0, 100));
+        file_put_contents($stored . '/package.sig.json', substr($envelope, 0, 10));
+        file_put_contents($stored . '/' . hash('sha256', $envelope) . '.sig.json', substr($envelope, 0, 10));
+
+        [$code, $output] = $this->packageCli(['install', $signed['zip'], '--signature', $signed['signature']]);
+
+        self::assertSame(0, $code, $output);
+        self::assertSame($bytes, file_get_contents($stored . '/package.zip'));
+    }
+
+    /** 信封格式与签名人都对，只是签的不是这个包。 */
+    private function wrongSignature(): string
+    {
+        $file = $this->dir . '/wrong.sig';
+        PackageSigningKit::writeSidecar($file, PackageSigningKit::TEST_KID, PackageSigningKit::signWithTestKey('other package'));
+
+        return $file;
+    }
+
     /** @param list<string> $arguments
      * @return array{int, string}
      */

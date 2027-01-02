@@ -149,6 +149,32 @@ final class LifecycleRecoveryBoundaryTest extends TestCase
         self::assertEquals(8, $row['fence_token']);
     }
 
+    public function testOvertakenExecutorCannotClaimQueuedRequest(): void
+    {
+        $connection = $this->queueDb(8);
+        $connection->update('sand_system_lifecycle_request', ['state' => 'queued', 'fence_token' => null], ['public_id' => self::PUBLIC_ID]);
+        $queue = new DbalLifecycleQueue($connection);
+
+        foreach ([null, self::PUBLIC_ID] as $publicId) {
+            try {
+                $queue->claim('executor-old', 7, $publicId);
+                self::fail('已被接管的旧执行器不得认领申请');
+            } catch (LifecycleException $error) {
+                self::assertSame(ErrorCodeRegistry::LIFECYCLE_LEASE_LOST, $error->errorCode);
+            }
+        }
+        $row = $connection->fetchAssociative('SELECT state, executor_id, fence_token, attempt_no FROM sand_system_lifecycle_request');
+        self::assertIsArray($row);
+        self::assertSame('queued', $row['state']);
+        self::assertNull($row['executor_id']);
+        self::assertNull($row['fence_token']);
+        self::assertEquals(0, $row['attempt_no']);
+
+        $claimed = $queue->claim('executor-new', 8);
+        self::assertSame(LifecycleTask::STATE_RUNNING, $claimed?->state);
+        self::assertSame(8, $claimed->fenceToken);
+    }
+
     private function queueDb(int $fence): Connection
     {
         $connection = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);

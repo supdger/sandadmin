@@ -193,7 +193,34 @@ function mountPackageIdPolicy(Connection $connection): void
     }
 }
 
-/** @return array{zip: string, signature: ?string, sha256: string} */
+/** 已有副本只在摘要一致时沿用，中断遗留的半份文件会被整份换掉。 */
+function copyControlledFile(SafeFs $store, string $name, string $sourceFile, string $digest): string
+{
+    $target = $store->resolve($name);
+    if (is_file($target) && hash_file('sha256', $target) === $digest) {
+        return $target;
+    }
+    $source = fopen($sourceFile, 'rb');
+    if ($source === false) {
+        throw new \RuntimeException('无法复制到受控存储：' . $sourceFile);
+    }
+    try {
+        $store->writeStream($name, $source, 0600);
+    } finally {
+        fclose($source);
+    }
+    if (hash_file('sha256', $target) !== $digest) {
+        throw new \RuntimeException('受控副本与本次输入不一致：' . $sourceFile);
+    }
+
+    return $target;
+}
+
+/**
+ * 签名按自身摘要定名：同一个包换签名时互不覆盖，已登记的申请也仍指向原签名。
+ *
+ * @return array{zip: string, signature: ?string, sha256: string}
+ */
 function stageControlledPackage(string $zipFile, ?string $signatureFile, string $workDir): array
 {
     if (!is_file($zipFile)) {
@@ -203,23 +230,16 @@ function stageControlledPackage(string $zipFile, ?string $signatureFile, string 
     if (!is_string($digest)) {
         throw new \RuntimeException('无法计算安装包 sha256');
     }
-    $dir = $workDir . '/controlled-packages/' . $digest;
-    if (!is_dir($dir) && !mkdir($dir, 0700, true) && !is_dir($dir)) {
-        throw new \RuntimeException('无法创建受控安装包目录');
-    }
-    $controlledZip = $dir . '/package.zip';
-    if (!is_file($controlledZip) && !copy($zipFile, $controlledZip)) {
-        throw new \RuntimeException('无法复制安装包到受控存储');
-    }
+    $store = SafeFs::open($workDir . '/controlled-packages');
+    $store->makeDir($digest, 0700);
+    $controlledZip = copyControlledFile($store, $digest . '/package.zip', $zipFile, $digest);
     $controlledSignature = null;
     if ($signatureFile !== null) {
-        if (!is_file($signatureFile)) {
+        $signatureDigest = is_file($signatureFile) ? hash_file('sha256', $signatureFile) : false;
+        if (!is_string($signatureDigest)) {
             throw new \RuntimeException('签名文件不存在：' . $signatureFile);
         }
-        $controlledSignature = $dir . '/package.sig.json';
-        if (!is_file($controlledSignature) && !copy($signatureFile, $controlledSignature)) {
-            throw new \RuntimeException('无法复制签名文件到受控存储');
-        }
+        $controlledSignature = copyControlledFile($store, $digest . '/' . $signatureDigest . '.sig.json', $signatureFile, $signatureDigest);
     }
 
     return ['zip' => $controlledZip, 'signature' => $controlledSignature, 'sha256' => $digest];
@@ -848,12 +868,8 @@ if ($command === 'enable' || $command === 'disable') {
             'allow_unsigned' => $allowUnsigned,
             'package_sha256' => $controlled['sha256'],
         ];
-        if (is_string($controlled['signature'])) {
-            $rawSignature = file_get_contents($controlled['signature']);
-            $envelope = is_string($rawSignature) ? json_decode($rawSignature, true) : null;
-            if (is_array($envelope) && is_string($envelope['kid'] ?? null)) {
-                $payload['signature_key_id'] = $envelope['kid'];
-            }
+        if ($signature['kid'] !== null) {
+            $payload['signature_key_id'] = $signature['kid'];
         }
         $operationKind = $command === 'upgrade' ? 'plugin_upgrade' : 'plugin_install';
         $result = executeLifecycleRequest(

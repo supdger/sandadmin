@@ -36,6 +36,7 @@ use Sandadmin\Module\Package\PluginState;
 use Sandadmin\Tests\Support\FileKit;
 use Sandadmin\Tests\Support\NoopMigrationPort;
 use Sandadmin\Tests\Support\PackageKit;
+use Sandadmin\Tests\Support\PackageSigningKit;
 use Sandadmin\Tests\Support\PluginLedgerSchema;
 
 /**
@@ -466,6 +467,7 @@ final class LifecycleExecutorFaultTest extends TestCase
         $task = $queue->enqueue('plugin_install', 'sand-taken', 'cli', 'req-taken', hash('sha256', 'taken'), 'cli', 'ops@host', [
             'zip' => $zip,
             'allow_unsigned' => true,
+            'package_sha256' => hash_file('sha256', $zip),
         ]);
         $assembly = new ContractAssemblyPort();
 
@@ -538,6 +540,7 @@ final class LifecycleExecutorFaultTest extends TestCase
             $queued = $memQueue->enqueue('plugin_install', 'sand-queued', 'web', 'req-web-1', hash('sha256', 'install'), 'cli', 'admin#1', [
                 'zip' => $zip,
                 'allow_unsigned' => true,
+                'package_sha256' => hash_file('sha256', $zip),
             ]);
             $executor = $this->makeExecutor($registry, queue: $memQueue, leasePort: $dbLease);
             $outcome = $executor->claimAndExecute($queued->publicId);
@@ -552,6 +555,56 @@ final class LifecycleExecutorFaultTest extends TestCase
         } finally {
             $conn->close();
         }
+    }
+
+    /** @return iterable<string, array{array<string, mixed>, string}> 对已签名申请的改动与应得错误码 */
+    public static function alteredRequests(): iterable
+    {
+        yield '没有登记包摘要' => [['package_sha256' => null], ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID];
+        yield '包摘要不符' => [['package_sha256' => str_repeat('0', 64)], ErrorCodeRegistry::PLUGIN_PACKAGE_INVALID];
+        yield '没有登记签名身份' => [['signature_key_id' => null], ErrorCodeRegistry::PLUGIN_SIGNATURE_INVALID];
+        yield '签名身份不符' => [['signature_key_id' => 'other-key-v1'], ErrorCodeRegistry::PLUGIN_SIGNATURE_INVALID];
+        yield '签名被拿掉' => [['signature' => null, 'allow_unsigned' => true], ErrorCodeRegistry::PLUGIN_SIGNATURE_INVALID];
+    }
+
+    /** @param array<string, mixed> $changes */
+    #[DataProvider('alteredRequests')]
+    public function testClaimRejectsAlteredPackageIdentity(array $changes, string $code): void
+    {
+        $outcome = $this->claimSigned($changes);
+
+        self::assertSame('claim', $outcome['result']['stage'] ?? null);
+        self::assertSame($code, $outcome['result']['error_code'] ?? null);
+        self::assertDirectoryDoesNotExist($this->repoDir . '/server/plugin/sand-signed');
+    }
+
+    public function testClaimAcceptsRegisteredPackageIdentity(): void
+    {
+        $outcome = $this->claimSigned([]);
+
+        self::assertSame('ok', $outcome['result']['result'] ?? null);
+        self::assertTrue($outcome['result']['signature_verified'] ?? null);
+    }
+
+    /**
+     * @param array<string, mixed> $changes
+     * @return array{claimed: bool, task: ?LifecycleTask, result: ?array<string, mixed>}
+     */
+    private function claimSigned(array $changes): array
+    {
+        $zip = $this->zip('signed', 'sand-signed');
+        $signature = $this->dir . '/signed.sig';
+        PackageSigningKit::writeSidecar($signature, PackageSigningKit::TEST_KID, PackageSigningKit::signWithTestKey((string) file_get_contents($zip)));
+        $queue = new MemoryLifecycleQueue();
+        $task = $queue->enqueue('plugin_install', 'sand-signed', 'cli', 'req-signed', hash('sha256', 'signed'), 'cli', 'ops@host', $changes + [
+            'zip' => $zip,
+            'signature' => $signature,
+            'allow_unsigned' => false,
+            'package_sha256' => hash_file('sha256', $zip),
+            'signature_key_id' => PackageSigningKit::TEST_KID,
+        ]);
+
+        return $this->makeExecutor(new MemoryPluginRegistry(), queue: $queue)->claimAndExecute($task->publicId);
     }
 
     /** @return iterable<string, array{bool}> */
