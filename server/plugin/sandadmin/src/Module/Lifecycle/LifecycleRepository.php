@@ -9,7 +9,6 @@ namespace Sandadmin\Module\Lifecycle;
 
 use Sandadmin\Infra\Db\Repository;
 use Sandadmin\Infra\Db\Row;
-use Sandadmin\Task\TaskState;
 
 /**
  * sand_system_lifecycle_request 只读仓储。网页端只查询不写入；
@@ -76,7 +75,7 @@ final class LifecycleRepository extends Repository
                         'code' => self::str($entry['code'] ?? null),
                         'from_version' => self::strOrNull($entry['from_version'] ?? null),
                         'to_version' => self::strOrNull($entry['to_version'] ?? null),
-                        'state' => self::strOrNull($entry['state'] ?? null) ?? TaskState::Queued->value,
+                        'state' => self::strOrNull($entry['state'] ?? null) ?? 'queued',
                     ];
                 }
             }
@@ -92,14 +91,14 @@ final class LifecycleRepository extends Repository
             toVersion: $row->isNull('to_version') ? null : $row->string('to_version'),
             deletePluginRow: $row->bool('purge_data'),
             items: $items,
-            state: TaskState::from($row->string('state')),
+            state: LifecycleRequestState::from($row->string('state')),
             stage: $row->isNull('stage') ? null : $row->string('stage'),
             stageKey: $stageKey === null ? null : LifecycleStage::tryFrom($stageKey),
             progress: $row->int('progress'),
             rolledBack: $row->bool('rolled_back'),
             errorCode: $row->isNull('error_code') ? null : $row->string('error_code'),
             errorMessage: $row->isNull('error_message') ? null : $row->string('error_message'),
-            requestedBy: $row->int('requested_by'),
+            requestedBy: $row->isNull('requested_by') ? null : $row->int('requested_by'),
             createTime: $row->dateTime('create_time'),
             startTime: $row->isNull('start_time') ? null : $row->dateTime('start_time'),
             finishTime: $row->isNull('finish_time') ? null : $row->dateTime('finish_time'),

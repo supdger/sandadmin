@@ -7,7 +7,9 @@ declare(strict_types=1);
 
 namespace Sandadmin\Tests\Unit\Module\Package;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Package\MemoryPluginRegistry;
 use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Tests\Support\FileKit;
@@ -79,6 +81,47 @@ final class PackageOpsCliTest extends TestCase
             self::assertStringNotContainsString('DriverRequired', $stderr);
             self::assertStringNotContainsString('The options "driver" or "driverClass" are mandatory', $stderr);
             self::assertStringNotContainsString('p4ckage-secret', $stderr);
+        } finally {
+            FileKit::removeTree($root);
+        }
+    }
+
+    /** @return iterable<string, array{string, string}> 命令与操作对象 */
+    public static function pluginChanges(): iterable
+    {
+        foreach (['install', 'install-enable', 'upgrade'] as $command) {
+            yield $command => [$command, 'flow.zip'];
+        }
+        foreach (['enable', 'disable', 'uninstall'] as $command) {
+            yield $command => [$command, 'flow'];
+        }
+    }
+
+    /** 数据库地址不可达仍得到明确拒绝，证明拒绝发生在开库之前；工作目录没建出来，证明没有暂存安装包。 */
+    #[DataProvider('pluginChanges')]
+    public function testLeasedHostRefusesPluginChangeBeforeAnyWrite(string $command, string $operand): void
+    {
+        $root = FileKit::scratchRoot();
+        self::assertTrue(mkdir($root, 0700));
+        try {
+            PackageKit::releaseZip($root . '/flow.zip', 'flow');
+            $process = proc_open(
+                [PHP_BINARY, PackageKit::repoRoot() . '/tools/package-ops', $command,
+                    $operand === 'flow.zip' ? $root . '/flow.zip' : $operand,
+                    '--work-dir', $root . '/work', '--plugin-dir', $root . '/plugin', '--trust-dir', $root . '/trust', '--allow-unsigned'],
+                [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
+                $pipes,
+                null,
+                ['DB_LEGACY_SNOWFLAKE_MODE' => 'leased', 'SAND_DB_URL' => 'pgsql://nobody:x@127.0.0.1:1/none'] + getenv(),
+            );
+            self::assertIsResource($process);
+            $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
+
+            self::assertSame(1, proc_close($process), $output);
+            self::assertStringContainsString('error_code: ' . ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, $output);
+            self::assertStringContainsString('legacy-id-cutover.md', $output);
+            self::assertStringNotContainsString('Uncaught', $output);
+            self::assertSame(['flow.zip'], array_values(array_diff(scandir($root) ?: [], ['.', '..'])));
         } finally {
             FileKit::removeTree($root);
         }

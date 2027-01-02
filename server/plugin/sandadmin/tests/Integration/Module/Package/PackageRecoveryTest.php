@@ -14,6 +14,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\Attributes\Group;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractBuild;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use Sandadmin\Infra\Migration\ManualRecoveryPoint;
 use Sandadmin\Infra\Migration\Exception\MigrationBusyException;
@@ -24,25 +25,26 @@ use Sandadmin\Infra\Migration\MigrationJournal;
 use Sandadmin\Infra\Migration\MigrationLedger;
 use Sandadmin\Infra\Migration\MigrationRunner;
 use Sandadmin\Infra\Migration\MigrationSchema;
+use Sandadmin\Module\Package\ContractAssemblyPort;
 use Sandadmin\Module\Package\DbalMigrationExecutor;
 use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\MemoryLeasePort;
+use Sandadmin\Module\Package\PackageArchive;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Module\Package\PluginDatabaseFacts;
-use Sandadmin\Module\Package\PluginMigrationExecutor;
 use Sandadmin\Module\Package\PluginPackageManifest;
-use Sandadmin\Module\Package\PluginRegistry;
-use Sandadmin\Module\Package\PluginSnapshot;
 use Sandadmin\Tests\Support\FileKit;
-use Sandadmin\Tests\Support\HookedMigrationExecutor;
 use Sandadmin\Tests\Support\LedgerReadConnection;
 use Sandadmin\Tests\Support\MigrationDatabaseReset;
+use Sandadmin\Tests\Support\NoopMigrationPort;
 use Sandadmin\Tests\Support\PackageKit;
 use Sandadmin\Tests\Support\PluginTargetKit;
 use Sandadmin\Tests\Support\SwitchingMysqlDriver;
 
 /**
- * 迁移提交后的恢复闭环（真库）：插件目录、插件登记、迁移账本与库结构必须一致。
+ * 带迁移的插件在 1.0 的真库行为：安装器一律拒绝这类包，早先版本装好或中断的现场原样保留；
+ * 迁移层自身的 SQL 核验与账本读取仍按原口径逐条验证。
  * 需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的独立空 PostgreSQL 或 MySQL 8.4 库。
  */
 final class PackageRecoveryTest extends TestCase
@@ -86,8 +88,7 @@ final class PackageRecoveryTest extends TestCase
         }
         file_put_contents($this->repoDir . '/server/build-manifest.json', '{"build_kind":"development"}');
         $this->migrateHost();
-        $installed = $this->executor()->install($this->package('0.1.0', 1), null, allowUnsigned: true);
-        self::assertSame('ok', $installed['result'], implode("\n", $installed['problems']));
+        $this->installMigratedPlugin();
     }
 
     protected function tearDown(): void
@@ -103,14 +104,18 @@ final class PackageRecoveryTest extends TestCase
         }
     }
 
-    /** 清单只登记表、SQL 含独立 CREATE INDEX 是合格包：必须装得上且不留未结案意图。 */
+    /** 清单只登记表、SQL 含独立 CREATE INDEX 是合格包：安装器按 1.0 口径拒绝，迁移层自身仍要跑得通且不留未结案意图。 */
     public function testStandaloneIndexUpgradeLeavesNoOpenIntent(): void
     {
-        $result = $this->executor()->upgrade($this->package('0.2.0', 2, indexed: true), null, allowUnsigned: true);
+        $zip = $this->package('0.2.0', 2, indexed: true);
+        $this->assertUpgradeRefused($zip);
 
-        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
-        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
-        self::assertFalse($this->migrator()->ledgerState(self::APP)['open']);
+        $payload = $this->dir . '/payload';
+        $this->migrator()->apply($this->unpack($zip, $payload), $payload);
+
+        $state = $this->migrator()->ledgerState(self::APP);
+        self::assertSame(['0001', '0002'], $state['applied']);
+        self::assertFalse($state['open']);
         self::assertArrayHasKey(
             'ix_sand_hello_note_id',
             $this->db()->createSchemaManager()->listTableIndexes(self::TABLES['0002']),
@@ -246,67 +251,40 @@ final class PackageRecoveryTest extends TestCase
         self::assertSame(['0001'], $this->migrator()->ledgerState(self::APP)['applied']);
     }
 
-    public function testRegistryFailureAfterCommitIsRolledForwardAndBlocksUntilThen(): void
+    /**
+     * 早先版本迁移已提交、登记没写完的现场：1.0 不续跑也不回滚插件迁移，
+     * 反复恢复都保留新旧文件、日志与库结构，期间拒绝对该插件的后续操作。
+     */
+    public function testCommittedMigrationSceneIsKeptForManualReview(): void
     {
         $this->enableInstalled();
-        $zip = $this->package('0.2.0', 2);
-        $result = $this->executor($this->failingRegistry())->upgrade($zip, null, allowUnsigned: true);
+        $this->interruptedMigrationUpgrade($this->package('0.2.0', 2));
 
-        self::assertSame('failed', $result['result']);
-        self::assertSame('register', $result['stage']);
-        $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
-        $row = $this->db()->fetchAssociative('SELECT state, desired_state, resume_state FROM sand_system_plugin WHERE code = ?', [self::APP]);
-        self::assertIsArray($row);
+        $this->assertSceneKept();
+        $row = $this->pluginRowIn($this->sourceSchema());
         self::assertSame(['upgrading', 'enabled', 'enabled'], [$row['state'], $row['desired_state'], $row['resume_state']]);
-        self::assertFalse((new DbalPluginRegistry($this->db()))->isExecutable(self::APP));
-        $blocked = $this->executor()->uninstall(self::APP);
-        self::assertSame('recover', $blocked['stage']);
-        $blocked = $this->executor()->upgrade($zip, null, allowUnsigned: true);
-        self::assertSame('recover', $blocked['stage']);
-
-        // 恢复期间占住生命周期锁，第二个 recover 与安装类操作只能排队，不碰现场
-        $lockFree = null;
-        $recovered = $this->executor(null, function () use (&$lockFree): void {
-            $handle = fopen($this->repoDir . '/work/.lifecycle.lock', 'c');
-            self::assertIsResource($handle);
-            $lockFree = flock($handle, LOCK_EX | LOCK_NB);
-            fclose($handle);
-        })->recover();
-
-        self::assertFalse($lockFree);
-        self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
-        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
-        $closed = (new DbalPluginRegistry($this->db()))->snapshot(self::APP);
-        self::assertNotNull($closed);
-        self::assertSame('enabled', $closed->desiredState);
-        self::assertNull($closed->resumeState);
-        self::assertTrue((new DbalPluginRegistry($this->db()))->isExecutable(self::APP));
-        self::assertSame('ok', $this->executor()->recover()['result']);
-        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $this->executor()->uninstall(self::APP)['error_code']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $this->executor()->enable(self::APP)['error_code']);
+        $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
     }
 
-    public function testContractWriteFailureAfterCommitKeepsMaterialAcrossRepeatedRecovery(): void
+    /** 宿主契约此时也读不了：恢复仍然只保留现场，修好契约后结论不变。 */
+    public function testBrokenHostContractDoesNotChangeKeptScene(): void
     {
+        $this->interruptedMigrationUpgrade($this->package('0.2.0', 2));
         $host = $this->repoDir . '/contract/openapi.yaml';
-        $result = $this->executor(null, static function () use ($host): void {
-            rename($host, $host . '.away');
-            mkdir($host);
-        })->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
-
-        self::assertSame('failed', $result['result']);
-        $first = $this->executor()->recover();
-        self::assertSame('failed', $first['result']);
+        self::assertTrue(rename($host, $host . '.away'));
+        self::assertTrue(mkdir($host));
+        $this->assertSceneKept();
         self::assertFileExists($this->repoDir . '/server/plugin/sand-hello/database/migrations/0002_create_note.sql');
-        self::assertCount(1, glob($this->repoDir . '/work/*.json') ?: []);
 
-        rmdir($host);
-        rename($host . '.away', $host);
-        $second = $this->executor()->recover();
-        self::assertSame('ok', $second['result'], implode("\n", array_merge($second['problems'], $second['notes'])));
-        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+        self::assertTrue(rmdir($host));
+        self::assertTrue(rename($host . '.away', $host));
+        $this->assertSceneKept();
     }
 
-    public function testProcessDeathAfterCommitIsRolledForward(): void
+    /** 独立进程里升级同样在连库执行迁移之前拒绝，不会留下进程中断现场。 */
+    public function testSeparateProcessRefusesMigrationUpgrade(): void
     {
         $zip = $this->package('0.2.0', 2);
         $process = proc_open(
@@ -316,60 +294,42 @@ final class PackageRecoveryTest extends TestCase
         );
         self::assertIsResource($process);
         $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
-        self::assertSame(75, proc_close($process), $output);
-        $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
-
-        $recovered = $this->executor()->recover();
-
-        self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
-        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+        self::assertSame(1, proc_close($process), $output);
+        self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $output);
+        $this->assertState('0.1.0', '0.1.0', ['0001'], false);
     }
 
-    public function testPartialMigrationStaysBlockedUntilDatabaseIsRestored(): void
+    /** 0002 提交成功，0003 的结构与清单不符：账本部分前进，恢复不得猜测走到哪一步。 */
+    public function testPartialMigrationSceneStaysBlocked(): void
     {
         $this->enableInstalled();
-        // 0002 提交成功，0003 的结构与清单不符：账本部分前进并留下未结案意图
-        $result = $this->executor()->upgrade($this->package('0.2.0', 3, brokenLast: true), null, allowUnsigned: true);
+        $zip = $this->package('0.2.0', 3, brokenLast: true);
+        $this->assertUpgradeRefused($zip);
 
-        self::assertSame('failed', $result['result']);
-        self::assertSame('migrate', $result['stage']);
-        foreach ([1, 2] as $ignored) {
-            $blocked = $this->executor()->recover();
-            self::assertSame('failed', $blocked['result']);
-            $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
-            self::assertSame('upgrading', (new DbalPluginRegistry($this->db()))->snapshot(self::APP)?->state);
-            self::assertFalse((new DbalPluginRegistry($this->db()))->isExecutable(self::APP));
+        $this->interruptedMigrationUpgrade($zip, failing: true);
+
+        $this->assertSceneKept();
+    }
+
+    /** 已发布迁移被改写的包：安装器拒绝；迁移层自身也在写库前拒绝。 */
+    public function testChangedAppliedMigrationIsRejectedBeforeMigrationWrite(): void
+    {
+        $this->enableInstalled();
+        $zip = $this->package('0.2.0', 2, changedFirst: true);
+        $this->assertUpgradeRefused($zip);
+
+        $payload = $this->dir . '/payload';
+        $manifest = $this->unpack($zip, $payload);
+        $rejected = false;
+        try {
+            $this->migrator()->apply($manifest, $payload);
+        } catch (\Throwable) {
+            $rejected = true;
         }
 
-        // 运维把数据库恢复到恢复点后，recover 让文件与登记回到旧版
-        $this->db()->executeStatement('DROP TABLE IF EXISTS ' . self::TABLES['0003']);
-        $this->db()->executeStatement('DROP TABLE IF EXISTS ' . self::TABLES['0002']);
-        $this->db()->executeStatement(
-            'DELETE FROM ' . MigrationLedger::TABLE . ' WHERE namespace = ? AND version > ?',
-            [self::APP, '0001'],
-        );
-        $this->db()->executeStatement(
-            'DELETE FROM ' . MigrationJournal::TABLE . ' WHERE namespace = ? AND version > ?',
-            [self::APP, '0001'],
-        );
-        $recovered = $this->executor()->recover();
-
-        self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
+        self::assertTrue($rejected);
         $this->assertState('0.1.0', '0.1.0', ['0001'], false);
-        self::assertSame('0.1.0', (new DbalPluginRegistry($this->db()))->enabledVersion(self::APP));
-        self::assertTrue((new DbalPluginRegistry($this->db()))->isExecutable(self::APP));
-    }
-
-    public function testChangedAppliedMigrationRollsBackBeforeMigrationWrite(): void
-    {
-        $this->enableInstalled();
-        $result = $this->executor()->upgrade($this->package('0.2.0', 2, changedFirst: true), null, allowUnsigned: true);
-
-        self::assertSame('failed', $result['result']);
-        self::assertSame('migrate', $result['stage']);
-        $this->assertState('0.1.0', '0.1.0', ['0001'], false);
-        self::assertSame('0.1.0', (new DbalPluginRegistry($this->db()))->enabledVersion(self::APP));
-        self::assertTrue((new DbalPluginRegistry($this->db()))->isExecutable(self::APP));
+        self::assertSame('0.1.0', $this->registry()->enabledVersion(self::APP));
     }
 
     public function testRecoveryUsesAuthoritativeLedgerForConnectedDialect(): void
@@ -381,139 +341,47 @@ final class PackageRecoveryTest extends TestCase
         }
     }
 
-    public function testUpgradeBeginRechecksReconnectTarget(): void
+    /** 重连后默认库或 schema 变了：被拒绝的升级不得写任何一边的登记。 */
+    public function testRefusedUpgradeWritesNoLedgerAfterReconnect(): void
     {
         $this->enableInstalled();
-        $inspections = 0;
-        $shadow = null;
-        $afterState = function () use (&$inspections, &$shadow): void {
-            ++$inspections;
-            if ($inspections !== 1) {
-                return;
-            }
-            $shadow = $this->createShadowLedger();
-            $this->pointReconnectsAtShadow($shadow);
-        };
+        $zip = $this->package('0.2.0', 2);
 
-        try {
-            $result = $this->executor(null, null, $afterState)->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
+        $this->assertBothLedgersUntouched(function () use ($zip): void {
+            $result = $this->executor()->upgrade($zip, null, allowUnsigned: true);
+            self::assertSame(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code'], implode("\n", $result['problems']));
+        });
 
-            self::assertNotNull($shadow, 'inspections=' . $inspections . ' ' . (string) json_encode($result));
-            $shadowRow = $this->pluginRowIn($shadow);
-            self::assertNotSame('upgrading', $shadowRow['state'], '升级开始不得写入影子账本');
-            self::assertNull($shadowRow['resume_state']);
-            $sourceRow = $this->pluginRowIn($this->sourceSchema());
-            if ($this->isPostgres()) {
-                self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
-                self::assertSame('installed', $sourceRow['state']);
-                self::assertSame('enabled', $sourceRow['desired_state']);
-                self::assertSame('0.2.0', $sourceRow['version']);
-            } else {
-                self::assertSame('failed', $result['result'], (string) json_encode($result));
-                self::assertNotSame('upgrading', $sourceRow['state']);
-            }
-            self::assertSame([], glob($this->repoDir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
-        } finally {
-            if ($shadow !== null) {
-                $this->cleanupShadowLedger($shadow);
-            }
-        }
+        $this->assertState('0.1.0', '0.1.0', ['0001'], false);
     }
 
-    public function testUpgradeFinishRechecksReconnectTarget(): void
+    /** 同样的重连漂移下恢复旧现场：两边登记都保持 upgrading，不做结案写入。 */
+    public function testKeptSceneWritesNoLedgerAfterReconnect(): void
     {
         $this->enableInstalled();
-        $inspections = 0;
-        $shadow = null;
-        $afterState = function () use (&$inspections, &$shadow): void {
-            ++$inspections;
-            if ($inspections !== 3) {
-                return;
-            }
-            $shadow = $this->createShadowLedger();
-            $this->pointReconnectsAtShadow($shadow);
-        };
+        $this->interruptedMigrationUpgrade($this->package('0.2.0', 2));
 
-        try {
-            $result = $this->executor(null, null, $afterState)->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
+        $this->assertBothLedgersUntouched(function (): void {
+            self::assertSame('failed', $this->executor()->recover()['result']);
+        });
 
-            self::assertNotNull($shadow);
-            $shadowRow = $this->pluginRowIn($shadow);
-            self::assertSame('upgrading', $shadowRow['state'], '错误账本不得被升级结案写入');
-            self::assertSame('0.2.0', $shadowRow['version']);
-            self::assertSame('enabled', $shadowRow['resume_state']);
-            if ($this->isPostgres()) {
-                self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
-                self::assertSame([], glob($this->repoDir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
-                $sourceRow = $this->pluginRowIn($this->sourceSchema());
-                self::assertSame('installed', $sourceRow['state']);
-                self::assertSame('enabled', $sourceRow['desired_state']);
-                self::assertSame('0.2.0', $sourceRow['version']);
-            } else {
-                self::assertSame('failed', $result['result']);
-                self::assertSame('finish', $result['stage']);
-                self::assertCount(1, glob($this->repoDir . '/work/*.json') ?: []);
-                self::assertCount(1, glob($this->repoDir . '/work/backup-*') ?: []);
-
-                $this->cleanupShadowLedger($shadow);
-                $shadow = null;
-                $recovered = $this->executor()->recover();
-                self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
-                $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
-            }
-        } finally {
-            if ($shadow !== null) {
-                $this->cleanupShadowLedger($shadow);
-            }
-        }
+        $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
     }
 
-    public function testRecoveryForwardRechecksReconnectTarget(): void
+    /** @param \Closure(): void $operation */
+    private function assertBothLedgersUntouched(\Closure $operation): void
     {
-        $this->enableInstalled();
-        $failed = $this->executor($this->failingRegistry())->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
-        self::assertSame('failed', $failed['result']);
-        self::assertSame('register', $failed['stage']);
-        $inspections = 0;
-        $shadow = null;
-        $afterState = function () use (&$inspections, &$shadow): void {
-            ++$inspections;
-            if ($inspections !== 2) {
-                return;
-            }
-            $shadow = $this->createShadowLedger();
-            $this->pointReconnectsAtShadow($shadow);
-        };
-
+        $source = $this->sourceSchema();
+        $before = $this->pluginRowIn($source);
+        $shadow = $this->createShadowLedger();
         try {
-            $result = $this->executor(null, null, $afterState)->recover();
+            $this->pointReconnectsAtShadow($shadow);
+            $operation();
 
-            self::assertNotNull($shadow);
-            $shadowRow = $this->pluginRowIn($shadow);
-            self::assertSame('upgrading', $shadowRow['state'], '错误账本不得被恢复前滚结案写入');
-            self::assertSame('0.2.0', $shadowRow['version']);
-            self::assertSame('enabled', $shadowRow['resume_state']);
-            if ($this->isPostgres()) {
-                self::assertSame('ok', $result['result'], implode("\n", array_merge($result['problems'], $result['notes'])));
-                self::assertSame([], glob($this->repoDir . '/work/{*.json,backup-*}', GLOB_BRACE) ?: []);
-                $this->cleanupShadowLedger($shadow);
-                $shadow = null;
-                $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
-            } else {
-                self::assertSame('failed', $result['result']);
-                self::assertCount(1, glob($this->repoDir . '/work/*.json') ?: []);
-                self::assertCount(1, glob($this->repoDir . '/work/backup-*') ?: []);
-
-                $this->cleanupShadowLedger($shadow);
-                $shadow = null;
-                $recovered = $this->executor()->recover();
-                self::assertSame('ok', $recovered['result'], implode("\n", array_merge($recovered['problems'], $recovered['notes'])));
-                $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
-            }
+            self::assertSame($before, $this->pluginRowIn($shadow), '影子账本不得被写入');
+            self::assertSame($before, $this->pluginRowIn($source), '原账本不得被写入');
         } finally {
-            if ($shadow !== null) {
-                $this->cleanupShadowLedger($shadow);
-            }
+            $this->cleanupShadowLedger($shadow);
         }
     }
 
@@ -598,8 +466,7 @@ final class PackageRecoveryTest extends TestCase
 
     private function assertMysqlReconcileBlocked(): void
     {
-        $result = $this->executor($this->failingRegistry())->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
-        self::assertSame('failed', $result['result']);
+        $this->interruptedMigrationUpgrade($this->package('0.2.0', 2));
         $attemptId = $this->db()->fetchOne(
             'SELECT id FROM ' . MigrationJournal::TABLE . ' WHERE namespace = ? AND version = ?',
             [self::APP, '0002'],
@@ -628,25 +495,17 @@ final class PackageRecoveryTest extends TestCase
             }
         };
         try {
-            $journals = glob($this->repoDir . '/work/*.json') ?: [];
-            self::assertCount(1, $journals);
-            $journal = file_get_contents($journals[0]);
-            $recovering = $this->executorWithConnection($connection)->recover();
+            // 1.0 的恢复不再读迁移账本，锁内读取的互斥直接在迁移层核对
+            $state = (new DbalMigrationExecutor($connection, 'package-recovery-test', 'phpunit', PluginTargetKit::resolver($connection)))->ledgerState(self::APP);
             self::assertTrue($blocked, '读取版本和开放意图之间，另一个连接不得完成结案');
-            self::assertSame('failed', $recovering['result']);
-            self::assertSame($journal, file_get_contents($journals[0]));
-            $manifest = json_decode((string) file_get_contents($this->repoDir . '/server/plugin/sand-hello/manifest.json'), true);
-            self::assertIsArray($manifest);
-            self::assertSame('0.2.0', $manifest['version']);
-            self::assertSame('0.1.0', (new DbalPluginRegistry($this->db()))->installedVersion(self::APP));
-            self::assertSame(['0001'], $this->migrator()->ledgerState(self::APP)['applied']);
-            self::assertTrue($this->db()->createSchemaManager()->tablesExist([self::TABLES['0002']]));
-            self::assertCount(1, glob($this->repoDir . '/work/backup-*') ?: []);
+            self::assertSame(['0001'], $state['applied']);
+            self::assertTrue($state['open']);
+            self::assertSame('failed', $this->executor()->recover()['result']);
+            $this->assertState('0.2.0', '0.1.0', ['0001'], true, tables: ['0001', '0002']);
 
             $runner->reconcile($attemptId, 'finalize', 'package-recovery-concurrent-finalize');
             self::assertFalse($this->migrator()->ledgerState(self::APP)['open']);
-            $this->recoverInNewProcess();
-            $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+            $this->assertSceneKept();
         } finally {
             $connection->close();
             $other->close();
@@ -655,8 +514,7 @@ final class PackageRecoveryTest extends TestCase
 
     private function assertPostgresShadowIneffective(): void
     {
-        $result = $this->executor($this->failingRegistry())->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
-        self::assertSame('failed', $result['result']);
+        $this->interruptedMigrationUpgrade($this->package('0.2.0', 2));
         foreach ([MigrationLedger::TABLE, MigrationJournal::TABLE] as $table) {
             $this->db()->executeStatement('CREATE TEMP TABLE ' . $table . ' (LIKE public.' . $table . ' INCLUDING ALL)');
         }
@@ -667,10 +525,8 @@ final class PackageRecoveryTest extends TestCase
         );
         $this->db()->executeStatement('SET search_path TO pg_temp, public');
 
-        $recovered = $this->executor()->recover();
-
-        self::assertSame('ok', $recovered['result'], implode("\n", $recovered['notes']));
-        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+        // assertState 读到 0002，说明迁移层认的是真实账本而不是同名临时表
+        $this->assertSceneKept();
     }
 
     /** @return iterable<string, array{string, bool}> */
@@ -685,8 +541,7 @@ final class PackageRecoveryTest extends TestCase
     #[DataProvider('unavailableMigrationTables')]
     public function testUnavailableMigrationTableKeepsNewFilesBackupAndRecoveryLog(string $table, bool $malformed): void
     {
-        $result = $this->executor($this->failingRegistry())->upgrade($this->package('0.2.0', 2), null, allowUnsigned: true);
-        self::assertSame('failed', $result['result']);
+        $this->interruptedMigrationUpgrade($this->package('0.2.0', 2));
         $saved = $table . '_saved';
         $this->db()->executeStatement('ALTER TABLE ' . $table . ' RENAME TO ' . $saved);
         $replacementCreated = false;
@@ -728,6 +583,13 @@ final class PackageRecoveryTest extends TestCase
             $journal = file_get_contents($journalFiles[0]);
             $newManifest = file_get_contents($this->repoDir . '/server/plugin/sand-hello/manifest.json');
             $oldManifest = file_get_contents($backupDirectories[0] . '/manifest.json');
+            $readable = true;
+            try {
+                $this->migrator()->ledgerState(self::APP);
+            } catch (\Throwable) {
+                $readable = false;
+            }
+            self::assertFalse($readable, '迁移账本或意图表不完整时不得当成读到了状态');
             foreach ([1, 2] as $round) {
                 self::assertSame('failed', $this->executor()->recover()['result'], (string) $round);
                 self::assertSame($journal, file_get_contents($journalFiles[0]));
@@ -744,10 +606,108 @@ final class PackageRecoveryTest extends TestCase
                 self::assertSame(1, $this->db()->insert(MigrationLedger::TABLE, $removedLedger));
             }
         }
-        $this->recoverInNewProcess();
-        $this->assertState('0.2.0', '0.2.0', ['0001', '0002'], false);
+        $this->assertSceneKept();
     }
 
+    /** 当前连接与新进程各恢复一次，旧迁移现场都原样保留。 */
+    private function assertSceneKept(): void
+    {
+        $plugin = $this->repoDir . '/server/plugin';
+        $backups = glob($this->repoDir . '/work/backup-*') ?: [];
+        $journals = glob($this->repoDir . '/work/*.json') ?: [];
+        self::assertCount(1, $backups);
+        self::assertCount(1, $journals);
+        $files = [$this->treeSnapshot($plugin . '/' . self::APP), $this->treeSnapshot($backups[0]), file_get_contents($journals[0])];
+        $record = $this->registry()->pluginRecord(self::APP);
+
+        $result = $this->executor()->recover();
+        self::assertSame('failed', $result['result']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $result['error_code'], implode("\n", $result['problems']));
+        $this->recoverInNewProcess();
+
+        self::assertSame($files, [$this->treeSnapshot($plugin . '/' . self::APP), $this->treeSnapshot($backups[0]), file_get_contents($journals[0])]);
+        self::assertEquals($record, $this->registry()->pluginRecord(self::APP));
+        self::assertFalse($this->registry()->isExecutable(self::APP));
+        $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
+    }
+
+    /** 1.0 拒绝带迁移的包：拒绝发生在任何改动之前，文件、登记、迁移账本与工作目录都不变。 */
+    private function assertUpgradeRefused(string $zip): void
+    {
+        $plugin = $this->repoDir . '/server/plugin/' . self::APP;
+        $files = $this->treeSnapshot($plugin);
+        $record = $this->registry()->pluginRecord(self::APP);
+
+        $result = $this->executor()->upgrade($zip, null, allowUnsigned: true);
+
+        self::assertSame('failed', $result['result']);
+        self::assertSame('inspect', $result['stage']);
+        self::assertSame(ErrorCodeRegistry::PLUGIN_MIGRATIONS_FORBIDDEN, $result['error_code'], implode("\n", $result['problems']));
+        self::assertSame($files, $this->treeSnapshot($plugin));
+        self::assertEquals($record, $this->registry()->pluginRecord(self::APP));
+        $this->assertState('0.1.0', '0.1.0', ['0001'], false);
+    }
+
+    /** 早先版本装好的样子：安装器现在拒绝带迁移的包，只能直接摆出文件、库结构、登记与契约。 */
+    private function installMigratedPlugin(): void
+    {
+        $plugin = $this->repoDir . '/server/plugin/' . self::APP;
+        $manifest = $this->unpack($this->package('0.1.0', 1), $plugin);
+        $this->migrator()->apply($manifest, $plugin);
+        $this->registry()->recordInstall(self::APP, self::APP, '0.1.0', (string) hash_file('sha256', $plugin . '/manifest.json'));
+        $collected = ContractBuild::collectPlugins($this->repoDir);
+        self::assertSame('ok', $collected['result'], implode("\n", array_merge($collected['problems'], $collected['conflicts'])));
+        $this->assertState('0.1.0', '0.1.0', ['0001'], false);
+    }
+
+    /** 早先版本升级到一半断掉：新版已落位、迁移已执行、登记停在 upgrading，日志是旧格式。 */
+    private function interruptedMigrationUpgrade(string $zip, bool $failing = false): void
+    {
+        $work = $this->repoDir . '/work';
+        $plugin = $this->repoDir . '/server/plugin/' . self::APP;
+        $snapshot = $this->registry()->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        $writer = new PackageJournal($work, dirname($plugin), $this->registry());
+        $id = $writer->begin('upgrade', self::APP, 'keep', $plugin, $snapshot);
+        $backup = $work . '/backup-' . self::APP . '-' . $id;
+        $writer->setPaths($id, backup: $backup);
+        $baseline = $this->migrator()->ledgerState(self::APP);
+        $this->registry()->beginUpgrade(self::APP, $snapshot);
+        self::assertTrue(rename($plugin, $backup));
+        $manifest = $this->unpack($zip, $plugin);
+        $failed = false;
+        try {
+            $this->migrator()->apply($manifest, $plugin);
+        } catch (\Throwable $error) {
+            $failed = true;
+            self::assertTrue($failing, $error->getMessage());
+        }
+        self::assertSame($failing, $failed);
+        $file = $work . '/' . $id . '.json';
+        $data = json_decode((string) file_get_contents($file), true);
+        self::assertIsArray($data);
+        file_put_contents($file, json_encode([
+            'steps' => ['upgrade_prepared', 'upgrading', 'staged', 'backup', 'placed', 'migration_invoked'],
+            'migration' => true,
+            'baseline' => $baseline['applied'],
+            'target' => $baseline['target'],
+        ] + $data, JSON_THROW_ON_ERROR));
+        $this->assertState('0.2.0', '0.1.0', ['0001', '0002'], true);
+    }
+
+    /** 走标准验包后解到指定目录；合格与否由 #255 的验包规则判定。 */
+    private function unpack(string $zip, string $directory): PluginPackageManifest
+    {
+        $seen = PackageArchive::inspectStandardRelease($zip, null);
+        self::assertSame([], $seen['problems']);
+        self::assertInstanceOf(PluginPackageManifest::class, $seen['manifest']);
+        self::assertNotNull($seen['payload']);
+        PackageArchive::unpack($zip, $seen['payload'], $directory, $seen['manifest'], [], $seen['entries'] ?? []);
+
+        return $seen['manifest'];
+    }
+
+    /** 新进程恢复，不复用本进程的读取结果或物理连接；现场保留时按失败退出。 */
     private function recoverInNewProcess(): void
     {
         $process = proc_open(
@@ -759,7 +719,8 @@ final class PackageRecoveryTest extends TestCase
         $output = stream_get_contents($pipes[1]) . stream_get_contents($pipes[2]);
         fclose($pipes[1]);
         fclose($pipes[2]);
-        self::assertSame(0, proc_close($process), $output);
+        self::assertSame(1, proc_close($process), $output);
+        self::assertStringContainsString(ErrorCodeRegistry::PLUGIN_RECOVERY_REQUIRED, $output);
     }
 
     private function pluginRunner(Connection $connection): MigrationRunner
@@ -776,22 +737,11 @@ final class PackageRecoveryTest extends TestCase
         );
     }
 
-    private function executorWithConnection(Connection $connection): PackageExecutor
-    {
-        return new PackageExecutor(
-            new DbalPluginRegistry($connection),
-            $this->repoDir,
-            $this->repoDir . '/server/plugin',
-            $this->repoDir . '/work',
-            PluginDatabaseFacts::probe($connection),
-            $this->repoDir . '/server/build-manifest.json',
-            null,
-            new DbalMigrationExecutor($connection, 'package-recovery-test', 'phpunit', PluginTargetKit::resolver($connection)),
-        );
-    }
-
-    /** @param list<string> $ledger */
-    private function assertState(string $files, string $registered, array $ledger, bool $pending): void
+    /**
+     * @param list<string> $ledger
+     * @param ?list<string> $tables 实际存在的表对应的版本；缺省与账本一致
+     */
+    private function assertState(string $files, string $registered, array $ledger, bool $pending, ?array $tables = null): void
     {
         $manifest = json_decode((string) file_get_contents($this->repoDir . '/server/plugin/sand-hello/manifest.json'), true);
         self::assertIsArray($manifest);
@@ -801,7 +751,7 @@ final class PackageRecoveryTest extends TestCase
         $schema = $this->db()->createSchemaManager();
         foreach (self::TABLES as $version => $table) {
             if ($version !== '0003') {
-                self::assertSame(in_array($version, $ledger, true), $schema->tablesExist([$table]), $table);
+                self::assertSame(in_array($version, $tables ?? $ledger, true), $schema->tablesExist([$table]), $table);
             }
         }
         self::assertCount($pending ? 1 : 0, glob($this->repoDir . '/work/*.json') ?: []);
@@ -827,98 +777,26 @@ final class PackageRecoveryTest extends TestCase
         return new DbalMigrationExecutor($this->db(), 'package-recovery-test', 'phpunit', PluginTargetKit::resolver($this->db()));
     }
 
-    private function executor(?PluginRegistry $registry = null, ?\Closure $afterApply = null, ?\Closure $afterState = null): PackageExecutor
+    private function registry(?MemoryLeasePort $lease = null): DbalPluginRegistry
     {
-        $migrator = $this->migrator();
-        $migrations = $afterApply === null && $afterState === null
-            ? $migrator
-            : new HookedMigrationExecutor($migrator, $afterApply ?? static function (): void {
-            }, $afterState);
+        return new DbalPluginRegistry($this->db(), $lease);
+    }
+
+    private function executor(): PackageExecutor
+    {
+        $lease = new MemoryLeasePort();
 
         return new PackageExecutor(
-            $registry ?? new DbalPluginRegistry($this->db()),
+            $this->registry($lease),
             $this->repoDir,
             $this->repoDir . '/server/plugin',
             $this->repoDir . '/work',
             PluginDatabaseFacts::probe($this->db()),
             $this->repoDir . '/server/build-manifest.json',
-            null,
-            $migrations,
+            leasePort: $lease,
+            migrationPort: new NoopMigrationPort(),
+            assemblyPort: new ContractAssemblyPort(),
         );
-    }
-
-    private function failingRegistry(): PluginRegistry
-    {
-        return new class (new DbalPluginRegistry($this->db())) implements PluginRegistry {
-            public function __construct(private readonly PluginRegistry $inner)
-            {
-            }
-
-            public function installedVersion(string $app): ?string
-            {
-                return $this->inner->installedVersion($app);
-            }
-
-            public function installedVersions(): array
-            {
-                return $this->inner->installedVersions();
-            }
-
-            public function occupiedApps(): array
-            {
-                return $this->inner->occupiedApps();
-            }
-
-            public function enabledVersion(string $app): ?string
-            {
-                return $this->inner->enabledVersion($app);
-            }
-
-            public function isExecutable(string $app): bool
-            {
-                return $this->inner->isExecutable($app);
-            }
-
-            public function beginUpgrade(string $app, PluginSnapshot $snapshot): void
-            {
-                $this->inner->beginUpgrade($app, $snapshot);
-            }
-
-            public function finishUpgrade(string $app, PluginSnapshot $snapshot, string $version, string $manifestSha256): void
-            {
-                $this->inner->finishUpgrade($app, $snapshot, $version, $manifestSha256);
-            }
-
-            public function recordInstall(string $app, string $name, string $version, string $manifestSha256): void
-            {
-                throw new \RuntimeException('登记写入失败');
-            }
-
-            public function recordEnable(string $app, ?int $expectedStateVersion = null): void
-            {
-                $this->inner->recordEnable($app, $expectedStateVersion);
-            }
-
-            public function recordDisable(string $app): void
-            {
-                $this->inner->recordDisable($app);
-            }
-
-            public function recordUninstall(string $app, bool $purge): void
-            {
-                $this->inner->recordUninstall($app, $purge);
-            }
-
-            public function snapshot(string $app): ?PluginSnapshot
-            {
-                return $this->inner->snapshot($app);
-            }
-
-            public function restore(string $app, PluginSnapshot $snapshot, ?int $expectedStateVersion = null): void
-            {
-                $this->inner->restore($app, $snapshot, $expectedStateVersion);
-            }
-        };
     }
 
     private function migrateHost(): void

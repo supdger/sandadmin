@@ -29,7 +29,7 @@ export interface LifecycleRequest {
   kind: LifecycleKind;
   /** 插件编码；系统升级为 host，批量升级为 *。 */
   target_code: string;
-  source: 'official' | 'upload';
+  source: 'official' | 'upload' | 'web' | 'cli' | 'deployment';
   from_version: string | null;
   to_version: string | null;
   purge_data: boolean;

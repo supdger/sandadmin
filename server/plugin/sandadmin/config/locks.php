@@ -14,6 +14,8 @@ return [
         'host.cache.prewarm' => ['backend' => 'database'],
         // 缓存 TTL 清理：数据库租约 + fencing token 写保护
         'host.cache.cleanup' => ['backend' => 'database'],
+        // 插件生命周期唯一执行器：数据库租约 + fencing token 写保护
+        'host.plugin.lifecycle' => ['backend' => 'database'],
         // 预热准备的同会话诊断：咨询锁，仅限同会话短操作
         'host.cache.prepare' => ['backend' => 'advisory'],
         // 缓存重建互斥：Redis 租约，只承受可容忍重复的重建，禁止承接严格写入

@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Infra\Migration;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Infra\Migration\Exception\MigrationException;
 use Sandadmin\Infra\Migration\MigrationCatalog;
 use Sandadmin\Infra\Migration\MigrationDialect;
 use Sandadmin\Infra\Migration\MigrationSchema;
@@ -103,6 +104,19 @@ final class MigrationSchemaTest extends TestCase
 
         $problems = $schema->catalogProblems($catalog);
         self::assertContains('结构清单 host/0001 的 up 步骤清单不符', $problems);
+    }
+
+    public function testPostgresNestedLeadingCommentCannotDisguiseForbiddenStatement(): void
+    {
+        $this->expectException(MigrationException::class);
+        $this->expectExceptionMessage('禁止的事务');
+
+        MigrationSchema::stepsForSql(
+            '/* outer /* inner */ CREATE TABLE fake */ DO $$BEGIN END$$',
+            '9999',
+            'up',
+            MigrationDialect::Postgres,
+        );
     }
 
     public function testRelevantFilteringKeepsUndeclaredExtraObjectsVisible(): void
@@ -221,6 +235,16 @@ final class MigrationSchemaTest extends TestCase
 
         $this->expectException(\Sandadmin\Infra\Migration\Exception\MigrationException::class);
         $schema->expectedObjects('host', '0001');
+    }
+
+    public function testCommittedContractsKeepCanonicalByteEnding(): void
+    {
+        // CI 用 cmp 逐字节比对参考库产物，合并冲突残留的多余换行也会让门禁失败。
+        $dir = dirname(__DIR__, 4) . '/database/migrations';
+        foreach (['/schema-contract.json', '/mysql/schema-contract.json'] as $path) {
+            $tail = (string) file_get_contents($dir . $path, false, null, filesize($dir . $path) - 3);
+            $this->assertSame("\n}\n", $tail, $path);
+        }
     }
 
     public function testHostManifestsParseAndVerifyWithin128MiBMemoryBudget(): void

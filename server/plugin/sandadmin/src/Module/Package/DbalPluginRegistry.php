@@ -8,25 +8,32 @@ declare(strict_types=1);
 namespace Sandadmin\Module\Package;
 
 use Doctrine\DBAL\Connection;
+use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Contract\KernelApi\KernelApiVersion;
 use Sandadmin\Infra\Plugin\PluginResidue;
 
 /**
- * sand_system_plugin 的 DBAL 账本，网页通道与离线包执行器共用。state 使用七态模型；Expand 版本内
- * 启用态仍落 installed（desired_state=enabled），免 down 切回上一版制品时插件不下线。
+ * sand_system_plugin 与 sand_system_plugin_object 的 DBAL 权威账本，网页通道与唯一执行器共用。
+ * state 使用七态模型；Expand 版本内启用态仍落 installed（desired_state=enabled），免 down 切回上一版制品时插件不下线。
  * 首装与卸载后重装保持 disabled 并独立启用；升级保持动作前启停状态。host_constraint 记 kernel_api。
- * 不删数据的卸载 suspend 定时任务与扩展位覆盖，独立启用时才 resume。
+ * 不删数据的卸载 suspend 定时任务与扩展位覆盖，独立启用时才 resume；带租约的写入在同一事务内核验 fence。
  */
-final class DbalPluginRegistry implements PluginRegistry
+final class DbalPluginRegistry implements LifecycleRegistry
 {
-    public function __construct(private readonly Connection $connection)
-    {
+    private const RECORD_COLUMNS = 'SELECT code, name, version, manifest_sha256, state, resume_state, desired_state,'
+        . ' state_version, active_release_id, pending_release_id, package_sha256, publisher_key_id,'
+        . ' database_requirements, migration_namespace, last_request_id, residue, last_error_code, uninstall_time';
+
+    public function __construct(
+        private readonly Connection $connection,
+        private readonly ?LifecycleLeasePort $leasePort = null,
+    ) {
     }
 
     public function installedVersion(string $app): ?string
     {
         $version = $this->connection->fetchOne(
-            'SELECT version FROM sand_system_plugin WHERE code = ? AND state <> \'uninstalled\'',
+            'SELECT version FROM sand_system_plugin WHERE code = ? AND state NOT IN (\'uninstalled\', \'installing\')',
             [$app],
         );
 
@@ -37,7 +44,7 @@ final class DbalPluginRegistry implements PluginRegistry
     public function installedVersions(): array
     {
         $rows = $this->connection->fetchAllKeyValue(
-            'SELECT code, version FROM sand_system_plugin WHERE state <> \'uninstalled\'',
+            'SELECT code, version FROM sand_system_plugin WHERE state NOT IN (\'uninstalled\', \'installing\')',
         );
         $versions = [];
         foreach ($rows as $app => $version) {
@@ -76,6 +83,36 @@ final class DbalPluginRegistry implements PluginRegistry
     public function isExecutable(string $app): bool
     {
         return $this->enabledVersion($app) !== null;
+    }
+
+    public function pluginRecord(string $app): ?PluginRecord
+    {
+        $row = $this->connection->fetchAssociative(
+            self::RECORD_COLUMNS . ' FROM sand_system_plugin WHERE code = ?',
+            [$app],
+        );
+        if (!is_array($row)) {
+            return null;
+        }
+
+        return PluginRecord::fromArray($app, $this->normalizeRow($row));
+    }
+
+    /** @return list<PluginRecord> */
+    public function allRecords(): array
+    {
+        $rows = $this->connection->fetchAllAssociative(
+            self::RECORD_COLUMNS . ' FROM sand_system_plugin ORDER BY code ASC',
+        );
+        $records = [];
+        foreach ($rows as $row) {
+            $code = is_string($row['code'] ?? null) ? $row['code'] : '';
+            if ($code !== '') {
+                $records[] = PluginRecord::fromArray($code, $this->normalizeRow($row));
+            }
+        }
+
+        return $records;
     }
 
     public function beginUpgrade(string $app, PluginSnapshot $snapshot): void
@@ -195,29 +232,30 @@ final class DbalPluginRegistry implements PluginRegistry
         );
     }
 
-    public function recordUninstall(string $app, bool $purge): void
+    public function recordUninstall(string $app, bool $purge, ?LifecycleLease $lease = null): void
     {
         if ($purge) {
             $this->connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$app]);
 
             return;
         }
-        $this->connection->transactional(function (Connection $connection) use ($app): void {
+        $this->connection->transactional(function (Connection $connection) use ($app, $lease): void {
+            $this->guardLease($lease, $connection);
             $connection->executeStatement(
                 'UPDATE sand_system_plugin SET state = \'uninstalled\', desired_state = \'disabled\','
+                . ' resume_state = NULL, active_release_id = NULL, pending_release_id = NULL, last_error_code = NULL,'
                 . ' state_version = state_version + 1, uninstall_time = CURRENT_TIMESTAMP, update_time = CURRENT_TIMESTAMP WHERE code = ?',
                 [$app],
             );
+            $this->updateOwnership($connection, $app, OwnershipRecord::STATE_RETAINED);
             (new PluginResidue($connection))->suspend($app, new \DateTimeImmutable());
+            $this->guardLease($lease, $connection);
         });
     }
 
     public function snapshot(string $app): ?PluginSnapshot
     {
-        $row = $this->connection->fetchAssociative(
-            'SELECT name, version, manifest_sha256, state, desired_state, uninstall_time, state_version, resume_state FROM sand_system_plugin WHERE code = ?',
-            [$app],
-        );
+        $row = $this->connection->fetchAssociative(self::RECORD_COLUMNS . ' FROM sand_system_plugin WHERE code = ?', [$app]);
         if ($row === false) {
             return null;
         }
@@ -231,44 +269,295 @@ final class DbalPluginRegistry implements PluginRegistry
             is_string($row['uninstall_time']) ? $row['uninstall_time'] : null,
             is_numeric($row['state_version']) ? (int) $row['state_version'] : null,
             is_string($row['resume_state']) ? $row['resume_state'] : null,
+            PluginRecord::fromArray($app, $row),
         );
     }
 
-    public function restore(string $app, PluginSnapshot $snapshot, ?int $expectedStateVersion = null): void
+    public function restore(string $app, PluginSnapshot $snapshot, ?int $expectedStateVersion = null, ?LifecycleLease $lease = null): void
     {
-        $this->connection->transactional(function (Connection $connection) use ($app, $snapshot, $expectedStateVersion): void {
+        $this->connection->transactional(function (Connection $connection) use ($app, $snapshot, $expectedStateVersion, $lease): void {
+            $this->guardLease($lease, $connection);
             $state = $connection->fetchOne('SELECT state FROM sand_system_plugin WHERE code = ?', [$app]);
             if ($state === false) {
                 return;
             }
+            $columns = [
+                'name' => $snapshot->name,
+                'version' => $snapshot->version,
+                'manifest_sha256' => $snapshot->manifestSha256,
+                'state' => $snapshot->state,
+                'desired_state' => $snapshot->desiredState,
+                'uninstall_time' => $snapshot->uninstallTime,
+                'resume_state' => $snapshot->resumeState,
+            ] + ($snapshot->record === null ? [] : self::lifecycleColumns($snapshot->record));
             $changed = $connection->executeStatement(
-                'UPDATE sand_system_plugin SET name = :name, version = :version, manifest_sha256 = :sha,'
-                . ' state = :state, desired_state = :desired_state, uninstall_time = :uninstall_time, resume_state = :resume_state,'
-                . ' state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = :code'
+                'UPDATE sand_system_plugin SET ' . self::assignments($columns)
+                . ', state_version = state_version + 1, update_time = CURRENT_TIMESTAMP WHERE code = :code'
                 . ($expectedStateVersion !== null ? ' AND state_version = :expected_state_version' : ''),
-                [
-                    'name' => $snapshot->name,
-                    'version' => $snapshot->version,
-                    'sha' => $snapshot->manifestSha256,
-                    'state' => $snapshot->state,
-                    'desired_state' => $snapshot->desiredState,
-                    'uninstall_time' => $snapshot->uninstallTime,
-                    'resume_state' => $snapshot->resumeState,
-                    'code' => $app,
-                ] + ($expectedStateVersion !== null ? ['expected_state_version' => $expectedStateVersion] : []),
+                $columns + ['code' => $app]
+                    + ($expectedStateVersion !== null ? ['expected_state_version' => $expectedStateVersion] : []),
             );
             if ($expectedStateVersion !== null && $changed !== 1) {
                 throw new PluginRegistryConflictException(PackageText::message('registry_restore_conflict', ['app' => $app]));
             }
+            $uninstalled = $snapshot->state === 'uninstalled';
+            $this->updateOwnership($connection, $app, $uninstalled ? OwnershipRecord::STATE_RETAINED : OwnershipRecord::STATE_ACTIVE);
             $residue = new PluginResidue($connection);
-            if ($snapshot->state === 'uninstalled') {
+            if ($uninstalled) {
                 $residue->suspend($app, new \DateTimeImmutable());
-            } elseif ($state === 'uninstalled' && in_array($snapshot->state, ['enabled', 'installed'], true)) {
+            } elseif (self::suspends($state) && in_array($snapshot->state, ['enabled', 'installed'], true)) {
                 $residue->resume($app, new \DateTimeImmutable());
             }
+            $this->guardLease($lease, $connection);
         });
     }
 
+    public function saveRecord(PluginRecord $record, ?LifecycleLease $lease = null, ?int $expectedStateVersion = null, ?PluginState $expectedState = null): PluginRecord
+    {
+        $this->connection->transactional(function (Connection $connection) use ($record, $lease, $expectedStateVersion, $expectedState): void {
+            $this->guardLease($lease, $connection);
+            $columns = [
+                'name' => $record->name,
+                'version' => $record->version,
+                'manifest_sha256' => $record->manifestSha256,
+                'state' => $record->state->storageValue(),
+                'desired_state' => $record->desiredState->value,
+            ] + self::lifecycleColumns($record);
+            $current = $connection->fetchAssociative('SELECT state, state_version FROM sand_system_plugin WHERE code = ?', [$record->code]);
+            if ($current === false) {
+                $columns += ['code' => $record->code, 'host_constraint' => KernelApiVersion::CURRENT, 'state_version' => max(1, $record->stateVersion)];
+                $connection->executeStatement(
+                    'INSERT INTO sand_system_plugin (' . implode(', ', array_keys($columns)) . ') VALUES (:' . implode(', :', array_keys($columns)) . ')',
+                    $columns,
+                );
+            } else {
+                $columns['state_version'] = max((is_numeric($current['state_version']) ? (int) $current['state_version'] : 0) + 1, $record->stateVersion);
+                $changed = $connection->executeStatement(
+                    'UPDATE sand_system_plugin SET ' . self::assignments($columns)
+                    . ', uninstall_time = ' . ($record->state === PluginState::Uninstalled ? 'CURRENT_TIMESTAMP' : 'NULL')
+                    . ', update_time = CURRENT_TIMESTAMP WHERE code = :code'
+                    . ($expectedStateVersion !== null ? ' AND state_version = :expected_state_version' : '')
+                    . ($expectedState !== null ? ' AND state IN (\'' . implode('\', \'', $expectedState->storageValues()) . '\')' : ''),
+                    $columns + ['code' => $record->code]
+                        + ($expectedStateVersion !== null ? ['expected_state_version' => $expectedStateVersion] : []),
+                );
+                if ($changed < 1) {
+                    throw new LifecycleException(ErrorCodeRegistry::STALE_VERSION, 'state_version', [$record->code]);
+                }
+            }
+            $residue = new PluginResidue($connection);
+            if ($record->state === PluginState::Enabled && ($current === false || self::suspends($current['state']))) {
+                $residue->resume($record->code, new \DateTimeImmutable());
+            } elseif ($record->state === PluginState::Disabled || $record->state === PluginState::Uninstalled) {
+                $residue->suspend($record->code, new \DateTimeImmutable());
+            }
+            $this->guardLease($lease, $connection);
+        });
+
+        return $this->pluginRecord($record->code) ?? $record;
+    }
+
+    /** @param array<string, mixed> $patch */
+    public function transitionState(string $app, PluginState $target, array $patch = [], ?LifecycleLease $lease = null): PluginRecord
+    {
+        $existing = $this->pluginRecord($app);
+        if ($existing === null) {
+            if ($target !== PluginState::Installing) {
+                throw new LifecycleException(ErrorCodeRegistry::PLUGIN_NOT_INSTALLED, 'state', [$app]);
+            }
+            $base = new PluginRecord(
+                code: $app,
+                name: is_string($patch['name'] ?? null) ? $patch['name'] : $app,
+                version: is_string($patch['version'] ?? null) ? $patch['version'] : '0.0.0',
+                state: PluginState::Installing,
+                desiredState: PluginState::Disabled,
+                stateVersion: 1,
+                manifestSha256: is_string($patch['manifest_sha256'] ?? null) ? $patch['manifest_sha256'] : '',
+            );
+
+            return $this->saveRecord($base->patched($target, $patch), $lease, 1, PluginState::Installing);
+        }
+        if ($existing->state !== $target && !$existing->state->canTransitionTo($target)) {
+            throw new LifecycleException(
+                ErrorCodeRegistry::PLUGIN_STATE_INVALID,
+                'state',
+                [$app . ': ' . $existing->state->value . ' -> ' . $target->value],
+            );
+        }
+
+        return $this->saveRecord($existing->patched($target, $patch), $lease, $existing->stateVersion, $existing->state);
+    }
+
+    /** @param list<OwnershipRecord> $entries */
+    public function recordOwnership(string $app, array $entries, ?LifecycleLease $lease = null): void
+    {
+        if ($entries === []) {
+            return;
+        }
+        $this->connection->transactional(function (Connection $connection) use ($app, $entries, $lease): void {
+            $this->guardLease($lease, $connection);
+            foreach ($entries as $entry) {
+                if ($entry->pluginCode !== $app) {
+                    throw new LifecycleException(
+                        ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION,
+                        'ownership',
+                        [$entry->objectName . ' != ' . $app],
+                    );
+                }
+                $row = $connection->fetchAssociative(
+                    'SELECT id, plugin_code, ownership_state FROM sand_system_plugin_object'
+                    . ' WHERE database_identity = :db AND schema_name = :schema'
+                    . ' AND object_type = :type AND object_name = :name',
+                    [
+                        'db' => $entry->databaseIdentity,
+                        'schema' => $entry->schemaName,
+                        'type' => $entry->objectType,
+                        'name' => $entry->objectName,
+                    ],
+                );
+                if (is_array($row)) {
+                    $owner = is_string($row['plugin_code'] ?? null) ? $row['plugin_code'] : '';
+                    $state = is_string($row['ownership_state'] ?? null) ? $row['ownership_state'] : '';
+                    if ($owner !== $app && $state !== OwnershipRecord::STATE_PURGED) {
+                        throw new LifecycleException(
+                            ErrorCodeRegistry::PLUGIN_OWNERSHIP_VIOLATION,
+                            'ownership',
+                            [$entry->objectName . ' owned by ' . $owner],
+                        );
+                    }
+                    $connection->executeStatement(
+                        'UPDATE sand_system_plugin_object SET plugin_code = :code, connection_name = :conn,'
+                        . ' migration_namespace = :ns, migration_version = :ver, definition_hash = :hash,'
+                        . ' created_request_id = :req, ownership_state = :state, update_time = CURRENT_TIMESTAMP'
+                        . ' WHERE id = :id',
+                        [
+                            'code' => $app,
+                            'conn' => $entry->connectionName,
+                            'ns' => $entry->migrationNamespace,
+                            'ver' => $entry->migrationVersion,
+                            'hash' => $entry->definitionHash,
+                            'req' => $entry->createdRequestId,
+                            'state' => $entry->ownershipState,
+                            'id' => $row['id'],
+                        ],
+                    );
+                    continue;
+                }
+                $connection->executeStatement(
+                    'INSERT INTO sand_system_plugin_object ('
+                    . 'plugin_code, connection_name, database_identity, schema_name, object_type, object_name,'
+                    . ' migration_namespace, migration_version, definition_hash, created_request_id, ownership_state'
+                    . ') VALUES ('
+                    . ':code, :conn, :db, :schema, :type, :name, :ns, :ver, :hash, :req, :state'
+                    . ')',
+                    [
+                        'code' => $app,
+                        'conn' => $entry->connectionName,
+                        'db' => $entry->databaseIdentity,
+                        'schema' => $entry->schemaName,
+                        'type' => $entry->objectType,
+                        'name' => $entry->objectName,
+                        'ns' => $entry->migrationNamespace,
+                        'ver' => $entry->migrationVersion,
+                        'hash' => $entry->definitionHash,
+                        'req' => $entry->createdRequestId,
+                        'state' => $entry->ownershipState,
+                    ],
+                );
+            }
+            $this->guardLease($lease, $connection);
+        });
+    }
+
+    /** @return list<OwnershipRecord> */
+    public function ownedObjects(string $app): array
+    {
+        $rows = $this->connection->fetchAllAssociative(
+            'SELECT plugin_code, connection_name, database_identity, schema_name, object_type, object_name,'
+            . ' migration_namespace, migration_version, definition_hash, created_request_id, ownership_state'
+            . ' FROM sand_system_plugin_object WHERE plugin_code = ? ORDER BY id ASC',
+            [$app],
+        );
+        $items = [];
+        foreach ($rows as $row) {
+            $items[] = OwnershipRecord::fromArray($this->normalizeRow($row));
+        }
+
+        return $items;
+    }
+
+    public function markObjectsState(string $app, string $ownershipState, ?LifecycleLease $lease = null): void
+    {
+        $this->connection->transactional(function (Connection $connection) use ($app, $ownershipState, $lease): void {
+            $this->guardLease($lease, $connection);
+            $this->updateOwnership($connection, $app, $ownershipState);
+            $this->guardLease($lease, $connection);
+        });
+    }
+
+    public function purgePlugin(string $app, ?LifecycleLease $lease = null): void
+    {
+        $this->connection->transactional(function (Connection $connection) use ($app, $lease): void {
+            $this->guardLease($lease, $connection);
+            $this->updateOwnership($connection, $app, OwnershipRecord::STATE_PURGED);
+            $connection->executeStatement('DELETE FROM sand_system_plugin WHERE code = ?', [$app]);
+            $this->guardLease($lease, $connection);
+        });
+    }
+
+    /** 只有停用与卸载会挂起定时任务和扩展位；升级途中没有挂起过，回到启用态不得顺手恢复。 */
+    private static function suspends(mixed $state): bool
+    {
+        return !in_array($state, ['enabled', 'installed', 'upgrading'], true);
+    }
+
+    /** 已确认删除的对象不再改回其他状态。 */
+    private function updateOwnership(Connection $connection, string $app, string $state): void
+    {
+        $connection->executeStatement(
+            'UPDATE sand_system_plugin_object SET ownership_state = ?, update_time = CURRENT_TIMESTAMP'
+            . ' WHERE plugin_code = ? AND ownership_state <> \'purged\'',
+            [$state, $app],
+        );
+    }
+
+    /** @return array<string, int|string|null> */
+    private static function lifecycleColumns(PluginRecord $record): array
+    {
+        return [
+            'resume_state' => $record->resumeState?->value,
+            'active_release_id' => $record->activeReleaseId,
+            'pending_release_id' => $record->pendingReleaseId,
+            'package_sha256' => $record->packageSha256,
+            'publisher_key_id' => $record->publisherKeyId,
+            'database_requirements' => json_encode((object) $record->dbRequirements, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+            'migration_namespace' => $record->migrationNamespace,
+            'last_request_id' => $record->lastRequestId,
+            'residue' => $record->residue === null ? null : json_encode((object) $record->residue, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR),
+            'last_error_code' => $record->lastErrorCode,
+        ];
+    }
+
+    /** @param array<string, mixed> $columns */
+    private static function assignments(array $columns): string
+    {
+        return implode(', ', array_map(static fn (string $column): string => $column . ' = :' . $column, array_keys($columns)));
+    }
+
+    private function guardLease(?LifecycleLease $lease, Connection $connection): void
+    {
+        if ($lease === null) {
+            return;
+        }
+        if ($this->leasePort === null) {
+            throw new LifecycleException(
+                ErrorCodeRegistry::LIFECYCLE_LEASE_LOST,
+                'lease',
+                ['registry is missing lease fencing; refusing protected write'],
+            );
+        }
+        $this->leasePort->guard($lease, $connection);
+    }
 
     private static function resumeState(string $app, PluginSnapshot $snapshot): string
     {
@@ -293,5 +582,19 @@ final class DbalPluginRegistry implements PluginRegistry
         }
 
         return $value;
+    }
+
+    /**
+     * @param array<array-key, mixed> $row
+     * @return array<string, mixed>
+     */
+    private function normalizeRow(array $row): array
+    {
+        $out = [];
+        foreach ($row as $k => $v) {
+            $out[(string) $k] = $v;
+        }
+
+        return $out;
     }
 }

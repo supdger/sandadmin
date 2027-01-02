@@ -31,7 +31,7 @@ use Sandadmin\Module\Org\OrgAudit;
 use Sandadmin\Module\Org\OrgIdempotency;
 use Sandadmin\Module\Org\UserExportFile;
 use Sandadmin\Module\Org\UserService;
-use Sandadmin\Module\Package\PackageOps;
+use Sandadmin\Module\Package\DbalLifecycleQueue;
 use Sandadmin\Module\Package\PackageTrustAudit;
 use Sandadmin\Task\Clock;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
@@ -104,12 +104,6 @@ final class LegacyIdWriteTest extends PgFileCase
         $exportId = UserExportFile::write($connection, "name,phone\n张三,13900000011\n", self::$userId);
         LegacyIdFixture::assertSnowflakeId($exportId);
 
-        $ops = new PackageOps($connection);
-        $storePackage = new \ReflectionMethod(PackageOps::class, 'storePackage');
-        $storePackage->setAccessible(true);
-        $packageId = $storePackage->invoke($ops, '安装包.json', '{"ok":true}', self::$userId);
-        LegacyIdFixture::assertSnowflakeId($packageId);
-
         $service = new UserService($connection, new OrgAudit($connection), new OrgIdempotency(null));
         $issueSession = new \ReflectionMethod(UserService::class, 'issueSession');
         $issueSession->setAccessible(true);
@@ -121,28 +115,17 @@ final class LegacyIdWriteTest extends PgFileCase
         );
         LegacyIdFixture::assertSnowflakeId($sessionId);
 
-        $enqueue = new \ReflectionMethod(PackageOps::class, 'enqueue');
-        $enqueue->setAccessible(true);
-        $accepted = $enqueue->invoke(
-            $ops,
-            new OrgActor(self::$userId, '测试用户', null, true, ['*']),
-            'plugin_install',
+        $publicId = (new DbalLifecycleQueue($connection))->enqueue(
+            'plugin_uninstall',
             'flow',
-            'official',
-            null,
-            '1.0.0',
-            false,
-            null,
-            null,
+            'cli',
             'legacy-id-write',
-        );
-        self::assertIsArray($accepted);
-        $body = $accepted['body'] ?? null;
-        self::assertIsArray($body);
-        $data = $body['data'] ?? null;
-        self::assertIsArray($data);
-        $publicId = $data['request_id'] ?? null;
-        self::assertIsString($publicId);
+            hash('sha256', 'legacy-id-write'),
+            'cli',
+            'cli:integration',
+            [],
+            '1.0.0',
+        )->publicId;
         $lifecycleId = $connection->fetchOne(
             'SELECT id FROM sand_system_lifecycle_request WHERE public_id = ?',
             [$publicId],

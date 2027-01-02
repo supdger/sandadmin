@@ -8,9 +8,9 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Package;
 
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Org\OrgActor;
-use Sandadmin\Module\Package\PackageGate;
 use Sandadmin\Module\Package\PackageOps;
 use Sandadmin\Tests\Support\Disconnected;
 
@@ -69,7 +69,7 @@ final class PackageOpsTest extends TestCase
         self::assertSame(200, $result['status']);
         self::assertSame([
             'compiled' => false,
-            'package_ops_enabled' => true,
+            'package_ops_enabled' => false,
             'signature_required' => true,
         ], $result['body']['data']);
     }
@@ -108,18 +108,30 @@ final class PackageOpsTest extends TestCase
         }
     }
 
-    public function testGuardDeniedWhenOpsDisabled(): void
+    /** 连接未初始化，任何一次库访问都会直接 Error：拒绝必须发生在全部读写之前。 */
+    public function testWebWriteIsRefusedRegardlessOfSwitch(): void
     {
-        $this->opsOff();
-        $denied = $this->ops()->install('flow', $this->super, 'req-4');
-        self::assertSame(403, $denied['status']);
-        self::assertSame(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, $denied['body']['code']);
-        self::assertSame(PackageGate::COMPILED_MESSAGE, $denied['body']['message']);
+        foreach (['', '0', '1'] as $switch) {
+            putenv('SAND_PACKAGE_OPS=' . $switch);
+            $ops = $this->ops();
+            foreach ([
+                $ops->install('flow', $this->super, 'req-4'),
+                $ops->upgrade('flow', $this->super, 'req-4'),
+                $ops->uninstall('flow', false, $this->super, 'req-4'),
+                $ops->uninstall('flow', true, $this->super, 'req-4'),
+                $ops->upgradeAll($this->super, 'req-4'),
+                $ops->upload('pack.json', '{"code":"flow"}', $this->super, 'req-4'),
+            ] as $denied) {
+                self::assertSame(403, $denied['status']);
+                self::assertSame(ErrorCodeRegistry::PLUGIN_OPERATION_FORBIDDEN, $denied['body']['code']);
+                self::assertSame(ErrorText::detail('package_web_unsupported'), $denied['body']['message']);
+            }
 
-        $denied = $this->ops()->startUpdate($this->super, 'req-4');
-        self::assertSame(403, $denied['status']);
-        self::assertSame(ErrorCodeRegistry::SYSTEM_UPDATE_OPERATION_FORBIDDEN, $denied['body']['code']);
-        self::assertSame(PackageGate::UPDATE_COMPILED_MESSAGE, $denied['body']['message']);
+            $denied = $ops->startUpdate($this->super, 'req-4');
+            self::assertSame(403, $denied['status']);
+            self::assertSame(ErrorCodeRegistry::SYSTEM_UPDATE_OPERATION_FORBIDDEN, $denied['body']['code']);
+            self::assertSame(ErrorText::detail('system_update_web_unsupported'), $denied['body']['message']);
+        }
     }
 
     public function testAdvanceNoopsBeforeStorage(): void

@@ -14,8 +14,8 @@ use Sandadmin\Module\Lifecycle\LifecycleHttp;
 use Sandadmin\Module\Lifecycle\LifecycleKind;
 use Sandadmin\Module\Lifecycle\LifecycleRequest;
 use Sandadmin\Module\Lifecycle\LifecycleRepository;
+use Sandadmin\Module\Lifecycle\LifecycleRequestState;
 use Sandadmin\Module\Lifecycle\LifecycleStage;
-use Sandadmin\Task\TaskState;
 use Sandadmin\Tests\Support\Disconnected;
 
 /**
@@ -77,7 +77,7 @@ final class LifecycleIdorTest extends TestCase
             toVersion: '1.1.0',
             deletePluginRow: false,
             items: null,
-            state: TaskState::Running,
+            state: LifecycleRequestState::Running,
             stage: '正在检查环境',
             stageKey: LifecycleStage::Check,
             progress: 20,

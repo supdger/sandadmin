@@ -8,16 +8,16 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Package;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Module\Package\DbalPluginRegistry;
-use Sandadmin\Module\Package\PackageOps;
+use Sandadmin\Module\Package\PluginState;
+use Sandadmin\Tests\Support\PluginLedgerSchema;
 
 /**
  * DBAL 账本的启停口径，以及与 PluginResidue 的联动：keep 卸载 suspend
- * 定时任务与扩展位覆盖，独立启用后 resume，purge 只删行；网页通道
- * PackageOps::apply 走同一账本。sqlite 内存库执行真实 SQL；
+ * 定时任务与扩展位覆盖，独立启用后 resume，purge 只删行；唯一执行器的
+ * 逐步状态迁移走同一账本。sqlite 内存库执行真实 SQL；
  * PostgreSQL/MySQL 双库矩阵的端到端用例在 Integration 套件。
  */
 final class DbalPluginRegistryTest extends TestCase
@@ -30,36 +30,7 @@ final class DbalPluginRegistryTest extends TestCase
 
     protected function setUp(): void
     {
-        $this->conn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-        foreach ([
-            'CREATE TABLE sand_system_plugin ('
-            . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
-            . ' code VARCHAR(64) NOT NULL UNIQUE,'
-            . ' name VARCHAR(64) NOT NULL,'
-            . ' version VARCHAR(32) NOT NULL,'
-            . ' host_constraint VARCHAR(32),'
-            . ' manifest_sha256 VARCHAR(64),'
-            . ' state VARCHAR(16) NOT NULL,'
-            . ' desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\','
-            . ' resume_state VARCHAR(16),'
-            . ' state_version INTEGER NOT NULL DEFAULT 1,'
-            . ' migration_namespace VARCHAR(64),'
-            . ' uninstall_time DATETIME,'
-            . ' update_time DATETIME)',
-            'CREATE TABLE sand_system_schedule ('
-            . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
-            . ' code VARCHAR(128) NOT NULL,'
-            . ' plugin_code VARCHAR(64),'
-            . ' suspend_time DATETIME,'
-            . ' update_time DATETIME)',
-            'CREATE TABLE sand_system_plugin_extension ('
-            . ' id INTEGER PRIMARY KEY AUTOINCREMENT,'
-            . ' plugin_code VARCHAR(64),'
-            . ' suspend_time DATETIME,'
-            . ' update_time DATETIME)',
-        ] as $sql) {
-            $this->conn->executeStatement($sql);
-        }
+        $this->conn = PluginLedgerSchema::open();
         $this->registry = new DbalPluginRegistry($this->conn);
     }
 
@@ -331,16 +302,27 @@ final class DbalPluginRegistryTest extends TestCase
         self::assertSame(['uninstalled', 'disabled'], $this->states());
     }
 
-    public function testWebInstallRemainsDisabledUntilExplicitEnable(): void
+    #[DataProvider('stableStates')]
+    public function testExecutorStepsKeepStoredStateAndResidueAcrossUpgrade(string $state): void
     {
-        $this->applyWeb('plugin_install', 'flow', '1.0.0');
-        self::assertSame(['disabled', 'disabled'], $this->states('flow'));
-        self::assertFalse($this->registry->isExecutable('flow'));
+        $this->registry->transitionState(self::APP, PluginState::Installing, ['version' => '1.0.0', 'manifest_sha256' => 'x']);
+        self::assertNull($this->registry->installedVersion(self::APP), '首装途中不算已装');
+        $this->registry->transitionState(self::APP, PluginState::Disabled);
+        self::assertSame(['disabled', 'disabled'], $this->states());
+        if ($state === 'enabled') {
+            $this->registry->transitionState(self::APP, PluginState::Enabled, ['desired_state' => PluginState::Enabled]);
+        }
+        $this->seedResidue(self::APP);
+        $this->conn->executeStatement("UPDATE sand_system_schedule SET suspend_time = '2026-01-01 00:00:00'");
 
-        $this->registry->recordEnable('flow');
-        self::assertTrue($this->registry->isExecutable('flow'));
-        $this->registry->recordDisable('flow');
-        self::assertFalse($this->registry->isExecutable('flow'));
+        $this->registry->transitionState(self::APP, PluginState::Upgrading, ['resume_state' => PluginState::from($state)]);
+        self::assertFalse($this->registry->isExecutable(self::APP));
+        $this->registry->transitionState(self::APP, PluginState::from($state), ['resume_state' => null, 'version' => '1.1.0']);
+
+        self::assertSame('1.1.0', $this->registry->installedVersion(self::APP));
+        // 启用态按上一版制品可识别的 installed 落库
+        self::assertSame([$state === 'enabled' ? 'installed' : $state, $state], $this->states());
+        self::assertSame($state === 'enabled' ? 1 : 2, $this->suspendedResidueRows(), '升级不得顺手恢复已停用的任务');
     }
 
     #[DataProvider('stableStates')]
@@ -438,21 +420,26 @@ final class DbalPluginRegistryTest extends TestCase
         self::assertTrue($this->registry->isExecutable(self::APP));
     }
 
-    #[DataProvider('stableStates')]
-    public function testWebUpgradesKeepState(string $state): void
+    public function testRestoreBringsBackEveryLifecycleColumn(): void
     {
-        foreach (['plugin_upgrade', 'plugin_upgrade_batch'] as $kind) {
-            $this->conn->executeStatement('DELETE FROM sand_system_plugin');
-            $this->applyWeb('plugin_install', 'flow', '1.0.0');
-            if ($state === 'enabled') {
-                $this->registry->recordEnable('flow');
-            }
+        $this->installAs('enabled');
+        $this->registry->transitionState(self::APP, PluginState::Enabled, ['active_release_id' => 'rel-old', 'package_sha256' => 'old-package']);
+        $snapshot = $this->registry->snapshot(self::APP);
+        self::assertNotNull($snapshot);
+        $this->registry->transitionState(self::APP, PluginState::Upgrading, ['resume_state' => PluginState::Enabled]);
+        $this->registry->transitionState(self::APP, PluginState::Enabled, [
+            'version' => '0.2.0', 'resume_state' => null, 'active_release_id' => 'rel-new', 'package_sha256' => 'new-package',
+        ]);
 
-            $this->applyWeb($kind, $kind === 'plugin_upgrade' ? 'flow' : '*', '1.1.0');
+        $this->registry->restore(self::APP, $snapshot, $this->stateVersion());
 
-            self::assertSame('1.1.0', $this->registry->installedVersion('flow'), $kind);
-            self::assertSame([$state === 'enabled' ? 'installed' : $state, $state], $this->states('flow'), $kind);
-        }
+        $record = $this->registry->pluginRecord(self::APP);
+        self::assertNotNull($record);
+        self::assertSame(
+            ['0.1.0', PluginState::Enabled, null, 'rel-old', 'old-package'],
+            [$record->version, $record->state, $record->resumeState, $record->activeReleaseId, $record->packageSha256],
+        );
+        self::assertSame(['installed', 'enabled'], $this->states());
     }
 
     public function testEnableFailureRollsBackAndCanBeRetried(): void
@@ -510,14 +497,6 @@ final class DbalPluginRegistryTest extends TestCase
             self::assertSame('0.2.0', $this->registry->enabledVersion(self::APP));
             self::assertSame($expected + 1, $this->stateVersion());
         }
-    }
-
-    private function applyWeb(string $kind, string $code, string $version): void
-    {
-        (new \ReflectionMethod(PackageOps::class, 'apply'))->invoke(
-            new PackageOps($this->conn),
-            ['kind' => $kind, 'target_code' => $code, 'to_version' => $version],
-        );
     }
 
     private function installAs(string $state): void

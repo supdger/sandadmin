@@ -65,7 +65,7 @@ final class PackageArchive
      *   仍返回 PLUGIN_MIGRATIONS_FORBIDDEN；声明合规时核验 schema-contract.json、命名与 SQL 所有权；
      * - 包内携带 composer.lock / sbom.cdx.json 时强制校验合法性（禁止空占位）；
      * - 扫描载荷内 PHP 文件命名空间，拦保留命名空间与越权命名空间。
-     * 所有拒绝路径零副作用。
+     * 所有拒绝路径零副作用。迁移校验通过只说明包本身合规，1.0 安装与升级仍由执行器拒绝带迁移的包。
      *
      * @param array{max_entries?: int, max_total_bytes?: int, max_ratio?: float, require_standard_release?: bool} $limits
      *        测试用小上限；require_standard_release=true 启用 D02 标准发行包强门禁

@@ -10,6 +10,7 @@ namespace Sandadmin\Module\Package;
 /**
  * 插件登记账本：sand_system_plugin 表的读写口。安装闸查已装版本
  * 与依赖，生命周期收尾写状态；持久状态使用七态模型；Expand 版本内启用态仍写 installed 以兼容上一版制品。
+ * 生命周期执行器需要的状态迁移、租约核验与对象所有权见 LifecycleRegistry。
  */
 interface PluginRegistry
 {

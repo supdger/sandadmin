@@ -63,6 +63,19 @@ enum LockDialect: string
             . ' VALUES (:lock_key, 0, :now_time, :now_time)';
     }
 
+    /**
+     * 续租会话的等待上限：持锁方崩溃时及时放弃等待，不与它的会话互相拖住。
+     *
+     * @return list<string>
+     */
+    public function waitLimitSql(): array
+    {
+        return match ($this) {
+            self::Postgres => ["SET lock_timeout = '3s'", "SET statement_timeout = '5s'"],
+            self::Mysql => ['SET SESSION innodb_lock_wait_timeout = 3', 'SET SESSION lock_wait_timeout = 3'],
+        };
+    }
+
     public function selectForUpdateSql(): string
     {
         return 'SELECT id, owner_id, lease_token, expire_time, fence_token'

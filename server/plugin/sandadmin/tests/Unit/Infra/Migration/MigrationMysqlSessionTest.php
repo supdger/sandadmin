@@ -63,6 +63,9 @@ final class MigrationMysqlSessionTest extends TestCase
         yield '缺少零日期严格约束' => [[
             'sqlMode' => 'ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION',
         ], 'NO_ZERO_DATE'];
+        foreach (['ANSI_QUOTES', 'NO_BACKSLASH_ESCAPES'] as $mode) {
+            yield '词法模式 ' . $mode => [['sqlMode' => MigrationDialect::mysqlRequiredSqlMode() . ',' . $mode], $mode];
+        }
         yield '关闭外键检查' => [['foreignKeyChecks' => 0], 'foreign_key_checks'];
         yield '关闭唯一约束检查' => [['uniqueChecks' => 0], 'unique_checks'];
     }

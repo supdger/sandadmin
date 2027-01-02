@@ -25,7 +25,7 @@ interface MockMarketItem extends PluginMarketItem {
 
 export const mockPluginsOverview: PluginsOverview = {
   compiled: false,
-  package_ops_enabled: true,
+  package_ops_enabled: false,
   signature_required: true,
 };
 
@@ -103,7 +103,7 @@ export const mockUpdateStatus = (): UpdateStatus => ({
   ],
   checked_time: '2026-06-10T10:00:00+08:00',
   compiled: false,
-  package_ops_enabled: true,
+  package_ops_enabled: mockPluginsOverview.package_ops_enabled,
   running_request:
     mockLifecycleRequests.find(
       (r) => r.kind === 'system_upgrade' && (r.state === 'queued' || r.state === 'running'),
@@ -233,7 +233,7 @@ export function resetLifecycleMock(): void {
   mockLifecycleRequests.splice(0, mockLifecycleRequests.length);
   mockMarketPlugins.splice(0, mockMarketPlugins.length, ...structuredClone(initialMarket));
   mockPluginsOverview.compiled = false;
-  mockPluginsOverview.package_ops_enabled = true;
+  mockPluginsOverview.package_ops_enabled = false;
   requestSeq = 1;
 }
 registerV1Resetter(resetLifecycleMock);

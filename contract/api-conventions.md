@@ -246,16 +246,35 @@ x-connections:
 
 ## 11. 网页通道二次验证（sudo）与卸载数据保留（D03）
 
-### 11.1 网页通道五项硬条件
+### 11.1 网页写通道关闭
 
-在源码开发态允许提交插件安装/升级/上传/卸载申请，必须同时满足：
-1. 真实开发构建（`BuildKind === development`；生产编译态对应路由返回 404）；
-2. 显式开启网页申请通道（否则 `403 WEB_CHANNEL_DISABLED`）；
-3. 来源位于受信任管理网络（否则 `403 NETWORK_BOUNDARY_REJECTED`）；
-4. 平台超管身份与有效会话（执行器认领前复核撤权状态）；
-5. 完成操作级一次性二次验证（`X-Sudo-Token`，否则 `403 SUDO_REQUIRED`）。
+1.0 的安装、升级、批量升级、上传、卸载和系统升级只能由负责部署的人在服务器上用命令行执行。
+对应网页接口在任何构建形态与环境变量下都固定返回 `403`（插件为 `PLUGIN_OPERATION_FORBIDDEN`，
+系统升级为 `SYSTEM_UPDATE_OPERATION_FORBIDDEN`），不读写申请表；概览与升级状态里的
+`package_ops_enabled` 恒为 `false`。未登录仍先返回 `401`。
 
-### 11.2 一次性二次验证凭据
+命令行操作在改动文件、账本和数据库之前拒绝下面几种不支持的情况：
+
+- 宿主启用了签名装配，或已装插件仍用旧式 `config/route.php` 且没有 `contract/openapi.yaml`
+  时要求升级：返回 `ASSEMBLY_MISMATCH`。后者请保留数据卸载后再安装新版本。
+- 包里带数据库迁移（清单声明了非空 `migrations`，或任何位置有 `migrations` 目录）：检查、安装、
+  升级和认领排队申请都返回 `PLUGIN_MIGRATIONS_FORBIDDEN`。1.0 没有给插件登记受限的独立数据库账号，
+  不会用宿主账号执行插件 SQL。
+- 宿主已把存量编号切换到 `leased`：安装、升级、启用、停用和卸载都返回 `PLUGIN_OPERATION_FORBIDDEN`，
+  因为命令行没有发号许可，写不了申请单。处理办法见
+  `server/plugin/sandadmin/docs/legacy-id-cutover.md`。
+
+已经装过的带迁移插件可以停用和卸载，卸载只移走插件文件，业务表、数据、迁移账本与对象登记都保留；
+但不能再用带迁移的包升级或重装。恢复命令只读迁移账本，不执行也不补记任何迁移：账本里有未结案的
+迁移或结果不明时保留现场并返回 `PLUGIN_RECOVERY_REQUIRED`，由人工核查。
+
+插件安装、升级或卸载换代后，尚未重启的宿主进程不再受理该插件的请求，默认路由返回
+`403 PLUGIN_DISABLED`，契约路由返回 `409 ASSEMBLY_MISMATCH`；其他插件不受影响，重启宿主后恢复。
+
+### 11.2 重新开放的前提
+
+下面的冻结契约尚未实现，也不注册路由。重新开放网页写通道前，必须同时具备已装配的消费者、
+受信任管理网络校验和操作级一次性二次验证：
 
 - 流程：`POST /api/admin/v1/security/sudo/challenges` 发起挑战 →
   `POST /api/admin/v1/security/sudo/verify` 校验口令或 TOTP → 签发 `SudoApprovalToken`
@@ -269,9 +288,10 @@ x-connections:
 ### 11.3 卸载与数据清理边界（D03）
 
 - 普通卸载永远保留业务数据与迁移历史快照。
-- 网页或接口提交 `purge_data=true` 一律返回 `422 PLUGIN_PURGE_FORBIDDEN`。
+- 网页卸载接口整体关闭，提交 `purge_data=true` 同样被拒绝。
 - 1.0 不开放网页删表清理，也不随生产宿主提供删表工具；独立清理仅限离线维护流程，且
-  必须逐对象核验所有权登记表 `sand_system_plugin_object`、恢复点与独立审批凭据。
+  必须逐对象核验所有权登记表 `sand_system_plugin_object`、恢复点与独立审批凭据；该流程
+  目前没有实现，执行器一律拒绝。
 
 ## 12. 插件 `manifest.json`、发行包布局与所有权契约（D02）
 
@@ -284,8 +304,9 @@ x-connections:
 - **数据库与迁移声明**：沿用非空 `databases`（`pgsql`/`mysql` 子集），新增结构化
   `database_requirements`（声明每驱动 `min_version` 及 `extensions.required`/`optional`），
   以及 `migrations`（`namespace` + 按方言声明 `directories`，每目录必带 `schema-contract.json`）。
-- **迁移目标连接**：当前只支持未声明 `x-connections` 的插件携带 `migrations`（落宿主连接）；
-  一旦片段声明独立命名连接且清单携带迁移，安装/升级必须拒绝。连接映射契约补齐前，严禁把
+  `migrations` 是预留格式：验包照常核对 SQL 与结构清单，但 1.0 拒绝安装和升级带它的发行包，见 11.1。
+- **迁移目标连接**：以后放开迁移时，先只支持未声明 `x-connections` 的插件携带 `migrations`
+  （落宿主连接）；片段声明独立命名连接且清单携带迁移的仍须拒绝。连接映射契约补齐前，严禁把
   SQL 猜落到宿主库。
 - **兼容版本**：声明有依据的 `kernel_api_min`（同主版本向上兼容）；`kernel_api_max` 仅
   在出现真实不兼容边界时划定，禁止凭空填写 `1.9.9`；无依赖时省略 `requires` 字段。

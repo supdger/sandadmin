@@ -51,7 +51,7 @@ use Sandadmin\Module\Package\PluginSnapshot;
 use Sandadmin\Tests\Support\UserFixture;
 
 /**
- * 迁移执行器真库验证：空库 → 0001…0014、0041…0102 → 回退到 0003 → 再升级到 0102；D01 退役的 0015–0040 不再执行，
+ * 迁移执行器真库验证：空库 → 0001…0014、0041…最新 → 回退到 0003 → 再升级到最新；D01 退役的 0015–0040 不再执行，
  * 外加失败记账/半成品库拒绝与会话锁冲突拒绝。
  * 需要 SAND_MIGRATION_TEST_DB_URL 指向获授权的独立空 PostgreSQL 或 MySQL 8.4，方言由 URL scheme 决定；
  * MySQL 走 migrations/mysql/ 对等迁移目录。测试另建 <库名>_migrunner 临时库
@@ -74,7 +74,7 @@ final class MigrationRunnerTest extends TestCase
 
     private string|false $appEnvBackup = false;
 
-    private ?string $extendedDir = null;
+    private ?string $migrationCopy = null;
 
     public static function setUpBeforeClass(): void
     {
@@ -121,12 +121,15 @@ final class MigrationRunnerTest extends TestCase
             $this->conn->close();
             $this->conn = null;
         }
-        if ($this->extendedDir !== null) {
-            array_map(unlink(...), glob($this->extendedDir . '/backfill/*') ?: []);
-            rmdir($this->extendedDir . '/backfill');
-            array_map(unlink(...), glob($this->extendedDir . '/*') ?: []);
-            rmdir($this->extendedDir);
-            $this->extendedDir = null;
+        if ($this->migrationCopy !== null) {
+            $backfill = $this->migrationCopy . '/backfill';
+            if (is_dir($backfill)) {
+                array_map(unlink(...), glob($backfill . '/*') ?: []);
+                rmdir($backfill);
+            }
+            array_map(unlink(...), glob($this->migrationCopy . '/*') ?: []);
+            rmdir($this->migrationCopy);
+            $this->migrationCopy = null;
         }
     }
 
@@ -135,8 +138,9 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
 
+        $active = self::activeHostVersions();
         $report = $runner->upgrade();
-        self::assertCount(76, $report['executed']);
+        self::assertCount(count($active), $report['executed']);
         self::assertTrue($this->tableExists('sand_system_schema_migration'));
         $this->assertFrozenTableAbsent('0032_create_ai_message.sql');
         $this->assertFrozenTableAbsent('0039_create_ai_knowledge_chunk.sql');
@@ -150,7 +154,7 @@ final class MigrationRunnerTest extends TestCase
 
         $report = $runner->downgrade('host', '0003');
         self::assertSame(
-            [...self::versionsDown(102, 41), ...self::versionsDown(14, 4)],
+            self::activeVersionsDownTo('0004'),
             array_map(static fn (array $item): string => $item['version'], $report['executed']),
         );
         self::assertFalse($this->tableExists('sand_system_dict_item_ref'));
@@ -164,7 +168,7 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame('8', $this->varcharLength('sand_system_announcement', 'level'));
 
         $report = $runner->upgrade();
-        self::assertCount(73, $report['executed']);
+        self::assertCount(count($active) - 3, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
         self::assertTrue($this->columnExists('sand_system_metric_sample', 'collected_time'));
         self::assertTrue($this->tableExists('sand_system_id_node'));
@@ -172,7 +176,7 @@ final class MigrationRunnerTest extends TestCase
 
         $status = $runner->status();
         self::assertSame([], $status['pending']);
-        self::assertCount(76, $status['rows']);
+        self::assertCount(count($active), $status['rows']);
         foreach ($status['rows'] as $row) {
             self::assertSame('applied', $row->status);
             self::assertSame('up', $row->direction);
@@ -217,7 +221,7 @@ final class MigrationRunnerTest extends TestCase
     public function testPostRetirementVersionsUpgradeRollbackAndRecover(?string $history): void
     {
         $this->resetSchema();
-        [$catalog, $schema] = $this->extendedCatalog();
+        [$catalog, $schema, $probeAlpha, $probeBeta] = $this->extendedCatalog();
         $runner = new MigrationRunner(
             $this->conn(),
             $catalog,
@@ -229,26 +233,28 @@ final class MigrationRunnerTest extends TestCase
         if ($history !== null) {
             $this->installHistory($runner, $catalog, $history);
         }
-        $entry = [...($history === null ? self::versionsUp(1, 14) : []), ...self::versionsUp(41, 103)];
+        $postRetired = self::postRetirementHostVersions();
+        $entry = $history === null ? [...self::versionsUp(1, 14), ...$postRetired, $probeAlpha] : [...$postRetired, $probeAlpha];
 
         // 中断恢复：空库批次跨过退役区间，恢复计划必须与执行计划一致。
-        $attemptId = $this->upgradeThenCapture($runner, '0103', $entry);
-        $this->interruptAndRecover($runner, $attemptId, '0103', 'sand_system_probe_alpha');
-        $this->assertExecuted(['0103'], $runner->upgrade('0103'));
-        $this->assertExecuted(['0104'], $runner->upgrade());
+        $attemptId = $this->upgradeThenCapture($runner, $probeAlpha, $entry);
+        $this->interruptAndRecover($runner, $attemptId, $probeAlpha, 'sand_system_probe_alpha');
+        $this->assertExecuted([$probeAlpha], $runner->upgrade($probeAlpha));
+        $this->assertExecuted([$probeBeta], $runner->upgrade());
         $this->assertExecuted([], $runner->upgrade());
-        $this->assertReadiness($catalog, true, '0104');
+        $this->assertReadiness($catalog, true, $probeBeta, $probeBeta);
 
         $floor = $history ?? '0010';
         $report = $runner->downgrade('host', $floor);
-        $this->assertExecuted([...self::versionsDown(104, 41), ...($history === null ? self::versionsDown(14, 11) : [])], $report);
+        $postRetiredDown = array_reverse($postRetired);
+        $this->assertExecuted($history === null ? [$probeBeta, $probeAlpha, ...$postRetiredDown, ...self::versionsDown(14, 11)] : [$probeBeta, $probeAlpha, ...$postRetiredDown], $report);
         $lowest = $this->conn()->fetchOne(
             'SELECT id FROM sand_system_migration_attempt WHERE batch_id = :batch AND version = :version',
-            ['batch' => $report['batch_id'], 'version' => $history === null ? '0011' : '0041'],
+            ['batch' => $report['batch_id'], 'version' => $history === null ? '0011' : $postRetired[0]],
         );
         self::assertIsString($lowest);
         $runner->reconcile($lowest, 'finalize', 'integration-down-evidence');
-        $this->assertReadiness($catalog, false, $history === null ? '0010' : '0014');
+        $this->assertReadiness($catalog, false, $history === null ? '0010' : '0014', $probeBeta);
         if ($history !== null && $history > '0014') {
             try {
                 $runner->downgrade('host', '0014');
@@ -258,11 +264,11 @@ final class MigrationRunnerTest extends TestCase
             }
         }
 
-        $again = [...($history === null ? self::versionsUp(11, 14) : []), ...self::versionsUp(41, 104)];
+        $again = $history === null ? [...self::versionsUp(11, 14), ...$postRetired, $probeAlpha, $probeBeta] : [...$postRetired, $probeAlpha, $probeBeta];
         $attemptId = $this->upgradeThenCapture($runner, null, $again);
-        $this->interruptAndRecover($runner, $attemptId, '0104', 'sand_system_probe_beta');
-        $this->assertExecuted(['0104'], $runner->upgrade());
-        $this->assertReadiness($catalog, true, '0104');
+        $this->interruptAndRecover($runner, $attemptId, $probeBeta, 'sand_system_probe_beta');
+        $this->assertExecuted([$probeBeta], $runner->upgrade());
+        $this->assertReadiness($catalog, true, $probeBeta, $probeBeta);
         self::assertSame([], $runner->status()['pending']);
     }
 
@@ -335,7 +341,8 @@ final class MigrationRunnerTest extends TestCase
             ['hash' => $planHash, 'batch' => $batchId],
         );
         $attemptId = $this->conn()->fetchOne(
-            "SELECT id FROM sand_system_migration_attempt WHERE version = '0102'",
+            'SELECT id FROM sand_system_migration_attempt WHERE version = :version',
+            ['version' => self::latestHostVersion()],
         );
         self::assertIsString($attemptId);
 
@@ -350,8 +357,8 @@ final class MigrationRunnerTest extends TestCase
         $runner = $this->runner();
         $batchId = $runner->upgrade()['batch_id'];
         $attemptId = $this->conn()->fetchOne(
-            "SELECT id FROM sand_system_migration_attempt WHERE batch_id = :batch AND version = '0102'",
-            ['batch' => $batchId],
+            'SELECT id FROM sand_system_migration_attempt WHERE batch_id = :batch AND version = :version',
+            ['batch' => $batchId, 'version' => self::latestHostVersion()],
         );
         self::assertIsString($attemptId);
 
@@ -484,27 +491,40 @@ final class MigrationRunnerTest extends TestCase
         }
     }
 
+    /** 迁移和配套回填 SQL 必须保持相对路径，才能按正式目录的规则校验。 */
+    private function copyMigrationSql(): string
+    {
+        $source = self::migrationsDir();
+        $dir = sys_get_temp_dir() . '/sand-migrations-' . bin2hex(random_bytes(6));
+        self::assertTrue(mkdir($dir, 0700));
+        $this->migrationCopy = $dir;
+        self::assertTrue(mkdir($dir . '/backfill', 0700));
+        foreach (['/', '/backfill/'] as $subdir) {
+            foreach (glob($source . $subdir . '*.sql') ?: [] as $path) {
+                if (!copy($path, $dir . $subdir . basename($path))) {
+                    self::fail("无法复制迁移文件 {$path}");
+                }
+            }
+        }
+        $manifest = RetiredMigrationManifest::pathForDirectory($source);
+        self::assertIsString($manifest);
+        self::assertTrue(copy($manifest, $dir . '/' . RetiredMigrationManifest::FILE_NAME));
+
+        return $dir;
+    }
+
     /**
-     * 真实宿主迁移加两份探针迁移（0103/0104），结构清单按本库实测探针补齐。
+     * 真实宿主迁移加两份探针迁移，结构清单按本库实测探针补齐。
      *
-     * @return array{MigrationCatalog, MigrationSchema}
+     * @return array{MigrationCatalog, MigrationSchema, string, string}
      */
     private function extendedCatalog(): array
     {
-        $dir = sys_get_temp_dir() . '/sand-retire-' . bin2hex(random_bytes(6));
-        mkdir($dir);
-        $this->extendedDir = $dir;
-        foreach (glob(self::migrationsDir() . '/*.sql') ?: [] as $path) {
-            copy($path, $dir . '/' . basename($path));
-        }
-        mkdir($dir . '/backfill');
-        foreach (glob(self::migrationsDir() . '/backfill/*.sql') ?: [] as $path) {
-            copy($path, $dir . '/backfill/' . basename($path));
-        }
-        $manifest = RetiredMigrationManifest::pathForDirectory(self::migrationsDir());
-        self::assertIsString($manifest);
-        copy($manifest, $dir . '/' . RetiredMigrationManifest::FILE_NAME);
-        $probes = ['0103' => 'sand_system_probe_alpha', '0104' => 'sand_system_probe_beta'];
+        $dir = $this->copyMigrationSql();
+        $latest = self::latestHostVersion();
+        $probeAlpha = sprintf('%04d', (int) $latest + 1);
+        $probeBeta = sprintf('%04d', (int) $latest + 2);
+        $probes = [$probeAlpha => 'sand_system_probe_alpha', $probeBeta => 'sand_system_probe_beta'];
         foreach ($probes as $version => $table) {
             $header = "-- 迁移版本（release_version）：1.2.0\n";
             file_put_contents("{$dir}/{$version}_add_{$table}.sql", $header . "CREATE TABLE {$table} (id INT NOT NULL PRIMARY KEY);\n");
@@ -521,7 +541,7 @@ final class MigrationRunnerTest extends TestCase
         self::assertIsArray($managed);
         self::assertIsArray($downTerminal);
         self::assertIsArray($files);
-        $boundary = $versions['0102'];
+        $boundary = $versions[$latest];
         self::assertIsArray($boundary);
         $objects = $boundary['objects'];
         self::assertIsArray($objects);
@@ -553,7 +573,10 @@ final class MigrationRunnerTest extends TestCase
         $namespaces['host'] = ['versions' => $versions, 'managed_objects' => $managed, 'down_terminal' => $downTerminal, 'files' => $files] + $host;
         $document['namespaces'] = $namespaces;
 
-        return [$catalog, MigrationSchema::fromDocument($document)];
+        $schema = MigrationSchema::fromDocument($document);
+        self::assertSame([], $schema->catalogProblems($catalog));
+
+        return [$catalog, $schema, $probeAlpha, $probeBeta];
     }
 
     /** 复现退役前装出的库：执行冻结 SQL 并记账到指定版本。 */
@@ -621,7 +644,7 @@ final class MigrationRunnerTest extends TestCase
         self::assertSame($expected, array_column($report['executed'], 'version'));
     }
 
-    private function assertReadiness(MigrationCatalog $catalog, bool $ready, string $current): void
+    private function assertReadiness(MigrationCatalog $catalog, bool $ready, string $current, string $expected): void
     {
         $database = new ProcessDatabase(['url' => self::$url, 'connect_timeout' => 2]);
         $database->beginUse();
@@ -629,7 +652,7 @@ final class MigrationRunnerTest extends TestCase
         $database->close();
         self::assertSame($ready, $status['ok']);
         self::assertSame($current, $status['current']);
-        self::assertSame('0104', $status['expected']);
+        self::assertSame($expected, $status['expected']);
     }
 
     public function testReleasedIdNodeRowBlocksDown(): void
@@ -755,7 +778,7 @@ final class MigrationRunnerTest extends TestCase
         ));
 
         $report = $runner->upgrade();
-        self::assertCount(75, $report['executed']);
+        self::assertCount(count(self::activeHostVersions()) - 1, $report['executed']);
         self::assertTrue($this->tableExists('sand_system_dict_item_ref'));
     }
 
@@ -1078,10 +1101,10 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
         $runner->upgrade();
-        // 先正常回退 0102–0041、0014–0009 让 0008 成为最新 applied，再把 0008 down 单独暴露给消费者阻断场景
+        // 先正常回退到 0008 让它成为最新 applied，再把 0008 down 单独暴露给消费者阻断场景
         $rollback = $runner->downgrade('host', '0008');
         self::assertSame(
-            [...self::versionsDown(102, 41), ...self::versionsDown(14, 9)],
+            self::activeVersionsDownTo('0009'),
             array_map(static fn (array $item): string => $item['version'], $rollback['executed']),
         );
         $consumer = DriverManager::getConnection(self::dbParams(self::scratchName()));
@@ -1193,7 +1216,7 @@ final class MigrationRunnerTest extends TestCase
         $ledger = 'SELECT namespace, version, checksum, direction, status FROM sand_system_schema_migration'
             . ' ORDER BY namespace, version';
         $rows = $this->conn()->fetchAllAssociative($ledger);
-        self::assertSame(61, $this->countRows(
+        self::assertSame(count(self::postRetirementHostVersions()) - 1, $this->countRows(
             "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace = 'host:expand'"
         ));
 
@@ -1352,7 +1375,7 @@ final class MigrationRunnerTest extends TestCase
         }
 
         self::assertSame(0, $this->countRows('SELECT COUNT(*) FROM sand_system_migration_attempt WHERE open_slot = 1'));
-        self::assertSame(76, $this->countRows(
+        self::assertSame(count(self::activeHostVersions()), $this->countRows(
             "SELECT COUNT(*) FROM sand_system_schema_migration WHERE namespace IN ('host', 'host:expand') AND status = 'applied' AND direction = 'up'"
         ));
     }
@@ -1474,7 +1497,7 @@ final class MigrationRunnerTest extends TestCase
         $status = $this->runner()->status();
         $after = MigrationSchema::probeObjects($this->conn(), self::dialect());
 
-        self::assertCount(76, $status['pending']);
+        self::assertCount(count(self::activeHostVersions()), $status['pending']);
         self::assertSame([], $status['open_attempts']);
         self::assertSame($before, $after);
         self::assertFalse($this->tableExists('sand_system_migration_attempt'));
@@ -1649,22 +1672,8 @@ final class MigrationRunnerTest extends TestCase
         $this->resetSchema();
         $runner = $this->runner();
         $runner->upgrade();
-        $source = self::migrationsDir();
-        $copy = sys_get_temp_dir() . '/sand_migration_tampered_' . bin2hex(random_bytes(6));
-        mkdir($copy, 0700, true);
-        foreach (scandir($source) ?: [] as $name) {
-            if (is_file($source . '/' . $name)) {
-                copy($source . '/' . $name, $copy . '/' . $name);
-            }
-        }
-        $parentManifest = dirname($source) . '/retired-host-migrations.json';
-        if (is_file($parentManifest)) {
-            copy($parentManifest, $copy . '/retired-host-migrations.json');
-        }
-        mkdir($copy . '/backfill', 0700, true);
-        foreach (glob($source . '/backfill/*.sql') ?: [] as $backfillFile) {
-            copy($backfillFile, $copy . '/backfill/' . basename($backfillFile));
-        }
+        $copy = $this->copyMigrationSql();
+        self::assertTrue(copy(self::migrationsDir() . '/schema-contract.json', $copy . '/schema-contract.json'));
         foreach (glob($copy . '/*.down.sql') ?: [] as $downFile) {
             file_put_contents($downFile, (string) file_get_contents($downFile) . "\n-- tampered\n");
             break;
@@ -2108,6 +2117,45 @@ final class MigrationRunnerTest extends TestCase
         }
 
         return (int) $value;
+    }
+
+    /** @return list<string> 跳过 D01 退役区间后的全部活跃宿主迁移版本 */
+    private static function activeHostVersions(): array
+    {
+        $versions = [];
+        foreach (MigrationCatalog::load(['host' => self::migrationsDir()])->forNamespace('host') as $file) {
+            if (!MigrationRetirement::isRetired($file)) {
+                $versions[] = $file->version;
+            }
+        }
+
+        return $versions;
+    }
+
+    /** @return list<string> 退役区间之后的活跃宿主迁移版本 */
+    private static function postRetirementHostVersions(): array
+    {
+        return array_values(array_filter(
+            self::activeHostVersions(),
+            static fn (string $version): bool => $version > '0040',
+        ));
+    }
+
+    private static function latestHostVersion(): string
+    {
+        $versions = self::activeHostVersions();
+        self::assertNotEmpty($versions);
+
+        return $versions[count($versions) - 1];
+    }
+
+    /** @return list<string> 活跃迁移从最新递减到 $floor（含） */
+    private static function activeVersionsDownTo(string $floor): array
+    {
+        return array_reverse(array_values(array_filter(
+            self::activeHostVersions(),
+            static fn (string $version): bool => $version >= $floor,
+        )));
     }
 
     /**

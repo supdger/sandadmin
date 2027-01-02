@@ -12,7 +12,7 @@ import type { LifecycleRequest } from '@/api/v1/lifecycle';
 import { getLifecycleRequest } from '@/api/v1/lifecycle';
 import { clearToken, setToken } from '@/lib/authToken';
 import { server } from '@/mocks/server';
-import { mockUpdateStatus, resetLifecycleMock } from '@/mocks/handlers/lifecycle';
+import { mockPluginsOverview, mockUpdateStatus, resetLifecycleMock } from '@/mocks/handlers/lifecycle';
 import { resetV1Mock } from '@/mocks/handlers/_v1data';
 import { SystemUpdatePage } from './SystemUpdatePage';
 
@@ -66,6 +66,8 @@ describe('SystemUpdatePage', () => {
   beforeEach(() => {
     resetV1Mock();
     resetLifecycleMock();
+    // 后端当前恒为关闭；这里打开只为验证页面保留的升级分支。
+    mockPluginsOverview.package_ops_enabled = true;
     setToken('mock-admin-token');
   });
   afterEach(() => {

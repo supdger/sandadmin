@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace Sandadmin\Contract\Build;
 
+use Sandadmin\Contract\HostGeneration;
 use Sandadmin\Contract\PluginName;
 use Sandadmin\Contract\SourceHash;
 use Sandadmin\Contract\KernelApi\RuntimeCheck;
@@ -39,9 +40,10 @@ final class ContractBuild
      *   incomplete_operations: list<string>,
      *   named_connections: list<array{plugin: string, name: string, connections_per_process: int}>,
      *   source_hash: string,
+     *   artifact_contents?: array<string, string>,
      * }
      */
-    public static function build(string $repoRoot, bool $write = true, ?string $pluginRoot = null): array
+    public static function build(string $repoRoot, bool $write = true, ?string $pluginRoot = null, bool $compareExisting = true): array
     {
         $serverRoot = $repoRoot . '/server';
         $pluginRoot = self::normalizePath($pluginRoot ?? $serverRoot . '/plugin');
@@ -185,12 +187,16 @@ final class ContractBuild
                     $report['result'] = 'failed';
                 }
             }
+            // 宿主文件已是最新完整产物，启动不再跟随插件命令留下的旧代次
+            HostGeneration::retire($serverRoot);
         } else {
-            $stale = self::compareArtifacts($repoRoot, $artifacts);
+            // 供生命周期装配构造不可变候选：只渲染内存字节，不触碰当前运行树。
+            $report['artifact_contents'] = $artifacts;
+            $stale = $compareExisting ? self::compareArtifacts($repoRoot, $artifacts) : [];
             foreach ($artifacts as $rel => $content) {
                 $report['artifacts'][] = [
                     'path' => $rel,
-                    'status' => in_array($rel, $stale, true) ? 'mismatch' : 'unchanged',
+                    'status' => !$compareExisting ? 'rendered' : (in_array($rel, $stale, true) ? 'mismatch' : 'unchanged'),
                 ];
             }
             foreach ($stale as $rel) {
@@ -475,7 +481,7 @@ final class ContractBuild
     }
 
     /** 产物表默认用仓内相对路径；自定义插件根在仓外时保留绝对目标。 */
-    private static function artifactKey(string $repoRoot, string $absolute): string
+    public static function artifactKey(string $repoRoot, string $absolute): string
     {
         $repoRoot = self::normalizePath($repoRoot);
         $absolute = self::normalizePath($absolute);
@@ -487,7 +493,7 @@ final class ContractBuild
         return $absolute;
     }
 
-    private static function artifactAbsolute(string $repoRoot, string $key): string
+    public static function artifactAbsolute(string $repoRoot, string $key): string
     {
         if (str_starts_with($key, '/')) {
             return $key;

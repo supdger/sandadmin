@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Support;
 
 use Sandadmin\Module\Package\PackageMigrationSql;
+use Sandadmin\Module\Package\PluginNamingGuard;
 
 /** 测试用打包助手：在临时目录现场打插件 zip，不依赖构建链。 */
 final class PackageKit
@@ -36,6 +37,32 @@ final class PackageKit
             $zip->addFromString($name, $content);
         }
         $zip->close();
+    }
+
+    /**
+     * 给任意插件标识打一个符合标准发行包布局的最小包。
+     *
+     * @param array<string, mixed> $overrides 覆盖或追加的清单字段
+     * @param array<string, string> $entries 追加条目：zip 内路径 => 文本内容
+     */
+    public static function releaseZip(string $file, string $app, array $overrides = [], array $entries = []): void
+    {
+        $manifest = json_encode($overrides + [
+            'app' => $app,
+            'version' => '0.1.0',
+            'kernel_api_min' => '1.0.0',
+            'kernel_api_max' => '1.9.9',
+            'databases' => ['pgsql', 'mysql'],
+            'namespace' => PluginNamingGuard::expectedPhpNamespace($app),
+            'source_dir' => 'src',
+            'table_prefix' => PluginNamingGuard::expectedTablePrefix($app),
+        ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+        $namespace = rtrim(PluginNamingGuard::expectedPhpNamespace($app), '\\');
+        self::makeZip($file, $entries + self::releaseSupplyEntries($app) + [
+            'manifest.json' => $manifest,
+            'plugin/' . $app . '/src/Probe.php' => "<?php\n\ndeclare(strict_types=1);\n\nnamespace {$namespace};\n\nfinal class Probe\n{\n}\n",
+            'plugin/' . $app . '/contract/openapi.yaml' => "openapi: 3.1.0\ninfo: {title: {$app}, version: \"0.1\"}\npaths: {}\n",
+        ]);
     }
 
     /**

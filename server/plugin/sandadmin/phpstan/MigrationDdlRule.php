@@ -16,6 +16,7 @@ use PHPStan\Rules\RuleErrorBuilder;
 /**
  * 迁移直达门禁：DDL 只能出现在迁移执行器目录。业务请求、任务或仓储内
  * 嵌 CREATE/ALTER/DROP TABLE 文本都会绕开账本、恢复点与双库配对审查。
+ * RunnerMigrationPort 本身是统一迁移/离线清理执行器，属于合法例外。
  *
  * @implements Rule<String_>
  */
@@ -55,6 +56,7 @@ final class MigrationDdlRule implements Rule
 
         // 迁移执行器与发行包迁移 SQL 静态校验器都只是处理迁移文本，不在业务请求路径内嵌执行 DDL。
         return str_contains($file, '/src/Infra/Migration/')
-            || str_contains($file, '/src/Module/Package/PackageMigrationSql.php');
+            || str_ends_with($file, '/src/Module/Package/RunnerMigrationPort.php')
+            || str_ends_with($file, '/src/Module/Package/PackageMigrationSql.php');
     }
 }

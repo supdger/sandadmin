@@ -69,6 +69,8 @@ $kernelPaths = \Sandadmin\Bootstrap\KernelLocationGuard::assert(base_path());
 // 主进程首次验证后代次被冻结在进程启动上下文；Worker fork 继承这份快照，不再重读激活指针。
 $assemblySnapshot = \Sandadmin\Infra\AssemblyConfig::snapshot()
     ?? \Sandadmin\Infra\AssemblyIntegrityGuard::verify($kernelPaths);
+// 未启用签名装配时，契约生成物一律从同一个已提交代次读取；插件发布中途重启也不会读到混合文件。
+$hostGeneration = $assemblySnapshot === null ? \Sandadmin\Contract\HostGeneration::pin(base_path(), $kernelPaths->pluginDir()) : null;
 
 Config::clear();
 if ($assemblySnapshot !== null) {
@@ -201,7 +203,9 @@ if ($assemblySnapshot !== null) {
 
 // 插件路由入口走契约构建期 JSON 清单，不用 require 变量路径，避免触碰 TypePHP 动态加载禁令。
 $paths = [config_path()];
-$pluginRouteManifest = $kernelPaths->kernelConfigDir('plugin-routes.generated.json');
+$committedPaths = [];
+$pluginRouteManifest = $hostGeneration?->file('server/plugin/sandadmin/config/plugin-routes.generated.json')
+    ?? $kernelPaths->kernelConfigDir('plugin-routes.generated.json');
 if (is_file($pluginRouteManifest)) {
     $manifestRaw = file_get_contents($pluginRouteManifest);
     $manifest = $manifestRaw === false ? null : json_decode($manifestRaw, true);
@@ -213,11 +217,17 @@ if (is_file($pluginRouteManifest)) {
         if (!is_string($entry)) {
             continue;
         }
-        $dir = $entry === 'plugin/sandadmin/config/route.php'
-            ? $kernelPaths->kernelConfigDir()
-            : $kernelPaths->hostRoot(dirname($entry));
+        $committedRoute = $hostGeneration?->routeFile(base_path(), $entry);
+        $dir = match (true) {
+            $entry === 'plugin/sandadmin/config/route.php' => $kernelPaths->kernelConfigDir(),
+            $committedRoute !== null => dirname($committedRoute),
+            default => $kernelPaths->hostRoot(dirname($entry)),
+        };
         if (is_dir($dir)) {
             $paths[] = $dir;
+            if ($committedRoute !== null) {
+                $committedPaths[$dir] = true;
+            }
         }
     }
 } else {
@@ -238,5 +248,7 @@ if (is_file($pluginRouteManifest)) {
 }
 \Sandadmin\Infra\HostRoute::load(array_values(array_filter(
     $paths,
-    static fn (string $path): bool => !\Sandadmin\Bootstrap\PluginActivation::skipsRouteFile($path . '/route.php', $blockedPlugins),
+    // 代次目录里只有契约插件的生成路由，停用时照常登记，由业务内核返回 PLUGIN_DISABLED
+    static fn (string $path): bool => isset($committedPaths[$path])
+        || !\Sandadmin\Bootstrap\PluginActivation::skipsRouteFile($path . '/route.php', $blockedPlugins),
 )));

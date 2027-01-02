@@ -9,10 +9,8 @@ namespace Sandadmin\Http;
 
 use Sandadmin\Application\Error\ErrorText;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
-use Sandadmin\Http\BizKernel;
 use Sandadmin\Module\Lifecycle\LifecycleHttp;
 use Sandadmin\Module\Lifecycle\LifecycleRuntime;
-use Sandadmin\Module\Package\PackageOps;
 use support\Request;
 use support\Response;
 use Throwable;
@@ -38,10 +36,6 @@ final class LifecycleController
             $runtime = LifecycleRuntime::fromWebman();
             if ($runtime === null) {
                 return $this->failure(503, ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE, ErrorText::forCode(ErrorCodeRegistry::DEPENDENCY_UNAVAILABLE), $envelopeId);
-            }
-            $kernel = BizKernel::fromWebman();
-            if ($kernel !== null) {
-                (new PackageOps($kernel->connection))->advance($request_id);
             }
             $outcome = LifecycleHttp::show(
                 $runtime->requests,

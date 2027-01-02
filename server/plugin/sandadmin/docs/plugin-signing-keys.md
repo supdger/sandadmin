@@ -119,8 +119,8 @@
   只有文件存在、JSON 合法且 `build_kind` 严格等于 `development` 时才是
   未编译开发构建；文件缺失、不可读、JSON 非法、`build_kind` 缺失或任何
   其他值都按编译制品处理。
-- 环境变量不能放宽构建门禁。`SAND_PACKAGE_OPS=1` 只是未编译开发构建里
-  的网页申请通道开关，不是生产判定；`APP_ENV`、`SAND_COMPILED` 不参与
+- 环境变量不能放宽构建门禁。`SAND_PACKAGE_OPS=1` 只让未编译开发构建
+  展示内置插件目录，不会放开网页安装、升级或卸载，也不是生产判定；`APP_ENV`、`SAND_COMPILED` 不参与
   构建形态判定。`SAND_PACKAGE_OPS_ACTOR` 只作为 CLI 审计操作人显示名，
   不参与任何信任或放行判定。
 - 验签结果 `signature_verified` 如实出现在执行结果与 CLI 输出：

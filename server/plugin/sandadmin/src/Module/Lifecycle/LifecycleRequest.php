@@ -7,8 +7,6 @@ declare(strict_types=1);
 
 namespace Sandadmin\Module\Lifecycle;
 
-use Sandadmin\Task\TaskState;
-
 /**
  * 生命周期申请详情：对外编号一律 public_id（uuid），不暴露内部自增 id。
  * cancelled 态原样带出，前端据此显示「已取消，系统没有改动」。
@@ -25,14 +23,14 @@ final readonly class LifecycleRequest
         public ?string $toVersion,
         public bool $deletePluginRow,
         public ?array $items,
-        public TaskState $state,
+        public LifecycleRequestState $state,
         public ?string $stage,
         public ?LifecycleStage $stageKey,
         public int $progress,
         public bool $rolledBack,
         public ?string $errorCode,
         public ?string $errorMessage,
-        public int $requestedBy,
+        public ?int $requestedBy,
         public \DateTimeImmutable $createTime,
         public ?\DateTimeImmutable $startTime,
         public ?\DateTimeImmutable $finishTime,
@@ -41,6 +39,10 @@ final readonly class LifecycleRequest
 
     public function visibleTo(LifecycleActor $actor): bool
     {
+        if ($this->requestedBy === null || $this->requestedBy <= 0) {
+            return $actor->viewAll;
+        }
+
         return $actor->viewAll || $this->requestedBy === $actor->userId;
     }
 

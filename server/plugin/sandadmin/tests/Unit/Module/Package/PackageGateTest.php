@@ -80,20 +80,20 @@ final class PackageGateTest extends TestCase
         self::assertTrue(PackageGate::production($this->file));
     }
 
-    public function testOpsEnabledRequiresDevelopmentManifestAndOpsFlag(): void
+    public function testCatalogRequiresDevelopmentManifestAndOpsFlag(): void
     {
         $this->writeManifest('{"build_kind":"development"}');
         $this->setEnv('production', '0', '1');
-        self::assertTrue(PackageGate::opsEnabled($this->file), 'APP_ENV 与 SAND_COMPILED 不参与构建判定');
+        self::assertTrue(PackageGate::catalogVisible($this->file), 'APP_ENV 与 SAND_COMPILED 不参与构建判定');
         $this->setEnv(null, null, '0');
-        self::assertFalse(PackageGate::opsEnabled($this->file));
+        self::assertFalse(PackageGate::catalogVisible($this->file));
         $this->setEnv(null, null, null);
-        self::assertFalse(PackageGate::opsEnabled($this->file));
+        self::assertFalse(PackageGate::catalogVisible($this->file));
 
         $this->writeManifest('{"build_kind":"compiled"}');
         $this->setEnv('local', '0', '1');
-        self::assertFalse(PackageGate::opsEnabled($this->file), '编译清单下 ops 开关无效');
-        self::assertFalse(PackageGate::opsEnabled($this->file . '.missing'), '清单缺失按编译制品');
+        self::assertFalse(PackageGate::catalogVisible($this->file), '编译清单下 ops 开关无效');
+        self::assertFalse(PackageGate::catalogVisible($this->file . '.missing'), '清单缺失按编译制品');
     }
 
     private function writeManifest(string $content): void

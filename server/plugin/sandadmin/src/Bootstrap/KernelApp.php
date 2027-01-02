@@ -9,6 +9,7 @@ namespace Sandadmin\Bootstrap;
 
 use Dotenv\Dotenv;
 use RuntimeException;
+use Sandadmin\Contract\HostGeneration;
 use Sandadmin\Infra\AssemblyConfig;
 use Sandadmin\Infra\AssemblyIntegrityGuard;
 use support\App;
@@ -30,6 +31,9 @@ final class KernelApp extends App
         // 与框架同一方式预读 .env：插件目录等环境项参与装配校验，不能等框架自己加载。
         if (is_file(run_path('.env'))) {
             Dotenv::createUnsafeImmutable(run_path())->load();
+        }
+        if (!self::mount(base_path(), ['route', 'container'])) {
+            HostGeneration::pin(base_path(), KernelLocationGuard::assert(base_path())->pluginDir());
         }
         self::boot();
     }

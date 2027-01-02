@@ -18,7 +18,7 @@ use Workerman\Connection\TcpConnection;
 // 账本由临时宿主 config/container.php 登记。参数：<宿主 server 目录> [mode]
 $host = $argv[1];
 $mode = $argv[2] ?? '';
-define('BASE_PATH', $host);
+define('BASE_PATH', realpath($host) ?: $host);
 require dirname(__DIR__, 4) . '/vendor/autoload.php';
 // 生成类须取临时宿主按自定义插件根生成的那一份
 require $host . '/plugin/sandadmin/src/Contract/Generated/PluginHttpInvoker.php';

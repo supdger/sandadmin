@@ -61,6 +61,22 @@ final class MigrationRecoveryTest extends TestCase
         yield '转 executing 失败' => ['mark-executing-fails'];
     }
 
+    public function testPostgresMigrationSessionPinsStandardConformingStrings(): void
+    {
+        $conn = new FakeMigrationConnection();
+        $runner = new MigrationRunner(
+            $conn,
+            MigrationCatalog::load(['host' => __DIR__ . '/fixtures/migrations']),
+            new ManualRecoveryPoint('unit-recovery-point'),
+            'phpunit',
+        );
+        $method = new \ReflectionMethod(MigrationRunner::class, 'assertSupportedPlatform');
+        $method->setAccessible(true);
+        $method->invoke($runner);
+
+        self::assertContains('SET standard_conforming_strings = on', $conn->statements);
+    }
+
     /**
      * 恢复矩阵的核心判定：prepared/executing 在完整前态可 abort；prepared 不可 finalize；
      * sql_done 的 baseline 可 finalize 补记账。所有结案路径都不得重放文件 SQL。
@@ -405,6 +421,8 @@ final class FakeMigrationConnection extends Connection
 {
     public int $businessSqlCount = 0;
     public int $attemptInsertCount = 0;
+    /** @var list<string> */
+    public array $statements = [];
     private bool $attemptTableExists = false;
     /** @var array<string, array<string, mixed>> */
     private array $attemptRows = [];
@@ -539,6 +557,7 @@ final class FakeMigrationConnection extends Connection
     /** @param array<string, mixed> $params */
     public function executeStatement(string $sql, array $params = [], array $types = []): int
     {
+        $this->statements[] = $sql;
         if (str_contains($sql, 'CREATE TABLE business_probe')) {
             ++$this->businessSqlCount;
             return 0;

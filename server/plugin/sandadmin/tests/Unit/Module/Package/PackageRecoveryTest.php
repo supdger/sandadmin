@@ -8,17 +8,20 @@ declare(strict_types=1);
 namespace Sandadmin\Tests\Unit\Module\Package;
 
 use Doctrine\DBAL\Connection;
-use Doctrine\DBAL\DriverManager;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Sandadmin\Contract\Build\ContractBuild;
 use Sandadmin\Contract\GeneratedIntegrity;
+use Sandadmin\Module\Package\ContractAssemblyPort;
 use Sandadmin\Module\Package\DbalPluginRegistry;
+use Sandadmin\Module\Package\MemoryLeasePort;
 use Sandadmin\Module\Package\PackageExecutor;
 use Sandadmin\Module\Package\PackageJournal;
 use Sandadmin\Module\Package\PluginDatabaseFacts;
 use Sandadmin\Tests\Support\FileKit;
+use Sandadmin\Tests\Support\NoopMigrationPort;
 use Sandadmin\Tests\Support\PackageKit;
+use Sandadmin\Tests\Support\PluginLedgerSchema;
 
 /**
  * 安装/升级在账本写入、契约生成、备份清理之后进程中断：recover 之后
@@ -35,12 +38,15 @@ class PackageRecoveryTest extends TestCase
 
     private DbalPluginRegistry $registry;
 
+    private MemoryLeasePort $lease;
+
     private string $dir = '';
 
     protected function setUp(): void
     {
         $this->conn = $this->ledgerConnection();
-        $this->registry = new DbalPluginRegistry($this->conn);
+        $this->lease = new MemoryLeasePort();
+        $this->registry = new DbalPluginRegistry($this->conn, $this->lease);
         $this->dir = FileKit::scratchRoot();
         foreach (['contract', 'server/plugin/sandadmin/config', 'work'] as $sub) {
             self::assertTrue(mkdir($this->dir . '/' . $sub, 0755, true));
@@ -57,18 +63,7 @@ class PackageRecoveryTest extends TestCase
 
     protected function ledgerConnection(): Connection
     {
-        $conn = DriverManager::getConnection(['driver' => 'pdo_sqlite', 'memory' => true]);
-        $conn->executeStatement(
-            'CREATE TABLE sand_system_plugin ('
-            . ' id INTEGER PRIMARY KEY AUTOINCREMENT, code VARCHAR(64) NOT NULL UNIQUE, name VARCHAR(64) NOT NULL,'
-            . ' version VARCHAR(32) NOT NULL, host_constraint VARCHAR(32), manifest_sha256 VARCHAR(64),'
-            . ' state VARCHAR(16) NOT NULL, desired_state VARCHAR(16) NOT NULL DEFAULT \'disabled\', resume_state VARCHAR(16),'
-            . ' state_version INTEGER NOT NULL DEFAULT 1, migration_namespace VARCHAR(64), uninstall_time DATETIME, update_time DATETIME)',
-        );
-        $conn->executeStatement('CREATE TABLE sand_system_schedule (id INTEGER PRIMARY KEY, plugin_code VARCHAR(64), suspend_time DATETIME, update_time DATETIME)');
-        $conn->executeStatement('CREATE TABLE sand_system_plugin_extension (id INTEGER PRIMARY KEY, plugin_code VARCHAR(64), suspend_time DATETIME, update_time DATETIME)');
-
-        return $conn;
+        return PluginLedgerSchema::open();
     }
 
     /** @return array<string, array{string, string}> 中断点 => 恢复后应处的版本 */
@@ -207,10 +202,49 @@ class PackageRecoveryTest extends TestCase
         self::assertFileExists($this->dir . '/work/' . $id . '.json');
     }
 
-    private function installEnabled(): void
+    public function testEnableAfterInterruptedUninstallRestoresAssemblyToo(): void
     {
-        $this->writePlugin('0.1.0');
-        $this->register('0.1.0');
+        $this->installEnabled('0.2.0');
+        $journal = new PackageJournal($this->dir . '/work', $this->pluginRoot(), $this->registry);
+        $id = $journal->begin('uninstall', self::APP, 'keep', $this->pluginPath(), $this->registry->snapshot(self::APP));
+        $backup = $this->dir . '/work/backup-' . self::APP . '-' . $id;
+        $journal->setPaths($id, backup: $backup);
+        self::assertTrue(rename($this->pluginPath(), $backup));
+        $this->registry->recordUninstall(self::APP, false);
+        // 卸载后的装配已发布，提交标记还没落盘进程就中断
+        self::assertSame('ok', ContractBuild::collectPlugins($this->dir, $this->pluginRoot())['result']);
+
+        $result = $this->executor()->enable(self::APP);
+
+        self::assertSame('ok', $result['result'], implode("\n", $result['problems']));
+        $this->assertGeneration('0.2.0');
+        self::assertFileDoesNotExist($this->dir . '/work/' . $id . '.json');
+    }
+
+    public function testStaleUpgradeJournalLeavesNewerGenerationAlone(): void
+    {
+        $this->installEnabled();
+        $id = $this->interruptUpgrade('registered');
+        // 中断之后账本又被后续操作推进，旧日志不再拥有这个目录
+        $this->registry->recordDisable(self::APP);
+        $this->registry->recordEnable(self::APP);
+        $this->registry->recordDisable(self::APP);
+
+        $result = $this->executor()->recover();
+
+        self::assertSame('failed', $result['result']);
+        self::assertFileExists($this->dir . '/work/' . $id . '.json');
+        self::assertDirectoryExists($this->dir . '/work/backup-' . self::APP . '-' . $id);
+        self::assertSame(
+            PackageKit::fixtureManifest(self::APP, ['version' => '0.2.0']),
+            (string) file_get_contents($this->pluginPath() . '/manifest.json'),
+        );
+    }
+
+    private function installEnabled(string $version = '0.1.0'): void
+    {
+        $this->writePlugin($version);
+        $this->register($version);
         $this->registry->recordEnable(self::APP);
         self::assertSame('ok', ContractBuild::collectPlugins($this->dir, $this->pluginRoot())['result']);
     }
@@ -283,6 +317,9 @@ class PackageRecoveryTest extends TestCase
             $this->dir . '/work',
             PluginDatabaseFacts::of('pgsql', '15.8'),
             $this->dir . '/build-manifest.json',
+            leasePort: $this->lease,
+            migrationPort: new NoopMigrationPort(),
+            assemblyPort: new ContractAssemblyPort(),
         );
     }
 

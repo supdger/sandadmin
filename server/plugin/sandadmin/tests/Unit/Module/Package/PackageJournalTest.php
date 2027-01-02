@@ -299,6 +299,26 @@ final class PackageJournalTest extends TestCase
         self::assertSame('stay', file_get_contents($target . '/keep.txt'));
     }
 
+    public function testJournalCleanupFailureKeepsEvidenceAndRequiresRecovery(): void
+    {
+        $work = $this->dir . '/work';
+        $journal = new PackageJournal($work);
+        $id = $journal->begin('install', 'sand-hello', 'keep', $this->dir . '/plugin/sand-hello');
+        chmod($work, 0555);
+        // 写失败伴随的 rename 警告是注入本身，不让它污染结果
+        set_error_handler(static fn (): bool => true, E_WARNING);
+        try {
+            $outcome = $journal->rollbackDetailed($id);
+        } finally {
+            restore_error_handler();
+            chmod($work, 0755);
+        }
+
+        self::assertSame('retained', $outcome['status']);
+        self::assertNotEmpty($outcome['problems']);
+        self::assertFileExists($work . '/' . $id . '.json', 'journal 删除失败时必须保留证据');
+    }
+
     public function testLegacyUncommittedUninstallRestoresBackupAndClosesWhenLedgerStillInstalled(): void
     {
         foreach (['disabled', 'enabled'] as $state) {
