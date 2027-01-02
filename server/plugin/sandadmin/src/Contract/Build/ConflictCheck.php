@@ -14,7 +14,7 @@ namespace Sandadmin\Contract\Build;
  *   2. operationId 撞；
  *   3. 权限码域违规（插件只许 sand_<词干>: 域）；
  *   4. MCP 工具名撞（插件工具必须 sand_<词干>_ 前缀）；
- *   5. 错误码重复声明（插件只许声明本域新增码）；
+ *   5. 错误码重复声明，或插件新增码不带 SAND_<词干大写>_ 前缀；
  *   6. x-error-codes 引用未登记的错误码；
  *   7. public/authenticated 接口挂 write/high_risk 档 MCP 工具。
  *
@@ -115,7 +115,11 @@ final class ConflictCheck
                 }
             }
 
+            $errorPrefix = $stem === null ? '' : 'SAND_' . strtoupper($stem) . '_';
             foreach ($doc['errors'] as $code => $entry) {
+                if ($errorPrefix !== '' && !str_starts_with($code, $errorPrefix)) {
+                    $conflicts[] = "错误码 {$code} 冲突：插件 {$source} 新增错误码必须带 {$errorPrefix} 前缀";
+                }
                 if (isset($errorOwners[$code])) {
                     $conflicts[] = "错误码 {$code} 冲突：{$errorOwners[$code]} 已声明，{$source} 重复声明";
                 } else {

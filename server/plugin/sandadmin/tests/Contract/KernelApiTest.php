@@ -126,6 +126,24 @@ final class KernelApiTest extends TestCase
         self::assertStringContainsString('sand_bad_', implode("\n", $problems));
     }
 
+    public function testErrorCodeWithoutPluginPrefixFails(): void
+    {
+        // 宿主尚未登记的通用码名也不许占：宿主以后新增同名码时会与已装插件相撞
+        $dir = self::writeBadFragment(<<<'YAML'
+            openapi: 3.1.0
+            info: {title: bad, version: "0.1"}
+            x-error-catalog:
+              INVOICE_LOCKED: {http_status: 409, summary: 未带插件前缀}
+              SAND_OTHER_THING_MISSING: {http_status: 404, summary: 占用其他插件的前缀}
+              SAND_BAD_THING_MISSING: {http_status: 404, summary: 合规}
+            paths: {}
+            YAML);
+        $problems = implode("\n", FragmentCheck::check($dir, self::hostContract()));
+        self::assertStringContainsString('错误码 INVOICE_LOCKED 冲突：插件 sand-bad 新增错误码必须带 SAND_BAD_ 前缀', $problems);
+        self::assertStringContainsString('错误码 SAND_OTHER_THING_MISSING 冲突', $problems);
+        self::assertStringNotContainsString('SAND_BAD_THING_MISSING', $problems);
+    }
+
     public function testUndeclaredErrorCodeFails(): void
     {
         $dir = self::writeBadFragment(<<<'YAML'

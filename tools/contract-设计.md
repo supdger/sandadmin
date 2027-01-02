@@ -219,7 +219,8 @@ x-error-codes: [ROLE_NAME_TAKEN, STALE_VERSION]
   ① path+method 撞车；② operationId 撞车；③ 权限码域段违规——插件
   只许 `sand_<插件词干>:` 域，声明 `system:`/`mcp:` 域即失败，同一码
   两处定义不同标题也算冲突；④ MCP 工具名撞车、插件工具名不带
-  `<词干>_` 前缀；⑤ 错误码重复定义（插件总表与宿主或其他插件撞码）；
+  `<词干>_` 前缀；⑤ 错误码重复定义（插件总表与宿主或其他插件撞码），
+  或插件新增码不带 `SAND_<词干大写>_` 前缀；
   ⑥ `x-error-codes` 引用了未登记码；⑦ public/authenticated 接口挂了
   `x-mcp` write/high_risk 档（写工具必须有明确权限码）。
 - **报告是机器可读 JSON**：`{result, sources[], artifacts[{path,sha256,
