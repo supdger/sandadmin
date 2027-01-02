@@ -11,6 +11,7 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\DriverManager;
 use Sandadmin\Infra\Db\DatabaseUrlParser;
 use PHPUnit\Framework\TestCase;
+use Sandadmin\Bootstrap\PluginActivation;
 use Sandadmin\Contract\Generated\ErrorCodeRegistry;
 use Sandadmin\Module\Org\OrgActor;
 use Sandadmin\Module\Org\OrgSql;
@@ -27,7 +28,6 @@ use Webman\Context;
 use support\Request;
 use Sandadmin\Tests\Integration\Support\IntegrationSnowflakeFactory;
 use Sandadmin\Tests\Integration\Support\LegacyIdFixture;
-use Sandadmin\Tests\Support\FakeRuntimeProbe;
 use Sandadmin\Tests\Support\JsonCanonical;
 use Sandadmin\Tests\Support\LifecycleFixture;
 use Sandadmin\Tests\Support\UserFixture;
@@ -220,7 +220,9 @@ final class PackageOpsTest extends TestCase
     public function testRuntimeManifestFollowsLedger(): void
     {
         $this->installPlugin('flow', '1.0.0');
-        self::assertSame('enabled', $this->flowRow($this->runtimeRows(), 'app')['state']);
+        $flow = $this->flowRow($this->runtimeRows(), 'app');
+        self::assertSame('enabled', $flow['state']);
+        self::assertSame('files_missing', $flow['derived_state'], '只登记账本、没有插件文件时如实报出');
 
         self::$conn->update('sand_system_plugin', ['state' => 'disabled'], ['code' => 'flow']);
         self::assertNotContains('flow', array_column($this->runtimeRows(), 'app'));
@@ -231,7 +233,7 @@ final class PackageOpsTest extends TestCase
     {
         $data = $this->ops->runtimeManifest(
             new RuntimeAssembly('rel-now', str_repeat('a', 64)),
-            new FakeRuntimeProbe(),
+            new PluginActivation(),
             1,
             'req-5',
         )['body']['data'] ?? null;
