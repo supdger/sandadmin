@@ -1,22 +1,24 @@
 # 本机自动巡检审合最新快照
 
-- 更新时间：2027-01-02 04:20:17 EST
-- 本轮合入主干：无
-- 本轮退回/未合：#259(Sol_reject)
+- 更新时间：2027-01-02 07:40:20 EST
+- 本轮合入主干：#282(Sol)
+- 本轮退回/未合：无
 
-## Sol 批次 (259)
-- 审定顺序：MERGE_ORDER: NONE
+## Sol 批次 (282)
+- 审定顺序：MERGE_ORDER: 282
 
-MERGE_ORDER: NONE
+MERGE_ORDER: 282
 
-**PR #259 退回，确认 2 项 P1、0 项 P0。** 本地 `origin/main`（`aef5343`）是 PR 头提交 `46feb88` 的祖先，Git 可无冲突快进。
+**PR #282 通过首轮全量审查，未发现 P0/P1。** 本地 `origin/main`（`aef5343`）是 `pr-282`（`0cc3dfa`）的祖先，可无冲突快进合入。实际差异仅涉及慢档 CI 和两份 PHP 测试。
 
-1. **P1｜清理与引用写入并发时，会留下指向已删除文件的引用。** 清理事务锁行后写入软删标记，随后删除磁盘对象。公告保存和通用引用登记在写入前做无锁检查，头像保存只检查文件 ID 是否存在。清理先提交时，外键仍会接受这条软删记录，业务保存也会返回成功。**最低验收**：在 PostgreSQL 和 MySQL 上分别验证两种顺序。引用先提交时保留文件，清理先提交时拒绝引用写入，且业务记录不落库。[PdoFileCleanup.php:73](https://github.com/supdger/sandadmin/blob/46feb88/server/plugin/sandadmin/src/Infra/File/PdoFileCleanup.php#L73) · [AnnouncementService.php:56](https://github.com/supdger/sandadmin/blob/46feb88/server/plugin/sandadmin/src/Module/Announcement/AnnouncementService.php#L56) · [UserService.php:433](https://github.com/supdger/sandadmin/blob/46feb88/server/plugin/sandadmin/src/Module/Org/UserService.php#L433) · [UsageService.php:25](https://github.com/supdger/sandadmin/blob/46feb88/server/plugin/sandadmin/src/Application/File/UsageService.php#L25) · [PostgreSQL 行锁](https://www.postgresql.org/docs/current/explicit-locking.html#LOCKING-ROWS) · [MySQL InnoDB 锁](https://dev.mysql.com/doc/refman/8.4/en/innodb-locks-set.html)
+- **权限、sudo 与网段**：网页插件操作和系统升级入口在业务写入前拒绝。已核对 sudo 会话绑定、代理来源校验和回环探测。
+- **生命周期与崩溃恢复**：已核对操作日志、账本代次校验，以及提交前回滚和提交后收尾。
+- **并发锁与租约**：已核对文件锁、租约心跳、接管和发布时的租约复核。
+- **双库迁移、账本、schema 与 SQL 词法**：PostgreSQL 和 MySQL 各 77 份活动迁移通过只读目录与契约检查。实跑缺少目标和同时指定两个目标的分支，均在建连前返回 `2`。
+- **验签包绑定**：已核对申请登记、认领与解包之间的包摘要、目标版本及签名 `kid` 绑定。
 
-2. **P1｜手动任务入口会终结本可正常执行的清理任务。** `task-run-once.php` 从同一队列认领任务，但它使用的 `fromPdo()` 没有注册 `cleanup.files`，认领后会写入 `failed/unknown_type`，Webman worker 随后无法接手。**最低验收**：通过实际 CLI 入口验证已有排队任务能成功清理，或在认领前跳过该类型，并验证原任务仍能由 Webman worker 完成。[TaskRuntime.php:148](https://github.com/supdger/sandadmin/blob/46feb88/server/plugin/sandadmin/src/Task/TaskRuntime.php#L148) · [TaskCli.php:48](https://github.com/supdger/sandadmin/blob/46feb88/server/plugin/sandadmin/src/Task/TaskCli.php#L48) · [task-run-once.php:21](https://github.com/supdger/sandadmin/blob/46feb88/server/plugin/sandadmin/bin/task-run-once.php#L21) · [TaskExecutor.php:101](https://github.com/supdger/sandadmin/blob/46feb88/server/plugin/sandadmin/src/Task/TaskExecutor.php#L101)
+两份 PHP 测试通过语法检查，工作流 YAML 可解析，清库许可只在独立的 `security` 步骤启用。本轮未重跑三库 PHPUnit 矩阵。仓库保持干净，合并、推送和部署均未执行。
 
-其余清单已核对，包括清理入口权限、sudo 与网段影响、崩溃后的对象补删、心跳租约、双库 SQL 与 schema、迁移账本及验签包绑定，未发现其他 P0/P1。14 个变更 PHP 文件的语法检查和 `git diff --check` 均通过。仓库零写入，未重跑双库集成测试。GitHub CLI 连线受限，结论绑定本地提交。
-
-主 Agent 实际记录为 `gpt-6.2-sol / high / openai`。子 Agent `connection_redis_review` 请求继承主 Agent 配置，实际记录同上。
+主 Agent 实际记录为 `gpt-6.2-sol / high / openai`。子任务 `solhigh__lifecycle_review` 和 `solhigh__migration_review` 均请求 `gpt-6.1-sol / high`，实际均为 `gpt-6.1-sol / high / openai`。
 
 === RUN COMPLETE ===
