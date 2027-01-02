@@ -1,23 +1,23 @@
 # 本机自动巡检审合最新快照
 
-- 更新时间：2027-01-01 20:30:53 EST
-- 本轮合入主干：无
-- 本轮退回/未合：#252(Sol_reject)
+- 更新时间：2027-01-02 01:42:47 EST
+- 本轮合入主干：#252(Sol)
+- 本轮退回/未合：无
 
 ## Sol 批次 (252)
-- 审定顺序：MERGE_ORDER: NONE
+- 审定顺序：MERGE_ORDER: 252
 
-MERGE_ORDER: NONE
+MERGE_ORDER: 252
 
-**PR #252 不放行，发现 2 项 P1，无 P0。** 本地 `pr-252` 为 `42dd67ce6d2d7981f32ba5491875021d935cd643`，可从 `origin/main` 的 `ca0d802b` 无冲突快进。两项 P1 均已存在于主干基线，并保留在本轮首审覆盖的执行路径中。
+**PR #252 放行。** 冻结单的两项 P1 均已清零。审查 `42dd67ce6d2d..66795d30caaf`，未发现新增 P0/P1。已核对本地与 GitHub 引用，`origin/main`（`ca0d802bdd5f`）是 PR 头提交的祖先，可无冲突快进合入。 [PR #252](https://github.com/supdger/sandadmin/pull/252)
 
-1. **P1 · 默认 MySQL 账号无法获取租约。** 租约授予和写入校验直接读取 `performance_schema.global_status`，默认部署账号只获得业务库权限。按官方配置部署时，插件认领和恢复会在取租约时失败，缓存维护也受影响。最低验收是在 MySQL 8.4 的正式最小权限账号下跑通租约授予、受保护写入、释放及 `package-ops claim`、`recover`，并验证物理会话更换后旧凭证被拒绝。 [DatabaseLeaseLock.php:387](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Infra/Lock/DatabaseLeaseLock.php:387) [部署权限](/Users/supdger/agent-work/assistant/auto-audit-work/repo/docs/deploy-production.md:73) [MySQL 权限规则](https://dev.mysql.com/doc/refman/8.4/en/performance-schema-table-characteristics.html)
-2. **P1 · 安装和升级会复用旧签名或半包。** 受控目录只按 ZIP 摘要定位，固定签名文件存在就忽略本次传入的签名。先给错签名再给正确签名仍会失败，已有正确签名时再给错签名则可能通过。复制中断遗留半包也会让同一 ZIP 持续失败。最低验收是在同一工作目录覆盖这三种顺序，确认只验证本次输入、复制中断后可重试、队列执行时复核登记的包摘要与签名身份。 [受控存储](/Users/supdger/agent-work/assistant/auto-audit-work/repo/tools/package-ops:197) [验签入口](/Users/supdger/agent-work/assistant/auto-audit-work/repo/tools/package-ops:808)
+1. **MySQL 租约。** 默认业务库账号可领取租约、执行受保护写入、释放租约，并运行 `claim` 和 `recover`。物理会话重建后旧凭证会被拒绝。 [租约实现](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Infra/Lock/DatabaseLeaseLock.php:387) [MySQL 8.4 会话变量](https://dev.mysql.com/doc/refman/8.4/en/user-variables.html)
+2. **安装与升级。** 签名按自身摘要独立存放，半包可在重试时原子替换。队列认领会复核包摘要和登记的签名身份，执行前再次验签。回归覆盖错签后改用正确签名、正确签名后改用错签，以及复制中断后重试。 [受控存储](/Users/supdger/agent-work/assistant/auto-audit-work/repo/tools/package-ops:197) [队列复核](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php:533)
 
-**P2 · 启停崩溃后原申请可能永久停在 `recovering`，而 `recover` 返回成功。** 双库单飞索引允许后续申请继续执行，此项不阻断。 [PackageExecutor.php:926](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php:926)
+**P2，不阻断。** 同一工作目录首次并发暂存同一 ZIP 时，目录创建竞争可能让其中一个请求失败，重试可恢复。 [目录创建](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Infra/File/SafeFs.php:99)
 
-权限、sudo、网段及双库迁移账本、schema、SQL 词法未发现其他 P0/P1。已核对外层 DBAL 事务拒绝及被接管的旧 fence 拒绝路径。四个差异文件通过 PHP 语法检查，双库迁移目录校验各通过 77 条。未复跑双库集成，GitHub CLI 未能独立复核远端状态。仓库无文件修改，未执行合并。
+10 个变更文件的 PHP 语法检查和 `git diff --check` 均通过。已确认该提交的 MySQL 8.4、PostgreSQL 15/17 集成检查及安全回归通过。真库结果来自 CI，仓库无文件修改，未执行合并。 [GitHub Actions](https://github.com/supdger/sandadmin/actions/runs/53258477717)
 
-主 Agent 为 `gpt-6.2-sol / high / openai`。子 Agent `migrations`、`authorization` 均请求继承主 Agent，实际记录均为 `gpt-6.2-sol / high / openai`。
+主 Agent `gpt-6.2-sol / high / openai`。子 Agent `lease` 和 `package` 均请求继承，实际记录均为 `gpt-6.2-sol / high / openai`。
 
 === RUN COMPLETE ===
