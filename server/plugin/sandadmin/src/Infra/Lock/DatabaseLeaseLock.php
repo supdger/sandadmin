@@ -55,6 +55,7 @@ final class DatabaseLeaseLock
     {
         $this->assertResource($resource);
         $this->assertTtl($ttlMs);
+        $this->assertOwnCommitBoundary();
         $token = random_bytes(32);
         $fence = 0;
         $expireAt = null;
@@ -142,6 +143,7 @@ final class DatabaseLeaseLock
         if ($lease->expired($clock)) {
             throw new LockUnavailable('expired', '本地保守截止已过，不得续租：' . $lease->resource()->key());
         }
+        $this->assertOwnCommitBoundary();
         $expireAt = null;
         $this->conn->beginTransaction();
         try {
@@ -194,6 +196,7 @@ final class DatabaseLeaseLock
      */
     public function release(DatabaseLease $lease): void
     {
+        $this->assertOwnCommitBoundary();
         $this->conn->beginTransaction();
         try {
             $row = $this->lockRow($lease->resource());
@@ -468,6 +471,14 @@ final class DatabaseLeaseLock
         }
 
         return $time->format('Y-m-d H:i:s.vP');
+    }
+
+    /** 嵌在外层事务里时提交只是保存点，外层回滚会让已返回的授予、续租或释放失效。 */
+    private function assertOwnCommitBoundary(): void
+    {
+        if ($this->conn->isTransactionActive()) {
+            throw new LockUnavailable('transaction_nested', '租约的授予、续租与释放禁止嵌在外层事务内');
+        }
     }
 
     private function rollbackQuietly(): void
