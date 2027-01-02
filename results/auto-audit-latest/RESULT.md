@@ -1,23 +1,22 @@
 # 本机自动巡检审合最新快照
 
-- 更新时间：2027-01-02 01:42:47 EST
-- 本轮合入主干：#252(Sol)
-- 本轮退回/未合：无
+- 更新时间：2027-01-02 02:28:20 EST
+- 本轮合入主干：无
+- 本轮退回/未合：#258(Sol_reject)
 
-## Sol 批次 (252)
-- 审定顺序：MERGE_ORDER: 252
+## Sol 批次 (258)
+- 审定顺序：MERGE_ORDER: NONE
 
-MERGE_ORDER: 252
+MERGE_ORDER: NONE
 
-**PR #252 放行。** 冻结单的两项 P1 均已清零。审查 `42dd67ce6d2d..66795d30caaf`，未发现新增 P0/P1。已核对本地与 GitHub 引用，`origin/main`（`ca0d802bdd5f`）是 PR 头提交的祖先，可无冲突快进合入。 [PR #252](https://github.com/supdger/sandadmin/pull/252)
+**PR #258 未通过。** 本地 `origin/main`（`58831d6`）是 `pr-258`（`3b2cbc4`）的祖先，Git 合并无冲突。阻断项是 1 个 P1，未发现 P0。
 
-1. **MySQL 租约。** 默认业务库账号可领取租约、执行受保护写入、释放租约，并运行 `claim` 和 `recover`。物理会话重建后旧凭证会被拒绝。 [租约实现](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Infra/Lock/DatabaseLeaseLock.php:387) [MySQL 8.4 会话变量](https://dev.mysql.com/doc/refman/8.4/en/user-variables.html)
-2. **安装与升级。** 签名按自身摘要独立存放，半包可在重试时原子替换。队列认领会复核包摘要和登记的签名身份，执行前再次验签。回归覆盖错签后改用正确签名、正确签名后改用错签，以及复制中断后重试。 [受控存储](/Users/supdger/agent-work/assistant/auto-audit-work/repo/tools/package-ops:197) [队列复核](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php:533)
+**P1｜旧插件契约会阻断其他插件的生命周期操作。** 新前缀规则对插件目录里的全部契约生效。用主干中 `sand-dependent` 和 `sand-pg-probe` 的原始错误码做只读对照，主干校验通过，PR 两条均拒绝。只要其中一个旧契约还在插件目录，启用其他插件时的装配校验、安装或升级时的候选构建，以及恢复时的重新发布都会因它失败。[ConflictCheck.php:118](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Contract/Build/ConflictCheck.php:118) · [ContractBuild.php:381](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Contract/Build/ContractBuild.php:381) · [PackageExecutor.php:625](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php:625) · [PackageExecutor.php:1106](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Module/Package/PackageExecutor.php:1106)
 
-**P2，不阻断。** 同一工作目录首次并发暂存同一 ZIP 时，目录创建竞争可能让其中一个请求失败，重试可恢复。 [目录创建](/Users/supdger/agent-work/assistant/auto-audit-work/repo/server/plugin/sandadmin/src/Infra/File/SafeFs.php:99)
+**最低验收标准。** 用主干可接受的旧契约保留一个已装插件，切到候选版本后，验证另一个合规插件能安装、启用、升级，恢复命令也能完成重新发布。同时验证新引入的无前缀或错误前缀声明会被拒绝，引用宿主已登记错误码仍可通过。
 
-10 个变更文件的 PHP 语法检查和 `git diff --check` 均通过。已确认该提交的 MySQL 8.4、PostgreSQL 15/17 集成检查及安全回归通过。真库结果来自 CI，仓库无文件修改，未执行合并。 [GitHub Actions](https://github.com/supdger/sandadmin/actions/runs/53258477717)
+已核对权限、sudo 与网段，生命周期与崩溃恢复，并发锁与租约，双库迁移、账本、schema 与 SQL 词法，以及验签包绑定。其余各项未发现本 PR 引入的 P0/P1。PHP 语法检查及 `git diff --check` 通过。GitHub 在线查询未能执行，本轮未重跑双库集成测试，也未修改仓库或执行合并。
 
-主 Agent `gpt-6.2-sol / high / openai`。子 Agent `lease` 和 `package` 均请求继承，实际记录均为 `gpt-6.2-sol / high / openai`。
+主 Agent `gpt-6.2-sol`，`high`，provider `openai`。子 Agent：未使用。
 
 === RUN COMPLETE ===
