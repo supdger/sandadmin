@@ -140,7 +140,7 @@ final class RedisResilientClient
     private function isConnectionFailure(\RedisException $error): bool
     {
         $message = strtolower($error->getMessage());
-        foreach (['connection', 'broken', 'closed', 'reset', 'timeout', 'server went away'] as $needle) {
+        foreach (['connection', 'broken', 'closed', 'reset', 'timeout', 'server went away', 'socket error'] as $needle) {
             if (str_contains($message, $needle)) {
                 return true;
             }
